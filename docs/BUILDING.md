@@ -11,7 +11,7 @@
 
 1. Install the **Microsoft C++ Build Tools** ("Desktop development with C++") and **WebView2** (preinstalled on Windows 11).
 2. `rustup default stable-msvc`
-3. libmpv: download a `mpv-dev-x86_64-*.7z` build (for example from the `shinchiro/mpv-winbuild-cmake` releases on GitHub), extract `libmpv-2.dll`, and put it in **`apps\desktop\src-tauri\libmpv\x86_64\`** once. For ARM64 use the `mpv-dev-aarch64-*.7z` build and **`libmpv\aarch64\`**. Every build then copies the DLL for the CPU you're building for next to the exe (`target\debug`, `target\release`, or `target\<triple>\release` with `--target`), and the installer installs it next to `Nimbus.exe`. (Or set `NIMBUS_LIBMPV=C:\path\to\libmpv-2.dll` to use it from elsewhere.)
+3. libmpv: run **`scripts\fetch-libmpv-windows.ps1`** once (add `-Arch aarch64` for ARM64; needs 7-Zip). It downloads the pinned shinchiro build (mpv 0.42.0-1) from this repository's `deps-libmpv` release, checks its SHA-256, and puts `libmpv-2.dll` in **`apps\desktop\src-tauri\libmpv\x86_64\`** (or **`libmpv\aarch64\`**). CI runs the same script. Every build then copies the DLL for the CPU you're building for next to the exe (`target\debug`, `target\release`, or `target\<triple>\release` with `--target`), and the installer installs it next to `Nimbus.exe`. (Or set `NIMBUS_LIBMPV=C:\path\to\libmpv-2.dll` to use it from elsewhere.)
 
 ### Linux
 
@@ -155,7 +155,7 @@ The app is a Gradle project in `apps/android-tv` (Kotlin, Compose for TV). The R
 
 Release APKs contain only `arm64-v8a` and `armeabi-v7a` (the ABIs real TVs use). The debug build also includes `x86_64` for the Android TV emulator; the native libraries are stored uncompressed, so dropping it from release saves tens of MB. `cargo ndk` still builds all three.
 
-Video plays through libmpv on Android 8.0+ and through Media3 on Android 7.x. The libmpv library (mpv 0.41 + FFmpeg + the JNI wrapper, from `jarnedemeulemeester/libmpv-android` v1.0.0) is a local AAR in `apps/android-tv/app/libs/`. It isn't committed: `scripts/fetch-libmpv-android.sh` (or `.ps1`) downloads it with the GitHub CLI, and `build-android.*` and CI run that for you.
+Video plays through libmpv on Android 8.0+ and through Media3 on Android 7.x. The libmpv library (mpv 0.41 + FFmpeg + the JNI wrapper, from `jarnedemeulemeester/libmpv-android` v1.0.0) is a local AAR in `apps/android-tv/app/libs/`. It isn't committed: `scripts/fetch-libmpv-android.sh` (or `.ps1`) downloads it from this repository's `deps-libmpv` release and checks its SHA-256, and `build-android.*` and CI run that for you.
 
 ### Install a build on a TV
 

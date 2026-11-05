@@ -19,9 +19,11 @@ Every release also has a `THIRD_PARTY_LICENSES.md` asset with the full licence t
 
 The DLL is statically linked with FFmpeg (GPL configuration), libass, libplacebo, FreeType, HarfBuzz, FriBidi, dav1d and the other libraries named in the build recipes of that release. Their exact versions and source locations are in the `packages/` directory of mpv-winbuild-cmake at that release.
 
+Copies of both archives and of the mpv source at that commit (`mpv-3138fc8eea22f7898f91208bb6ea53514db29ba5.tar.gz`) are kept in this repository's [`deps-libmpv` release](https://github.com/nrpeeee/nimbus/releases/tag/deps-libmpv).
+
 ### Android TV app (not yet released)
 
-- libmpv for Android: [jarnedemeulemeester/libmpv-android](https://github.com/jarnedemeulemeester/libmpv-android) `v1.0.0`, which contains mpv, FFmpeg and their dependencies. See that repository for its licences and build scripts.
+- libmpv for Android: [jarnedemeulemeester/libmpv-android](https://github.com/jarnedemeulemeester/libmpv-android) `v1.0.0` (`libmpv-release.aar`, SHA-256 `53748961efbbdbc7e6ed9142296185256531037cd45f1df0e734997c522182fe`, also in the `deps-libmpv` release), which contains mpv, FFmpeg and their dependencies. See that repository for its licences and build scripts.
 - AndroidX, Jetpack Compose and Media3: Apache-2.0.
 
 ## Loaded from the system, not shipped

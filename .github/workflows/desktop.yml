@@ -70,13 +70,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
         working-directory: apps/desktop
       # The Windows installer ships libmpv-2.dll (tauri.windows.conf.json).
+      # Pinned build, checked by SHA-256 (see the script and THIRD_PARTY_NOTICES.md).
       - if: runner.os == 'Windows'
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download --repo shinchiro/mpv-winbuild-cmake --pattern 'mpv-dev-${{ matrix.mpv }}-[0-9]*.7z' --dir mpv-dl
-          7z e (Get-ChildItem mpv-dl/*.7z | Select-Object -First 1).FullName libmpv-2.dll -oapps/desktop/src-tauri/libmpv/${{ matrix.mpv }} -y
+        run: ./scripts/fetch-libmpv-windows.ps1 -Arch ${{ matrix.mpv }}
       # Test bundles skip the updater signature: that needs the private key, which only release.yml has.
       - run: pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config src-tauri/tauri.ci.conf.json ${{ matrix.config }}
         working-directory: apps/desktop
