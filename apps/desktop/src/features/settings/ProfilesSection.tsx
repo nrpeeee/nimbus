@@ -9,7 +9,7 @@ const COLORS = ['#53D9FF', '#B58CFF', '#FF8FA3', '#FFC857', '#7EE081', '#FF9F5A'
 
 function Swatches({ value, onPick }: { value: string; onPick: (c: string) => void }) {
   return (
-    <span className="color-field" role="group" aria-label="Profile colour">
+    <span className="color-field" role="group" aria-label="Profile color">
       {COLORS.map((c) => (
         <button key={c} type="button" className={`swatch${value.toUpperCase() === c ? ' on' : ''}`} style={{ background: c }} aria-label={c} aria-pressed={value.toUpperCase() === c} onClick={() => onPick(c)} />
       ))}
@@ -19,7 +19,7 @@ function Swatches({ value, onPick }: { value: string; onPick: (c: string) => voi
 
 type PinAction = { id: string; mode: 'set' | 'remove' | 'delete' }
 
-/** Add, rename, recolour, lock and delete profiles. Everything here applies to this device. */
+/** Add, rename, recolor, lock and delete profiles. Everything here applies to this device. */
 export function ProfilesSection() {
   const { view, reload } = useProfiles()
   const toast = useToast()

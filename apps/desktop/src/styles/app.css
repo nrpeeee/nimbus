@@ -1,6 +1,6 @@
 /* ───────── Nimbus · neon palette (shared with ollui) ─────────
    deep navy surfaces · cyan primary · violet secondary
-   --accent is the interactive colour; --grad is the brand gradient */
+   --accent is the interactive color; --grad is the brand gradient */
 :root {
   --font-ui: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif;
   --font-mono: 'JetBrains Mono', 'Cascadia Code', ui-monospace, 'SFMono-Regular', Consolas, monospace;
@@ -516,7 +516,7 @@ input[type=range].slider::-webkit-slider-thumb { -webkit-appearance: none; width
 
 /* ───────── embedded video overlay (Windows) ─────────
    The page is transparent in video mode so mpv's video, drawn underneath the
-   webview, shows through. Colours are fixed (not themed): this sits on video. */
+   webview, shows through. Colors are fixed (not themed): this sits on video. */
 html.video-mode, html.video-mode body, html.video-mode #root { background: transparent !important; }
 .vo {
   position: fixed; inset: 0; z-index: 50; user-select: none; color: #fff; color-scheme: dark;
@@ -617,7 +617,7 @@ html.video-mode, html.video-mode body, html.video-mode #root { background: trans
 /* Short saved-file path: never wider than its box */
 .path-short { font: 12px var(--font-mono); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-basis: 100%; }
 
-/* Subtitle colour picker */
+/* Subtitle color picker */
 .color-field { display: inline-flex; align-items: center; gap: 8px; }
 .swatch { width: 24px; height: 24px; border-radius: 50%; border: 1.5px solid var(--border-strong); cursor: pointer; padding: 0; }
 .swatch.on { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -667,7 +667,7 @@ html.video-mode, html.video-mode body, html.video-mode #root { background: trans
 .vo-menu .nav-item { width: 100%; background: transparent; border: 0; text-align: left; cursor: pointer; }
 .vo-menu p { margin: 6px 8px 2px; font-size: 11.5px; }
 
-/* Home customisation */
+/* Home customization */
 .home-tools { display: flex; justify-content: flex-end; margin: 6px 0 -6px; }
 .home-edit { display: grid; gap: 8px; margin: 8px 0 18px; padding: 14px 16px; }
 .home-edit-head { display: flex; align-items: baseline; gap: 12px; }

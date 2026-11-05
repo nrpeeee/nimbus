@@ -98,7 +98,7 @@ CI (`desktop.yml`) builds Windows x64/ARM64 and Linux x64/ARM64 (deb, rpm, AppIm
 
 `bash scripts/smoke-linux-package.sh target/release/bundle` extracts the deb, starts its binary and waits for a Nimbus window before stopping it. It uses the current `DISPLAY`, or starts Xvfb when there is none (needs `dpkg-deb`, `xwininfo` and, on a headless machine, `xvfb-run`). CI runs it on both Linux architectures.
 
-Windows installers include `libmpv-2.dll` automatically (`tauri.windows.conf.json` lists it as a resource, and Tauri installs resources next to the exe on Windows). Building an installer without the DLL in `src-tauri\libmpv\` fails on purpose, so you can't ship one that can't play video. Nimbus is GPLv3-or-later, so the GPL libmpv builds (the full `mpv-dev-x86_64-*` archives) are fine to ship; if you ever relicense Nimbus under a permissive licence, switch to the LGPL libmpv variant first.
+Windows installers include `libmpv-2.dll` automatically (`tauri.windows.conf.json` lists it as a resource, and Tauri installs resources next to the exe on Windows). Building an installer without the DLL in `src-tauri\libmpv\` fails on purpose, so you can't ship one that can't play video. Nimbus is GPLv3-or-later, so the GPL libmpv builds (the full `mpv-dev-x86_64-*` archives) are fine to ship; if you ever relicense Nimbus under a permissive license, switch to the LGPL libmpv variant first.
 
 ### Local test builds without the signing key
 
@@ -108,7 +108,7 @@ Windows installers include `libmpv-2.dll` automatically (`tauri.windows.conf.jso
 
 The installer and uninstaller use standard light Windows pages with Nimbus artwork: a navy sidebar with the cloud mark on the welcome and finish pages, a navy header strip on the others, and Nimbus wording. It is set in `apps/desktop/src-tauri/tauri.windows.conf.json` (`bundle > windows > nsis`): `installer/installer-hooks.nsh` holds the wording, and `installer/sidebar.bmp`, `header.bmp` and `uninstall-header.bmp` are the pictures. Redraw them with `python3 scripts/make-installer-art.py` (needs Pillow). The pictures are saved at 3x their nominal size because NSIS stretches them to fit and Windows scales them on high-DPI screens; shrinking stays sharp where enlarging pixelates.
 
-The page colours are deliberately not themed dark: NSIS draws the finish-page checkboxes in the system text colour and Tauri's template has no hook to recolour them, so dark pages made "Run Nimbus" and "Create desktop shortcut" unreadable. A different look (a dark web-style window) would mean replacing the installer front end; a wrapper around the silent NSIS installer was tried and dropped. Tauri also lets you point `bundle > windows > nsis > template` at your own copy of its installer template (in the `tauri` repository under `crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi`); keep the hooks file working if you do.
+The page colors are deliberately not themed dark: NSIS draws the finish-page checkboxes in the system text color and Tauri's template has no hook to recolor them, so dark pages made "Run Nimbus" and "Create desktop shortcut" unreadable. A different look (a dark web-style window) would mean replacing the installer front end; a wrapper around the silent NSIS installer was tried and dropped. Tauri also lets you point `bundle > windows > nsis > template` at your own copy of its installer template (in the `tauri` repository under `crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi`); keep the hooks file working if you do.
 
 ### Version and build number
 

@@ -138,7 +138,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn health_summarises_recent_requests_and_hides_secrets() {
+    fn health_summarizes_recent_requests_and_hides_secrets() {
         let log = RequestLog::default();
         assert_eq!(log.health("a"), ProviderHealth::default());
         log.record("a", "streams", 100, None);

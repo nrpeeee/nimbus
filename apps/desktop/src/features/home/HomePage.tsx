@@ -105,7 +105,7 @@ export function Welcome({ onInstalled }: { onInstalled: () => void }) {
   )
 }
 
-function Customise({ rows, onDone }: { rows: CatalogRow[]; onDone: () => void }) {
+function Customize({ rows, onDone }: { rows: CatalogRow[]; onDone: () => void }) {
   const { settings, save } = useSettings()
   const toast = useToast()
   if (!settings) return null
@@ -115,9 +115,9 @@ function Customise({ rows, onDone }: { rows: CatalogRow[]; onDone: () => void })
   const update = (patch: Partial<typeof settings>) => save({ ...settings, ...patch }).catch(() => toast('error', 'Could not save the layout'))
   const toggle = (k: string) => update({ homeRowsHidden: hidden.has(k) ? settings.homeRowsHidden.filter((x) => x !== k) : [...settings.homeRowsHidden, k] })
   return (
-    <section className="card home-edit" aria-label="Customise Home">
+    <section className="card home-edit" aria-label="Customize Home">
       <div className="home-edit-head">
-        <h2>Customise Home</h2>
+        <h2>Customize Home</h2>
         <span className="faint">Saved for this profile on this device.</span>
         <span style={{ flex: 1 }} />
         <button className="btn sm" onClick={onDone}>Done</button>
@@ -177,9 +177,9 @@ export function HomePage() {
     <>
       {heroItem && <Hero item={heroItem} />}
       <div className="home-tools">
-        <button className="btn ghost sm" onClick={() => setEditing((v) => !v)} aria-expanded={editing}>{editing ? 'Close' : 'Customise Home'}</button>
+        <button className="btn ghost sm" onClick={() => setEditing((v) => !v)} aria-expanded={editing}>{editing ? 'Close' : 'Customize Home'}</button>
       </div>
-      {editing && <Customise rows={data.rows} onDone={() => setEditing(false)} />}
+      {editing && <Customize rows={data.rows} onDone={() => setEditing(false)} />}
       {settings?.homeShowContinue !== false && data.continueWatching.length > 0 && (
         <section className="section">
           <div className="section-title"><h2>Continue watching</h2></div>

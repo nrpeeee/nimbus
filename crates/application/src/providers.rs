@@ -4,7 +4,7 @@ use nimbus_provider_api::{MediaProvider, ProviderError, ProviderManifest, Provid
 use nimbus_stremio::StremioProvider;
 use std::sync::Arc;
 
-/// Normalise what the user pasted: trim, accept `stremio://` install links,
+/// Normalize what the user pasted: trim, accept `stremio://` install links,
 /// default to https.
 pub(crate) fn normalize_input(raw: &str) -> AppResult<String> {
     let s = raw.trim();
@@ -194,7 +194,7 @@ impl AppCore {
 mod tests {
     use super::*;
     #[test]
-    fn input_normalisation() {
+    fn input_normalization() {
         assert_eq!(normalize_input(" stremio://a.b/manifest.json ").unwrap(), "https://a.b/manifest.json");
         assert_eq!(normalize_input("a.b/x").unwrap(), "https://a.b/x");
         assert_eq!(normalize_input("http://127.0.0.1:7878/stremio/manifest.json").unwrap(), "http://127.0.0.1:7878/stremio/manifest.json");

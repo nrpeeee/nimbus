@@ -6,6 +6,7 @@ import type { LoginView, SyncDevice, SyncStatus } from '../../services/types'
 import { useAppEvents, useAsync, useToast } from '../../app/state'
 import { Spinner } from '../../components/ui'
 import * as Icon from '../../components/Icons'
+import { fmtClock, fmtDate } from '../../services/format'
 
 function ago(iso?: string | null): string {
   if (!iso) return 'never'
@@ -13,7 +14,7 @@ function ago(iso?: string | null): string {
   if (s < 45) return 'just now'
   if (s < 90 * 60) return `${Math.round(s / 60)} min ago`
   if (s < 36 * 3600) return `${Math.round(s / 3600)} h ago`
-  return new Date(iso).toLocaleDateString()
+  return fmtDate(iso)
 }
 
 /** QR code from the core's module rows, with a 4-module quiet zone. */
@@ -55,7 +56,7 @@ function LoginPanel({ login, onCancel }: { login: LoginView; onCancel: () => voi
         <div className="label">Sign in on your phone</div>
         <div className="help">Scan the code, or open <span className="mono">{login.verificationUri}</span> and enter:</div>
         <div className="user-code">{login.userCode}</div>
-        <div className="help">The code works until {new Date(login.expiresAt).toLocaleTimeString()}. <a href={link} target="_blank" rel="noreferrer noopener" className="link">Open here instead</a></div>
+        <div className="help">The code works until {fmtClock(login.expiresAt)}. <a href={link} target="_blank" rel="noreferrer noopener" className="link">Open here instead</a></div>
       </div>
       <button className="btn ghost sm" onClick={onCancel}>Cancel</button>
     </div>

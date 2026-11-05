@@ -111,7 +111,7 @@ impl Mpv {
             if path.components().count() > 1 && !path.exists() {
                 continue;
             }
-            // SAFETY: loading libmpv runs its initialisers, which have no
+            // SAFETY: loading libmpv runs its initializers, which have no
             // preconditions beyond being a genuine libmpv build.
             match unsafe { Library::new(&path) } {
                 Ok(lib) => return Self::bind(lib, path.display().to_string()),

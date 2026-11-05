@@ -6,7 +6,7 @@ Provider manifests, responses, stream URLs, subtitle URLs and (later) sync paylo
 
 Every outbound request from the core goes through `SafeHttpClient`, which applies `NetworkPolicy` three times:
 
-1. **The URL as written.** Only `http`/`https`; no credentials in the URL; length-capped. IP literals are classified (including IPv4-mapped IPv6, NAT64, and integer/hex forms normalised by the URL parser). `localhost`, `*.localhost` and metadata host names are refused.
+1. **The URL as written.** Only `http`/`https`; no credentials in the URL; length-capped. IP literals are classified (including IPv4-mapped IPv6, NAT64, and integer/hex forms normalized by the URL parser). `localhost`, `*.localhost` and metadata host names are refused.
 2. **Every DNS answer.** A custom resolver filters the addresses a name resolves to, so the address checked is the address connected to. A public name that resolves to `127.0.0.1` (DNS rebinding) fails.
 3. **Every redirect hop.** Redirects are followed manually (max 5) and each `Location` is checked like a new URL.
 

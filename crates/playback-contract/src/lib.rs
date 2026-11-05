@@ -66,12 +66,12 @@ pub struct MediaSource {
     #[serde(default)]
     pub tuning: PlayerTuning,
     /// The source is labelled Dolby Vision. Profile 5 only looks right through the newer renderer, which can
-    /// apply Dolby Vision's own colour conversion; the classic one shows it green and purple.
+    /// apply Dolby Vision's own color conversion; the classic one shows it green and purple.
     #[serde(default)]
     pub dolby_vision: bool,
 }
 
-/// Buffering and network behaviour for one playback. The defaults are what Nimbus used before
+/// Buffering and network behavior for one playback. The defaults are what Nimbus used before
 /// these became settings, so an old client that doesn't send them behaves as it always did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -121,7 +121,7 @@ pub struct SubtitleStyle {
     pub background: bool,
     /// Font family, or empty for the player's default. Only plain family names are accepted.
     pub font: String,
-    /// Text colour as `#RRGGBB`.
+    /// Text color as `#RRGGBB`.
     pub color: String,
 }
 
@@ -133,7 +133,7 @@ impl SubtitleStyle {
 
     pub const DEFAULT_COLOR: &'static str = "#FFFFFF";
 
-    /// The same style forced into the ranges above, with a font name and colour that are safe to hand to the player.
+    /// The same style forced into the ranges above, with a font name and color that are safe to hand to the player.
     pub fn clamped(&self) -> Self {
         Self {
             size_percent: self.size_percent.clamp(*Self::SIZE_PERCENT.start(), *Self::SIZE_PERCENT.end()),
@@ -181,7 +181,7 @@ impl Default for SubtitleStyle {
 pub enum AudioProcessing {
     #[default]
     Off,
-    /// Evens out loud and quiet stretches (dialogue vs action) with a gentle dynamic normaliser.
+    /// Evens out loud and quiet stretches (dialogue vs action) with a gentle dynamic normalizer.
     Normalize,
     /// Strong compression plus a limiter, so explosions don't wake the house and whispers stay audible.
     Night,
@@ -550,7 +550,7 @@ mod tests {
     }
 
     #[test]
-    fn subtitle_font_and_colour_are_checked_before_they_reach_the_player() {
+    fn subtitle_font_and_color_are_checked_before_they_reach_the_player() {
         let style = |font: &str, color: &str| SubtitleStyle { font: font.into(), color: color.into(), ..Default::default() }.clamped();
         assert_eq!(style("  Segoe UI ", "#ffd400").font, "Segoe UI");
         assert_eq!(style("Segoe UI", "#ffd400").color, "#FFD400");

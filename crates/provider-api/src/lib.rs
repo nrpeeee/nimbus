@@ -121,7 +121,7 @@ pub enum ProviderError {
     Malformed(String),
     #[error("provider does not support {0}")]
     Unsupported(String),
-    #[error("not a recognised provider manifest: {0}")]
+    #[error("not a recognized provider manifest: {0}")]
     NotAManifest(String),
 }
 

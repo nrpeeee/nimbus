@@ -51,7 +51,7 @@ import dev.nimbus.media.tv.ui.phone.PButton
 import dev.nimbus.media.tv.ui.theme.Neon
 import kotlinx.coroutines.launch
 
-/** A coloured circle with the profile's first letter. */
+/** A colored circle with the profile's first letter. */
 @Composable
 fun ProfileAvatar(profile: ProfileView, size: Dp, modifier: Modifier = Modifier) {
     val color = remember(profile.color) {

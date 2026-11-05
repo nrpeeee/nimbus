@@ -218,7 +218,7 @@ mod tests {
     }
 
     #[test]
-    fn picture_based_subtitles_are_recognised_and_text_is_not() {
+    fn picture_based_subtitles_are_recognized_and_text_is_not() {
         assert!(looks_binary(&[0, 0, 1, 0xBA, 0x44, 0, 4, 0]), "VobSub .sub is an MPEG program stream");
         assert!(looks_binary(b"abc\0def"), "NUL bytes mean it isn't text");
         assert!(!looks_binary(b"1\n00:00:01,000 --> 00:00:02,000\nHello\n"), "SRT");
@@ -240,7 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn vobsub_indexes_are_recognised_by_their_first_line() {
+    fn vobsub_indexes_are_recognized_by_their_first_line() {
         assert!(looks_like_vobsub_index(
             b"# VobSub index file, v7 (do not modify this line!)
 size: 720x480

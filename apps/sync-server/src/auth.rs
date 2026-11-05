@@ -166,7 +166,7 @@ impl OidcVerifier {
                 None => None,
             };
             let issuer = guard.as_ref().map(|k| k.issuer.clone()).unwrap_or_default();
-            (issuer, found.ok_or_else(|| AuthError::Invalid("signing key not recognised".into()))?)
+            (issuer, found.ok_or_else(|| AuthError::Invalid("signing key not recognized".into()))?)
         };
         let decoding = DecodingKey::from_jwk(&key).map_err(|e| AuthError::Invalid(e.to_string()))?;
         let mut v = Validation::new(header.alg);

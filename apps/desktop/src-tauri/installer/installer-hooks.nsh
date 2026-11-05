@@ -5,9 +5,9 @@
 ; tauri.windows.conf.json (bundle > windows > nsis > installerHooks) together with the images in this folder.
 ; Rebuild the images with scripts/make-installer-art.py. See docs/BUILDING.md, "Installer look".
 ;
-; Deliberately NOT set: MUI_BGCOLOR / MUI_TEXTCOLOR / MUI_INSTFILESPAGE_COLORS. A dark page colour makes the
+; Deliberately NOT set: MUI_BGCOLOR / MUI_TEXTCOLOR / MUI_INSTFILESPAGE_COLORS. A dark page color makes the
 ; finish-page checkboxes ("Run Nimbus", "Create desktop shortcut") unreadable, because NSIS draws them in the
-; system text colour and the template gives no hook to recolour them.
+; system text color and the template gives no hook to recolor them.
 
 ; Replace the "Nullsoft Install System" footer text
 BrandingText "Nimbus"

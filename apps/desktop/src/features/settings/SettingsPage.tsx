@@ -3,7 +3,7 @@ import { ReportDialog } from '../../app/ReportDialog'
 import { useSearchParams } from 'react-router-dom'
 import type { Update } from '@tauri-apps/plugin-updater'
 import { api, inTauri, isAppError } from '../../services/api'
-import { langName } from '../../services/format'
+import { fmtClock, fmtDate, langName } from '../../services/format'
 import type { AudioProcessing, CodecPreference, HdrPreference, Resolution, Settings, TorrentProfile } from '../../services/types'
 import { useAsync, useSettings, useToast } from '../../app/state'
 import { Masked } from '../../components/Masked'
@@ -122,7 +122,7 @@ function shortPath(path: string): string {
   return `…${sep}${parts.slice(-2).join(sep)}`
 }
 
-/** A colour picker that saves when you close it, not on every shade you drag through. */
+/** A color picker that saves when you close it, not on every shade you drag through. */
 function ColorPicker({ value, onCommit }: { value: string; onCommit: (c: string) => void }) {
   const [draft, setDraft] = useState(value)
   useEffect(() => setDraft(value), [value])
@@ -140,7 +140,7 @@ function ColorPicker({ value, onCommit }: { value: string; onCommit: (c: string)
           onClick={() => onCommit(c.v)}
         />
       ))}
-      <input type="color" className="swatch-input" value={draft} aria-label="Custom subtitle colour" onChange={(e) => setDraft(e.target.value)} onBlur={() => draft.toUpperCase() !== value.toUpperCase() && onCommit(draft.toUpperCase())} />
+      <input type="color" className="swatch-input" value={draft} aria-label="Custom subtitle color" onChange={(e) => setDraft(e.target.value)} onBlur={() => draft.toUpperCase() !== value.toUpperCase() && onCommit(draft.toUpperCase())} />
     </span>
   )
 }
@@ -509,7 +509,7 @@ export function SettingsPage() {
             </div>
           </div>
           <div className="set-row">
-            <div className="label">Colour</div>
+            <div className="label">Color</div>
             <div className="ctl"><ColorPicker value={settings.subtitleColor} onCommit={(c) => update({ subtitleColor: c })} /></div>
           </div>
           <div className="set-row">
@@ -569,7 +569,7 @@ export function SettingsPage() {
           </div>
           <div className="set-row">
             <div>
-              <div className="label">Volume levelling</div>
+              <div className="label">Volume leveling</div>
               <div className="help">{AUDIO_PROCESSING.find((a) => a.v === settings.audioProcessing)?.help}</div>
             </div>
             <div className="ctl">
@@ -632,7 +632,7 @@ export function SettingsPage() {
           <div className="set-row">
             <div>
               <div className="label">Picture quality</div>
-              <div className="help">Balanced is the player's own default. High scales more carefully and smooths colour banding, using more GPU. Fast saves GPU on weak hardware. Applies to the video playing now too.</div>
+              <div className="help">Balanced is the player's own default. High scales more carefully and smooths color banding, using more GPU. Fast saves GPU on weak hardware. Applies to the video playing now too.</div>
             </div>
             <div className="ctl">
               <div className="seg">
@@ -735,7 +735,7 @@ export function SettingsPage() {
               </div>
               <div className="ctl" style={{ flexDirection: 'column', alignItems: 'flex-end' }}>
                 {(compat.data ?? []).map((c) => (
-                  <span key={c.codec} className="chip warn" title={`Seen ${c.times} time${c.times === 1 ? '' : 's'}, last ${new Date(c.at).toLocaleDateString()}`}>
+                  <span key={c.codec} className="chip warn" title={`Seen ${c.times} time${c.times === 1 ? '' : 's'}, last ${fmtDate(c.at)}`}>
                     {c.codec}: {c.reason}
                     <button onClick={() => api.forgetCompat(c.codec).then((left) => compat.setData(left))} aria-label={`Forget ${c.codec}`} style={{ display: 'grid' }}><Icon.X width={12} /></button>
                   </span>
@@ -838,7 +838,7 @@ export function SettingsPage() {
             <dd style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
               {crashes.data?.length ? (
                 <>
-                  {crashes.data.length} saved, latest {new Date(crashes.data[0].createdAt).toLocaleString()}
+                  {crashes.data.length} saved, latest {fmtDate(crashes.data[0].createdAt)}, {fmtClock(crashes.data[0].createdAt)}
                   <button
                     className="btn sm"
                     onClick={() => navigator.clipboard.writeText(crashes.data![0].text).then(() => toast('ok', 'Copied. Tokens and addresses are already removed.'), () => toast('error', 'Could not copy'))}

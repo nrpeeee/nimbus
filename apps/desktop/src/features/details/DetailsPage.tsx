@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, isAppError } from '../../services/api'
-import { episodeLabel, fmtTime, pct, typeLabel } from '../../services/format'
+import { episodeLabel, fmtDate, fmtTime, pct, typeLabel } from '../../services/format'
 import type { MediaType, PlayableRef, Video } from '../../services/types'
 import { useAppEvents, useAsync, usePlayer, useSettings, useToast } from '../../app/state'
 import { Art, ErrorNotice, Loading, MetaLine, Rating, Spinner } from '../../components/ui'
@@ -196,7 +196,7 @@ export function DetailsPage() {
                   </div>
                   <div className="ep-side">
                     {current && <span className="chip accent">Up next</span>}
-                    {v.released && <span>{new Date(v.released).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}</span>}
+                    {v.released && <span>{fmtDate(v.released)}</span>}
                     <Icon.ChevronRight width={18} />
                   </div>
                 </button>

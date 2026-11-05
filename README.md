@@ -18,7 +18,7 @@ What exists today. "Built" means it compiles and has tests; [docs/READINESS.md](
 | ✅ Desktop app | Tauri 2 + React. Home, Discover, Search, Details (episodes), Sources, Player, Library, Add-ons, Settings. Dark/light neon theme |
 | ✅ Windows player | video inside the app window under an auto-hiding overlay; fullscreen; Up next with autoplay (same binge group); remembered window size; automatic fallback to another source on failure; stats overlay (**I**) |
 | ✅ Windows packaging | NSIS installer and portable zip, both checked on a real PC; build number shown in Settings → About |
-| ✅ Everyday features | profiles with optional PIN, Customise Home, Library filters, subtitle styling and delay, audio downmix and levelling, add-on health and diagnostics, redacted bug-report export, keyboard navigation and accessibility labels |
+| ✅ Everyday features | profiles with optional PIN, Customize Home, Library filters, subtitle styling and delay, audio downmix and leveling, add-on health and diagnostics, redacted bug-report export, keyboard navigation and accessibility labels |
 | ✅ Android TV | Kotlin + Compose for TV over the same Rust core (UniFFI). Home, Discover, Search, Library with filters, Details with seasons, Sources, Add-ons with backup/restore, Settings; player with Up next, hardware decoding and stats; D-pad focus with remembered position |
 | ✅ Account sync | optional, self-hosted: Axum + PostgreSQL behind your own OpenID Connect provider. Favorites, progress and settings across devices; browser sign-in on desktop, code + QR on TV; device list and revocation; delete cloud data |
 | ✅ Release hardening | schema-upgrade and crash-recovery tests, hostile-input tests for the sync API, local crash reports with secrets removed, release signing for Android, operations guide |
@@ -128,8 +128,8 @@ cd apps/android-tv && ./gradlew testDebugUnitTest   # Kotlin bindings + TV scree
 - [Operations](docs/OPERATIONS.md): install, upgrade, backup, restore, deletion, uninstall, release checklist
 - [Account sync](docs/SYNC.md) (running your own server) and its [API](docs/sync-api.yaml)
 
-## Licence
+## License
 
 Nimbus is free software under the [GNU General Public License, version 3 or later](LICENSE). Copyright (c) 2026 nrpe.
 
-Nimbus loads libmpv at runtime and does not include it in this repository. The Windows installer and portable zip ship a copy of libmpv (a GPL build, which is compatible with Nimbus's GPLv3 licence); see [docs/BUILDING.md](docs/BUILDING.md). [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists what Nimbus ships or loads and where its source is; each release also carries the full licence texts of every Rust crate and JavaScript package in the desktop app.
+Nimbus loads libmpv at runtime and does not include it in this repository. The Windows installer and portable zip ship a copy of libmpv (a GPL build, which is compatible with Nimbus's GPLv3 license); see [docs/BUILDING.md](docs/BUILDING.md). [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists what Nimbus ships or loads and where its source is; each release also carries the full license texts of every Rust crate and JavaScript package in the desktop app.

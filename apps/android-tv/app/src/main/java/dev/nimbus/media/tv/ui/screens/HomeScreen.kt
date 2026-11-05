@@ -53,7 +53,7 @@ fun HomeScreen(core: Core) {
             val showContinue = settings.homeShowContinue && v.continueWatching.isNotEmpty()
             if (rows.isEmpty() && !showContinue) {
                 MessageBox("Nothing on Home", "Install an add-on, or choose which rows Home should show.") {
-                    NeonButton("Customise Home", { nav.open(Screen.HomeEditor) }, primary = true)
+                    NeonButton("Customize Home", { nav.open(Screen.HomeEditor) }, primary = true)
                     NeonButton("Open Add-ons", { nav.top(Screen.Top.Addons) }, icon = Icons.Filled.Build, primary = true)
                 }
                 return
@@ -94,7 +94,7 @@ private fun HomeHeader(nav: Nav) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("Home", style = MaterialTheme.typography.headlineMedium, color = Neon.c.text)
         Spacer(Modifier.weight(1f))
-        NeonButton("Customise Home", { nav.open(Screen.HomeEditor) })
+        NeonButton("Customize Home", { nav.open(Screen.HomeEditor) })
     }
 }
 

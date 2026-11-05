@@ -137,7 +137,7 @@ jobs:
           gh api --method POST "https://uploads.github.com/repos/${{ github.repository }}/releases/${{ steps.tauri.outputs.releaseId }}/assets?name=$(Split-Path $zip -Leaf)" -H "Content-Type: application/zip" --input $zip
 
   notices:
-    # Full licence texts of every Rust crate and JavaScript package in the desktop app, attached to the release.
+    # Full license texts of every Rust crate and JavaScript package in the desktop app, attached to the release.
     needs: build
     runs-on: ubuntu-24.04
     steps:

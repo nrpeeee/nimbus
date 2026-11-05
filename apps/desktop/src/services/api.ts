@@ -43,17 +43,17 @@ async function call<R>(cmd: string, args: Record<string, unknown> = {}): Promise
 export function onMediaKey(cb: (key: 'next') => void): () => void {
   if (!inTauri) return () => {}
   let un: (() => void) | undefined
-  let cancelled = false
+  let canceled = false
   import('@tauri-apps/api/event').then(({ listen }) =>
     listen<string>('nimbus://media-key', (e) => {
       if (e.payload === 'next') cb('next')
     }).then((u) => {
-      if (cancelled) u()
+      if (canceled) u()
       else un = u
     }),
   )
   return () => {
-    cancelled = true
+    canceled = true
     un?.()
   }
 }
@@ -62,15 +62,15 @@ export function onMediaKey(cb: (key: 'next') => void): () => void {
 export function onAppEvent(cb: (e: T.AppEvent) => void): () => void {
   if (inTauri) {
     let un: (() => void) | undefined
-    let cancelled = false
+    let canceled = false
     import('@tauri-apps/api/event').then(({ listen }) =>
       listen<T.AppEvent>('nimbus://event', (e) => cb(e.payload)).then((u) => {
-        if (cancelled) u()
+        if (canceled) u()
         else un = u
       }),
     )
     return () => {
-      cancelled = true
+      canceled = true
       un?.()
     }
   }

@@ -32,7 +32,7 @@ import dev.nimbus.media.tv.ui.theme.Neon
 /** Open a title's page. */
 fun Nav.openItem(m: MediaSummary) = open(Screen.Details(m.mediaType, m.id, m.providerId.ifBlank { null }))
 
-/** Touch button in the app's colours. */
+/** Touch button in the app's colors. */
 @Composable
 fun PButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, primary: Boolean = false, enabled: Boolean = true) {
     val c = Neon.c

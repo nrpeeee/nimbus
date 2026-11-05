@@ -204,7 +204,7 @@ fun SettingsScreen(core: Core, onChanged: (Settings) -> Unit) {
             }
         }
         item {
-            Setting("Colour", null) {
+            Setting("Color", null) {
                 Choices(
                     listOf("#FFFFFF" to "White", "#FFFF00" to "Yellow", "#00FFFF" to "Cyan", "#00FF00" to "Green"),
                     s.subtitleColor.uppercase(),

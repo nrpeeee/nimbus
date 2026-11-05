@@ -72,7 +72,7 @@ const TITLES: &[Title] = &[
         genres: &["Thriller"],
         rating: 6.9,
         runtime: "1h 41m",
-        blurb: "Snowed in at a mountain relay station, two engineers realise the storm outside is the least of their problems.",
+        blurb: "Snowed in at a mountain relay station, two engineers realize the storm outside is the least of their problems.",
         cast: &["Daniel Okafor", "Petra Lindqvist"],
         director: "Sam Arkwright",
         seasons: &[],

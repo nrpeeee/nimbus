@@ -300,7 +300,7 @@ pub fn audio_properties(audio: &AudioTuning) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// `target-colorspace-hint`: tell the display about the video's colour space (HDR passthrough) only when asked.
+/// `target-colorspace-hint`: tell the display about the video's color space (HDR passthrough) only when asked.
 pub fn colorspace_hint(video: &VideoTuning) -> &'static str {
     if video.clamped().hdr_output { "yes" } else { "no" }
 }
@@ -438,7 +438,7 @@ impl Player for MpvPlayer {
                 return Err(fail(format!("option {k}: {}", lib.error(rc))));
             }
         }
-        // SAFETY: valid, not yet initialised handle.
+        // SAFETY: valid, not yet initialized handle.
         let rc = unsafe { (lib.initialize)(h.0) };
         if rc < 0 {
             return Err(fail(format!("mpv_initialize: {}", lib.error(rc))));
@@ -548,7 +548,7 @@ impl Player for MpvPlayer {
             // SAFETY: valid handle, NUL-terminated strings.
             unsafe { (lib.set_option_string)(h.0, kc.as_ptr(), vc.as_ptr()) };
         }
-        // SAFETY: valid, not yet initialised handle.
+        // SAFETY: valid, not yet initialized handle.
         let devices = if unsafe { (lib.initialize)(h.0) } >= 0 {
             get_string(&lib, h, "audio-device-list").map(|j| parse_audio_devices(&j)).unwrap_or_default()
         } else {

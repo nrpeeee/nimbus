@@ -2,7 +2,7 @@
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="54" android:viewportHeight="54">
-    <!-- the 32x32 brand mark, centred in the adaptive-icon safe zone -->
+    <!-- the 32x32 brand mark, centered in the adaptive-icon safe zone -->
     <group android:translateX="11" android:translateY="11">
         <path android:pathData="M9.2,26.5h14.1a6.7,6.7 0,0 0,1.6 -13.2a9,9 0,0 0,-17.3 1.6A5.9,5.9 0,0 0,9.2 26.5Z">
             <aapt:attr name="android:fillColor">

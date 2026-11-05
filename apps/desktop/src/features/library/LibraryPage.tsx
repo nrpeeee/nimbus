@@ -1,7 +1,7 @@
 import { useState, type ReactElement } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../../services/api'
-import { fmtTime, titleHref } from '../../services/format'
+import { fmtDate, fmtTime, titleHref } from '../../services/format'
 import { useAppEvents, useAsync, useToast } from '../../app/state'
 import { Art, Empty, ErrorNotice, Loading, PosterCard } from '../../components/ui'
 import { onTabKeys } from '../../components/a11y'
@@ -132,7 +132,7 @@ export function LibraryPage() {
                     </div>
                     <div className="faint" style={{ fontSize: 12.5, display: 'flex', gap: 8, alignItems: 'center' }}>
                       {e.progress.completed && <Icon.Check width={16} style={{ color: 'var(--ok)' }} />}
-                      {new Date(e.progress.updatedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
+                      {fmtDate(e.progress.updatedAt, false)}
                     </div>
                   </Link>
                   <div className="row-actions">

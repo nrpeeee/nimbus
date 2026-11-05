@@ -269,7 +269,7 @@ private fun statLines(s: TvStats?): List<Pair<String, String>> {
     return listOf(
         "Decoder    " to (s.decoder?.let { if (it == "mediacodec" || it == "mediacodec-copy") "$it (hardware)" else it } ?: "software"),
         "Video      " to listOfNotNull(s.codec, s.size, s.fps?.let { "%.1f fps".format(java.util.Locale.ROOT, it) }).joinToString(" · ").ifEmpty { "–" },
-        "Colour     " to v(s.hdr),
+        "Color     " to v(s.hdr),
         "Bitrate    " to "video ${v(s.videoKbps?.let { "$it kbit/s" })} · audio ${v(s.audioKbps?.let { "$it kbit/s" })}",
         "Dropped    " to "output ${v(s.dropped)} · decoder ${v(s.decoderDropped)}",
         "Buffered   " to v(s.bufferedSecs?.let { "%.0f s".format(java.util.Locale.ROOT, it) }),

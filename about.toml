@@ -1,6 +1,6 @@
-# cargo-about configuration: the licences allowed in the desktop app's dependency tree.
-# Used by scripts/third-party-notices.sh. A crate under any other licence fails the release build,
-# so a new licence is a deliberate decision.
+# cargo-about configuration: the licenses allowed in the desktop app's dependency tree.
+# Used by scripts/third-party-notices.sh. A crate under any other license fails the release build,
+# so a new license is a deliberate decision.
 accepted = [
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",

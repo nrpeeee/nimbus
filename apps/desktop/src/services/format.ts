@@ -1,3 +1,16 @@
+/** Dates and times are shown in US English with a 12-hour clock ("Nov 5, 2026", "9:41 PM"), whatever locale Windows reports. */
+export const LOCALE = 'en-US'
+
+/** "Nov 5, 2026" (or "Nov 5" with `withYear: false`). */
+export function fmtDate(value: string | number | Date, withYear = true): string {
+  return new Date(value).toLocaleDateString(LOCALE, withYear ? { year: 'numeric', month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric' })
+}
+
+/** "9:41 PM". */
+export function fmtClock(value: string | number | Date): string {
+  return new Date(value).toLocaleTimeString(LOCALE, { hour: 'numeric', minute: '2-digit', hour12: true })
+}
+
 export function fmtTime(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) ms = 0
   const s = Math.floor(ms / 1000)

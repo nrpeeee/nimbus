@@ -83,7 +83,7 @@ fun HomeEditorScreen(core: Core) {
     ) {
         item("head") {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Customise Home", style = MaterialTheme.typography.headlineMedium, color = c.text)
+                Text("Customize Home", style = MaterialTheme.typography.headlineMedium, color = c.text)
                 Text("Saved for this profile on this TV.", style = MaterialTheme.typography.bodyMedium, color = c.muted)
             }
         }

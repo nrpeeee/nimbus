@@ -46,7 +46,7 @@ export async function startNextEpisode(
   return (await play(pick.id, false)) ? 'started' : 'failed'
 }
 
-/** The "Next episode" button's behaviour, shared by the overlay and the player page. */
+/** The "Next episode" button's behavior, shared by the overlay and the player page. */
 export function useNextEpisode(np?: NowPlayingInfo | null) {
   const player = usePlayer()
   const toast = useToast()

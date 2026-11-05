@@ -14,11 +14,11 @@ Last reviewed: 2026-11-02. Items marked *(unverified on hardware)* have tests bu
 | Central diagnostics and bug-report export (P0) | `diagnostics.rs`: rotating log, crash reports, redacted report with a "what happened" box and a preview before it is saved or copied (system, GPU, player, add-on health and requests, learned compatibility, logs). |
 | Local-first storage and multi-device sync (P0) | `local-store`, `sync-*`: offline outbox, per-field merge, tombstones, device revocation, tests. See SYNC.md. |
 | Buffering and timeout settings (P1) | Settings → Advanced playback (cache size, wait after running dry, network timeout). |
-| Advanced audio (P1) | Output device, stereo downmix, volume levelling, audio delay. *(levelling checked by ear 2026-11-01; delay not individually confirmed)* |
-| Subtitles (P1) | SRT, ASS, SSA, VTT, MicroDVD via libmpv; own files with encoding conversion; font, colour, size, height, outline, shadow, background; delay, optionally remembered per language. |
+| Advanced audio (P1) | Output device, stereo downmix, volume leveling, audio delay. *(leveling checked by ear 2026-11-01; delay not individually confirmed)* |
+| Subtitles (P1) | SRT, ASS, SSA, VTT, MicroDVD via libmpv; own files with encoding conversion; font, color, size, height, outline, shadow, background; delay, optionally remembered per language. |
 | History controls (P1) | Mark watched/unwatched, remove from history, Continue Watching hide; all sync as ordinary progress changes. |
 | Addon management and diagnostics (P1/P2) | Enable/disable, priority, refresh as health check, per-add-on timings, failures and last error. |
-| Profiles, desktop (P1) | Picker at launch and from the sidebar, separate saved titles / history / Continue Watching / settings per profile, optional PIN (salted, hashed, rate-limited), colours, rename, delete, "ask at launch" switch. Main profile unchanged and still syncs; extra profiles are local and use one database file each. Also on Android TV: picker, drawer entry and a Settings panel. *(desktop verified in the app; TV code compiles and its unit tests pass; the basic TV UI ran on a Fire TV on 2026-11-02, but the profile panels were not exercised there)* |
+| Profiles, desktop (P1) | Picker at launch and from the sidebar, separate saved titles / history / Continue Watching / settings per profile, optional PIN (salted, hashed, rate-limited), colors, rename, delete, "ask at launch" switch. Main profile unchanged and still syncs; extra profiles are local and use one database file each. Also on Android TV: picker, drawer entry and a Settings panel. *(desktop verified in the app; TV code compiles and its unit tests pass; the basic TV UI ran on a Fire TV on 2026-11-02, but the profile panels were not exercised there)* |
 | Plugin security (P0) | By design: add-ons are remote HTTP servers, not code run locally. Protections are the network policy (private/cloud addresses blocked), validated and bounded responses and a header allowlist. See SECURITY.md. |
 | Linux packaging breadth (P1) | `.deb` declares `libmpv2` (Ubuntu 22.04/Mint 21 only have `libmpv1`, client API 1.x, which Nimbus refuses; those systems need the planned Flatpak); Linux release builds run in an Ubuntu 22.04 container for a glibc 2.35 floor, `.rpm` keeps the soname for Fedora/openSUSE, and `packaging/arch/PKGBUILD` builds the working tree for Arch/Manjaro with GTK, WebKitGTK, libmpv and OpenSSL dependencies, installing `/usr/bin/nimbus`, the icon and a desktop entry. BUILDING.md lists build packages per distribution; the missing-libmpv error names them per distro. *(PKGBUILD not yet run on Arch; see Next.)* |
 
@@ -32,7 +32,7 @@ Last reviewed: 2026-11-02. Items marked *(unverified on hardware)* have tests bu
 | Playback session and history (P1) | Built 2026-11-01, core tests pass: Settings → Playback → "Count as watched at" (70–100%, synced), and a clock button on Library → History rows to correct where a title was left. Not individually confirmed in the desktop UI. Trailers can't play (YouTube sources unsupported), so excluding them is moot. |
 | Unified search (P1) | Searches providers concurrently and de-duplicates by id; no merging across id systems, no search history. |
 | Addon management (P1) | Trust labels. Version pinning and dependencies don't apply to remote manifests. Backup and restore is built (order, on/off; warns that links can carry tokens; restores from pasted text, skips installed ones and reports failures by host only) — logic tested, UI not individually confirmed. |
-| Subtitles | VobSub `.idx`/`.sub` pairs are built for the desktop (code and tests pass; not yet tried with a real file), up to 32 MB for the `.sub`; not on Android TV, and picture subtitles ignore the font and colour settings. "Use subtitles from add-ons" is in Settings → Subtitles (synced; it also skips asking add-ons for them). |
+| Subtitles | VobSub `.idx`/`.sub` pairs are built for the desktop (code and tests pass; not yet tried with a real file), up to 32 MB for the `.sub`; not on Android TV, and picture subtitles ignore the font and color settings. "Use subtitles from add-ons" is in Settings → Subtitles (synced; it also skips asking add-ons for them). |
 | Smart preloading (P1) | "Up next" prepares the following episode; no background metadata/artwork prefetch beyond the cache. |
 | Accessibility (P1) | Labels and keyboard use exist in places; no audit, high-contrast theme or scalable UI. |
 | Windows media controls (P1) | `souvlaki` puts Nimbus in the volume flyout with its title; play/pause verified 2026-11-01. Next/Previous media keys were written 2026-11-01 but not yet tried on the PC; Stop, headphone buttons and play/pause share the same path. |
@@ -65,7 +65,7 @@ Last reviewed: 2026-11-02. Items marked *(unverified on hardware)* have tests bu
 
 ## Before a public release
 
-- Licence of the libmpv build shipped (LGPL or GPL variants differ); see BUILDING.md.
+- License of the libmpv build shipped (LGPL or GPL variants differ); see BUILDING.md.
 - Torrent streaming: peers see the user's IP (documented in Settings).
 - What the add-ons users install point at is outside the app's control.
 - Linux: at least one real-distro install of each package format, and a stated AppImage/libmpv requirement.

@@ -27,22 +27,22 @@ pub fn display_hdr() -> Option<DisplayHdr> {
     };
 
     // `DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2` (Windows 11 24H2 and later). The first version reports "enabled" when
-    // Windows' automatic colour management is on even though HDR is off, so it can't tell the two apart; this one can.
+    // Windows' automatic color management is on even though HDR is off, so it can't tell the two apart; this one can.
     // Declared here because older bindings don't include it.
     const GET_ADVANCED_COLOR_INFO_2: i32 = 14;
     const MODE_HDR: i32 = 2;
     #[repr(C)]
     struct AdvancedColorInfo2 {
         header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
-        /// Bit 4: HDR supported. (Bit 0: advanced colour supported, bit 1: active.)
+        /// Bit 4: HDR supported. (Bit 0: advanced color supported, bit 1: active.)
         value: u32,
         color_encoding: i32,
         bits_per_color_channel: u32,
-        /// 0 SDR, 1 wide colour gamut, 2 HDR.
+        /// 0 SDR, 1 wide color gamut, 2 HDR.
         active_color_mode: i32,
     }
 
-    // SAFETY: plain Win32 calls with buffers sized by the system's own answer; every struct is zero-initialised
+    // SAFETY: plain Win32 calls with buffers sized by the system's own answer; every struct is zero-initialized
     // plain data, and `size` is set to the real struct size as the API requires.
     unsafe {
         let (mut paths_len, mut modes_len) = (0u32, 0u32);
@@ -84,7 +84,7 @@ pub fn display_hdr() -> Option<DisplayHdr> {
             info.header.id = path.targetInfo.id;
             if DisplayConfigGetDeviceInfo(&mut info.header) == 0 {
                 answered = true;
-                // Bit 0: advanced colour (HDR) supported. Bit 1: it is enabled.
+                // Bit 0: advanced color (HDR) supported. Bit 1: it is enabled.
                 let bits = info.Anonymous.value;
                 out.supported |= bits & 0b01 != 0;
                 out.enabled |= bits & 0b10 != 0;

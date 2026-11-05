@@ -789,7 +789,7 @@ mod tests {
     }
 
     #[test]
-    fn catalog_bursts_are_summarised_so_stream_lookups_stay_visible() {
+    fn catalog_bursts_are_summarized_so_stream_lookups_stay_visible() {
         let log = crate::health::RequestLog::default();
         log.record("p", "streams", 300, None);
         for i in 0..60 {
