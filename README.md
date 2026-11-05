@@ -2,6 +2,10 @@
 
 A local-first media discovery and playback app with a shared Rust core. You can browse catalogs from Stremio-compatible add-ons or Nimbus providers, compare ranked sources, and play them in an embedded native player. Your library and progress stay on the device.
 
+![Nimbus home screen](docs/screenshots/home.webp)
+
+<sub>Screenshots use the built-in test provider's fictional catalog (`cargo run -p nimbus-test-fixtures`).</sub>
+
 ## Status
 
 What exists today. "Built" means it compiles and has tests; [docs/READINESS.md](docs/READINESS.md) says what has actually been run on real hardware, and [docs/ROADMAP.md](docs/ROADMAP.md) what is still missing:
@@ -18,6 +22,17 @@ What exists today. "Built" means it compiles and has tests; [docs/READINESS.md](
 | ✅ Android TV | Kotlin + Compose for TV over the same Rust core (UniFFI). Home, Discover, Search, Library with filters, Details with seasons, Sources, Add-ons with backup/restore, Settings; player with Up next, hardware decoding and stats; D-pad focus with remembered position |
 | ✅ Account sync | optional, self-hosted: Axum + PostgreSQL behind your own OpenID Connect provider. Favorites, progress and settings across devices; browser sign-in on desktop, code + QR on TV; device list and revocation; delete cloud data |
 | ✅ Release hardening | schema-upgrade and crash-recovery tests, hostile-input tests for the sync API, local crash reports with secrets removed, release signing for Android, operations guide |
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Discover](docs/screenshots/discover.webp) | ![Player with playback stats](docs/screenshots/player.webp) |
+| **Discover:** every catalog your add-ons provide, with genre filters | **Player:** libmpv inside the app window, hardware decoding, stats overlay |
+| ![Library](docs/screenshots/library.webp) | ![Add-ons](docs/screenshots/addons.webp) |
+| **Library:** continue watching, saved titles and history, stored on the device | **Add-ons:** health, priority order, backup and restore; add-on URLs are hidden by default |
+| ![Local network approval](docs/screenshots/local-network-prompt.webp) | ![Profiles](docs/screenshots/profiles.webp) |
+| **Local addresses need approval:** add-ons can't reach devices on your network unless you allow them | **Profiles:** each person gets their own library, history and settings |
 
 ## Platforms
 
