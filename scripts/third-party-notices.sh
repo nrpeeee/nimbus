@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Generate the full third-party licence list for a desktop release (THIRD_PARTY_LICENSES.md).
-# Needs cargo-about (`cargo install cargo-about --locked`), pnpm and Node, and
+# Needs cargo-about (`cargo install cargo-about --locked --features cli`), pnpm and Node, and
 # `pnpm install` already run in apps/desktop.
 # Usage: scripts/third-party-notices.sh [output-file]
 set -euo pipefail

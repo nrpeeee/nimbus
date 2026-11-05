@@ -154,7 +154,8 @@ jobs:
           version: 10
       - run: pnpm install --frozen-lockfile
         working-directory: apps/desktop
-      - run: cargo install cargo-about --locked
+      # The command-line tool is behind the `cli` feature in cargo-about 0.9+.
+      - run: cargo install cargo-about --locked --features cli
       - run: bash scripts/third-party-notices.sh THIRD_PARTY_LICENSES.md
       - name: Attach to the release
         env:

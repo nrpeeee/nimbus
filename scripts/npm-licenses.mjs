@@ -12,8 +12,10 @@ const byLicense = JSON.parse(json)
 
 const licenceText = (dir) => {
   if (!dir || !existsSync(dir)) return null
-  const f = readdirSync(dir).find((n) => /^(licen[cs]e|copying)(\.|$)/i.test(n))
-  return f ? readFileSync(join(dir, f), 'utf8').trim() : null
+  // LICENSE, LICENSE.md, LICENSE-MIT…; not LICENSE.spdx, which is metadata rather than the licence text.
+  const files = readdirSync(dir).filter((n) => /^(licen[cs]e|copying)([.-]|$)/i.test(n) && !/\.spdx$/i.test(n))
+  files.sort((a, b) => a.length - b.length)
+  return files.length ? files.map((f) => readFileSync(join(dir, f), 'utf8').trim()).join('\n\n') : null
 }
 
 const packages = []
