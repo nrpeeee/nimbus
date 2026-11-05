@@ -3,7 +3,9 @@
 FROM rust:1-bookworm AS build
 WORKDIR /src
 COPY . .
-RUN cargo build --release --locked -p nimbus-sync-server
+# Use the toolchain already in the image (RUST_VERSION is set by it); rust-toolchain.toml's "stable"
+# would otherwise make rustup download a second copy on every build.
+RUN RUSTUP_TOOLCHAIN="$RUST_VERSION" cargo build --release --locked -p nimbus-sync-server
 
 FROM debian:bookworm-slim
 RUN apt-get update \

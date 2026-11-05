@@ -42,7 +42,7 @@ pub enum SyncError {
     DeviceRevoked,
     #[error("this device isn't registered with the sync server")]
     DeviceNotRegistered,
-    #[error("sign-in was cancelled or denied")]
+    #[error("sign-in was canceled or denied")]
     Denied,
     #[error("the sign-in code expired")]
     Expired,
@@ -170,8 +170,7 @@ impl SyncClient {
     }
 
     fn net(e: reqwest::Error) -> SyncError {
-        let host = e.url().and_then(|u| u.host_str()).unwrap_or("the server").to_owned();
-        SyncError::Network(host)
+        SyncError::Network(e.url().map(host_port).unwrap_or_else(|| "the server".into()))
     }
 
     async fn get_json<T: DeserializeOwned>(&self, url: &str) -> Result<T> {
@@ -413,7 +412,17 @@ impl SyncClient {
 }
 
 fn host_of(u: &str) -> String {
-    Url::parse(u).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_else(|| "the server".into())
+    Url::parse(u).ok().as_ref().map(host_port).unwrap_or_else(|| "the server".into())
+}
+
+/// `host`, or `host:port` when the URL names a port: the sync server and the identity provider are often
+/// both on one machine (`localhost`), and an error has to say which of them didn't answer.
+fn host_port(u: &Url) -> String {
+    match (u.host_str(), u.port()) {
+        (Some(h), Some(p)) => format!("{h}:{p}"),
+        (Some(h), None) => h.to_owned(),
+        _ => "the server".into(),
+    }
 }
 
 fn random_token(bytes: usize) -> String {
@@ -522,6 +531,13 @@ pub fn qr_rows(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_errors_name_the_port() {
+        assert_eq!(host_of("http://localhost:8081/realms/nimbus/protocol/openid-connect/token"), "localhost:8081");
+        assert_eq!(host_of("https://auth.example.com/token"), "auth.example.com");
+        assert_eq!(host_of("not a url"), "the server");
+    }
 
     #[test]
     fn plain_http_only_on_your_own_network() {

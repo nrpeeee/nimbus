@@ -155,7 +155,9 @@ impl From<AuthError> for ApiFailure {
                 Self(StatusCode::SERVICE_UNAVAILABLE, ErrorCode::Internal, "identity provider unavailable".into())
             }
             other => {
-                tracing::debug!("auth: {other}");
+                // The reason (wrong audience, issuer, expired...) is what someone setting up their own
+                // identity provider needs to see; it never contains the token itself.
+                tracing::info!("auth: {other}");
                 Self(StatusCode::UNAUTHORIZED, ErrorCode::Unauthorized, other.to_string())
             }
         }

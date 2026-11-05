@@ -1,0 +1,17 @@
+# Local test only: the sync server against a Keycloak on this machine (see docs/SYNC.md, "Locally with Docker and Keycloak").
+#   docker compose -f compose.yaml -f compose.local-keycloak.yaml up -d --build
+#
+# The sync server shares the host's network here, so "localhost:<port>" means the same Keycloak to it
+# as to the app and browser on this computer: the token issuer then matches on both sides.
+# Never use this for a real server: it allows a plain-http identity provider.
+services:
+  db:
+    ports: ["127.0.0.1:55433:5432"]
+  sync:
+    network_mode: host
+    ports: !reset []
+    environment:
+      DATABASE_URL: postgres://nimbus:${POSTGRES_PASSWORD}@127.0.0.1:55433/nimbus
+      # 0.0.0.0, not 127.0.0.1: Windows only reaches services inside WSL that listen on all addresses.
+      NIMBUS_SYNC_BIND: 0.0.0.0:8787
+      OIDC_ALLOW_HTTP: "1"

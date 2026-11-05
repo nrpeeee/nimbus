@@ -76,6 +76,16 @@ authentik, for example:
 
 authentik access tokens carry the client id as `aud`, which is the server's default.
 
+Keycloak:
+
+1. Create a realm (e.g. `nimbus`). The issuer is then `https://auth.example.com/realms/nimbus`.
+2. **Clients → Create client**, Client ID `nimbus`:
+   - **Client authentication: Off** (public client).
+   - Tick **Standard flow** and, for the TV, **OAuth 2.0 Device Authorization Grant**. Direct access grants aren't needed.
+   - **Valid redirect URIs:** `http://127.0.0.1/callback`. Keycloak ignores the port for loopback addresses, which is what the desktop app's random port needs.
+3. **Put the client id in the access token's audience.** Keycloak doesn't by default, and the server then rejects every token (`auth: token rejected: InvalidAudience` in its log). Either open **Clients → nimbus → Client scopes → nimbus-dedicated → Configure a new mapper → Audience**, or create a client scope with that mapper; then set *Included Client Audience* to `nimbus` and *Add to access token* on. A separate scope must be attached to the client (**Clients → nimbus → Client scopes → Add client scope**) as **Default**: a realm-level "Default" type only applies to clients created afterwards, and an *Optional* scope isn't included because the apps don't ask for it.
+4. Check before signing in: **Clients → nimbus → Client scopes → Evaluate**, pick a user, **Generated access token**: `aud` must contain `nimbus`.
+
 ### 2. The server
 
 ```bash
@@ -145,6 +155,26 @@ OIDC_ISSUER=http://127.0.0.1:7879 OIDC_ALLOW_HTTP=1 OIDC_CLIENT_ID=nimbus-app \
 ```
 
 Then use `http://127.0.0.1:8787` as the sync server. The test provider signs you in without a password; approve TV codes at `http://127.0.0.1:7879/device?user_code=CODE`. Add `--lan` to the mock to reach it from a TV. Its signing key is published in this repository: never point a real server at it.
+
+### Locally with Docker and Keycloak
+
+`deploy/sync/compose.local-keycloak.yaml` runs the real server image against a Keycloak on the same machine over plain http, for trying the whole setup before deploying it:
+
+```bash
+docker run -d --name keycloak -p 8081:8080 \
+  -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+  quay.io/keycloak/keycloak:latest start-dev
+# set up the realm and client as above, plus a user, at http://127.0.0.1:8081
+cd deploy/sync
+cp .env.example .env    # POSTGRES_PASSWORD, OIDC_ISSUER=http://127.0.0.1:8081/realms/nimbus, OIDC_CLIENT_ID=nimbus
+docker compose -f compose.yaml -f compose.local-keycloak.yaml up -d --build
+```
+
+Then use `http://127.0.0.1:8787` as the sync server. Notes from running it under WSL2 with the app on Windows:
+
+- Use `127.0.0.1` everywhere, not `localhost`: Windows resolves `localhost` to IPv6 first, which WSL doesn't forward to every service, and the issuer must be spelled the same way for the app, the browser and the server.
+- If the image build fails with "Temporary failure in name resolution", Docker inside WSL can't reach WSL's DNS forwarder: put `{"dns":["1.1.1.1","8.8.8.8"]}` in `/etc/docker/daemon.json` and restart Docker (which also stops other containers, Keycloak included: `docker start keycloak`).
+- The override shares the host's network with the server so that `127.0.0.1:8081` means the same Keycloak inside the container as on the computer; that's also why it binds `0.0.0.0:8787`. Don't use it for a real deployment.
 
 ## Tests
 
