@@ -1,0 +1,169 @@
+//! The slice of the libmpv C API Nimbus uses, resolved at runtime.
+//!
+//! Loading at runtime means the app builds and starts without libmpv; the
+//! player reports a clear error instead. API reference:
+//! <https://github.com/mpv-player/mpv/blob/master/libmpv/client.h>
+
+#![allow(non_camel_case_types)]
+
+use libloading::Library;
+use std::ffi::{CStr, CString, c_char, c_double, c_int, c_ulong, c_void};
+use std::path::PathBuf;
+
+pub type mpv_handle = c_void;
+
+pub const MPV_FORMAT_NONE: c_int = 0;
+pub const MPV_FORMAT_FLAG: c_int = 3;
+pub const MPV_FORMAT_DOUBLE: c_int = 5;
+
+pub const MPV_EVENT_NONE: c_int = 0;
+pub const MPV_EVENT_SHUTDOWN: c_int = 1;
+pub const MPV_EVENT_START_FILE: c_int = 6;
+pub const MPV_EVENT_END_FILE: c_int = 7;
+pub const MPV_EVENT_FILE_LOADED: c_int = 8;
+pub const MPV_EVENT_VIDEO_RECONFIG: c_int = 17;
+pub const MPV_EVENT_SEEK: c_int = 20;
+pub const MPV_EVENT_PLAYBACK_RESTART: c_int = 21;
+pub const MPV_EVENT_PROPERTY_CHANGE: c_int = 22;
+
+pub const MPV_END_FILE_REASON_EOF: c_int = 0;
+pub const MPV_END_FILE_REASON_ERROR: c_int = 4;
+
+#[repr(C)]
+pub struct mpv_event {
+    pub event_id: c_int,
+    pub error: c_int,
+    pub reply_userdata: u64,
+    pub data: *mut c_void,
+}
+
+#[repr(C)]
+pub struct mpv_event_property {
+    pub name: *const c_char,
+    pub format: c_int,
+    pub data: *mut c_void,
+}
+
+#[repr(C)]
+pub struct mpv_event_end_file {
+    pub reason: c_int,
+    pub error: c_int,
+    pub playlist_entry_id: i64,
+    pub playlist_insert_id: i64,
+    pub playlist_insert_num_entries: c_int,
+}
+
+/// Resolved entry points. The `Library` is kept alive alongside them.
+pub struct Mpv {
+    _lib: Library,
+    pub path: String,
+    pub client_api_version: unsafe extern "C" fn() -> c_ulong,
+    pub create: unsafe extern "C" fn() -> *mut mpv_handle,
+    pub initialize: unsafe extern "C" fn(*mut mpv_handle) -> c_int,
+    pub terminate_destroy: unsafe extern "C" fn(*mut mpv_handle),
+    pub set_option_string: unsafe extern "C" fn(*mut mpv_handle, *const c_char, *const c_char) -> c_int,
+    pub command: unsafe extern "C" fn(*mut mpv_handle, *mut *const c_char) -> c_int,
+    pub set_property_string: unsafe extern "C" fn(*mut mpv_handle, *const c_char, *const c_char) -> c_int,
+    pub get_property_string: unsafe extern "C" fn(*mut mpv_handle, *const c_char) -> *mut c_char,
+    pub observe_property: unsafe extern "C" fn(*mut mpv_handle, u64, *const c_char, c_int) -> c_int,
+    pub wait_event: unsafe extern "C" fn(*mut mpv_handle, c_double) -> *mut mpv_event,
+    pub wakeup: unsafe extern "C" fn(*mut mpv_handle),
+    pub free: unsafe extern "C" fn(*mut c_void),
+    pub error_string: unsafe extern "C" fn(c_int) -> *const c_char,
+}
+
+/// Library names to try, most specific first.
+fn candidates() -> Vec<PathBuf> {
+    let names: &[&str] = if cfg!(windows) {
+        &["libmpv-2.dll", "mpv-2.dll", "mpv-1.dll"]
+    } else if cfg!(target_os = "macos") {
+        &["libmpv.2.dylib", "libmpv.dylib"]
+    } else {
+        &["libmpv.so.2", "libmpv.so.1", "libmpv.so"]
+    };
+    let mut out = Vec::new();
+    if let Ok(p) = std::env::var("NIMBUS_LIBMPV") {
+        out.push(PathBuf::from(p));
+    }
+    // Next to the executable (how Windows builds ship it), then the system search path.
+    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
+        for n in names {
+            out.push(dir.join(n));
+        }
+    }
+    out.extend(names.iter().map(PathBuf::from));
+    out
+}
+
+macro_rules! sym {
+    ($lib:expr, $name:literal) => {
+        // SAFETY: the signature matches libmpv's client.h for this symbol, and the
+        // Library outlives the copied function pointer (it is stored in `Mpv`).
+        *unsafe { $lib.get(concat!($name, "\0").as_bytes()) }.map_err(|e| format!("{}: {e}", $name))?
+    };
+}
+
+impl Mpv {
+    pub fn load() -> Result<Self, String> {
+        let mut errors = Vec::new();
+        for path in candidates() {
+            // Only try explicit paths that exist; bare names go to the system loader.
+            if path.components().count() > 1 && !path.exists() {
+                continue;
+            }
+            // SAFETY: loading libmpv runs its initialisers, which have no
+            // preconditions beyond being a genuine libmpv build.
+            match unsafe { Library::new(&path) } {
+                Ok(lib) => return Self::bind(lib, path.display().to_string()),
+                Err(e) => errors.push(format!("{}: {e}", path.display())),
+            }
+        }
+        // Where it looked stays in the log; the message shown in the app carries no file paths.
+        tracing::warn!("libmpv not loaded: {}", errors.join("; "));
+        Err("libmpv was not found. On Windows put libmpv-2.dll next to the app; on Linux install it (Debian/Ubuntu: libmpv2, Fedora/openSUSE: mpv-libs, Arch: mpv), or set NIMBUS_LIBMPV to a libmpv.so.2."
+            .into())
+    }
+
+    fn bind(lib: Library, path: String) -> Result<Self, String> {
+        let mpv = Mpv {
+            path,
+            client_api_version: sym!(lib, "mpv_client_api_version"),
+            create: sym!(lib, "mpv_create"),
+            initialize: sym!(lib, "mpv_initialize"),
+            terminate_destroy: sym!(lib, "mpv_terminate_destroy"),
+            set_option_string: sym!(lib, "mpv_set_option_string"),
+            command: sym!(lib, "mpv_command"),
+            set_property_string: sym!(lib, "mpv_set_property_string"),
+            get_property_string: sym!(lib, "mpv_get_property_string"),
+            observe_property: sym!(lib, "mpv_observe_property"),
+            wait_event: sym!(lib, "mpv_wait_event"),
+            wakeup: sym!(lib, "mpv_wakeup"),
+            free: sym!(lib, "mpv_free"),
+            error_string: sym!(lib, "mpv_error_string"),
+            _lib: lib,
+        };
+        // SAFETY: no arguments, returns a plain integer.
+        let v = unsafe { (mpv.client_api_version)() };
+        if (v >> 16) < 2 {
+            return Err(format!("libmpv client API {}.{} is too old (need 2.x)", v >> 16, v & 0xffff));
+        }
+        Ok(mpv)
+    }
+
+    pub fn error(&self, code: c_int) -> String {
+        // SAFETY: mpv_error_string returns a static string for any code.
+        unsafe { CStr::from_ptr((self.error_string)(code)) }.to_string_lossy().into_owned()
+    }
+
+    pub fn version(&self) -> String {
+        // SAFETY: as above.
+        let v = unsafe { (self.client_api_version)() };
+        format!("{}.{}", v >> 16, v & 0xffff)
+    }
+}
+
+/// A C string for passing to libmpv. Interior NULs are stripped rather than
+/// failing, since they can only come from malformed input.
+pub fn cstr(s: &str) -> CString {
+    CString::new(s.replace('\0', "")).expect("NULs removed")
+}

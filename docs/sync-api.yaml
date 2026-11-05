@@ -1,0 +1,210 @@
+openapi: 3.1.0
+info:
+  title: Nimbus sync API
+  version: nimbus-sync/1
+  description: |
+    Account sync for Nimbus. See docs/SYNC.md for merge rules. Types mirror
+    crates/sync-protocol. All timestamps are RFC 3339 UTC; positions are ms.
+servers:
+  - url: https://sync.example.com
+security:
+  - bearer: []
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    Device:
+      name: X-Nimbus-Device
+      in: header
+      required: true
+      schema: { type: string, format: uuid }
+  schemas:
+    Error:
+      type: object
+      required: [error, message]
+      properties:
+        error: { enum: [unauthorized, deviceNotRegistered, deviceRevoked, badRequest, notFound, internal] }
+        message: { type: string }
+    SyncMedia:
+      type: object
+      required: [id, mediaType, name]
+      properties:
+        id: { type: string, examples: ["imdb:tt0111161"] }
+        mediaType: { enum: [movie, series, episode, channel, tv] }
+        name: { type: string, maxLength: 300 }
+        poster: { type: string, format: uri }
+        posterShape: { enum: [poster, landscape, square] }
+        releaseInfo: { type: string, maxLength: 40 }
+    Operation:
+      oneOf:
+        - type: object
+          required: [kind, media, favorite, at]
+          properties:
+            kind: { const: favorite }
+            media: { $ref: "#/components/schemas/SyncMedia" }
+            favorite: { type: boolean }
+            at: { type: string, format: date-time }
+        - type: object
+          required: [kind, media, videoId, positionMs, durationMs, completed, at]
+          properties:
+            kind: { const: progress }
+            media: { $ref: "#/components/schemas/SyncMedia" }
+            videoId: { type: string, description: "'' for movies" }
+            videoTitle: { type: [string, "null"] }
+            positionMs: { type: integer, minimum: 0 }
+            durationMs: { type: integer, minimum: 0 }
+            completed: { type: boolean }
+            at: { type: string, format: date-time }
+        - type: object
+          required: [kind, mediaId, at]
+          properties:
+            kind: { const: hideProgress }
+            mediaId: { type: string }
+            at: { type: string, format: date-time }
+        - type: object
+          required: [kind, key, value, at]
+          properties:
+            kind: { const: preference }
+            key: { type: string, pattern: "^settings\\.[A-Za-z0-9_.]+$", maxLength: 64 }
+            value: {}
+            at: { type: string, format: date-time }
+    Record:
+      description: Current state of one record (same shapes as Operation plus revision; progress adds hiddenAt).
+      type: object
+      required: [kind, revision]
+      properties:
+        kind: { enum: [favorite, progress, preference] }
+        revision: { type: integer }
+        hiddenAt: { type: [string, "null"], format: date-time }
+      additionalProperties: true
+    ChangesPage:
+      type: object
+      required: [records, cursor, hasMore]
+      properties:
+        records: { type: array, items: { $ref: "#/components/schemas/Record" } }
+        cursor: { type: string }
+        hasMore: { type: boolean }
+    Device:
+      type: object
+      required: [id, name, platform, createdAt, lastSeenAt, current]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        platform: { type: string }
+        createdAt: { type: string, format: date-time }
+        lastSeenAt: { type: string, format: date-time }
+        revokedAt: { type: [string, "null"], format: date-time }
+        current: { type: boolean }
+paths:
+  /healthz:
+    get: { security: [], responses: { "200": { description: ok } } }
+  /v1/client-config:
+    get:
+      security: []
+      summary: How to sign in to this server
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  protocol: { const: nimbus-sync/1 }
+                  issuer: { type: string }
+                  clientId: { type: string }
+                  scopes: { type: array, items: { type: string } }
+                  audience: { type: [string, "null"] }
+  /v1/devices/register:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [deviceId, name, platform]
+              properties:
+                deviceId: { type: string, format: uuid }
+                name: { type: string, maxLength: 100 }
+                platform: { type: string, maxLength: 40 }
+      responses:
+        "200": { description: Registered, content: { application/json: { schema: { $ref: "#/components/schemas/Device" } } } }
+        "403": { description: The id was revoked, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /v1/devices:
+    get:
+      parameters: [{ $ref: "#/components/parameters/Device" }]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Device" } } } } }
+  /v1/devices/{id}:
+    delete:
+      parameters: [{ $ref: "#/components/parameters/Device" }, { name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { "204": { description: Revoked }, "404": { description: Not this account's device } }
+  /v1/sync/changes:
+    get:
+      parameters:
+        - { $ref: "#/components/parameters/Device" }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/ChangesPage" } } } }
+    post:
+      parameters: [{ $ref: "#/components/parameters/Device" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operations]
+              properties:
+                operations:
+                  type: array
+                  maxItems: 500
+                  items:
+                    type: object
+                    required: [operationId, op]
+                    properties:
+                      operationId: { type: string, format: uuid, description: Idempotency key }
+                      op: { $ref: "#/components/schemas/Operation" }
+      responses:
+        "200":
+          description: One result per operation, in order
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        operationId: { type: string, format: uuid }
+                        status: { enum: [applied, superseded, duplicate, rejected] }
+                        revision: { type: integer }
+                        error: { type: string }
+                  cursor: { type: string }
+  /v1/sync/snapshot:
+    get:
+      parameters: [{ $ref: "#/components/parameters/Device" }, { name: cursor, in: query, schema: { type: string } }]
+      responses:
+        "200": { description: Everything, paged, content: { application/json: { schema: { $ref: "#/components/schemas/ChangesPage" } } } }
+  /v1/account:
+    get:
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  displayName: { type: [string, "null"] }
+                  createdAt: { type: string, format: date-time }
+                  devices: { type: integer }
+                  favorites: { type: integer }
+                  progress: { type: integer }
+  /v1/account/data:
+    delete:
+      summary: Delete everything stored for this account
+      responses:
+        "200": { description: Deleted, content: { application/json: { schema: { type: object, properties: { recordsDeleted: { type: integer } } } } } }

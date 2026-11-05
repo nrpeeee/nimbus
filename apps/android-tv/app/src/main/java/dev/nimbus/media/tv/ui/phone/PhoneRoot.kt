@@ -1,0 +1,152 @@
+package dev.nimbus.media.tv.ui.phone
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
+import androidx.tv.material3.Icon
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Text
+import dev.nimbus.media.tv.core.Core
+import dev.nimbus.media.tv.core.CoreEvent
+import dev.nimbus.media.tv.core.ProfilesView
+import dev.nimbus.media.tv.core.Settings
+import dev.nimbus.media.tv.player.TvPlayer
+import dev.nimbus.media.tv.ui.LocalNav
+import dev.nimbus.media.tv.ui.LocalScreenKey
+import dev.nimbus.media.tv.ui.Nav
+import dev.nimbus.media.tv.ui.Screen
+import dev.nimbus.media.tv.ui.screens.ProfilePicker
+import dev.nimbus.media.tv.ui.screens.clearLoadCache
+import dev.nimbus.media.tv.ui.theme.Neon
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/** The phone and tablet app: the same core, navigation and player as the TV app, with touch screens. */
+@Composable
+fun PhoneRoot(
+    core: Core,
+    player: TvPlayer,
+    onSettingsChanged: (Settings) -> Unit,
+    onPlaybackActive: (Boolean) -> Unit = {},
+    start: List<Screen> = listOf(Screen.Top.Home),
+) {
+    val stack = remember { mutableStateListOf<Screen>().apply { addAll(start) } }
+    var toast by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var toastSeq by remember { mutableIntStateOf(0) }
+    val nav = remember { Nav(stack) { m, e -> toast = m to e; toastSeq++ } }
+    val scope = rememberCoroutineScope()
+    val stateHolder = rememberSaveableStateHolder()
+
+    LaunchedEffect(toastSeq) {
+        if (toast != null) {
+            delay(3500)
+            toast = null
+        }
+    }
+    BackHandler(enabled = stack.size > 1 || stack.last() != Screen.Top.Home) {
+        if (!nav.back()) nav.top(Screen.Top.Home)
+    }
+
+    var profiles by remember { mutableStateOf<ProfilesView?>(null) }
+    LaunchedEffect(core) {
+        profiles = runCatching { core.profiles() }.getOrNull()
+        core.events.collect { if (it == CoreEvent.ProfileChanged) profiles = runCatching { core.profiles() }.getOrNull() }
+    }
+    val pv = profiles
+    if (pv != null && pv.needsChoice) {
+        Box(Modifier.fillMaxSize().statusBarsPadding()) {
+            ProfilePicker(
+                core, pv,
+                onChosen = { next ->
+                    profiles = next
+                    clearLoadCache()
+                    nav.top(Screen.Top.Home)
+                    scope.launch { runCatching { core.settings() }.onSuccess { onSettingsChanged(it) } }
+                },
+                onCancel = null,
+            )
+        }
+        return
+    }
+
+    CompositionLocalProvider(LocalNav provides nav) {
+        Box(Modifier.fillMaxSize().background(Neon.c.bg)) {
+            val s = stack.last()
+            val key = s.toString()
+            stateHolder.SaveableStateProvider(key) {
+                CompositionLocalProvider(LocalScreenKey provides key) {
+                    when (s) {
+                        Screen.Player -> PhonePlayer(core, player, scope, onPlaybackActive)
+                        else -> Column(Modifier.fillMaxSize()) {
+                            Box(Modifier.weight(1f).fillMaxWidth().statusBarsPadding()) {
+                                when (s) {
+                                    is Screen.Top -> when (s) {
+                                        Screen.Top.Home -> PhoneHome(core)
+                                        Screen.Top.Search -> PhoneSearch(core)
+                                        Screen.Top.Library -> PhoneLibrary(core)
+                                        Screen.Top.Addons -> PhoneAddons(core)
+                                        Screen.Top.Settings -> PhoneSettings(core, onSettingsChanged)
+                                    }
+                                    is Screen.Details -> PhoneDetails(core, s)
+                                    is Screen.Sources -> PhoneSources(core, s)
+                                    Screen.Player -> {}
+                                    Screen.Discover, Screen.HomeEditor, Screen.AddonBackup -> {}
+                                }
+                            }
+                            if (s is Screen.Top) BottomBar(s, nav)
+                        }
+                    }
+                }
+            }
+            toast?.let { (msg, err) ->
+                val c = Neon.c
+                Box(
+                    Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 80.dp, start = 16.dp, end = 16.dp)
+                        .clip(RoundedCornerShape(14.dp)).background(if (err) c.danger else c.surface2).padding(horizontal = 18.dp, vertical = 12.dp),
+                ) { Text(msg, color = if (err) c.onAccent else c.text, style = MaterialTheme.typography.bodyMedium) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BottomBar(current: Screen.Top, nav: Nav) {
+    val c = Neon.c
+    Row(Modifier.fillMaxWidth().background(c.sidebar).navigationBarsPadding().padding(vertical = 6.dp)) {
+        Screen.Top.entries.forEach { t ->
+            val on = t == current
+            Column(
+                Modifier.weight(1f).clickable { if (!on) nav.top(t) }.padding(vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(t.icon, contentDescription = t.label, tint = if (on) c.accent else c.muted, modifier = Modifier.size(24.dp))
+                Text(t.label, color = if (on) c.accent else c.muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            }
+        }
+    }
+}

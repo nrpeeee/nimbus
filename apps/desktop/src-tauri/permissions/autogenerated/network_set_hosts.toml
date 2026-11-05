@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-network-set-hosts"
+description = "Enables the network_set_hosts command without any pre-configured scope."
+commands.allow = ["network_set_hosts"]
+
+[[permission]]
+identifier = "deny-network-set-hosts"
+description = "Denies the network_set_hosts command without any pre-configured scope."
+commands.deny = ["network_set_hosts"]

@@ -1,0 +1,615 @@
+//! Profiles: separate people sharing one install (a TV, a family computer).
+//!
+//! Each profile has its own saved titles, watch history, Continue Watching and settings. The **default**
+//! profile is the original one: its data lives in the main database, so everything that already worked
+//! (sync, add-ons, existing data) is unchanged and nothing had to be migrated. Every extra profile gets a
+//! small database file of its own under `profiles/`, with the same layout, and never talks to the sync server.
+//! Add-ons, network approvals and the sync account are shared by the whole device.
+//!
+//! A PIN is a convenience lock that keeps someone from opening a profile by accident (a child on the grown-ups'
+//! profile), not protection against anyone who can read the files on the device.
+
+use crate::{AppCore, AppError, AppEvent, AppResult, ErrorCode, Settings};
+use nimbus_local_store::Store;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub const DEFAULT_ID: &str = "default";
+const KEY: &str = "profiles";
+const DIR: &str = "profiles";
+pub const MAX_PROFILES: usize = 8;
+const PALETTE: &[&str] = &["#53D9FF", "#B58CFF", "#FF8FA3", "#FFC857", "#7EE081", "#FF9F5A", "#6EA8FF", "#E07EE0"];
+const PIN_ROUNDS: u32 = 20_000;
+const MAX_PIN_TRIES: u32 = 5;
+const LOCKOUT: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Record {
+    id: String,
+    name: String,
+    color: String,
+    #[serde(default)]
+    pin_salt: Option<String>,
+    #[serde(default)]
+    pin_hash: Option<String>,
+    created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Blob {
+    profiles: Vec<Record>,
+    /// Show the "Who's watching?" screen each time the app starts (when there is more than one profile).
+    ask_at_launch: bool,
+    last_used: String,
+}
+
+impl Default for Blob {
+    fn default() -> Self {
+        Self { profiles: Vec::new(), ask_at_launch: true, last_used: DEFAULT_ID.into() }
+    }
+}
+
+/// Where the active profile's library lives: `None` is the main database (the default profile).
+pub(crate) struct ActiveProfile {
+    pub id: String,
+    pub store: Option<Arc<Mutex<Store>>>,
+}
+
+impl Default for ActiveProfile {
+    fn default() -> Self {
+        Self { id: DEFAULT_ID.into(), store: None }
+    }
+}
+
+/// Wrong-PIN counting, so a PIN can't be guessed by hammering the button.
+#[derive(Default)]
+pub(crate) struct PinGuard {
+    failures: u32,
+    last_failure: Option<Instant>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileView {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub has_pin: bool,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfilesView {
+    pub profiles: Vec<ProfileView>,
+    pub active_id: String,
+    /// The app should show "Who's watching?" before anything else.
+    pub needs_choice: bool,
+    pub ask_at_launch: bool,
+}
+
+fn hash_pin(salt: &str, pin: &str) -> String {
+    let mut h = Sha256::digest(format!("{salt}:{pin}").as_bytes());
+    for _ in 0..PIN_ROUNDS {
+        h = Sha256::digest(h);
+    }
+    h.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn valid_pin(pin: &str) -> bool {
+    (4..=8).contains(&pin.len()) && pin.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn random_hex(bytes: usize) -> String {
+    let mut b = vec![0u8; bytes];
+    if getrandom::getrandom(&mut b).is_err() {
+        // Only reachable if the OS has no randomness; a clock-derived value still keeps ids and salts distinct.
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        b.iter_mut().enumerate().for_each(|(i, x)| *x = (t >> (i % 16 * 8)) as u8);
+    }
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn clean_name(raw: &str) -> AppResult<String> {
+    let n = raw.trim();
+    if n.is_empty() || n.chars().count() > 24 || n.chars().any(char::is_control) {
+        return Err(AppError::invalid("A profile name is 1 to 24 characters"));
+    }
+    Ok(n.to_owned())
+}
+
+fn clean_color(raw: &str) -> Option<String> {
+    let c = raw.trim();
+    (c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|d| d.is_ascii_hexdigit())).then(|| c.to_ascii_uppercase())
+}
+
+/// A profile id is ours (hex), never something that could point outside the profiles folder.
+fn safe_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 16 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+impl AppCore {
+    pub(crate) fn profile_store(&self) -> Arc<Mutex<Store>> {
+        self.profile.read().ok().and_then(|p| p.store.clone()).unwrap_or_else(|| self.store.clone())
+    }
+
+    pub(crate) fn active_profile_is_default(&self) -> bool {
+        self.profile.read().map(|p| p.id == DEFAULT_ID).unwrap_or(true)
+    }
+
+    pub(crate) fn active_profile_id(&self) -> String {
+        self.profile.read().map(|p| p.id.clone()).unwrap_or_else(|_| DEFAULT_ID.to_owned())
+    }
+
+    fn load_blob(&self) -> Blob {
+        let mut blob: Blob = self.store.lock().ok().and_then(|s| s.get_pref::<Blob>(KEY).ok().flatten()).unwrap_or_default();
+        if !blob.profiles.iter().any(|p| p.id == DEFAULT_ID) {
+            blob.profiles.insert(
+                0,
+                Record {
+                    id: DEFAULT_ID.into(),
+                    name: "Main".into(),
+                    color: PALETTE[0].into(),
+                    pin_salt: None,
+                    pin_hash: None,
+                    created_at: chrono::Utc::now().to_rfc3339(),
+                },
+            );
+        }
+        blob
+    }
+
+    fn save_blob(&self, blob: &Blob) -> AppResult<()> {
+        let mut s = self.store.lock().map_err(|_| AppError::new(ErrorCode::Storage, "database lock poisoned"))?;
+        s.set_pref(KEY, blob, false).map_err(AppError::from)
+    }
+
+    fn profile_path(&self, id: &str) -> AppResult<PathBuf> {
+        if !safe_id(id) {
+            return Err(AppError::invalid("That isn't a profile"));
+        }
+        Ok(self.data_dir.join(DIR).join(format!("{id}.db")))
+    }
+
+    fn open_profile_store(&self, id: &str) -> AppResult<Arc<Mutex<Store>>> {
+        let path = self.profile_path(id)?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| AppError::new(ErrorCode::Storage, format!("can't create the profiles folder: {e}")))?;
+        }
+        Ok(Arc::new(Mutex::new(Store::open_profile(&path)?)))
+    }
+
+    /// At start-up: make sure the default profile exists, and decide whether to ask who is watching.
+    pub(crate) fn init_profiles(&self) {
+        let blob = self.load_blob();
+        let _ = self.save_blob(&blob);
+        if blob.profiles.len() <= 1 {
+            self.profile_chosen.store(true, Ordering::Relaxed);
+            return;
+        }
+        // Without the question, go straight back to whoever used it last, unless that profile has a PIN.
+        let last = blob.profiles.iter().find(|p| p.id == blob.last_used);
+        if let Some(rec) = last.filter(|r| !blob.ask_at_launch && r.pin_hash.is_none()) {
+            if rec.id == DEFAULT_ID {
+                self.profile_chosen.store(true, Ordering::Relaxed);
+            } else if let Ok(store) = self.open_profile_store(&rec.id) {
+                if let Ok(mut p) = self.profile.write() {
+                    *p = ActiveProfile { id: rec.id.clone(), store: Some(store) };
+                }
+                self.profile_chosen.store(true, Ordering::Relaxed);
+                let remember = self.profile_store().lock().ok().and_then(|s| s.get_pref::<Settings>("settings").ok().flatten());
+                self.remember_sub_delay.store(remember.is_some_and(|s| s.remember_subtitle_delay), Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn view_of(rec: &Record) -> ProfileView {
+        ProfileView {
+            id: rec.id.clone(),
+            name: rec.name.clone(),
+            color: rec.color.clone(),
+            has_pin: rec.pin_hash.is_some(),
+            is_default: rec.id == DEFAULT_ID,
+        }
+    }
+
+    pub fn profiles_view(&self) -> ProfilesView {
+        let blob = self.load_blob();
+        let active_id = self.profile.read().map(|p| p.id.clone()).unwrap_or_else(|_| DEFAULT_ID.into());
+        ProfilesView {
+            needs_choice: blob.profiles.len() > 1 && !self.profile_chosen.load(Ordering::Relaxed),
+            profiles: blob.profiles.iter().map(Self::view_of).collect(),
+            active_id,
+            ask_at_launch: blob.ask_at_launch,
+        }
+    }
+
+    /// Check a PIN for a profile that has one. Five wrong tries in a row lock the check for 30 seconds.
+    fn verify_pin(&self, rec: &Record, pin: Option<&str>) -> AppResult<()> {
+        let (Some(salt), Some(hash)) = (&rec.pin_salt, &rec.pin_hash) else { return Ok(()) };
+        let mut guard = self.pin_guard.lock().map_err(|_| AppError::new(ErrorCode::Storage, "lock"))?;
+        if guard.failures >= MAX_PIN_TRIES {
+            if guard.last_failure.is_some_and(|t| t.elapsed() < LOCKOUT) {
+                return Err(AppError::invalid("Too many wrong PINs. Wait half a minute and try again."));
+            }
+            guard.failures = 0;
+        }
+        let ok = pin.is_some_and(|p| valid_pin(p) && same(&hash_pin(salt, p), hash));
+        if ok {
+            *guard = PinGuard::default();
+            Ok(())
+        } else {
+            guard.failures += 1;
+            guard.last_failure = Some(Instant::now());
+            Err(AppError::invalid(if pin.is_none() { "This profile needs its PIN" } else { "That PIN isn't right" }))
+        }
+    }
+
+    /// Switch to a profile (asking for its PIN if it has one). Whatever is playing is stopped and its progress saved first.
+    pub async fn select_profile(&self, id: &str, pin: Option<String>) -> AppResult<ProfilesView> {
+        let mut blob = self.load_blob();
+        let rec = blob.profiles.iter().find(|p| p.id == id).cloned().ok_or_else(|| AppError::not_found("That profile doesn't exist"))?;
+        let already = self.profile.read().map(|p| p.id == id).unwrap_or(false);
+        // Staying on the profile that is already open doesn't need its PIN again, but the first choice at launch does.
+        if !(already && self.profile_chosen.load(Ordering::Relaxed)) {
+            self.verify_pin(&rec, pin.as_deref())?;
+        }
+        if !already {
+            let _ = self.stop().await; // saves progress to the profile that was watching
+            let store = if id == DEFAULT_ID { None } else { Some(self.open_profile_store(id)?) };
+            if let Ok(mut p) = self.profile.write() {
+                *p = ActiveProfile { id: id.to_owned(), store };
+            }
+            let settings = self.settings().await.unwrap_or_default();
+            self.remember_sub_delay.store(settings.remember_subtitle_delay, Ordering::Relaxed);
+            self.forget_subtitle_language();
+            self.forget_last_source_note();
+            self.clear_streams_view();
+        }
+        self.profile_chosen.store(true, Ordering::Relaxed);
+        blob.last_used = id.to_owned();
+        self.save_blob(&blob)?;
+        self.emit(AppEvent::ProfileChanged);
+        self.emit(AppEvent::LibraryChanged);
+        self.emit(AppEvent::SettingsChanged);
+        Ok(self.profiles_view())
+    }
+
+    /// Add a profile. Its settings start as a copy of the default profile's (so audio, buffering and the like
+    /// carry over), then are its own.
+    pub async fn create_profile(&self, name: &str, color: Option<String>, pin: Option<String>) -> AppResult<ProfileView> {
+        let name = clean_name(name)?;
+        let mut blob = self.load_blob();
+        if blob.profiles.len() >= MAX_PROFILES {
+            return Err(AppError::invalid(format!("Up to {MAX_PROFILES} profiles")));
+        }
+        if blob.profiles.iter().any(|p| p.name.eq_ignore_ascii_case(&name)) {
+            return Err(AppError::invalid("There's already a profile with that name"));
+        }
+        if pin.as_deref().is_some_and(|p| !valid_pin(p)) {
+            return Err(AppError::invalid("A PIN is 4 to 8 digits"));
+        }
+        let id = random_hex(4);
+        let color = color.as_deref().and_then(clean_color).unwrap_or_else(|| PALETTE[blob.profiles.len() % PALETTE.len()].to_owned());
+        let store = self.open_profile_store(&id)?;
+        let seed: Option<Settings> = self.store.lock().ok().and_then(|s| s.get_pref::<Settings>("settings").ok().flatten());
+        if let (Some(seed), Ok(mut s)) = (seed, store.lock()) {
+            let _ = s.set_pref("settings", &seed, false);
+        }
+        let (pin_salt, pin_hash) = match pin {
+            Some(p) => {
+                let salt = random_hex(16);
+                let hash = hash_pin(&salt, &p);
+                (Some(salt), Some(hash))
+            }
+            None => (None, None),
+        };
+        let rec = Record { id, name, color, pin_salt, pin_hash, created_at: chrono::Utc::now().to_rfc3339() };
+        let view = Self::view_of(&rec);
+        blob.profiles.push(rec);
+        self.save_blob(&blob)?;
+        self.emit(AppEvent::ProfileChanged);
+        Ok(view)
+    }
+
+    pub async fn update_profile(&self, id: &str, name: Option<String>, color: Option<String>) -> AppResult<ProfileView> {
+        let mut blob = self.load_blob();
+        let new_name = name.as_deref().map(clean_name).transpose()?;
+        if let Some(n) = &new_name
+            && blob.profiles.iter().any(|p| p.id != id && p.name.eq_ignore_ascii_case(n))
+        {
+            return Err(AppError::invalid("There's already a profile with that name"));
+        }
+        let rec = blob.profiles.iter_mut().find(|p| p.id == id).ok_or_else(|| AppError::not_found("That profile doesn't exist"))?;
+        if let Some(n) = new_name {
+            rec.name = n;
+        }
+        if let Some(c) = color.as_deref().and_then(clean_color) {
+            rec.color = c;
+        }
+        let view = Self::view_of(rec);
+        self.save_blob(&blob)?;
+        self.emit(AppEvent::ProfileChanged);
+        Ok(view)
+    }
+
+    /// Set, change or (with `new_pin: None`) remove a profile's PIN. Changing or removing one needs the current PIN.
+    pub async fn set_profile_pin(&self, id: &str, new_pin: Option<String>, current_pin: Option<String>) -> AppResult<ProfileView> {
+        let mut blob = self.load_blob();
+        if new_pin.as_deref().is_some_and(|p| !valid_pin(p)) {
+            return Err(AppError::invalid("A PIN is 4 to 8 digits"));
+        }
+        let rec = blob.profiles.iter_mut().find(|p| p.id == id).ok_or_else(|| AppError::not_found("That profile doesn't exist"))?;
+        self.verify_pin(&rec.clone(), current_pin.as_deref())?;
+        match new_pin {
+            Some(p) => {
+                let salt = random_hex(16);
+                rec.pin_hash = Some(hash_pin(&salt, &p));
+                rec.pin_salt = Some(salt);
+            }
+            None => {
+                rec.pin_hash = None;
+                rec.pin_salt = None;
+            }
+        }
+        let view = Self::view_of(rec);
+        self.save_blob(&blob)?;
+        self.emit(AppEvent::ProfileChanged);
+        Ok(view)
+    }
+
+    /// Delete a profile and everything in it (its history, saved titles and settings). The default profile can't be
+    /// deleted, and neither can the one in use.
+    pub async fn delete_profile(&self, id: &str, pin: Option<String>) -> AppResult<ProfilesView> {
+        if id == DEFAULT_ID {
+            return Err(AppError::invalid("The main profile can't be deleted"));
+        }
+        if self.profile.read().map(|p| p.id == id).unwrap_or(false) {
+            return Err(AppError::invalid("Switch to another profile before deleting this one"));
+        }
+        let mut blob = self.load_blob();
+        let rec = blob.profiles.iter().find(|p| p.id == id).cloned().ok_or_else(|| AppError::not_found("That profile doesn't exist"))?;
+        self.verify_pin(&rec, pin.as_deref())?;
+        blob.profiles.retain(|p| p.id != id);
+        if blob.last_used == id {
+            blob.last_used = DEFAULT_ID.into();
+        }
+        self.save_blob(&blob)?;
+        let path = self.profile_path(id)?;
+        for suffix in ["", "-wal", "-shm"] {
+            let mut p = path.clone().into_os_string();
+            p.push(suffix);
+            let _ = std::fs::remove_file(PathBuf::from(p));
+        }
+        self.emit(AppEvent::ProfileChanged);
+        Ok(self.profiles_view())
+    }
+
+    pub async fn set_ask_at_launch(&self, ask: bool) -> AppResult<ProfilesView> {
+        let mut blob = self.load_blob();
+        blob.ask_at_launch = ask;
+        self.save_blob(&blob)?;
+        Ok(self.profiles_view())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nimbus_domain::{MediaId, MediaSummary, MediaType};
+    use nimbus_playback::*;
+
+    struct Silent;
+    impl Player for Silent {
+        fn prepare(&self, _: MediaSource) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        fn play(&self) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        fn pause(&self) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        fn seek(&self, _: i64) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        fn select_audio_track(&self, _: i64) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        fn select_subtitle_track(&self, _: Option<i64>) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        fn set_subtitle_delay(&self, _: i64) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        fn set_volume(&self, _: f64) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        fn set_muted(&self, _: bool) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        fn stop(&self) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        fn snapshot(&self) -> PlayerSnapshot {
+            PlayerSnapshot::default()
+        }
+    }
+
+    fn summary(id: &str) -> MediaSummary {
+        MediaSummary {
+            id: MediaId::from_stremio(id).unwrap(),
+            media_type: MediaType::Movie,
+            name: format!("Title {id}"),
+            poster: None,
+            poster_shape: Default::default(),
+            release_info: None,
+            rating: None,
+            genres: vec![],
+            description: None,
+            provider_id: "p".into(),
+        }
+    }
+
+    async fn core() -> Arc<AppCore> {
+        AppCore::start_in_memory(|_| Arc::new(Silent)).await.unwrap()
+    }
+
+    async fn favorite_names(core: &AppCore) -> Vec<String> {
+        core.library().await.unwrap().favorites.into_iter().map(|m| m.name).collect()
+    }
+
+    #[test]
+    fn pins_are_checked_and_ids_cannot_escape_the_profiles_folder() {
+        assert!(valid_pin("1234") && valid_pin("12345678"));
+        for bad in ["", "123", "123456789", "12a4", "١٢٣٤", " 1234"] {
+            assert!(!valid_pin(bad), "{bad:?}");
+        }
+        assert!(hash_pin("salt", "1234") != hash_pin("salt", "1235"));
+        assert!(hash_pin("a", "1234") != hash_pin("b", "1234"), "salted");
+        assert!(safe_id("a1b2c3d4") && !safe_id("../x") && !safe_id("a/b") && !safe_id("") && !safe_id(&"a".repeat(17)));
+        assert_eq!(clean_color("#ffd400").as_deref(), Some("#FFD400"));
+        assert!(clean_color("red").is_none() && clean_color("#12345").is_none());
+        assert!(clean_name("  ").is_err() && clean_name(&"x".repeat(25)).is_err() && clean_name("Kids").is_ok());
+    }
+
+    #[tokio::test]
+    async fn each_profile_has_its_own_library_and_only_the_main_one_syncs() {
+        let core = core().await;
+        let view = core.profiles_view();
+        assert_eq!((view.profiles.len(), view.needs_choice, view.active_id.as_str()), (1, false, DEFAULT_ID));
+        core.pdb(|s| s.set_favorite(&summary("tt1"), true)).await.unwrap();
+        let outbox_before = core.status().await.unwrap().outbox_pending;
+
+        let kid = core.create_profile("Kid", None, None).await.unwrap();
+        assert!(!kid.has_pin && !kid.is_default);
+        core.select_profile(&kid.id, None).await.unwrap();
+        assert!(favorite_names(&core).await.is_empty(), "a new profile starts empty");
+        core.pdb(|s| s.set_favorite(&summary("tt2"), true)).await.unwrap();
+        core.pdb(|s| s.save_progress(&summary("tt2"), "", None, 30_000, 100_000).map(|_| ())).await.unwrap();
+        assert_eq!(favorite_names(&core).await, vec!["Title tt2"]);
+        assert_eq!(core.library().await.unwrap().continue_watching.len(), 1);
+        assert_eq!(core.status().await.unwrap().outbox_pending, outbox_before, "nothing from another profile goes to the sync server");
+
+        core.select_profile(DEFAULT_ID, None).await.unwrap();
+        assert_eq!(favorite_names(&core).await, vec!["Title tt1"], "the main profile never saw the other one's titles");
+        assert!(core.library().await.unwrap().continue_watching.is_empty());
+    }
+
+    #[tokio::test]
+    async fn settings_start_as_a_copy_then_belong_to_the_profile() {
+        let core = core().await;
+        let mut s = core.settings().await.unwrap();
+        s.theme = crate::Theme::Light;
+        s.audio_downmix = true;
+        core.set_settings(s).await.unwrap();
+        let outbox = core.status().await.unwrap().outbox_pending;
+
+        let p = core.create_profile("Guest", Some("#112233".into()), None).await.unwrap();
+        assert_eq!(p.color, "#112233");
+        core.select_profile(&p.id, None).await.unwrap();
+        let mut g = core.settings().await.unwrap();
+        assert!(g.audio_downmix && g.theme == crate::Theme::Light, "copied from the main profile when created");
+        g.theme = crate::Theme::System;
+        core.set_settings(g).await.unwrap();
+        assert_eq!(core.status().await.unwrap().outbox_pending, outbox, "another profile's settings never sync");
+
+        core.select_profile(DEFAULT_ID, None).await.unwrap();
+        assert_eq!(core.settings().await.unwrap().theme, crate::Theme::Light, "the main profile's settings were left alone");
+    }
+
+    #[tokio::test]
+    async fn a_pin_is_required_and_wrong_guesses_are_limited() {
+        let core = core().await;
+        assert!(core.create_profile("Short", None, Some("12".into())).await.is_err());
+        let p = core.create_profile("Locked", None, Some("2468".into())).await.unwrap();
+        assert!(p.has_pin);
+        assert!(core.select_profile(&p.id, None).await.is_err(), "no PIN given");
+        assert!(core.select_profile(&p.id, Some("1111".into())).await.is_err());
+        assert!(core.profiles_view().active_id == DEFAULT_ID, "a failed attempt changes nothing");
+        core.select_profile(&p.id, Some("2468".into())).await.unwrap();
+        assert_eq!(core.profiles_view().active_id, p.id);
+
+        // Changing or removing the PIN needs the current one.
+        assert!(core.set_profile_pin(&p.id, None, None).await.is_err());
+        assert!(core.set_profile_pin(&p.id, None, Some("9999".into())).await.is_err());
+        assert!(!core.set_profile_pin(&p.id, None, Some("2468".into())).await.unwrap().has_pin);
+        assert!(
+            core.set_profile_pin(&p.id, Some("1357".into()), None).await.unwrap().has_pin,
+            "setting one on an open profile needs nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn five_wrong_pins_in_a_row_lock_the_check_for_a_while() {
+        let core = core().await;
+        let p = core.create_profile("Locked", None, Some("2468".into())).await.unwrap();
+        for _ in 0..5 {
+            assert!(core.select_profile(&p.id, Some("0000".into())).await.is_err());
+        }
+        let e = core.select_profile(&p.id, Some("2468".into())).await.unwrap_err();
+        assert!(e.message.contains("Too many"), "even the right PIN waits: {}", e.message);
+    }
+
+    #[tokio::test]
+    async fn profiles_can_be_renamed_and_deleted_but_not_the_main_or_active_one() {
+        let core = core().await;
+        let a = core.create_profile("Alex", None, None).await.unwrap();
+        assert!(core.create_profile("alex", None, None).await.is_err(), "names are unique, ignoring case");
+        let renamed = core.update_profile(&a.id, Some("Alexandra".into()), Some("#ff0000".into())).await.unwrap();
+        assert_eq!((renamed.name.as_str(), renamed.color.as_str()), ("Alexandra", "#FF0000"));
+        assert!(core.delete_profile(DEFAULT_ID, None).await.is_err());
+        core.select_profile(&a.id, None).await.unwrap();
+        core.pdb(|s| s.set_favorite(&summary("tt3"), true)).await.unwrap();
+        assert!(core.delete_profile(&a.id, None).await.is_err(), "can't delete the profile in use");
+        let file = core.profile_path(&a.id).unwrap();
+        assert!(file.exists());
+        core.select_profile(DEFAULT_ID, None).await.unwrap();
+        let left = core.delete_profile(&a.id, None).await.unwrap();
+        assert_eq!(left.profiles.len(), 1);
+        assert!(!file.exists(), "its data is gone with it");
+        for n in (0..MAX_PROFILES).map(|i| format!("P{i}")) {
+            let _ = core.create_profile(&n, None, None).await;
+        }
+        assert!(core.create_profile("One too many", None, None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_app_asks_who_is_watching_after_a_restart_unless_told_not_to() {
+        let dir = std::env::temp_dir().join(format!("nimbus-profiles-{}", uuid::Uuid::new_v4()));
+        let kid_id;
+        {
+            let core = AppCore::start(&dir, |_| Arc::new(Silent)).await.unwrap();
+            kid_id = core.create_profile("Kid", None, None).await.unwrap().id;
+            core.select_profile(&kid_id, None).await.unwrap();
+            core.pdb(|s| s.set_favorite(&summary("tt9"), true)).await.unwrap();
+        }
+        {
+            let core = AppCore::start(&dir, |_| Arc::new(Silent)).await.unwrap();
+            let v = core.profiles_view();
+            assert!(v.needs_choice && v.ask_at_launch && v.active_id == DEFAULT_ID, "two profiles: ask first");
+            core.select_profile(&kid_id, None).await.unwrap();
+            assert_eq!(favorite_names(&core).await, vec!["Title tt9"], "the profile's data was kept");
+            assert!(!core.profiles_view().needs_choice);
+            core.set_ask_at_launch(false).await.unwrap();
+        }
+        {
+            let core = AppCore::start(&dir, |_| Arc::new(Silent)).await.unwrap();
+            let v = core.profiles_view();
+            assert!(!v.needs_choice && v.active_id == kid_id, "straight back to whoever used it last");
+            assert_eq!(favorite_names(&core).await, vec!["Title tt9"]);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

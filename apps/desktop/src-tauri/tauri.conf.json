@@ -1,0 +1,56 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Nimbus",
+  "version": "0.3.0",
+  "identifier": "dev.nimbus.media",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:5173",
+    "beforeDevCommand": "pnpm dev",
+    "beforeBuildCommand": "pnpm build"
+  },
+  
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Nimbus",
+        "width": 1360,
+        "height": 860,
+        "minWidth": 960,
+        "minHeight": 620,
+        "backgroundColor": "#070B16"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self'; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "createUpdaterArtifacts": true,
+    "category": "Video",
+    "publisher": "nrpe",
+    "copyright": "Copyright (c) 2026 nrpe",
+    "license": "GPL-3.0-or-later",
+    "shortDescription": "Local-first media discovery and playback",
+    "linux": {
+      "deb": { "depends": ["libmpv2"] },
+      "rpm": { "depends": ["libmpv.so.2()(64bit)"] }
+    },
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIyRTcxNjJDN0M1MDBCOTgKUldTWUMxQjhMQmJuSWppdFBOeXBGQTUrVUMxZTRzUmh0dXhTSnpzbnFoOGdLUlROMTFBK0lQYkMK",
+      "endpoints": [
+        "https://github.com/nrpeeee/nimbus/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

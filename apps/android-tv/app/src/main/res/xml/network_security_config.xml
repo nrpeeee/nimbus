@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Add-ons and streams are often plain HTTP (home servers, local add-ons).
+     Which hosts the app may reach is decided by the Rust core's network
+     policy (private/loopback addresses need explicit approval), not here. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

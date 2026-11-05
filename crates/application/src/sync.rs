@@ -1,0 +1,789 @@
+//! Account sync: sign-in, the background sync loop, and the commands the UI
+//! calls. Everything here is optional; with sync off the app is unchanged.
+//!
+//! One cycle pushes the outbox (oldest first, compacted to the latest change
+//! per record), then pulls changes after the saved cursor and merges them
+//! into the local database. Cycles run shortly after a local change, every
+//! minute while signed in, and with exponential backoff (plus jitter) after
+//! network errors. Tokens: the refresh token lives in the platform's secret
+//! store (Windows Credential Manager, macOS Keychain, Secret Service, Android
+//! Keystore); access tokens only in memory.
+
+use crate::settings::{LOCAL_ONLY_FIELDS, SETTINGS_KEY, sync_fields};
+use crate::{AppCore, AppError, AppEvent, AppResult, ErrorCode};
+use chrono::{DateTime, Utc};
+use nimbus_local_store::{OutboxEntry, Store};
+use nimbus_sync_client::{ServerInfo, SyncClient, SyncError, TokenSet, qr_rows};
+use nimbus_sync_protocol::{DeviceInfo, OpStatus, Operation, PushOp, PushRequest, RegisterDevice, SyncMedia};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use uuid::Uuid;
+
+/// Local-only preference holding the sync configuration (never synced).
+const SYNC_KEY: &str = "sync";
+const REFRESH_SECRET: &str = "sync.refresh_token";
+const BATCH: usize = 200;
+const POLL: Duration = Duration::from_secs(60);
+const DEBOUNCE: Duration = Duration::from_secs(2);
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Where the platform keeps secrets (implemented per platform).
+pub trait SecretStore: Send + Sync {
+    fn get(&self, key: &str) -> Option<String>;
+    fn set(&self, key: &str, value: &str) -> Result<(), String>;
+    fn delete(&self, key: &str);
+}
+
+/// Secrets in memory only (tests; platforms without a keystore sign in each launch).
+#[derive(Default)]
+pub struct MemorySecrets(Mutex<HashMap<String, String>>);
+
+impl SecretStore for MemorySecrets {
+    fn get(&self, key: &str) -> Option<String> {
+        self.0.lock().ok()?.get(key).cloned()
+    }
+    fn set(&self, key: &str, value: &str) -> Result<(), String> {
+        self.0.lock().map_err(|e| e.to_string())?.insert(key.into(), value.into());
+        Ok(())
+    }
+    fn delete(&self, key: &str) {
+        if let Ok(mut m) = self.0.lock() {
+            m.remove(key);
+        }
+    }
+}
+
+/// What the shell tells the core about this device.
+pub struct SyncPlatform {
+    /// Shown in the account's device list, e.g. "Living room TV".
+    pub device_name: String,
+    /// e.g. `windows`, `linux`, `android-tv`.
+    pub platform: String,
+    pub secrets: Arc<dyn SecretStore>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct SyncPrefs {
+    server_url: Option<String>,
+    info: Option<ServerInfo>,
+    signed_in: bool,
+    account_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum LoginView {
+    /// Open `url` in the system browser; the app hears back on a loopback port.
+    #[serde(rename_all = "camelCase")]
+    Browser { url: String },
+    /// Show the code (and the QR code) and wait for approval on another device.
+    #[serde(rename_all = "camelCase")]
+    Device {
+        user_code: String,
+        verification_uri: String,
+        verification_uri_complete: Option<String>,
+        /// Rows of `'1'`/`'0'` modules for the QR code.
+        qr: Vec<String>,
+        expires_at: DateTime<Utc>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncPhase {
+    Off,
+    SigningIn,
+    Syncing,
+    Idle,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncStatusView {
+    /// False when the shell hasn't set up sync (no secret store).
+    pub available: bool,
+    pub server_url: Option<String>,
+    pub signed_in: bool,
+    pub account_name: Option<String>,
+    pub phase: SyncPhase,
+    pub last_sync_at: Option<String>,
+    pub last_error: Option<String>,
+    /// Local changes not yet on the server.
+    pub pending: i64,
+    pub login: Option<LoginView>,
+    pub supports_browser: bool,
+    pub supports_device: bool,
+    pub device_name: Option<String>,
+}
+
+pub(crate) struct SyncRuntime {
+    platform: Option<SyncPlatform>,
+    client: SyncClient,
+    tokens: Option<TokenSet>,
+    phase: SyncPhase,
+    last_error: Option<String>,
+    login: Option<(LoginView, tokio::task::AbortHandle)>,
+    engine: bool,
+}
+
+impl Default for SyncRuntime {
+    fn default() -> Self {
+        Self {
+            platform: None,
+            client: SyncClient::new(),
+            tokens: None,
+            phase: SyncPhase::Off,
+            last_error: None,
+            login: None,
+            engine: false,
+        }
+    }
+}
+
+fn sync_err(e: SyncError) -> AppError {
+    let code = match e {
+        SyncError::Network(_) => ErrorCode::Network,
+        SyncError::Config(_) => ErrorCode::Invalid,
+        _ => ErrorCode::Provider,
+    };
+    AppError::new(code, e.to_string())
+}
+
+fn backoff(attempt: u32) -> Duration {
+    let base = 2u64.saturating_pow(attempt.min(8)).min(300);
+    // ±50% jitter so many devices don't retry in lockstep.
+    let mut b = [0u8; 1];
+    let _ = getrandom::getrandom(&mut b);
+    let factor = 0.5 + (b[0] as f64 / 255.0);
+    Duration::from_secs_f64((base as f64 * factor).max(1.0))
+}
+
+impl AppCore {
+    fn rt(&self) -> std::sync::MutexGuard<'_, SyncRuntime> {
+        self.sync.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    async fn sync_prefs(&self) -> AppResult<SyncPrefs> {
+        Ok(self.db(|s| s.get_pref::<SyncPrefs>(SYNC_KEY)).await?.unwrap_or_default())
+    }
+
+    async fn save_sync_prefs(&self, p: SyncPrefs) -> AppResult<()> {
+        self.db(move |s| s.set_pref(SYNC_KEY, &p, false)).await
+    }
+
+    fn emit_sync(&self) {
+        self.emit(AppEvent::SyncChanged);
+    }
+
+    /// Called by the shell once at startup. Resumes syncing if signed in.
+    pub async fn configure_sync(self: &Arc<Self>, platform: SyncPlatform) -> AppResult<()> {
+        self.rt().platform = Some(platform);
+        if self.sync_prefs().await?.signed_in {
+            self.rt().phase = SyncPhase::Idle;
+            self.start_sync_engine();
+        }
+        Ok(())
+    }
+
+    /// Note a local change: sync it soon.
+    pub(crate) fn sync_poke(&self) {
+        self.sync_wake.notify_one();
+    }
+
+    pub async fn sync_status(&self) -> AppResult<SyncStatusView> {
+        let prefs = self.sync_prefs().await?;
+        let (snap, pending) = self.db(|s| Ok((s.sync_snapshot()?, s.outbox_len()?))).await?;
+        let rt = self.rt();
+        Ok(SyncStatusView {
+            available: rt.platform.is_some(),
+            server_url: prefs.server_url,
+            signed_in: prefs.signed_in,
+            account_name: prefs.account_name,
+            phase: rt.phase,
+            last_sync_at: snap.last_success_at,
+            last_error: rt.last_error.clone(),
+            pending: if prefs.signed_in { pending } else { 0 },
+            login: rt.login.as_ref().map(|(v, _)| v.clone()),
+            supports_browser: prefs.info.as_ref().is_some_and(|i| i.supports_browser()),
+            supports_device: prefs.info.as_ref().is_some_and(|i| i.supports_device()),
+            device_name: rt.platform.as_ref().map(|p| p.device_name.clone()),
+        })
+    }
+
+    /// Point the app at a sync server (checks it and its identity provider).
+    pub async fn sync_set_server(&self, url: &str) -> AppResult<SyncStatusView> {
+        let mut prefs = self.sync_prefs().await?;
+        if prefs.signed_in {
+            return Err(AppError::invalid("sign out before changing the sync server"));
+        }
+        let client = self.rt().client.clone();
+        let info = client.discover(url).await.map_err(sync_err)?;
+        prefs.server_url = Some(info.base.clone());
+        prefs.info = Some(info);
+        self.save_sync_prefs(prefs).await?;
+        self.rt().last_error = None;
+        self.emit_sync();
+        self.sync_status().await
+    }
+
+    /// Start signing in. `method` is `browser` (desktop) or `device` (TV:
+    /// approve with a code on another device). Completes in the background;
+    /// watch for `syncChanged`.
+    pub async fn sync_sign_in(self: &Arc<Self>, method: &str) -> AppResult<LoginView> {
+        let prefs = self.sync_prefs().await?;
+        let info = prefs.info.clone().ok_or_else(|| AppError::invalid("set a sync server first"))?;
+        if self.rt().platform.is_none() {
+            return Err(AppError::invalid("sync isn't available in this build"));
+        }
+        self.sync_cancel_sign_in();
+        let client = self.rt().client.clone();
+        let core = self.clone();
+        let (view, task) = match method {
+            "browser" => {
+                let login = client.start_browser_login(&info).await.map_err(sync_err)?;
+                let view = LoginView::Browser { url: login.authorize_url.clone() };
+                let info2 = info.clone();
+                let task = tokio::spawn(async move {
+                    let r = client.finish_browser_login(&info2, login, LOGIN_TIMEOUT).await;
+                    core.finish_sign_in(info2, r).await;
+                });
+                (view, task)
+            }
+            "device" => {
+                let login = client.start_device_login(&info).await.map_err(sync_err)?;
+                let qr_text = login.verification_uri_complete.clone().unwrap_or_else(|| login.verification_uri.clone());
+                let view = LoginView::Device {
+                    user_code: login.user_code.clone(),
+                    verification_uri: login.verification_uri.clone(),
+                    verification_uri_complete: login.verification_uri_complete.clone(),
+                    qr: qr_rows(&qr_text),
+                    expires_at: login.expires_at,
+                };
+                let info2 = info.clone();
+                let task = tokio::spawn(async move {
+                    let r = client.finish_device_login(&info2, &login).await;
+                    core.finish_sign_in(info2, r).await;
+                });
+                (view, task)
+            }
+            other => return Err(AppError::invalid(format!("unknown sign-in method {other:?}"))),
+        };
+        {
+            let mut rt = self.rt();
+            rt.login = Some((view.clone(), task.abort_handle()));
+            rt.phase = SyncPhase::SigningIn;
+            rt.last_error = None;
+        }
+        self.emit_sync();
+        Ok(view)
+    }
+
+    pub fn sync_cancel_sign_in(&self) {
+        let had = {
+            let mut rt = self.rt();
+            let had = rt.login.take().map(|(_, h)| h.abort()).is_some();
+            if had && rt.phase == SyncPhase::SigningIn {
+                rt.phase = SyncPhase::Off;
+            }
+            had
+        };
+        if had {
+            self.emit_sync();
+        }
+    }
+
+    async fn finish_sign_in(self: &Arc<Self>, info: ServerInfo, result: Result<TokenSet, SyncError>) {
+        let outcome = match result {
+            Ok(tokens) => self.complete_sign_in(info, tokens).await,
+            Err(e) => Err(sync_err(e)),
+        };
+        {
+            let mut rt = self.rt();
+            rt.login = None;
+            match &outcome {
+                Ok(()) => {
+                    rt.phase = SyncPhase::Idle;
+                    rt.last_error = None;
+                }
+                Err(e) => {
+                    rt.phase = SyncPhase::Off;
+                    rt.last_error = Some(e.message.clone());
+                }
+            }
+        }
+        self.emit_sync();
+        if outcome.is_ok() {
+            self.start_sync_engine();
+        }
+    }
+
+    async fn complete_sign_in(&self, info: ServerInfo, tokens: TokenSet) -> AppResult<()> {
+        let refresh = tokens.refresh_token.clone().ok_or_else(|| {
+            AppError::new(ErrorCode::Provider, "the identity provider didn't issue a refresh token (enable offline_access for this client)")
+        })?;
+        let (secrets, name, platform, client) = {
+            let rt = self.rt();
+            let p = rt.platform.as_ref().ok_or_else(|| AppError::invalid("sync isn't available"))?;
+            (p.secrets.clone(), p.device_name.clone(), p.platform.clone(), rt.client.clone())
+        };
+        // Register; a revoked id from an earlier session is replaced with a fresh one.
+        let mut device = self.sync_device_id().await?;
+        let reg = |d: Uuid| RegisterDevice { device_id: d, name: name.clone(), platform: platform.clone() };
+        match client.register(&info, &tokens.access_token, &reg(device)).await {
+            Err(SyncError::DeviceRevoked) => {
+                device = Uuid::parse_str(&self.db(|s| s.rotate_device_id()).await?).map_err(|e| AppError::invalid(e.to_string()))?;
+                client.register(&info, &tokens.access_token, &reg(device)).await.map_err(sync_err)?;
+            }
+            other => {
+                other.map_err(sync_err)?;
+            }
+        }
+        let account = client.account(&info, &tokens.access_token, device).await.map_err(sync_err)?;
+        secrets.set(REFRESH_SECRET, &refresh).map_err(|e| AppError::new(ErrorCode::Storage, format!("can't save the sign-in: {e}")))?;
+        self.rt().tokens = Some(tokens);
+        // Merge this device's whole library into the account.
+        let fields = sync_fields(&self.settings().await?);
+        self.db(move |s| {
+            s.set_sync_cursor(None)?;
+            s.enqueue_full_upload(&fields)
+        })
+        .await?;
+        let mut prefs = self.sync_prefs().await?;
+        prefs.signed_in = true;
+        prefs.account_name = account.display_name;
+        prefs.info = Some(info);
+        self.save_sync_prefs(prefs).await
+    }
+
+    async fn sync_device_id(&self) -> AppResult<Uuid> {
+        let id = self.db(|s| s.device_id()).await?;
+        Uuid::parse_str(&id).map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))
+    }
+
+    /// Sign out on this device. Local data stays. `reason` is shown if set.
+    async fn local_sign_out(&self, reason: Option<String>, rotate_device: bool) -> AppResult<()> {
+        let secrets = self.rt().platform.as_ref().map(|p| p.secrets.clone());
+        if let Some(s) = secrets {
+            s.delete(REFRESH_SECRET);
+        }
+        let mut prefs = self.sync_prefs().await?;
+        prefs.signed_in = false;
+        prefs.account_name = None;
+        self.save_sync_prefs(prefs).await?;
+        if rotate_device {
+            self.db(|s| s.rotate_device_id()).await?;
+        }
+        {
+            let mut rt = self.rt();
+            rt.tokens = None;
+            rt.phase = SyncPhase::Off;
+            rt.last_error = reason;
+        }
+        self.emit_sync();
+        Ok(())
+    }
+
+    pub async fn sync_sign_out(&self) -> AppResult<SyncStatusView> {
+        // Best effort: remove this device from the account's list.
+        if let Ok((info, token, device)) = self.authed().await {
+            let client = self.rt().client.clone();
+            let _ = tokio::time::timeout(Duration::from_secs(5), client.revoke(&info, &token, device, device)).await;
+        }
+        self.local_sign_out(None, true).await?;
+        self.sync_status().await
+    }
+
+    /// A fresh access token (refreshing if needed) plus what goes with it.
+    async fn authed(&self) -> AppResult<(ServerInfo, String, Uuid)> {
+        self.authed_inner(false).await
+    }
+
+    async fn authed_inner(&self, force_refresh: bool) -> AppResult<(ServerInfo, String, Uuid)> {
+        let prefs = self.sync_prefs().await?;
+        let info = prefs.info.filter(|_| prefs.signed_in).ok_or_else(|| AppError::invalid("not signed in to sync"))?;
+        let device = self.sync_device_id().await?;
+        let _guard = self.sync_token_lock.lock().await;
+        let (current, secrets, client) = {
+            let rt = self.rt();
+            (rt.tokens.clone(), rt.platform.as_ref().map(|p| p.secrets.clone()), rt.client.clone())
+        };
+        if let Some(t) = current.filter(|t| !t.stale() && !force_refresh) {
+            return Ok((info, t.access_token, device));
+        }
+        let secrets = secrets.ok_or_else(|| AppError::invalid("sync isn't available"))?;
+        let Some(refresh) = secrets.get(REFRESH_SECRET) else {
+            self.local_sign_out(Some("Sign in again to keep syncing.".into()), false).await?;
+            return Err(AppError::new(ErrorCode::Provider, "not signed in to sync"));
+        };
+        match client.refresh(&info, &refresh).await {
+            Ok(t) => {
+                if let Some(r) = &t.refresh_token
+                    && *r != refresh
+                {
+                    secrets.set(REFRESH_SECRET, r).map_err(|e| AppError::new(ErrorCode::Storage, e))?;
+                }
+                let token = t.access_token.clone();
+                self.rt().tokens = Some(t);
+                Ok((info, token, device))
+            }
+            Err(SyncError::SignInExpired) => {
+                self.local_sign_out(Some("Your sign-in expired. Sign in again to keep syncing.".into()), false).await?;
+                Err(sync_err(SyncError::SignInExpired))
+            }
+            Err(e) => Err(sync_err(e)),
+        }
+    }
+
+    /// Run an API call, refreshing the access token once if it was refused.
+    async fn with_auth<T, F, Fut>(&self, f: F) -> AppResult<T>
+    where
+        F: Fn(SyncClient, ServerInfo, String, Uuid) -> Fut,
+        Fut: std::future::Future<Output = Result<T, SyncError>>,
+    {
+        let client = self.rt().client.clone();
+        let (info, token, device) = self.authed().await?;
+        match f(client.clone(), info, token, device).await {
+            Err(SyncError::Unauthorized) => {
+                let (info, token, device) = self.authed_inner(true).await?;
+                f(client, info, token, device).await.map_err(sync_err)
+            }
+            other => other.map_err(sync_err),
+        }
+    }
+
+    async fn handle_fatal(&self, e: &SyncError) -> AppResult<bool> {
+        let reason = match e {
+            SyncError::DeviceRevoked => "This device was signed out from another device.",
+            SyncError::DeviceNotRegistered => "The cloud copy of your library was deleted. Sign in again to start syncing.",
+            _ => return Ok(false),
+        };
+        self.local_sign_out(Some(reason.into()), true).await?;
+        Ok(true)
+    }
+
+    // ───────────────────────────── the loop ─────────────────────────────
+
+    fn start_sync_engine(self: &Arc<Self>) {
+        {
+            let mut rt = self.rt();
+            if rt.engine {
+                self.sync_poke();
+                return;
+            }
+            rt.engine = true;
+        }
+        let core = self.clone();
+        tokio::spawn(async move {
+            let mut failures = 0u32;
+            let mut delay = Duration::ZERO;
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep(delay) => {}
+                    _ = core.sync_wake.notified() => tokio::time::sleep(DEBOUNCE).await,
+                }
+                if !core.sync_prefs().await.map(|p| p.signed_in).unwrap_or(false) {
+                    break;
+                }
+                match core.sync_cycle().await {
+                    Ok(()) => {
+                        failures = 0;
+                        delay = POLL;
+                    }
+                    Err(CycleError::Stopped) => break,
+                    Err(CycleError::Retry) => {
+                        failures += 1;
+                        delay = backoff(failures);
+                    }
+                }
+            }
+            core.rt().engine = false;
+        });
+    }
+
+    /// Sync now and wait for the result.
+    pub async fn sync_now(&self) -> AppResult<SyncStatusView> {
+        if !self.sync_prefs().await?.signed_in {
+            return Err(AppError::invalid("not signed in to sync"));
+        }
+        let _ = self.sync_cycle().await;
+        self.sync_status().await
+    }
+
+    async fn sync_cycle(&self) -> Result<(), CycleError> {
+        let _cycle = self.sync_cycle_lock.lock().await;
+        self.rt().phase = SyncPhase::Syncing;
+        self.emit_sync();
+        let r = self.sync_cycle_inner().await;
+        let stopped = match &r {
+            Err(SyncFailure::Fatal(e)) => self.handle_fatal(e).await.unwrap_or(false),
+            _ => false,
+        };
+        let signed_in = self.sync_prefs().await.map(|p| p.signed_in).unwrap_or(false);
+        {
+            let mut rt = self.rt();
+            match &r {
+                Ok(()) => {
+                    rt.phase = SyncPhase::Idle;
+                    rt.last_error = None;
+                }
+                Err(_) if stopped || !signed_in => rt.phase = SyncPhase::Off,
+                Err(e) => {
+                    rt.phase = SyncPhase::Error;
+                    rt.last_error = Some(e.message());
+                }
+            }
+        }
+        self.emit_sync();
+        match r {
+            Ok(()) => Ok(()),
+            Err(_) if stopped || !signed_in => Err(CycleError::Stopped),
+            Err(_) => Err(CycleError::Retry),
+        }
+    }
+
+    async fn sync_cycle_inner(&self) -> Result<(), SyncFailure> {
+        // Push.
+        loop {
+            let (ops, answered_locally, sent_ids) = self
+                .db(|s| {
+                    s.compact_outbox()?;
+                    let entries = s.pending_outbox(BATCH)?;
+                    Ok(build_ops(s, &entries))
+                })
+                .await?;
+            if !answered_locally.is_empty() {
+                self.db(move |s| s.delete_outbox(&answered_locally)).await?;
+            }
+            if ops.is_empty() {
+                break;
+            }
+            let full = sent_ids.len() >= BATCH;
+            let req = PushRequest { operations: ops };
+            let resp = self
+                .api(|c, i, t, d| {
+                    let req = req.clone();
+                    async move { c.push(&i, &t, d, &req).await }
+                })
+                .await?;
+            let rejected = resp.results.iter().filter(|r| r.status == OpStatus::Rejected).count();
+            if rejected > 0 {
+                tracing::warn!(rejected, "sync server rejected some changes; dropping them");
+            }
+            // Every outbox entry that produced these operations is now answered.
+            self.db(move |s| s.delete_outbox(&sent_ids)).await?;
+            if !full {
+                break;
+            }
+        }
+        // Pull.
+        let mut cursor = self.db(|s| s.sync_snapshot()).await?.cursor.unwrap_or_default();
+        let mut library = false;
+        let mut settings = false;
+        loop {
+            let c = cursor.clone();
+            let page = self
+                .api(|cl, i, t, d| {
+                    let c = c.clone();
+                    async move { cl.changes(&i, &t, d, &c).await }
+                })
+                .await?;
+            let records = page.records;
+            let next = page.cursor.clone();
+            let out = self
+                .db(move |s| {
+                    let out = s.apply_sync_records(&records, SETTINGS_KEY)?;
+                    s.set_sync_cursor(Some(&next))?;
+                    Ok(out)
+                })
+                .await?;
+            library |= out.library_changed;
+            settings |= out.settings_changed;
+            cursor = page.cursor;
+            if !page.has_more {
+                break;
+            }
+        }
+        self.db(|s| s.mark_sync_success()).await?;
+        if library {
+            self.emit(AppEvent::LibraryChanged);
+        }
+        if settings {
+            self.forget_settings();
+            self.emit(AppEvent::SettingsChanged);
+        }
+        Ok(())
+    }
+
+    /// Like `with_auth` but keeps fatal sync errors distinguishable.
+    async fn api<T, F, Fut>(&self, f: F) -> Result<T, SyncFailure>
+    where
+        F: Fn(SyncClient, ServerInfo, String, Uuid) -> Fut,
+        Fut: std::future::Future<Output = Result<T, SyncError>>,
+    {
+        let client = self.rt().client.clone();
+        let (info, token, device) = self.authed().await.map_err(SyncFailure::App)?;
+        match f(client.clone(), info, token, device).await {
+            Err(SyncError::Unauthorized) => {
+                let (info, token, device) = self.authed_inner(true).await.map_err(SyncFailure::App)?;
+                f(client, info, token, device).await.map_err(SyncFailure::from)
+            }
+            other => other.map_err(SyncFailure::from),
+        }
+    }
+
+    // ───────────────────────────── account ─────────────────────────────
+
+    pub async fn sync_devices(&self) -> AppResult<Vec<DeviceInfo>> {
+        self.with_auth(|c, i, t, d| async move { c.devices(&i, &t, d).await }).await
+    }
+
+    pub async fn sync_revoke_device(&self, id: Uuid) -> AppResult<()> {
+        let me = self.sync_device_id().await?;
+        self.with_auth(|c, i, t, d| async move { c.revoke(&i, &t, d, id).await }).await?;
+        if id == me {
+            self.local_sign_out(None, true).await?;
+        }
+        Ok(())
+    }
+
+    /// Delete everything stored on the sync server for this account and sign
+    /// out here. The library on this device stays.
+    pub async fn sync_delete_cloud_data(&self) -> AppResult<SyncStatusView> {
+        self.with_auth(|c, i, t, d| async move { c.delete_account_data(&i, &t, d).await }).await?;
+        self.local_sign_out(None, true).await?;
+        self.sync_status().await
+    }
+}
+
+enum CycleError {
+    Stopped,
+    Retry,
+}
+
+enum SyncFailure {
+    App(AppError),
+    Fatal(SyncError),
+    Other(SyncError),
+}
+
+impl SyncFailure {
+    fn message(&self) -> String {
+        match self {
+            Self::App(e) => e.message.clone(),
+            Self::Fatal(e) | Self::Other(e) => e.to_string(),
+        }
+    }
+}
+
+impl From<SyncError> for SyncFailure {
+    fn from(e: SyncError) -> Self {
+        match e {
+            SyncError::DeviceRevoked | SyncError::DeviceNotRegistered => Self::Fatal(e),
+            other => Self::Other(other),
+        }
+    }
+}
+
+impl From<AppError> for SyncFailure {
+    fn from(e: AppError) -> Self {
+        Self::App(e)
+    }
+}
+
+/// Turn outbox entries into operations. Returns the operations, entries that
+/// can't be sent (dropped), and the ids of entries the operations came from.
+fn build_ops(s: &Store, entries: &[OutboxEntry]) -> (Vec<PushOp>, Vec<String>, Vec<String>) {
+    let mut ops = vec![];
+    let mut drop = vec![];
+    let mut sent = vec![];
+    let shareable = nimbus_security::is_shareable_url;
+    for e in entries {
+        let p = &e.payload;
+        let at: DateTime<Utc> = p
+            .get("at")
+            .and_then(|v| v.as_str())
+            .or(Some(e.created_at.as_str()))
+            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| t.with_timezone(&Utc))
+            .unwrap_or_else(Utc::now);
+        let Ok(op_id) = Uuid::parse_str(&e.operation_id) else {
+            drop.push(e.operation_id.clone());
+            continue;
+        };
+        let media = |key: &str| -> Option<SyncMedia> {
+            let id = p.get(key)?.as_str()?.parse().ok()?;
+            let m = s.get_media(&id).ok()??;
+            Some(SyncMedia::from_summary(&m, shareable))
+        };
+        let mut produced: Vec<PushOp> = vec![];
+        match e.entity_type.as_str() {
+            "favorite" => {
+                if let (Some(m), Some(f)) = (media("mediaId"), p.get("favorite").and_then(|v| v.as_bool())) {
+                    produced.push(PushOp { operation_id: op_id, op: Operation::Favorite { media: m, favorite: f, at } });
+                }
+            }
+            "progress" if p.get("hidden").is_some() => {
+                if let Some(id) = p.get("mediaId").and_then(|v| v.as_str()).and_then(|v| v.parse().ok()) {
+                    produced.push(PushOp { operation_id: op_id, op: Operation::HideProgress { media_id: id, at } });
+                }
+            }
+            "progress" => {
+                if let Some(m) = media("mediaId") {
+                    let video_id = p.get("videoId").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+                    let video_title = p
+                        .get("videoTitle")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned)
+                        .or_else(|| s.video_title(&m.id, &video_id).ok().flatten());
+                    let num = |k: &str| p.get(k).and_then(|v| v.as_i64()).unwrap_or(0).max(0);
+                    produced.push(PushOp {
+                        operation_id: op_id,
+                        op: Operation::Progress {
+                            media: m,
+                            video_id,
+                            video_title,
+                            position_ms: num("positionMs"),
+                            duration_ms: num("durationMs"),
+                            completed: p.get("completed").and_then(|v| v.as_bool()).unwrap_or(false),
+                            at,
+                        },
+                    });
+                }
+            }
+            "preference" => {
+                let key = p.get("key").and_then(|v| v.as_str()).unwrap_or("");
+                let value = p.get("value").cloned().unwrap_or(serde_json::Value::Null);
+                if key == SETTINGS_KEY {
+                    // Older app versions queued the whole settings object; split it per field.
+                    if let serde_json::Value::Object(m) = value {
+                        for (field, v) in m {
+                            if LOCAL_ONLY_FIELDS.contains(&field.as_str()) {
+                                continue;
+                            }
+                            produced.push(PushOp {
+                                operation_id: Uuid::new_v5(&op_id, field.as_bytes()),
+                                op: Operation::Preference { key: format!("{SETTINGS_KEY}.{field}"), value: v, at },
+                            });
+                        }
+                    }
+                } else if let Some(field) = key.strip_prefix("settings.")
+                    && !LOCAL_ONLY_FIELDS.contains(&field)
+                {
+                    produced.push(PushOp { operation_id: op_id, op: Operation::Preference { key: key.to_owned(), value, at } });
+                }
+            }
+            _ => {}
+        }
+        if produced.is_empty() {
+            drop.push(e.operation_id.clone());
+        } else {
+            ops.extend(produced);
+            sent.push(e.operation_id.clone());
+        }
+    }
+    (ops, drop, sent)
+}

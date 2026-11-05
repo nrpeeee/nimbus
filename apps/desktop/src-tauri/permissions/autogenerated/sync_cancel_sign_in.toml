@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sync-cancel-sign-in"
+description = "Enables the sync_cancel_sign_in command without any pre-configured scope."
+commands.allow = ["sync_cancel_sign_in"]
+
+[[permission]]
+identifier = "deny-sync-cancel-sign-in"
+description = "Denies the sync_cancel_sign_in command without any pre-configured scope."
+commands.deny = ["sync_cancel_sign_in"]

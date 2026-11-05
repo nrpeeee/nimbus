@@ -1,0 +1,6 @@
+allowBuilds:
+  esbuild: true
+minimumReleaseAge: 1440
+overrides:
+  caniuse-lite: 1.0.30001819
+  node-releases: 2.0.60

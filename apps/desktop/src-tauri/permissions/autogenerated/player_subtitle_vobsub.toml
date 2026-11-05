@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-player-subtitle-vobsub"
+description = "Enables the player_subtitle_vobsub command without any pre-configured scope."
+commands.allow = ["player_subtitle_vobsub"]
+
+[[permission]]
+identifier = "deny-player-subtitle-vobsub"
+description = "Denies the player_subtitle_vobsub command without any pre-configured scope."
+commands.deny = ["player_subtitle_vobsub"]

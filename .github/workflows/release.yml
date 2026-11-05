@@ -1,0 +1,164 @@
+name: release
+
+# Push a tag like v0.3.1 to build, sign and publish a release.
+# The version in the tag must match apps/desktop/src-tauri/tauri.conf.json.
+#
+# Repository secrets (Settings -> Secrets and variables -> Actions):
+#   TAURI_SIGNING_PRIVATE_KEY           contents of the updater key file (nimbus.key)
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches the app version
+        run: |
+          conf=$(python3 -c "import json;print(json.load(open('apps/desktop/src-tauri/tauri.conf.json'))['version'])")
+          if [ "v$conf" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match tauri.conf.json version $conf"
+            exit 1
+          fi
+      - name: Updater endpoint points at this repository
+        run: |
+          # Installed copies look for updates at this URL; a release built with the wrong one can never update them.
+          want="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/latest.json"
+          if ! grep -Fq "\"$want\"" apps/desktop/src-tauri/tauri.conf.json; then
+            echo "::error::plugins.updater.endpoints in tauri.conf.json must be $want"
+            exit 1
+          fi
+      - name: Signing key is configured
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::Add the TAURI_SIGNING_PRIVATE_KEY (and _PASSWORD) repository secrets first."
+            exit 1
+          fi
+
+  build:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, bundles: nsis, mpv: x86_64, config: "", container: "" }
+          - { os: windows-latest, target: aarch64-pc-windows-msvc, bundles: nsis, mpv: aarch64, config: "--config src-tauri/tauri.windows-arm64.conf.json", container: "" }
+          # Linux builds run in an Ubuntu 22.04 container: the binary needs the glibc it was built
+          # against (2.35 here), so it also runs on Debian 12, Mint 21, Ubuntu 22.04 and newer.
+          # 22.04 is the oldest Ubuntu with webkit2gtk-4.1, which Tauri 2 needs.
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, bundles: "deb,rpm,appimage", config: "", container: "ubuntu:22.04" }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, bundles: "deb,rpm,appimage", config: "", container: "ubuntu:22.04" }
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    steps:
+      # Before checkout, so checkout finds git. The container runs as root and starts nearly empty.
+      - if: runner.os == 'Linux'
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config file xz-utils python3 libssl-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            rpm xvfb xauth x11-utils
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Separate cache for the container: build scripts compiled against the newer glibc won't run in it.
+          key: ${{ matrix.target }}${{ matrix.container && '-ubuntu2204' || '' }}
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+        working-directory: apps/desktop
+      # The Windows installer ships libmpv-2.dll (tauri.windows.conf.json).
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo shinchiro/mpv-winbuild-cmake --pattern 'mpv-dev-${{ matrix.mpv }}-[0-9]*.7z' --dir mpv-dl
+          7z e (Get-ChildItem mpv-dl/*.7z | Select-Object -First 1).FullName libmpv-2.dll -oapps/desktop/src-tauri/libmpv/${{ matrix.mpv }} -y
+      - id: tauri
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          NO_STRIP: "true"
+        with:
+          projectPath: apps/desktop
+          tauriScript: pnpm tauri
+          tagName: ${{ github.ref_name }}
+          releaseName: Nimbus ${{ github.ref_name }}
+          releaseBody: See the assets below to download and install.
+          # A draft until every platform has uploaded; the publish job below makes it public.
+          releaseDraft: true
+          prerelease: false
+          includeUpdaterJson: true
+          args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} ${{ matrix.config }}
+      - name: Verify Linux packages
+        if: runner.os == 'Linux'
+        run: bash scripts/verify-linux-packages.sh "target/${{ matrix.target }}/release/bundle"
+      - name: Smoke-test the packaged Linux app
+        if: runner.os == 'Linux'
+        run: bash scripts/smoke-linux-package.sh "target/${{ matrix.target }}/release/bundle"
+      # A zip that runs without installing: Nimbus.exe, libmpv-2.dll and portable.txt.
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = ./scripts/make-portable.ps1 -Target ${{ matrix.target }}
+          gh api --method POST "https://uploads.github.com/repos/${{ github.repository }}/releases/${{ steps.tauri.outputs.releaseId }}/assets?name=$(Split-Path $zip -Leaf)" -H "Content-Type: application/zip" --input $zip
+
+  notices:
+    # Full licence texts of every Rust crate and JavaScript package in the desktop app, attached to the release.
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+        working-directory: apps/desktop
+      - run: cargo install cargo-about --locked
+      - run: bash scripts/third-party-notices.sh THIRD_PARTY_LICENSES.md
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${GITHUB_REF_NAME}" THIRD_PARTY_LICENSES.md --repo "${GITHUB_REPOSITORY}" --clobber
+
+  publish:
+    needs: [build, notices]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --draft=false

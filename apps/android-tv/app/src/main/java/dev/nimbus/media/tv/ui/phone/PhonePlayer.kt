@@ -1,0 +1,390 @@
+package dev.nimbus.media.tv.ui.phone
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.view.View
+import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Text
+import dev.nimbus.media.tv.core.Core
+import dev.nimbus.media.tv.core.CoreEvent
+import dev.nimbus.media.tv.core.NowPlayingInfo
+import dev.nimbus.media.tv.core.PlayableRef
+import dev.nimbus.media.tv.core.Track
+import dev.nimbus.media.tv.player.ExoNativePlayer
+import dev.nimbus.media.tv.player.MpvNativePlayer
+import dev.nimbus.media.tv.player.TvPlayer
+import dev.nimbus.media.tv.ui.LocalNav
+import dev.nimbus.media.tv.ui.components.Spinner
+import dev.nimbus.media.tv.ui.components.episodeLabel
+import dev.nimbus.media.tv.ui.screens.MpvSurface
+import dev.nimbus.media.tv.ui.screens.userMessage
+import dev.nimbus.media.tv.ui.theme.Neon
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+private const val SEEK_STEP_MS = 10_000L
+
+private fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+private fun trackLabel(t: Track): String =
+    (listOfNotNull(t.title?.takeIf { it.isNotBlank() }, t.lang?.takeIf { it.isNotBlank() }, t.codec?.takeIf { it.isNotBlank() })
+        .joinToString(" · ").ifBlank { "Track ${t.id}" }) + if (t.selected) "  ✓" else ""
+
+@OptIn(UnstableApi::class)
+@Composable
+fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlaybackActive: (Boolean) -> Unit) {
+    val nav = LocalNav.current
+    val c = Neon.c
+    val context = LocalContext.current
+    val view = LocalView.current
+    val mpv = native as? MpvNativePlayer
+    val exoFlow = remember(native) { (native as? ExoNativePlayer)?.player ?: MutableStateFlow<ExoPlayer?>(null) }
+    val exo by exoFlow.collectAsStateWithLifecycle()
+
+    var nowPlaying by remember { mutableStateOf<NowPlayingInfo?>(null) }
+    var state by remember { mutableStateOf("buffering") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var position by remember { mutableLongStateOf(0L) }
+    var duration by remember { mutableLongStateOf(0L) }
+    var autoplayNext by remember { mutableStateOf(true) }
+    var controls by remember { mutableStateOf(true) }
+    var touch by remember { mutableLongStateOf(0L) }
+    var panel by remember { mutableStateOf(false) }
+    var tracks by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var dragging by remember { mutableStateOf<Float?>(null) }
+    var startingNext by remember { mutableStateOf(false) }
+    var refresh by remember { mutableStateOf(0) }
+    var inPip by remember { mutableStateOf(context.findActivity()?.isInPictureInPictureMode == true) }
+
+    LaunchedEffect(nowPlaying, state, error) {
+        onPlaybackActive(nowPlaying != null && error == null && state != "failed" && state != "ended")
+    }
+    DisposableEffect(Unit) { onDispose { onPlaybackActive(false) } }
+
+    // Landscape and full screen while watching; back to normal afterwards.
+    DisposableEffect(Unit) {
+        val activity = context.findActivity()
+        val prev = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        val controller = activity?.window?.let { WindowCompat.getInsetsController(it, view) }
+        controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+            activity?.requestedOrientation = if (prev == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED else prev
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val activity = context.findActivity() ?: return@LaunchedEffect
+        while (true) {
+            val pip = activity.isInPictureInPictureMode
+            if (pip != inPip) {
+                inPip = pip
+                if (pip) {
+                    controls = false
+                    panel = false
+                }
+            }
+            delay(250)
+        }
+    }
+
+    fun leave() {
+        appScope.launch { runCatching { core.stop() } }
+        nav.leavePlayer()
+    }
+    fun send(command: String, key: String? = null, value: Long? = null) {
+        appScope.launch { runCatching { core.raw(command, buildJsonObject { if (key != null && value != null) put(key, value) }) } }
+    }
+    fun seekTo(ms: Long) {
+        val target = ms.coerceIn(0L, if (duration > 0) duration else Long.MAX_VALUE)
+        position = target
+        send("player_seek", "positionMs", target)
+        touch++
+    }
+
+    LaunchedEffect(Unit) { runCatching { autoplayNext = core.settings().autoplayNext } }
+    LaunchedEffect(refresh) {
+        runCatching { core.playerState() }.onSuccess { v ->
+            nowPlaying = v.nowPlaying
+            state = v.snapshot.state
+            error = v.snapshot.error
+            position = v.snapshot.positionMs
+            duration = v.snapshot.durationMs
+            tracks = v.snapshot.tracks
+        }
+    }
+    LaunchedEffect(Unit) {
+        core.events.collect { e ->
+            when (e) {
+                is CoreEvent.State -> {
+                    state = e.state
+                    if (e.state == "buffering" || e.state == "playing") error = null
+                }
+                is CoreEvent.Position -> {
+                    if (dragging == null) position = e.positionMs
+                    if (e.durationMs > 0) duration = e.durationMs
+                }
+                is CoreEvent.Error -> error = e.message
+                CoreEvent.TracksChanged -> runCatching { core.playerState().snapshot.tracks }.onSuccess { tracks = it }
+                else -> {}
+            }
+        }
+    }
+    // Controls fade after a few seconds of playing.
+    LaunchedEffect(controls, touch, state, panel) {
+        if (controls && state == "playing" && !panel && dragging == null) {
+            delay(4000)
+            controls = false
+        }
+    }
+
+    val np = nowPlaying
+    val next = np?.nextVideo
+
+    fun playNext() {
+        val info = np ?: return
+        val nv = info.nextVideo ?: return
+        if (startingNext) return
+        startingNext = true
+        appScope.launch {
+            try {
+                val res = core.streams(PlayableRef(info.summary.mediaType, info.summary.id, nv.id))
+                val playable = res.streams.filter { it.playable }
+                val pick = info.bingeGroup?.let { g -> playable.firstOrNull { it.stream.bingeGroup == g } } ?: playable.firstOrNull()
+                if (pick == null) {
+                    nav.toast("No playable source for the next episode", true)
+                } else {
+                    core.play(pick.id, false)
+                    position = 0
+                    duration = 0
+                    refresh++
+                }
+            } catch (e: Exception) {
+                nav.toast(e.userMessage(), true)
+            } finally {
+                startingNext = false
+            }
+        }
+    }
+    LaunchedEffect(state) {
+        if (state == "ended") {
+            if (autoplayNext && next != null) playNext() else leave()
+        }
+    }
+
+    BackHandler {
+        when {
+            panel -> panel = false
+            else -> leave()
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        if (mpv == null) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = true
+                        controllerShowTimeoutMs = 3500
+                        setShowSubtitleButton(true)
+                        setShowNextButton(false)
+                        setShowPreviousButton(false)
+                        keepScreenOn = true
+                    }
+                },
+                update = { v -> if (v.player !== exo) v.player = exo },
+                onRelease = { v -> v.player = null },
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            MpvSurface(mpv, Modifier.fillMaxSize())
+            // Tap shows or hides the controls; a double tap on either half skips 10 s.
+            Box(
+                Modifier.fillMaxSize().pointerInput(duration) {
+                    detectTapGestures(
+                        onTap = { controls = !controls; touch++ },
+                        onDoubleTap = { o ->
+                            controls = true
+                            seekTo(position + if (o.x < size.width / 2) -SEEK_STEP_MS else SEEK_STEP_MS)
+                        },
+                    )
+                },
+            )
+            if (controls && !inPip) {
+                Column(Modifier.fillMaxSize()) {
+                    Row(
+                        Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .75f), Color.Transparent)))
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        PButton("‹", { leave() })
+                        Column(Modifier.weight(1f)) {
+                            Text(np?.summary?.name ?: "", style = MaterialTheme.typography.titleLarge, color = Color.White, maxLines = 1)
+                            val sub = listOfNotNull(np?.videoTitle, np?.streamLabel?.replace('\n', ' ')).joinToString("  ·  ")
+                            if (sub.isNotBlank()) Text(sub, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = .75f), maxLines = 1)
+                        }
+                        PButton("Audio & subtitles", { panel = true; touch++ })
+                    }
+                    Row(
+                        Modifier.weight(1f).fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally),
+                    ) {
+                        PButton("⏪ 10", { seekTo(position - SEEK_STEP_MS) })
+                        PButton(if (state == "paused") "▶" else "❚❚", { send(if (state == "paused") "player_resume" else "player_pause"); touch++ }, primary = true)
+                        PButton("10 ⏩", { seekTo(position + SEEK_STEP_MS) })
+                        if (next != null) PButton("Next ⏭", { playNext() })
+                    }
+                    Column(
+                        Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .8f))))
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                    ) {
+                        SeekBar(position, duration, dragging, { dragging = it }, { f -> dragging = null; seekTo((f * duration).toLong()) })
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            val shown = dragging?.let { (it * duration).toLong() } ?: position
+                            Text(formatTime(shown), style = MaterialTheme.typography.bodySmall, color = Color.White)
+                            Text(if (duration > 0) formatTime(duration) else "", style = MaterialTheme.typography.bodySmall, color = Color.White)
+                        }
+                    }
+                }
+            }
+            if (panel && !inPip) {
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .4f)).clickable { panel = false })
+                Column(
+                    Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(340.dp).background(c.surface.copy(alpha = .97f))
+                        .verticalScroll(rememberScrollState()).padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    fun pick(command: String, trackId: Long?) {
+                        appScope.launch {
+                            runCatching { core.raw(command, buildJsonObject { put("trackId", trackId) }) }
+                            delay(300)
+                            runCatching { core.playerState().snapshot.tracks }.onSuccess { tracks = it }
+                        }
+                    }
+                    Text("Audio", style = MaterialTheme.typography.titleMedium, color = c.accent)
+                    val audio = tracks.filter { it.kind == "audio" }
+                    if (audio.isEmpty()) Text("No audio tracks", color = c.text2, style = MaterialTheme.typography.bodyMedium)
+                    audio.forEach { t -> PButton(trackLabel(t), { pick("player_audio", t.id) }, Modifier.fillMaxWidth(), primary = t.selected) }
+                    Text("Subtitles", style = MaterialTheme.typography.titleMedium, color = c.accent, modifier = Modifier.padding(top = 10.dp))
+                    val subs = tracks.filter { it.kind == "subtitle" }
+                    PButton(if (subs.none { it.selected }) "Off  ✓" else "Off", { pick("player_subtitle", null) }, Modifier.fillMaxWidth(), primary = subs.none { it.selected })
+                    subs.forEach { t -> PButton(trackLabel(t), { pick("player_subtitle", t.id) }, Modifier.fillMaxWidth(), primary = t.selected) }
+                    Text("Subtitle timing", style = MaterialTheme.typography.titleMedium, color = c.accent, modifier = Modifier.padding(top = 10.dp))
+                    val subDelay by mpv.subDelayMs.collectAsStateWithLifecycle()
+                    Text("%+.1f s".format(java.util.Locale.ROOT, subDelay / 1000.0), color = c.text2, style = MaterialTheme.typography.bodyMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PButton("Earlier", { send("player_sub_delay", "delayMs", subDelay - 100) })
+                        PButton("Later", { send("player_sub_delay", "delayMs", subDelay + 100) })
+                    }
+                }
+            }
+        }
+
+        val loading = if (mpv != null) state == "buffering" || startingNext else exo == null
+        if (loading && error == null && state != "ended" && state != "failed") {
+            Box(Modifier.align(Alignment.Center)) { Spinner(56.dp) }
+        }
+        if (error != null || state == "failed") {
+            Column(
+                Modifier.align(Alignment.Center).width(420.dp).clip(RoundedCornerShape(18.dp)).background(c.surface).padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Playback stopped", style = MaterialTheme.typography.titleLarge, color = c.text)
+                Text(error ?: "This source couldn't be played.", style = MaterialTheme.typography.bodyMedium, color = c.text2)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PButton("Try another source", {
+                        appScope.launch { runCatching { core.stop() } }
+                        nav.back()
+                    }, primary = true)
+                    PButton("Back to title", { leave() })
+                }
+            }
+        }
+    }
+}
+
+/** A touch seek bar: tap or drag; [onSeek] gets the final fraction. */
+@Composable
+private fun SeekBar(position: Long, duration: Long, dragging: Float?, onDrag: (Float?) -> Unit, onSeek: (Float) -> Unit) {
+    val c = Neon.c
+    val frac = dragging ?: if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
+    Box(
+        Modifier.fillMaxWidth().height(36.dp)
+            .pointerInput(duration) {
+                detectTapGestures { o -> if (duration > 0) onSeek((o.x / size.width).coerceIn(0f, 1f)) }
+            }
+            .pointerInput(duration) {
+                var last = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { o -> last = (o.x / size.width).coerceIn(0f, 1f); onDrag(last) },
+                    onDragEnd = { onSeek(last) },
+                    onDragCancel = { onDrag(null) },
+                ) { change, _ ->
+                    last = (change.position.x / size.width).coerceIn(0f, 1f)
+                    onDrag(last)
+                }
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = .3f)))
+        Box(Modifier.fillMaxWidth(frac).height(4.dp).clip(RoundedCornerShape(2.dp)).background(c.accent))
+    }
+}

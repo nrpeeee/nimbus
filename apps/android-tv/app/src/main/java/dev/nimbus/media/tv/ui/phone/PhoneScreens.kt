@@ -1,0 +1,664 @@
+package dev.nimbus.media.tv.ui.phone
+
+import android.content.Intent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Text
+import dev.nimbus.media.tv.core.AppException
+import dev.nimbus.media.tv.core.Core
+import dev.nimbus.media.tv.core.CrashReport
+import dev.nimbus.media.tv.core.DiagnosticReport
+import dev.nimbus.media.tv.core.CoreEvent
+import dev.nimbus.media.tv.core.DetailsView
+import dev.nimbus.media.tv.core.MediaSummary
+import dev.nimbus.media.tv.core.PlayableRef
+import dev.nimbus.media.tv.core.ProviderPreview
+import dev.nimbus.media.tv.core.RankedStream
+import dev.nimbus.media.tv.core.Settings
+import dev.nimbus.media.tv.core.Video
+import dev.nimbus.media.tv.player.Players
+import dev.nimbus.media.tv.ui.LocalNav
+import dev.nimbus.media.tv.ui.Screen
+import dev.nimbus.media.tv.ui.components.Art
+import dev.nimbus.media.tv.ui.components.LoadingBox
+import dev.nimbus.media.tv.ui.components.MessageBox
+import dev.nimbus.media.tv.ui.components.episodeLabel
+import dev.nimbus.media.tv.ui.screens.Load
+import dev.nimbus.media.tv.ui.screens.ProfilesPanel
+import dev.nimbus.media.tv.ui.screens.SyncPanel
+import dev.nimbus.media.tv.ui.screens.rememberLoad
+import dev.nimbus.media.tv.ui.screens.userMessage
+import dev.nimbus.media.tv.ui.theme.Neon
+import kotlinx.coroutines.launch
+
+@Composable
+fun PhoneHome(core: Core) {
+    val nav = LocalNav.current
+    val d = rememberLoad(core, "home", setOf(CoreEvent.LibraryChanged, CoreEvent.ProvidersChanged)) { core.home() }
+    when (val s = d.state) {
+        Load.Loading -> LoadingBox(Modifier.fillMaxSize())
+        is Load.Err -> MessageBox("Couldn't load Home", s.message) { PButton("Try again", d.reload, primary = true) }
+        is Load.Ok -> {
+            val v = s.value
+            if (v.rows.isEmpty() && v.continueWatching.isEmpty()) {
+                MessageBox("Nothing to watch yet", "Install an add-on to fill Home with catalogs.") {
+                    PButton("Open Add-ons", { nav.top(Screen.Top.Addons) }, primary = true)
+                }
+            } else {
+                val hero = remember(v.rows) { v.rows.firstOrNull { it.items.isNotEmpty() }?.items?.firstOrNull() }
+                LazyColumn(contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                    if (hero != null) item("hero") {
+                        PhoneHero(
+                            core, hero,
+                            onOpen = { nav.openItem(hero) },
+                            onPlay = { ref, title -> nav.open(Screen.Sources(ref, title, false)) },
+                        )
+                    }
+                    if (v.continueWatching.isNotEmpty()) item {
+                        PRow("Continue watching", v.continueWatching.map { it.summary }, { nav.openItem(it) }) { m ->
+                            v.continueWatching.firstOrNull { it.summary.id == m.id }?.progress?.fraction
+                        }
+                    }
+                    items(v.rows, key = { it.providerId + it.catalogId + it.mediaType }) { r -> PRow(r.title, r.items, { nav.openItem(it) }) }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The featured banner from the desktop Home page: backdrop, title, meta, description and Play/Details.
+ * Details are fetched only for this one title; if that fails the card still renders from the catalog row.
+ */
+@Composable
+private fun PhoneHero(core: Core, item: MediaSummary, onOpen: () -> Unit, onPlay: (PlayableRef, String) -> Unit) {
+    val c = Neon.c
+    var view by remember(item.id) { mutableStateOf<DetailsView?>(null) }
+    LaunchedEffect(item.mediaType, item.id) {
+        view = runCatching { core.details(item.mediaType, item.id, item.providerId.ifBlank { null }) }.getOrNull()
+    }
+    val d = view?.details
+    val bg = d?.background ?: item.poster
+    val firstEpisode = d?.videos?.firstOrNull()?.takeIf { d.mediaType != "movie" }
+    Box(Modifier.fillMaxWidth().height(300.dp)) {
+        // No alt text: the placeholder would print the title behind the real one.
+        Art(bg, "", Modifier.fillMaxSize(), ContentScale.Crop)
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Transparent, .5f to c.bg.copy(alpha = .6f), 1f to c.bg)))
+        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to c.bg.copy(alpha = .7f), .75f to Color.Transparent)))
+        Column(
+            Modifier.align(Alignment.BottomStart).padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text("FEATURED", color = c.accent, style = MaterialTheme.typography.labelSmall)
+            Text(item.name, color = c.text, style = MaterialTheme.typography.headlineMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val meta = listOfNotNull(item.releaseInfo, d?.runtime, item.rating?.let { "★ %.1f".format(it) }, item.genres.take(3).joinToString(", ").ifBlank { null })
+            if (meta.isNotEmpty()) {
+                Text(meta.joinToString("  ·  "), color = c.text2, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            (d?.description ?: item.description)?.takeIf { it.isNotBlank() }?.let {
+                Text(it, color = c.text2, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 6.dp)) {
+                PButton("▶ Play", {
+                    // A series needs an episode id; until details arrive, send the viewer to the title instead
+                    // of opening a source list that can't resolve anything.
+                    if (item.mediaType != "movie" && firstEpisode == null) onOpen()
+                    else onPlay(PlayableRef(item.mediaType, item.id, firstEpisode?.id), item.name)
+                }, primary = true)
+                PButton("Details", onOpen)
+            }
+        }
+    }
+}
+
+@Composable
+fun PhoneSearch(core: Core) {
+    val nav = LocalNav.current
+    val c = Neon.c
+    var text by rememberSaveable { mutableStateOf("") }
+    var submitted by rememberSaveable { mutableStateOf("") }
+    val r = rememberLoad(core, "search:$submitted") { if (submitted.isBlank()) emptyList() else core.search(submitted) }
+    Column(Modifier.fillMaxSize()) {
+        PTitle("Search", Modifier.padding(top = 12.dp))
+        BasicTextField(
+            value = text,
+            onValueChange = { text = it },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.text),
+            cursorBrush = SolidColor(c.accent),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { submitted = text.trim() }),
+            modifier = Modifier.fillMaxWidth().padding(16.dp).clip(RoundedCornerShape(12.dp)).background(c.surface2).padding(horizontal = 16.dp, vertical = 14.dp),
+            decorationBox = { inner ->
+                if (text.isEmpty()) Text("Movies, series, channels…", color = c.muted, style = MaterialTheme.typography.bodyLarge)
+                inner()
+            },
+        )
+        when (val s = r.state) {
+            Load.Loading -> LoadingBox(Modifier.fillMaxSize())
+            is Load.Err -> MessageBox("Search failed", s.message) { PButton("Try again", r.reload, primary = true) }
+            is Load.Ok -> {
+                val groups = s.value.filter { it.items.isNotEmpty() }
+                if (submitted.isNotBlank() && groups.isEmpty()) {
+                    MessageBox("No results", "Nothing matched “$submitted”.")
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(18.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
+                        items(groups, key = { it.providerId + it.catalogName + it.mediaType }) { g ->
+                            PRow("${g.catalogName} · ${g.providerName}", g.items, { nav.openItem(it) })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PhoneLibrary(core: Core) {
+    val nav = LocalNav.current
+    val d = rememberLoad(core, "library", setOf(CoreEvent.LibraryChanged)) { core.library() }
+    when (val s = d.state) {
+        Load.Loading -> LoadingBox(Modifier.fillMaxSize())
+        is Load.Err -> MessageBox("Couldn't load your library", s.message) { PButton("Try again", d.reload, primary = true) }
+        is Load.Ok -> {
+            val v = s.value
+            if (v.favorites.isEmpty() && v.continueWatching.isEmpty() && v.history.isEmpty()) {
+                MessageBox("Your library is empty", "Favorites and anything you watch show up here.")
+            } else {
+                LazyColumn(contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                    item { PTitle("Library") }
+                    item { PRow("Favorites", v.favorites, { nav.openItem(it) }) }
+                    item {
+                        PRow("Continue watching", v.continueWatching.map { it.summary }, { nav.openItem(it) }) { m ->
+                            v.continueWatching.firstOrNull { it.summary.id == m.id }?.progress?.fraction
+                        }
+                    }
+                    item { PRow("History", v.history.map { it.summary }, { nav.openItem(it) }) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PhoneDetails(core: Core, screen: Screen.Details) {
+    val d = rememberLoad(core, screen, setOf(CoreEvent.LibraryChanged)) { core.details(screen.mediaType, screen.id, screen.providerHint) }
+    when (val s = d.state) {
+        Load.Loading -> LoadingBox(Modifier.fillMaxSize())
+        is Load.Err -> MessageBox("Couldn't load this title", s.message) { PButton("Try again", d.reload, primary = true) }
+        is Load.Ok -> PhoneDetailsContent(core, s.value)
+    }
+}
+
+@Composable
+private fun PhoneDetailsContent(core: Core, view: DetailsView) {
+    val nav = LocalNav.current
+    val c = Neon.c
+    val scope = rememberCoroutineScope()
+    val m = view.details
+    val episodic = m.videos.isNotEmpty() && m.mediaType != "movie"
+    val seasons = remember(m.videos) { m.videos.mapNotNull { it.season }.distinct().sorted() }
+    val resume = view.resume
+    var season by rememberSaveable(m.id) {
+        val fromResume = resume?.videoId?.let { id -> m.videos.firstOrNull { it.id == id }?.season }
+        mutableStateOf(fromResume ?: seasons.firstOrNull { it > 0 } ?: seasons.firstOrNull())
+    }
+    var favorite by remember(view) { mutableStateOf(view.favorite) }
+    val progressByVideo = remember(view.progress) { view.progress.associateBy { it.key.videoId } }
+
+    fun open(video: Video?, fromStart: Boolean = false) {
+        val title = if (video != null) listOfNotNull(m.name, episodeLabel(video.season, video.episode)).joinToString(" · ") else m.name
+        nav.open(Screen.Sources(PlayableRef(m.mediaType, m.id, video?.id), title, fromStart))
+    }
+    val firstEpisode = remember(m.videos, seasons) {
+        val s0 = seasons.firstOrNull { it > 0 } ?: seasons.firstOrNull()
+        m.videos.filter { it.season == s0 }.minByOrNull { it.episode ?: Int.MAX_VALUE } ?: m.videos.firstOrNull()
+    }
+
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        item("hero") {
+            Box(Modifier.fillMaxWidth().height(230.dp)) {
+                Art(m.background ?: m.poster, m.name, Modifier.fillMaxSize(), ContentScale.Crop)
+                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.4f to Color.Transparent, 1f to c.bg)))
+                Box(
+                    Modifier.padding(12.dp).clip(RoundedCornerShape(50)).background(c.bg.copy(alpha = .6f)).clickable { nav.back() }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                ) { Text("‹ Back", color = c.text, style = MaterialTheme.typography.labelLarge) }
+            }
+        }
+        item("info") {
+            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(m.name, style = MaterialTheme.typography.headlineMedium, color = c.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                val meta = listOfNotNull(m.releaseInfo, m.runtime, m.rating?.let { "★ %.1f".format(it) }, m.genres.take(3).joinToString(", ").ifBlank { null })
+                if (meta.isNotEmpty()) Text(meta.joinToString("  ·  "), style = MaterialTheme.typography.bodyMedium, color = c.text2)
+                if (view.offline) Text("Offline copy", color = c.warn, style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (resume != null && resume.positionMs > 0) {
+                        val video = resume.videoId?.let { id -> m.videos.firstOrNull { it.id == id } }
+                        PButton("Resume · ${resume.label}", { open(video) }, primary = true)
+                        PButton("Start over", { open(video, fromStart = true) })
+                    } else if (episodic) {
+                        PButton(("Play " + (firstEpisode?.let { episodeLabel(it.season, it.episode) } ?: "")).trim(), { open(firstEpisode) }, primary = true)
+                    } else {
+                        PButton("Play", { open(null) }, primary = true)
+                    }
+                    PButton(if (favorite) "♥ Saved" else "♡ Save", {
+                        val next = !favorite
+                        favorite = next
+                        scope.launch { runCatching { core.setFavorite(m.mediaType, m.id, next) }.onFailure { favorite = !next; nav.toast(it.userMessage(), true) } }
+                    })
+                }
+                m.description?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = c.text2, maxLines = 6, overflow = TextOverflow.Ellipsis) }
+                if (m.cast.isNotEmpty()) Text("Cast: " + m.cast.take(5).joinToString(", "), style = MaterialTheme.typography.bodySmall, color = c.muted)
+            }
+        }
+        if (episodic) {
+            if (seasons.size > 1) item("seasons") {
+                LazyRow(Modifier.padding(top = 16.dp), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(seasons) { sn -> PChip(if (sn == 0) "Specials" else "Season $sn", sn == season) { season = sn } }
+                }
+            }
+            val eps = m.videos.filter { it.season == season || seasons.isEmpty() }.sortedBy { it.episode ?: Int.MAX_VALUE }
+            items(eps, key = { it.id }) { v ->
+                val p = progressByVideo[v.id]
+                Row(
+                    Modifier.fillMaxWidth().clickable { open(v) }.padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.width(128.dp).height(72.dp).clip(RoundedCornerShape(8.dp))) {
+                        Art(v.thumbnail ?: m.poster, v.title, Modifier.fillMaxSize())
+                        if (p != null && p.fraction > 0f) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(p.fraction).height(4.dp).background(c.accent))
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(listOfNotNull(episodeLabel(v.season, v.episode), v.title).joinToString(" · "), color = c.text, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        v.released?.take(10)?.let { Text(it, color = c.muted, style = MaterialTheme.typography.bodySmall) }
+                        if (p?.completed == true) Text("Watched", color = c.ok, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PhoneSources(core: Core, screen: Screen.Sources) {
+    val nav = LocalNav.current
+    val c = Neon.c
+    val scope = rememberCoroutineScope()
+    val data = rememberLoad(core, screen) { core.streams(screen.target) to core.settings().quickPlay }
+    var starting by remember(screen) { mutableStateOf<String?>(null) }
+    var autoPlayed by remember(screen) { mutableStateOf(false) }
+
+    fun start(s: RankedStream) {
+        if (starting != null) return
+        starting = s.id
+        scope.launch {
+            try {
+                core.play(s.id, screen.fromStart)
+                nav.replaceWithPlayer()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                nav.toast(e.userMessage(), true)
+            } finally {
+                starting = null
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            PButton("‹", { nav.back() })
+            Column {
+                Text("Choose a source", style = MaterialTheme.typography.titleLarge, color = c.text)
+                Text(screen.title, style = MaterialTheme.typography.bodyMedium, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        when (val s = data.state) {
+            Load.Loading -> LoadingBox(Modifier.fillMaxSize())
+            is Load.Err -> MessageBox("Couldn't get sources", s.message) { PButton("Try again", data.reload, primary = true) }
+            is Load.Ok -> {
+                val (view, quickPlay) = s.value
+                val firstPlayable = view.streams.firstOrNull { it.playable }
+                LaunchedEffect(view) {
+                    if (quickPlay && screen.allowQuickPlay && !autoPlayed && firstPlayable != null) {
+                        autoPlayed = true
+                        start(firstPlayable)
+                    }
+                }
+                if (view.streams.isEmpty()) {
+                    MessageBox("No sources found", view.failures.joinToString("\n") { "${it.providerName}: ${it.message}" }.ifBlank { "None of your add-ons had a stream for this." })
+                } else LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(view.streams, key = { it.id }) { r ->
+                        val q = r.quality
+                        val name = (r.stream.name ?: r.stream.providerName).split('\n').map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" · ")
+                        val tags = listOfNotNull(
+                            q.resolution, if (q.dolbyVision) "Dolby Vision" else if (q.hdr) "HDR" else null, q.codec,
+                            formatSize(q.sizeBytes ?: r.stream.sizeBytes), r.stream.providerName,
+                        )
+                        val desc = (r.stream.description ?: r.stream.filename ?: "").replace('\n', ' ').trim()
+                        Column(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                .background(if (starting == r.id) c.accent.copy(alpha = .2f) else c.surface)
+                                .clickable(enabled = r.playable && starting == null) { start(r) }.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(name, color = if (r.playable) c.text else c.faint, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(tags.joinToString("  ·  "), color = c.accent, style = MaterialTheme.typography.labelMedium, maxLines = 2)
+                            if (desc.isNotBlank()) Text(desc, color = c.muted, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (!r.playable) Text(r.unsupportedReason ?: "Can't be played", color = c.warn, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PhoneAddons(core: Core) {
+    val nav = LocalNav.current
+    val c = Neon.c
+    val scope = rememberCoroutineScope()
+    val list = rememberLoad(core, "providers", setOf(CoreEvent.ProvidersChanged)) { core.providers() }
+    var url by rememberSaveable { mutableStateOf("") }
+    var preview by remember { mutableStateOf<ProviderPreview?>(null) }
+    var needsApproval by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+
+    fun lookUp() {
+        val u = url.trim()
+        if (u.isEmpty() || busy) return
+        busy = true
+        needsApproval = null
+        scope.launch {
+            try {
+                preview = core.preview(u)
+            } catch (e: AppException) {
+                if (e.host != null && e.code.contains("ocal", ignoreCase = true)) needsApproval = e.host else nav.toast(e.message, true)
+            } catch (e: Exception) {
+                nav.toast(e.userMessage(), true)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    LazyColumn(contentPadding = PaddingValues(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item { PTitle("Add-ons", Modifier.padding(top = 12.dp)) }
+        item {
+            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                BasicTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.text),
+                    cursorBrush = SolidColor(c.accent),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { lookUp() }),
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.surface2).padding(horizontal = 16.dp, vertical = 14.dp),
+                    decorationBox = { inner ->
+                        if (url.isEmpty()) Text("Add-on address (manifest URL)", color = c.muted, style = MaterialTheme.typography.bodyMedium)
+                        inner()
+                    },
+                )
+                PButton(if (busy) "Looking…" else "Look up", { lookUp() }, primary = true, enabled = !busy && url.isNotBlank())
+                needsApproval?.let { host ->
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.surface).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("$host is an address on your own network. Allow Nimbus to reach it?", color = c.text2, style = MaterialTheme.typography.bodyMedium)
+                        PButton("Allow $host", { scope.launch { runCatching { core.approveHost(host) }.onSuccess { needsApproval = null; lookUp() }.onFailure { nav.toast(it.userMessage(), true) } } }, primary = true)
+                    }
+                }
+                preview?.let { p ->
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.surface).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(p.manifest.name + "  ·  " + p.manifest.version, color = c.text, style = MaterialTheme.typography.titleSmall)
+                        p.manifest.description?.let { Text(it, color = c.muted, style = MaterialTheme.typography.bodySmall, maxLines = 4) }
+                        Text("Provides: " + p.manifest.types.joinToString(", ").ifBlank { "sources" }, color = c.text2, style = MaterialTheme.typography.bodySmall)
+                        if (p.alreadyInstalled) Text("Already installed", color = c.ok, style = MaterialTheme.typography.labelMedium)
+                        else PButton("Install", {
+                            scope.launch {
+                                runCatching { core.install(p.manifestUrl) }
+                                    .onSuccess { preview = null; url = ""; nav.toast("Installed ${p.manifest.name}") }
+                                    .onFailure { nav.toast(it.userMessage(), true) }
+                            }
+                        }, primary = true)
+                    }
+                }
+            }
+        }
+        when (val s = list.state) {
+            Load.Loading -> item { LoadingBox(Modifier.fillMaxWidth().height(120.dp)) }
+            is Load.Err -> item { Text(s.message, color = c.danger, modifier = Modifier.padding(16.dp)) }
+            is Load.Ok -> items(s.value, key = { it.manifest.id }) { p ->
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(12.dp)).background(c.surface).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(p.manifest.name, color = if (p.enabled) c.text else c.faint, style = MaterialTheme.typography.titleSmall)
+                    p.manifest.description?.let { Text(it, color = c.muted, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PButton(if (p.enabled) "On" else "Off", { scope.launch { runCatching { core.setEnabled(p.manifest.id, !p.enabled) } } }, primary = p.enabled)
+                        PButton("↑", { scope.launch { runCatching { core.move(p.manifest.id, true) } } })
+                        PButton("↓", { scope.launch { runCatching { core.move(p.manifest.id, false) } } })
+                        PButton("Remove", { scope.launch { runCatching { core.remove(p.manifest.id) }.onFailure { nav.toast(it.userMessage(), true) } } })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PSetting(title: String, help: String? = null, controls: @Composable () -> Unit) {
+    val c = Neon.c
+    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, color = c.text, style = MaterialTheme.typography.titleSmall)
+        if (help != null) Text(help, color = c.muted, style = MaterialTheme.typography.bodySmall)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { controls() } } }
+    }
+}
+
+@Composable
+private fun <T> PChoices(options: List<Pair<T, String>>, current: T, onPick: (T) -> Unit) {
+    options.forEach { (v, l) -> PChip(l, v == current) { onPick(v) } }
+}
+
+@Composable
+private fun PToggle(on: Boolean, onChange: (Boolean) -> Unit) {
+    PChip("On", on) { onChange(true) }
+    PChip("Off", !on) { onChange(false) }
+}
+
+@Composable
+fun PhoneSettings(core: Core, onChanged: (Settings) -> Unit) {
+    val nav = LocalNav.current
+    val c = Neon.c
+    val scope = rememberCoroutineScope()
+    val loaded = rememberLoad(core, "settings", setOf(CoreEvent.SettingsChanged)) { core.settings() to core.status() }
+    var settings by remember { mutableStateOf<Settings?>(null) }
+    LaunchedEffect(loaded.state) { (loaded.state as? Load.Ok)?.value?.let { settings = it.first } }
+    fun save(next: Settings) {
+        val prev = settings
+        settings = next
+        scope.launch {
+            runCatching { core.saveSettings(next) }.onSuccess { onChanged(next) }.onFailure { settings = prev; nav.toast(it.userMessage(), true) }
+        }
+    }
+    val st = loaded.state
+    val s = settings
+    if (st is Load.Err) return MessageBox("Couldn't load settings", st.message)
+    if (s == null) return LoadingBox(Modifier.fillMaxSize())
+    val status = (st as? Load.Ok)?.value?.second
+    val context = LocalContext.current
+    var report by remember { mutableStateOf<DiagnosticReport?>(null) }
+    var crashes by remember { mutableStateOf<List<CrashReport>?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    fun share(text: String) {
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+        runCatching { context.startActivity(Intent.createChooser(send, "Share diagnostic report")) }
+    }
+
+    LazyColumn(contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        item { PTitle("Settings", Modifier.padding(top = 12.dp)) }
+        item {
+            PSetting("Preferred quality", "Sources at this resolution are ranked first.") {
+                PChoices(listOf<Pair<String?, String>>(null to "Any", "2160p" to "4K", "1080p" to "1080p", "720p" to "720p"), s.preferredResolution) { save(s.copy(preferredResolution = it)) }
+            }
+        }
+        item { PSetting("Autoplay next episode") { PToggle(s.autoplayNext) { save(s.copy(autoplayNext = it)) } } }
+        item { PSetting("Quick play", "Skip the source list and play the best-ranked source.") { PToggle(s.quickPlay) { save(s.copy(quickPlay = it)) } } }
+        item { PSetting("Auto-switch source", "Try the next best source if one stalls or fails.") { PToggle(s.autoSwitchSource) { save(s.copy(autoSwitchSource = it)) } } }
+        item {
+            PSetting("Preferred codec") {
+                PChoices(listOf<Pair<String?, String>>(null to "Any", "av1" to "AV1", "hevc" to "HEVC", "h264" to "H.264"), s.preferredCodec) { save(s.copy(preferredCodec = it)) }
+            }
+        }
+        item { PSetting("HDR") { PChoices(listOf("any" to "Any", "hdr" to "HDR", "sdr" to "SDR"), s.hdrPreference) { save(s.copy(hdrPreference = it)) } } }
+        item {
+            PSetting("Biggest bitrate (Mbps)") {
+                PChoices(listOf<Pair<Int?, String>>(null to "No limit", 10 to "10", 25 to "25", 50 to "50", 100 to "100"), s.maxBitrateMbps) { save(s.copy(maxBitrateMbps = it)) }
+            }
+        }
+        item { PSetting("Subtitle size") { PChoices(listOf(75, 100, 125, 150, 200).map { it to "$it%" }, s.subtitleSizePercent) { save(s.copy(subtitleSizePercent = it)) } } }
+        item { PSetting("Subtitles from add-ons") { PToggle(s.addonSubtitles) { save(s.copy(addonSubtitles = it)) } } }
+        item { PSetting("Mix down to stereo", "For phone speakers or headphones.") { PToggle(s.audioDownmix) { save(s.copy(audioDownmix = it)) } } }
+        item { PSetting("Sound") { PChoices(listOf("off" to "Off", "normalize" to "Even out", "night" to "Night"), s.audioProcessing) { save(s.copy(audioProcessing = it)) } } }
+        item { PSetting("Theme") { PChoices(listOf("dark" to "Dark", "light" to "Light", "system" to "System"), s.theme) { save(s.copy(theme = it)) } } }
+        item { Text("Profiles", style = MaterialTheme.typography.titleLarge, color = c.text, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
+        item { Box(Modifier.padding(horizontal = 8.dp)) { ProfilesPanel(core, compact = true) } }
+        item { Text("Sync", style = MaterialTheme.typography.titleLarge, color = c.text, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
+        item { Box(Modifier.padding(horizontal = 8.dp)) { SyncPanel(core, compact = true) } }
+        item { Text("Diagnostics", style = MaterialTheme.typography.titleLarge, color = c.text, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
+        item {
+            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "A report has this device's versions, settings and recent logs. Nothing is uploaded unless you share it.",
+                    color = c.muted, style = MaterialTheme.typography.bodySmall,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PButton(if (busy) "Working…" else "Create report", {
+                        if (!busy) {
+                            busy = true
+                            scope.launch {
+                                runCatching { core.diagnosticReport() }
+                                    .onSuccess { report = it }
+                                    .onFailure { nav.toast(it.userMessage(), true) }
+                                busy = false
+                            }
+                        }
+                    }, primary = true, enabled = !busy)
+                    PButton("Crash reports", {
+                        scope.launch {
+                            runCatching { core.crashReports() }
+                                .onSuccess { crashes = it }
+                                .onFailure { nav.toast(it.userMessage(), true) }
+                        }
+                    })
+                }
+            }
+        }
+        item {
+            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("About", style = MaterialTheme.typography.titleLarge, color = c.text)
+                Text("Nimbus by nrpe", color = c.text2, style = MaterialTheme.typography.bodyMedium)
+                Text("Player " + Players.engine, color = c.muted, style = MaterialTheme.typography.bodySmall)
+                status?.let { Text("Core ${it.version}", color = c.muted, style = MaterialTheme.typography.bodySmall) }
+            }
+        }
+    }
+    report?.let { r ->
+        Dialog(onDismissRequest = { report = null }) {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.surface).padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Diagnostic report", style = MaterialTheme.typography.titleMedium, color = c.text)
+                Text("Saved to " + r.path, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    r.text, style = MaterialTheme.typography.bodySmall, color = c.text2,
+                    modifier = Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState()),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PButton("Share", { share(r.text) }, primary = true)
+                    PButton("Close", { report = null })
+                }
+            }
+        }
+    }
+    crashes?.let { list ->
+        Dialog(onDismissRequest = { crashes = null }) {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.surface).padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    if (list.isEmpty()) "No crash reports" else list.size.toString() + (if (list.size == 1) " crash report" else " crash reports"),
+                    style = MaterialTheme.typography.titleMedium, color = c.text,
+                )
+                if (list.isNotEmpty()) {
+                    Column(
+                        Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        list.forEach { cr ->
+                            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(c.surface2).padding(10.dp)) {
+                                Text(cr.createdAt, color = c.accent, style = MaterialTheme.typography.labelMedium)
+                                Text(cr.text, color = c.text2, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (list.isNotEmpty()) PButton("Clear all", {
+                        scope.launch {
+                            runCatching { core.clearCrashReports() }
+                                .onSuccess { crashes = emptyList() }
+                                .onFailure { nav.toast(it.userMessage(), true) }
+                        }
+                    })
+                    PButton("Close", { crashes = null }, primary = true)
+                }
+            }
+        }
+    }
+}

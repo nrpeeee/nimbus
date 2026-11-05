@@ -1,0 +1,18 @@
+[package]
+name = "nimbus-custom-provider"
+description = "Client for the versioned Nimbus custom provider API (v1)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nimbus-domain.workspace = true
+nimbus-provider-api.workspace = true
+nimbus-security.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+async-trait.workspace = true
+
+[lints]
+workspace = true

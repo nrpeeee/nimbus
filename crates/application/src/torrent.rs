@@ -1,0 +1,35 @@
+//! The seam between playback and a torrent engine. The engine lives in its own
+//! crate (`nimbus-torrent`, behind a build feature) and registers itself with
+//! [`AppCore::set_torrent_backend`](crate::AppCore::set_torrent_backend);
+//! without one, torrent sources are listed but marked unplayable.
+
+use crate::TorrentProfile;
+use futures::future::BoxFuture;
+
+#[derive(Debug, Clone)]
+pub struct TorrentRequest {
+    /// 40 hex characters.
+    pub info_hash: String,
+    /// Which file of the torrent to play, when the add-on says; otherwise the engine picks the main video.
+    pub file_idx: Option<u32>,
+    pub trackers: Vec<String>,
+    pub profile: TorrentProfile,
+}
+
+#[derive(Debug, Clone)]
+pub struct TorrentStream {
+    /// A loopback HTTP address the player can open and seek in.
+    pub url: String,
+    pub title: Option<String>,
+}
+
+/// Starts the engine when it is first needed. The shell supplies one instead of starting an engine at launch,
+/// because the engine costs threads and memory even when nobody is using torrents.
+pub type TorrentFactory = std::sync::Arc<dyn Fn() -> BoxFuture<'static, Result<std::sync::Arc<dyn TorrentBackend>, String>> + Send + Sync>;
+
+pub trait TorrentBackend: Send + Sync {
+    /// Start streaming one file. Replaces (and cleans up) whatever was open before.
+    fn open<'a>(&'a self, request: TorrentRequest) -> BoxFuture<'a, Result<TorrentStream, String>>;
+    /// Stop the current torrent and delete its data.
+    fn close<'a>(&'a self) -> BoxFuture<'a, ()>;
+}

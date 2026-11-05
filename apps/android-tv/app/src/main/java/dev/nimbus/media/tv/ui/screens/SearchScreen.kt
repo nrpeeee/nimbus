@@ -1,0 +1,112 @@
+package dev.nimbus.media.tv.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Text
+import dev.nimbus.media.tv.core.Core
+import dev.nimbus.media.tv.core.SearchGroup
+import dev.nimbus.media.tv.ui.LocalNav
+import dev.nimbus.media.tv.ui.components.ButtonRow
+import dev.nimbus.media.tv.ui.components.LoadingBox
+import dev.nimbus.media.tv.ui.components.MediaRow
+import dev.nimbus.media.tv.ui.components.MessageBox
+import dev.nimbus.media.tv.ui.components.NeonButton
+import dev.nimbus.media.tv.ui.components.SectionTitle
+import dev.nimbus.media.tv.ui.components.TvTextField
+import dev.nimbus.media.tv.ui.components.typeLabel
+import dev.nimbus.media.tv.ui.theme.Neon
+import kotlinx.coroutines.launch
+
+@Composable
+fun SearchScreen(core: Core) {
+    val nav = LocalNav.current
+    val scope = rememberCoroutineScope()
+    var query by rememberSaveable { mutableStateOf("") }
+    var result by remember { mutableStateOf<Load<List<SearchGroup>>?>(null) }
+    val focus = remember { FocusRequester() }
+
+    fun run() {
+        val q = query.trim()
+        if (q.isEmpty()) return
+        result = Load.Loading
+        scope.launch {
+            result = try {
+                Load.Ok(core.search(q))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Load.Err(e.userMessage())
+            }
+        }
+    }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 32.dp, bottom = 48.dp),
+        verticalArrangement = Arrangement.spacedBy(28.dp),
+    ) {
+        item("h") { Header("Search") }
+        item("box") {
+            ButtonRow(Modifier.padding(horizontal = 48.dp)) {
+                TvTextField(
+                    query, { query = it }, "Movies, series, channels…",
+                    Modifier.widthIn(max = 560.dp).weight(1f, fill = false).focusRequester(focus),
+                    imeAction = ImeAction.Search, onSubmit = ::run, leading = Icons.Filled.Search,
+                )
+                NeonButton("Search", ::run, primary = true, enabled = query.isNotBlank())
+            }
+        }
+        when (val r = result) {
+            null -> item("hint") {
+                Text(
+                    "Searches every installed add-on that supports search. Tip: the Google TV app on your phone can type into this box.",
+                    Modifier.padding(horizontal = 48.dp), color = Neon.c.muted, style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            Load.Loading -> item("l") { LoadingBox() }
+            is Load.Err -> item("e") { MessageBox("Search failed", r.message) }
+            is Load.Ok -> {
+                val groups = r.value.filter { it.items.isNotEmpty() || it.error != null }
+                if (groups.none { it.items.isNotEmpty() }) item("none") { MessageBox("No results", "Nothing matched “${query.trim()}”.") }
+                val firstItems = groups.indexOfFirst { it.items.isNotEmpty() }
+                itemsIndexed(groups, key = { _, g -> g.providerId + g.catalogName + g.mediaType }) { index, g ->
+                    if (g.items.isNotEmpty()) {
+                        MediaRow(
+                            g.catalogName, g.items, { nav.open(detailsOf(it)) },
+                            trailing = "${typeLabel(g.mediaType)} · ${g.providerName}",
+                            initialFocus = index == firstItems,
+                        )
+                    } else {
+                        Column(Modifier.padding(horizontal = 48.dp)) {
+                            SectionTitle(g.catalogName, trailing = g.providerName)
+                            Text(g.error ?: "", color = Neon.c.danger, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

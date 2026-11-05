@@ -1,0 +1,210 @@
+// One typed entry point per Rust command. Inside Tauri these go over IPC; in a
+// plain browser (dev only) they go to the dev bridge at /api.
+import type * as T from './types'
+
+export const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+
+export function isAppError(e: unknown): e is T.AppError {
+  return typeof e === 'object' && e !== null && 'code' in e && 'message' in e
+}
+
+function toAppError(e: unknown): T.AppError {
+  if (isAppError(e)) return e
+  if (typeof e === 'string') return { code: 'invalid', message: e }
+  if (e instanceof Error) return { code: 'network', message: e.message }
+  return { code: 'invalid', message: 'Something went wrong' }
+}
+
+async function call<R>(cmd: string, args: Record<string, unknown> = {}): Promise<R> {
+  if (inTauri) {
+    const { invoke } = await import('@tauri-apps/api/core')
+    try {
+      return await invoke<R>(cmd, args)
+    } catch (e) {
+      throw toAppError(e)
+    }
+  }
+  let res: Response
+  try {
+    res = await fetch(`/api/${cmd}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Nimbus-Dev': '1' },
+      body: JSON.stringify(args),
+    })
+  } catch (e) {
+    throw toAppError(e)
+  }
+  const body = await res.json().catch(() => null)
+  if (!res.ok) throw toAppError(body)
+  return body as R
+}
+
+/** Keys from the system media controls that the frontend has to act on (the shell handles play, pause and stop itself). */
+export function onMediaKey(cb: (key: 'next') => void): () => void {
+  if (!inTauri) return () => {}
+  let un: (() => void) | undefined
+  let cancelled = false
+  import('@tauri-apps/api/event').then(({ listen }) =>
+    listen<string>('nimbus://media-key', (e) => {
+      if (e.payload === 'next') cb('next')
+    }).then((u) => {
+      if (cancelled) u()
+      else un = u
+    }),
+  )
+  return () => {
+    cancelled = true
+    un?.()
+  }
+}
+
+/** Subscribe to core events. Returns an unsubscribe function. */
+export function onAppEvent(cb: (e: T.AppEvent) => void): () => void {
+  if (inTauri) {
+    let un: (() => void) | undefined
+    let cancelled = false
+    import('@tauri-apps/api/event').then(({ listen }) =>
+      listen<T.AppEvent>('nimbus://event', (e) => cb(e.payload)).then((u) => {
+        if (cancelled) u()
+        else un = u
+      }),
+    )
+    return () => {
+      cancelled = true
+      un?.()
+    }
+  }
+  const es = new EventSource('/api/events')
+  es.onmessage = (m) => {
+    try {
+      cb(JSON.parse(m.data))
+    } catch {
+      /* ignore malformed */
+    }
+  }
+  return () => es.close()
+}
+
+let enginePromise: Promise<T.EngineStatus> | null = null
+
+/** Engine status is fixed for the app's lifetime, so it's fetched once. */
+function engine(): Promise<T.EngineStatus> {
+  enginePromise ??= call<T.EngineStatus>('player_engine')
+    .then((e) => {
+      // Dev aid: preview the embedded-video overlay in a normal browser.
+      let force = false
+      try {
+        force = import.meta.env.DEV && localStorage.getItem('nimbus.embedOverlay') === '1'
+      } catch {
+        /* storage unavailable */
+      }
+      return force ? { ...e, embedded: true } : e
+    })
+    .catch((e) => {
+      enginePromise = null
+      throw e
+    })
+  return enginePromise
+}
+
+export const api = {
+  status: () => call<T.AppStatus>('app_status'),
+  installInfo: () => call<T.InstallInfo>('install_info'),
+  /** Null when Windows can't say (or off Windows). */
+  displayHdr: () => call<T.DisplayHdr | null>('display_hdr'),
+  engine,
+  /** Toggle (or set) window fullscreen; resolves to the new state. */
+  fullscreen: (fullscreen?: boolean) => call<boolean>('window_fullscreen', { fullscreen: fullscreen ?? null }),
+
+  settings: () => call<T.Settings>('settings_get'),
+  saveSettings: (settings: T.Settings) => call<T.Settings>('settings_set', { settings }),
+  network: () => call<T.NetworkSettings>('network_get'),
+  setApprovedHosts: (hosts: string[]) => call<T.NetworkSettings>('network_set_hosts', { hosts }),
+  approveHost: (host: string) => call<T.NetworkSettings>('network_approve_host', { host }),
+
+  providers: () => call<T.ProviderInfo[]>('providers_list'),
+  previewProvider: (url: string) => call<T.ProviderPreview>('provider_preview', { url }),
+  installProvider: (url: string) => call<T.ProviderInfo>('provider_install', { url }),
+  removeProvider: (id: string) => call<void>('provider_remove', { id }),
+  setProviderEnabled: (id: string, enabled: boolean) => call<void>('provider_set_enabled', { id, enabled }),
+  moveProvider: (id: string, up: boolean) => call<void>('provider_move', { id, up }),
+  refreshProvider: (id: string) => call<T.ProviderInfo>('provider_refresh', { id }),
+
+  home: () => call<T.HomeView>('home'),
+  discoverCatalogs: () => call<T.DiscoverCatalog[]>('discover_catalogs'),
+  catalogPage: (query: { providerId: string; catalogId: string; mediaType: T.MediaType; genre?: string | null; skip: number }) =>
+    call<T.CatalogPage>('catalog_page', { query }),
+  search: (query: string) => call<T.SearchGroup[]>('search', { query }),
+  details: (mediaType: T.MediaType, id: string, providerHint?: string | null) =>
+    call<T.DetailsView>('details', { mediaType, id, providerHint: providerHint ?? null }),
+  streams: (target: T.PlayableRef) => call<T.StreamsView>('streams', { target }),
+
+  play: (streamId: string, fromStart: boolean) => call<T.PlayerView>('play', { streamId, fromStart }),
+  playerState: () => call<T.PlayerView>('player_state'),
+  pause: () => call<void>('player_pause'),
+  resume: () => call<void>('player_resume'),
+  seek: (positionMs: number) => call<void>('player_seek', { positionMs: Math.max(0, Math.round(positionMs)) }),
+  selectAudio: (trackId: number) => call<void>('player_audio', { trackId }),
+  selectSubtitle: (trackId: number | null) => call<void>('player_subtitle', { trackId }),
+  setSubtitleDelay: (delayMs: number) => call<void>('player_sub_delay', { delayMs }),
+  /** Decoder, codec, resolution, bitrate and dropped frames; `null` when nothing is playing. */
+  playerStats: () => call<T.PlaybackStats | null>('player_stats'),
+  /** Load a subtitle file from disk (its bytes, base64) and select it. */
+  addSubtitleFile: (fileName: string, data: string) => call<void>('player_subtitle_file', { fileName, data }),
+  addVobSub: (idxName: string, idxData: string, subName: string, subData: string) =>
+    call<void>('player_subtitle_vobsub', { idxName, idxData, subName, subData }),
+  /** Shift the sound against the picture, in milliseconds (positive is later). */
+  setAudioDelay: (delayMs: number) => call<void>('player_audio_delay', { delayMs }),
+  /** The audio outputs this computer offers. */
+  audioDevices: () => call<T.AudioDevice[]>('audio_devices'),
+  /** Codecs that have struggled on this device, which the source ranking avoids. */
+  compat: () => call<T.CompatEntry[]>('compat_list'),
+  /** Forget what was learned about a codec; resolves to what is left. */
+  forgetCompat: (codec: string) => call<T.CompatEntry[]>('compat_forget', { codec }),
+  profiles: () => call<T.ProfilesView>('profiles_list'),
+  selectProfile: (id: string, pin?: string | null) => call<T.ProfilesView>('profile_select', { id, pin: pin ?? null }),
+  createProfile: (name: string, color: string | null, pin: string | null) => call<T.ProfileView>('profile_create', { name, color, pin }),
+  updateProfile: (id: string, patch: { name?: string; color?: string }) =>
+    call<T.ProfileView>('profile_update', { id, name: patch.name ?? null, color: patch.color ?? null }),
+  /** Set, change or (newPin null) remove a PIN; changing or removing one needs the current PIN. */
+  setProfilePin: (id: string, newPin: string | null, currentPin: string | null) =>
+    call<T.ProfileView>('profile_set_pin', { id, newPin, currentPin }),
+  deleteProfile: (id: string, pin?: string | null) => call<T.ProfilesView>('profile_delete', { id, pin: pin ?? null }),
+  setAskAtLaunch: (ask: boolean) => call<T.ProfilesView>('profile_ask_at_launch', { ask }),
+  videoChoices: () => call<T.VideoChoices>('video_choices'),
+  setVolume: (volume: number) => call<void>('player_volume', { volume }),
+  setMuted: (muted: boolean) => call<void>('player_mute', { muted }),
+  stop: () => call<void>('player_stop'),
+
+  library: () => call<T.LibraryView>('library'),
+  setFavorite: (mediaType: T.MediaType, id: string, favorite: boolean) => call<boolean>('favorite_set', { mediaType, id, favorite }),
+  hideFromContinue: (id: string) => call<void>('continue_hide', { id }),
+  /** Mark a movie, or one episode (`videoId`), watched or unwatched. */
+  setWatched: (mediaType: T.MediaType, id: string, videoId: string | null, watched: boolean) =>
+    call<void>('watched_set', { mediaType, id, videoId, watched }),
+  /** Correct where a movie, or one episode (`videoId`), was left. Needs something already saved for it. */
+  setPosition: (mediaType: T.MediaType, id: string, videoId: string | null, positionMs: number) =>
+    call<void>('progress_set_position', { mediaType, id, videoId, positionMs }),
+  /** Take a title out of the history (all episodes when `videoId` is null). */
+  removeFromHistory: (mediaType: T.MediaType, id: string, videoId: string | null) =>
+    call<void>('history_remove', { mediaType, id, videoId }),
+
+  crashReports: () => call<T.CrashReport[]>('diagnostics_crashes'),
+  clearCrashReports: () => call<void>('diagnostics_clear'),
+  /** Build, save and return a redacted report with system info, player stats, add-on health and logs. */
+  diagnosticsReport: (description = '') => call<T.DiagnosticReport>('diagnostics_report', { description }),
+  diagnosticsPreview: (description = '') => call<string>('diagnostics_preview', { description }),
+  /** Open the newest saved report in the default viewer, or the folder it's in. Desktop app only. */
+  openDiagnosticReport: (folder: boolean) => call<void>('diagnostics_open', { folder }),
+
+  syncStatus: () => call<T.SyncStatus>('sync_status'),
+  syncSetServer: (url: string) => call<T.SyncStatus>('sync_set_server', { url }),
+  /** In the app, `browser` also opens the system browser. */
+  syncSignIn: (method: 'browser' | 'device') => call<T.LoginView>('sync_sign_in', { method }),
+  syncCancelSignIn: () => call<T.SyncStatus>('sync_cancel_sign_in'),
+  syncNow: () => call<T.SyncStatus>('sync_now'),
+  syncSignOut: () => call<T.SyncStatus>('sync_sign_out'),
+  syncDevices: () => call<T.SyncDevice[]>('sync_devices'),
+  syncRevokeDevice: (id: string) => call<void>('sync_revoke_device', { id }),
+  syncDeleteCloudData: () => call<T.SyncStatus>('sync_delete_cloud_data'),
+}

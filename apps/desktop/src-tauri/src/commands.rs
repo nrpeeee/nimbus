@@ -1,0 +1,465 @@
+//! Typed commands. Arguments are deserialized into domain types (MediaId,
+//! MediaType, …), so malformed input is rejected before it reaches the core.
+//! Sources are referred to by id; the frontend never hands a URL to the player.
+
+use crate::Engine;
+use nimbus_application::*;
+use nimbus_domain::{MediaId, MediaType, PlayableRef};
+use nimbus_provider_api::CatalogPage;
+use std::sync::Arc;
+use tauri::State;
+
+type Core<'a> = State<'a, Arc<AppCore>>;
+type R<T> = Result<T, AppError>;
+
+#[tauri::command]
+pub async fn app_status(core: Core<'_>) -> R<AppStatus> {
+    core.status().await
+}
+
+/// How this copy of Nimbus was installed, which decides how it can be updated.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallInfo {
+    /// `installer`, `portable`, `appimage`, `flatpak`, `package` (deb, rpm, Arch) or `other`.
+    kind: &'static str,
+    /// The app can download and install a new version itself (the signed updater).
+    can_self_update: bool,
+}
+
+#[tauri::command]
+pub fn install_info() -> InstallInfo {
+    detect_install()
+}
+
+#[cfg(windows)]
+fn detect_install() -> InstallInfo {
+    if crate::portable_data_dir().is_some() {
+        InstallInfo { kind: "portable", can_self_update: false }
+    } else {
+        InstallInfo { kind: "installer", can_self_update: true }
+    }
+}
+
+/// The AppImage runtime sets `APPIMAGE`; Flatpak sets `FLATPAK_ID` and puts a marker file in the sandbox.
+/// Tauri's updater can only replace an AppImage. Everything else is updated by its package manager.
+#[cfg(target_os = "linux")]
+fn detect_install() -> InstallInfo {
+    if std::env::var_os("APPIMAGE").is_some() {
+        InstallInfo { kind: "appimage", can_self_update: true }
+    } else if std::env::var_os("FLATPAK_ID").is_some() || std::path::Path::new("/.flatpak-info").exists() {
+        InstallInfo { kind: "flatpak", can_self_update: false }
+    } else {
+        InstallInfo { kind: "package", can_self_update: false }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn detect_install() -> InstallInfo {
+    InstallInfo { kind: "other", can_self_update: false }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineStatus {
+    available: bool,
+    detail: String,
+    /// Video is drawn inside the app window (the UI overlays it).
+    embedded: bool,
+}
+
+#[tauri::command]
+pub fn player_engine(engine: State<'_, Engine>) -> EngineStatus {
+    let embedded = engine.0.is_embedded();
+    match engine.0.probe() {
+        Ok(detail) => EngineStatus { available: true, detail, embedded },
+        Err(detail) => EngineStatus { available: false, detail, embedded: false },
+    }
+}
+
+/// Whether the screen can show HDR and Windows has it switched on, so Settings can warn when "HDR output" would
+/// only wash the picture out. `None` when this can't be told (not Windows, or Windows didn't say).
+#[tauri::command]
+pub fn display_hdr() -> Option<nimbus_playback_mpv::display::DisplayHdr> {
+    nimbus_playback_mpv::display::display_hdr()
+}
+
+/// Enter or leave fullscreen; returns the new state.
+#[tauri::command]
+pub fn window_fullscreen(window: tauri::WebviewWindow, fullscreen: Option<bool>) -> Result<bool, AppError> {
+    let err = |e: tauri::Error| AppError::new(ErrorCode::Invalid, e.to_string());
+    let target = match fullscreen {
+        Some(f) => f,
+        None => !window.is_fullscreen().map_err(err)?,
+    };
+    window.set_fullscreen(target).map_err(err)?;
+    Ok(target)
+}
+
+#[tauri::command]
+pub async fn settings_get(core: Core<'_>) -> R<Settings> {
+    core.settings().await
+}
+
+#[tauri::command]
+pub async fn settings_set(core: Core<'_>, engine: State<'_, Engine>, settings: Settings) -> R<Settings> {
+    let s = core.set_settings(settings).await?;
+    engine.0.set_hardware_decoding(s.hardware_decoding);
+    Ok(s)
+}
+
+#[tauri::command]
+pub async fn network_get(core: Core<'_>) -> R<NetworkSettings> {
+    core.network_settings().await
+}
+
+#[tauri::command]
+pub async fn network_set_hosts(core: Core<'_>, hosts: Vec<String>) -> R<NetworkSettings> {
+    core.set_approved_hosts(hosts).await
+}
+
+#[tauri::command]
+pub async fn network_approve_host(core: Core<'_>, host: String) -> R<NetworkSettings> {
+    core.approve_host(&host).await
+}
+
+#[tauri::command]
+pub async fn providers_list(core: Core<'_>) -> R<Vec<ProviderInfo>> {
+    Ok(core.list_providers())
+}
+
+#[tauri::command]
+pub async fn provider_preview(core: Core<'_>, url: String) -> R<ProviderPreview> {
+    core.preview_provider(&url).await
+}
+
+#[tauri::command]
+pub async fn provider_install(core: Core<'_>, url: String) -> R<ProviderInfo> {
+    core.install_provider(&url).await
+}
+
+#[tauri::command]
+pub async fn provider_remove(core: Core<'_>, id: String) -> R<()> {
+    core.remove_provider(&id).await
+}
+
+#[tauri::command]
+pub async fn provider_set_enabled(core: Core<'_>, id: String, enabled: bool) -> R<()> {
+    core.set_provider_enabled(&id, enabled).await
+}
+
+#[tauri::command]
+pub async fn provider_move(core: Core<'_>, id: String, up: bool) -> R<()> {
+    core.move_provider(&id, up).await
+}
+
+#[tauri::command]
+pub async fn provider_refresh(core: Core<'_>, id: String) -> R<ProviderInfo> {
+    core.refresh_provider(&id).await
+}
+
+#[tauri::command]
+pub async fn home(core: Core<'_>) -> R<HomeView> {
+    core.home().await
+}
+
+#[tauri::command]
+pub fn discover_catalogs(core: Core<'_>) -> Vec<DiscoverCatalog> {
+    core.discover_catalogs()
+}
+
+#[tauri::command]
+pub async fn catalog_page(core: Core<'_>, query: CatalogQuery) -> R<CatalogPage> {
+    core.catalog_page(query).await
+}
+
+#[tauri::command]
+pub async fn search(core: Core<'_>, query: String) -> R<Vec<SearchGroup>> {
+    core.search(&query).await
+}
+
+#[tauri::command]
+pub async fn details(core: Core<'_>, media_type: MediaType, id: MediaId, provider_hint: Option<String>) -> R<DetailsView> {
+    core.details(media_type, &id, provider_hint.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn streams(core: Core<'_>, target: PlayableRef) -> R<StreamsView> {
+    core.streams(target).await
+}
+
+#[tauri::command]
+pub async fn play(core: Core<'_>, stream_id: String, from_start: bool) -> R<PlayerView> {
+    core.play(&stream_id, from_start).await
+}
+
+#[tauri::command]
+pub fn player_state(core: Core<'_>) -> PlayerView {
+    core.player_view()
+}
+
+#[tauri::command]
+pub fn player_pause(core: Core<'_>) -> R<()> {
+    core.pause()
+}
+
+#[tauri::command]
+pub fn player_resume(core: Core<'_>) -> R<()> {
+    core.resume_playback()
+}
+
+#[tauri::command]
+pub fn player_seek(core: Core<'_>, position_ms: i64) -> R<()> {
+    core.seek(position_ms)
+}
+
+#[tauri::command]
+pub fn player_audio(core: Core<'_>, track_id: i64) -> R<()> {
+    core.select_audio_track(track_id)
+}
+
+#[tauri::command]
+pub fn player_subtitle(core: Core<'_>, track_id: Option<i64>) -> R<()> {
+    core.select_subtitle_track(track_id)
+}
+
+#[tauri::command]
+pub fn player_sub_delay(core: Core<'_>, delay_ms: i64) -> R<()> {
+    core.set_subtitle_delay(delay_ms)
+}
+
+#[tauri::command]
+pub fn player_volume(core: Core<'_>, volume: f64) -> R<()> {
+    core.set_volume(volume)
+}
+
+#[tauri::command]
+pub fn player_mute(core: Core<'_>, muted: bool) -> R<()> {
+    core.set_muted(muted)
+}
+
+#[tauri::command]
+pub async fn player_stop(core: Core<'_>) -> R<()> {
+    core.stop().await
+}
+
+#[tauri::command]
+pub async fn library(core: Core<'_>) -> R<LibraryView> {
+    core.library().await
+}
+
+#[tauri::command]
+pub async fn favorite_set(core: Core<'_>, media_type: MediaType, id: MediaId, favorite: bool) -> R<bool> {
+    core.set_favorite(media_type, &id, favorite).await
+}
+
+#[tauri::command]
+pub async fn continue_hide(core: Core<'_>, id: MediaId) -> R<()> {
+    core.hide_from_continue_watching(&id).await
+}
+
+#[tauri::command]
+pub async fn watched_set(core: Core<'_>, media_type: MediaType, id: MediaId, video_id: Option<String>, watched: bool) -> R<()> {
+    core.set_watched(media_type, &id, video_id, watched).await
+}
+
+/// Correct where a title (or one episode) was left; the length comes from what is already saved.
+#[tauri::command]
+pub async fn progress_set_position(
+    core: Core<'_>,
+    media_type: MediaType,
+    id: MediaId,
+    video_id: Option<String>,
+    position_ms: i64,
+) -> R<()> {
+    core.set_position(media_type, &id, video_id, position_ms).await
+}
+
+#[tauri::command]
+pub async fn history_remove(core: Core<'_>, media_type: MediaType, id: MediaId, video_id: Option<String>) -> R<()> {
+    core.remove_from_history(media_type, &id, video_id).await
+}
+
+// ───────────────────────────── sync ─────────────────────────────
+
+#[tauri::command]
+pub async fn sync_status(core: Core<'_>) -> R<SyncStatusView> {
+    core.sync_status().await
+}
+
+#[tauri::command]
+pub async fn sync_set_server(core: Core<'_>, url: String) -> R<SyncStatusView> {
+    core.sync_set_server(&url).await
+}
+
+/// `browser` opens the identity provider in the system browser (the app
+/// listens on a loopback port for the result); `device` returns a code to
+/// approve on another device.
+#[tauri::command]
+pub async fn sync_sign_in(core: Core<'_>, method: String) -> R<LoginView> {
+    let view = core.inner().sync_sign_in(&method).await?;
+    if let LoginView::Browser { url } = &view {
+        // The URL comes from the identity provider's validated discovery document.
+        if let Err(e) = open::that_detached(url) {
+            tracing::warn!("couldn't open the browser: {e}");
+        }
+    }
+    Ok(view)
+}
+
+#[tauri::command]
+pub async fn sync_cancel_sign_in(core: Core<'_>) -> R<SyncStatusView> {
+    core.sync_cancel_sign_in();
+    core.sync_status().await
+}
+
+#[tauri::command]
+pub async fn sync_now(core: Core<'_>) -> R<SyncStatusView> {
+    core.sync_now().await
+}
+
+#[tauri::command]
+pub async fn sync_sign_out(core: Core<'_>) -> R<SyncStatusView> {
+    core.sync_sign_out().await
+}
+
+#[tauri::command]
+pub async fn sync_devices(core: Core<'_>) -> R<Vec<nimbus_sync_protocol::DeviceInfo>> {
+    core.sync_devices().await
+}
+
+#[tauri::command]
+pub async fn sync_revoke_device(core: Core<'_>, id: String) -> R<()> {
+    let id = id.parse().map_err(|_| AppError::invalid("bad device id"))?;
+    core.sync_revoke_device(id).await
+}
+
+#[tauri::command]
+pub async fn sync_delete_cloud_data(core: Core<'_>) -> R<SyncStatusView> {
+    core.sync_delete_cloud_data().await
+}
+
+// ───────────────────────────── diagnostics ─────────────────────────────
+
+// ───────────────────────────── profiles ─────────────────────────────
+
+#[tauri::command]
+pub async fn profiles_list(core: Core<'_>) -> R<ProfilesView> {
+    Ok(core.profiles_view())
+}
+
+/// Switch profile (the PIN, if it has one). Each profile has its own settings, so the player's hardware-decoding
+/// choice is re-applied.
+#[tauri::command]
+pub async fn profile_select(core: Core<'_>, engine: State<'_, Engine>, id: String, pin: Option<String>) -> R<ProfilesView> {
+    let view = core.select_profile(&id, pin).await?;
+    if let Ok(s) = core.settings().await {
+        engine.0.set_hardware_decoding(s.hardware_decoding);
+    }
+    Ok(view)
+}
+
+#[tauri::command]
+pub async fn profile_create(core: Core<'_>, name: String, color: Option<String>, pin: Option<String>) -> R<ProfileView> {
+    core.create_profile(&name, color, pin).await
+}
+
+#[tauri::command]
+pub async fn profile_update(core: Core<'_>, id: String, name: Option<String>, color: Option<String>) -> R<ProfileView> {
+    core.update_profile(&id, name, color).await
+}
+
+#[tauri::command]
+pub async fn profile_set_pin(core: Core<'_>, id: String, new_pin: Option<String>, current_pin: Option<String>) -> R<ProfileView> {
+    core.set_profile_pin(&id, new_pin, current_pin).await
+}
+
+#[tauri::command]
+pub async fn profile_delete(core: Core<'_>, id: String, pin: Option<String>) -> R<ProfilesView> {
+    core.delete_profile(&id, pin).await
+}
+
+#[tauri::command]
+pub async fn profile_ask_at_launch(core: Core<'_>, ask: bool) -> R<ProfilesView> {
+    core.set_ask_at_launch(ask).await
+}
+
+/// Codecs that have struggled on this device (software decoding, many dropped frames).
+#[tauri::command]
+pub async fn compat_list(core: Core<'_>) -> R<Vec<nimbus_application::CompatEntry>> {
+    Ok(core.compat_entries())
+}
+
+/// Forget what was learned about a codec; returns what is left.
+#[tauri::command]
+pub async fn compat_forget(core: Core<'_>, codec: String) -> R<Vec<nimbus_application::CompatEntry>> {
+    core.forget_compat(&codec);
+    Ok(core.compat_entries())
+}
+
+/// Which expert video choices make sense on this computer (decoder APIs, renderers, graphics APIs).
+#[tauri::command]
+pub fn video_choices() -> VideoChoices {
+    nimbus_application::video::video_choices()
+}
+
+/// Decoder, codec, resolution, bitrate and dropped frames, for the stats overlay.
+#[tauri::command]
+pub fn player_stats(core: Core<'_>) -> Option<nimbus_playback::PlaybackStats> {
+    core.playback_stats()
+}
+
+#[tauri::command]
+pub fn player_audio_delay(core: Core<'_>, delay_ms: i64) -> R<()> {
+    core.set_audio_delay(delay_ms)
+}
+
+/// The audio outputs this computer offers, for Settings → Audio.
+#[tauri::command]
+pub async fn audio_devices(core: Core<'_>) -> R<Vec<nimbus_playback::AudioDevice>> {
+    Ok(core.audio_devices().await)
+}
+
+/// Load a subtitle file the user picked (its bytes, base64) and select it.
+#[tauri::command]
+pub async fn player_subtitle_file(core: Core<'_>, file_name: String, data: String) -> R<()> {
+    core.add_subtitle_file(&file_name, &data).await
+}
+
+/// A VobSub subtitle: the `.idx` index and the `.sub` pictures, sent together.
+#[tauri::command]
+pub async fn player_subtitle_vobsub(core: Core<'_>, idx_name: String, idx_data: String, sub_name: String, sub_data: String) -> R<()> {
+    core.add_vobsub(&idx_name, &idx_data, &sub_name, &sub_data).await
+}
+
+/// Build a redacted diagnostic report, save it, and return it.
+#[tauri::command]
+pub async fn diagnostics_report(core: Core<'_>, description: Option<String>) -> R<nimbus_application::diagnostics::DiagnosticReport> {
+    core.export_diagnostic_report(&description.unwrap_or_default()).await
+}
+
+/// The report exactly as it would be saved (with the user's description), without saving anything.
+#[tauri::command]
+pub async fn diagnostics_preview(core: Core<'_>, description: Option<String>) -> R<String> {
+    core.preview_diagnostic_report(&description.unwrap_or_default()).await
+}
+
+/// Open the newest saved diagnostic report in the default app (or, with `folder`, the folder it is in).
+/// The page can't choose what is opened: it is always the newest file in the app's own `diagnostics` folder.
+#[tauri::command]
+pub fn diagnostics_open(core: Core<'_>, folder: bool) -> R<()> {
+    let file = core.latest_report_path().ok_or_else(|| AppError::not_found("No report has been saved yet"))?;
+    let target = if folder { file.parent().map(|p| p.to_path_buf()).unwrap_or(file) } else { file };
+    open::that_detached(&target).map_err(|e| AppError::new(ErrorCode::Storage, format!("couldn't open it: {e}")))
+}
+
+#[tauri::command]
+pub async fn diagnostics_crashes(core: Core<'_>) -> R<Vec<nimbus_application::diagnostics::CrashReport>> {
+    Ok(core.crash_reports())
+}
+
+#[tauri::command]
+pub async fn diagnostics_clear(core: Core<'_>) -> R<()> {
+    core.clear_crash_reports();
+    Ok(())
+}

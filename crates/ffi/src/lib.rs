@@ -1,0 +1,422 @@
+//! Kotlin-facing API for the Android TV client.
+//!
+//! Deliberately small: the app talks to the core with the same JSON commands
+//! the desktop dev bridge uses (`call("home", "{}")`), so the protocol is
+//! defined once in `nimbus_application::commands`. Kotlin implements
+//! [`NativePlayer`] with Media3 ExoPlayer and reports player events back
+//! through [`NimbusCore::player_event`]; core events arrive on
+//! [`EventListener::on_event`].
+//!
+//! Threading: `call` blocks on the core's own Tokio runtime, so Kotlin must
+//! invoke it off the main thread (Dispatchers.IO). [`NativePlayer`] methods are
+//! called from Rust worker threads and must hand work to the main looper
+//! without blocking.
+
+use nimbus_application::{AppCore, AppError};
+use nimbus_playback::{EventSink, MediaSource, PlaybackState, Player, PlayerError, PlayerEvent, PlayerSnapshot};
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex, OnceLock};
+
+uniffi::setup_scaffolding!();
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum FfiError {
+    /// `json` is a serialized `AppError`: `{"code": "...", "message": "...", "host": ...}`.
+    #[error("{json}")]
+    App { json: String },
+}
+
+impl From<AppError> for FfiError {
+    fn from(e: AppError) -> Self {
+        FfiError::App {
+            json: serde_json::to_string(&e).unwrap_or_else(|_| format!("{{\"code\":\"invalid\",\"message\":{:?}}}", e.message)),
+        }
+    }
+}
+
+/// Implemented in Kotlin with Media3. Every method must return quickly.
+#[uniffi::export(with_foreign)]
+pub trait NativePlayer: Send + Sync {
+    /// `source_json` is a serialized `MediaSource` (url, headers, title,
+    /// startMs, subtitles, audioLanguages, subtitleLanguages).
+    fn prepare(&self, source_json: String);
+    fn play(&self);
+    fn pause(&self);
+    fn seek(&self, position_ms: i64);
+    fn select_audio_track(&self, track_id: i64);
+    fn select_subtitle_track(&self, track_id: Option<i64>);
+    fn set_subtitle_delay(&self, delay_ms: i64);
+    fn set_volume(&self, volume: f64);
+    fn set_muted(&self, muted: bool);
+    fn stop(&self);
+}
+
+/// Receives serialized `AppEvent`s (`{"kind": "player", "event": {...}}`, …).
+#[uniffi::export(with_foreign)]
+pub trait EventListener: Send + Sync {
+    fn on_event(&self, json: String);
+}
+
+/// The platform's secret storage (Android Keystore-backed on the TV), used
+/// for the sync refresh token. Must be safe to call from any thread.
+#[uniffi::export(with_foreign)]
+pub trait NativeSecrets: Send + Sync {
+    fn get(&self, key: String) -> Option<String>;
+    /// Returns false if the secret couldn't be stored.
+    fn set(&self, key: String, value: String) -> bool;
+    fn delete(&self, key: String);
+}
+
+struct SecretsBridge(Arc<dyn NativeSecrets>);
+
+impl nimbus_application::SecretStore for SecretsBridge {
+    fn get(&self, key: &str) -> Option<String> {
+        self.0.get(key.to_owned())
+    }
+    fn set(&self, key: &str, value: &str) -> Result<(), String> {
+        if self.0.set(key.to_owned(), value.to_owned()) { Ok(()) } else { Err("the keystore refused to store it".into()) }
+    }
+    fn delete(&self, key: &str) {
+        self.0.delete(key.to_owned())
+    }
+}
+
+/// Adapts the Kotlin player to the core's `Player` contract and keeps the
+/// snapshot the core reads (position, tracks, state) up to date from the
+/// events Kotlin reports.
+struct BridgePlayer {
+    native: Arc<dyn NativePlayer>,
+    snap: Mutex<PlayerSnapshot>,
+    sink: EventSink,
+}
+
+impl BridgePlayer {
+    fn emit(&self, e: PlayerEvent) {
+        (self.sink)(e)
+    }
+
+    fn apply(&self, e: &PlayerEvent) {
+        let Ok(mut s) = self.snap.lock() else { return };
+        match e {
+            PlayerEvent::StateChanged { state } => s.state = *state,
+            PlayerEvent::Position { position_ms, duration_ms } => {
+                s.position_ms = *position_ms;
+                if *duration_ms > 0 {
+                    s.duration_ms = *duration_ms;
+                }
+            }
+            PlayerEvent::TracksChanged { tracks } => s.tracks = tracks.clone(),
+            PlayerEvent::VolumeChanged { volume, muted } => {
+                s.volume = *volume;
+                s.muted = *muted;
+            }
+            PlayerEvent::SubtitleDelayChanged { delay_ms } => s.subtitle_delay_ms = *delay_ms,
+            PlayerEvent::AudioDelayChanged { delay_ms } => s.audio_delay_ms = *delay_ms,
+            PlayerEvent::NetStats { bytes_per_sec, buffered_ms } => {
+                s.net_bytes_per_sec = *bytes_per_sec;
+                s.buffered_ms = *buffered_ms;
+            }
+            PlayerEvent::Error { message } => s.error = Some(message.clone()),
+            PlayerEvent::Closed => s.state = PlaybackState::Idle,
+        }
+    }
+}
+
+impl Player for BridgePlayer {
+    fn prepare(&self, source: MediaSource) -> Result<(), PlayerError> {
+        let json = serde_json::to_string(&source).map_err(|e| PlayerError::Command(e.to_string()))?;
+        if let Ok(mut s) = self.snap.lock() {
+            *s = PlayerSnapshot { state: PlaybackState::Buffering, volume: 100.0, title: Some(source.title.clone()), ..Default::default() };
+        }
+        self.emit(PlayerEvent::StateChanged { state: PlaybackState::Buffering });
+        self.native.prepare(json);
+        Ok(())
+    }
+    fn play(&self) -> Result<(), PlayerError> {
+        self.native.play();
+        Ok(())
+    }
+    fn pause(&self) -> Result<(), PlayerError> {
+        self.native.pause();
+        Ok(())
+    }
+    fn seek(&self, position_ms: i64) -> Result<(), PlayerError> {
+        self.native.seek(position_ms.max(0));
+        Ok(())
+    }
+    fn select_audio_track(&self, track_id: i64) -> Result<(), PlayerError> {
+        self.native.select_audio_track(track_id);
+        Ok(())
+    }
+    fn select_subtitle_track(&self, track_id: Option<i64>) -> Result<(), PlayerError> {
+        self.native.select_subtitle_track(track_id);
+        Ok(())
+    }
+    fn set_subtitle_delay(&self, delay_ms: i64) -> Result<(), PlayerError> {
+        self.native.set_subtitle_delay(delay_ms);
+        Ok(())
+    }
+    fn set_volume(&self, volume: f64) -> Result<(), PlayerError> {
+        self.native.set_volume(volume.clamp(0.0, 100.0));
+        Ok(())
+    }
+    fn set_muted(&self, muted: bool) -> Result<(), PlayerError> {
+        self.native.set_muted(muted);
+        Ok(())
+    }
+    fn stop(&self) -> Result<(), PlayerError> {
+        self.native.stop();
+        let changed = self.snap.lock().map(|mut s| std::mem::take(&mut *s).state != PlaybackState::Idle).unwrap_or(false);
+        if changed {
+            self.emit(PlayerEvent::StateChanged { state: PlaybackState::Idle });
+        }
+        Ok(())
+    }
+    fn snapshot(&self) -> PlayerSnapshot {
+        self.snap.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct NimbusCore {
+    rt: tokio::runtime::Runtime,
+    core: Arc<AppCore>,
+    player: Arc<BridgePlayer>,
+}
+
+#[uniffi::export]
+impl NimbusCore {
+    /// Open (or create) the database in `data_dir` and start the core.
+    #[uniffi::constructor]
+    pub fn new(
+        data_dir: String,
+        player: Arc<dyn NativePlayer>,
+        listener: Arc<dyn EventListener>,
+        secrets: Arc<dyn NativeSecrets>,
+        device_name: String,
+    ) -> Result<Arc<Self>, FfiError> {
+        nimbus_application::diagnostics::install_panic_hook(std::path::Path::new(&data_dir));
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("nimbus-core")
+            .enable_all()
+            .build()
+            .map_err(|e| AppError::new(nimbus_application::ErrorCode::Storage, e.to_string()))?;
+        let slot: Arc<OnceLock<Arc<BridgePlayer>>> = Arc::new(OnceLock::new());
+        let slot2 = slot.clone();
+        let core = rt.block_on(AppCore::start(std::path::Path::new(&data_dir), move |sink| {
+            let p = Arc::new(BridgePlayer { native: player, snap: Mutex::new(PlayerSnapshot::default()), sink });
+            let _ = slot2.set(p.clone());
+            p
+        }))?;
+        let player = slot.get().cloned().expect("player constructed by AppCore::start");
+        // Torrent streaming uses the same lazy engine as the desktop app. The
+        // cache stays in the app's private data directory, and the engine only
+        // starts when a torrent source is first listed or played.
+        let torrent_cache = std::path::Path::new(&data_dir).join("torrent-cache");
+        core.set_torrent_factory(Arc::new(move || {
+            let mut config = nimbus_torrent::TorrentConfig::from_env(torrent_cache.clone());
+            // Keep DHT peer discovery, but do not persist its state on Android.
+            config.dht_persistence = false;
+            Box::pin(async move {
+                let engine = nimbus_torrent::TorrentEngine::start(config).await.map_err(|e| e.to_string())?;
+                Ok(engine as Arc<dyn nimbus_application::TorrentBackend>)
+            })
+        }));
+        rt.block_on(core.configure_sync(nimbus_application::SyncPlatform {
+            device_name,
+            platform: "android-tv".into(),
+            secrets: Arc::new(SecretsBridge(secrets)),
+        }))?;
+
+        // Forward core events to Kotlin.
+        let mut rx = core.subscribe();
+        rt.spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => {
+                        if let Ok(json) = serde_json::to_string(&ev) {
+                            listener.on_event(json);
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+        Ok(Arc::new(Self { rt, core, player }))
+    }
+
+    /// Run a command (same names and arguments as the desktop app) and return
+    /// its JSON result. Blocks: call it off the main thread.
+    pub fn call(&self, command: String, args_json: String) -> Result<String, FfiError> {
+        let args: Value = if args_json.trim().is_empty() {
+            json!({})
+        } else {
+            serde_json::from_str(&args_json).map_err(|e| AppError::invalid(format!("arguments are not JSON: {e}")))?
+        };
+        let result = match command.as_str() {
+            // The Android player always draws video inside the app.
+            "player_engine" => json!({"available": true, "detail": "Media3 ExoPlayer", "embedded": true}),
+            _ => self.rt.block_on(nimbus_application::commands::dispatch(&self.core, &command, &args))?,
+        };
+        Ok(result.to_string())
+    }
+
+    /// Kotlin reports a serialized `PlayerEvent` (`{"type": "position", ...}`).
+    /// Never blocks on storage: the core persists progress on its own task.
+    pub fn player_event(&self, json: String) {
+        match serde_json::from_str::<PlayerEvent>(&json) {
+            Ok(ev) => {
+                self.player.apply(&ev);
+                self.player.emit(ev);
+            }
+            Err(e) => tracing::warn!("ignoring malformed player event: {e}"),
+        }
+    }
+
+    /// Save progress and release the player; call from `onStop`/`onDestroy`.
+    pub fn shutdown(&self) {
+        let _ = self.rt.block_on(self.core.stop());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex as StdMutex;
+
+    #[derive(Default)]
+    struct RecordingPlayer {
+        calls: StdMutex<Vec<String>>,
+    }
+    impl NativePlayer for RecordingPlayer {
+        fn prepare(&self, source_json: String) {
+            self.calls.lock().unwrap().push(format!("prepare {source_json}"));
+        }
+        fn play(&self) {
+            self.calls.lock().unwrap().push("play".into());
+        }
+        fn pause(&self) {
+            self.calls.lock().unwrap().push("pause".into());
+        }
+        fn seek(&self, p: i64) {
+            self.calls.lock().unwrap().push(format!("seek {p}"));
+        }
+        fn select_audio_track(&self, id: i64) {
+            self.calls.lock().unwrap().push(format!("audio {id}"));
+        }
+        fn select_subtitle_track(&self, id: Option<i64>) {
+            self.calls.lock().unwrap().push(format!("sub {id:?}"));
+        }
+        fn set_subtitle_delay(&self, _: i64) {}
+        fn set_volume(&self, _: f64) {}
+        fn set_muted(&self, _: bool) {}
+        fn stop(&self) {
+            self.calls.lock().unwrap().push("stop".into());
+        }
+    }
+
+    #[derive(Default)]
+    struct MemSecrets(StdMutex<std::collections::HashMap<String, String>>);
+    impl NativeSecrets for MemSecrets {
+        fn get(&self, key: String) -> Option<String> {
+            self.0.lock().unwrap().get(&key).cloned()
+        }
+        fn set(&self, key: String, value: String) -> bool {
+            self.0.lock().unwrap().insert(key, value);
+            true
+        }
+        fn delete(&self, key: String) {
+            self.0.lock().unwrap().remove(&key);
+        }
+    }
+
+    #[derive(Default)]
+    struct Events(StdMutex<Vec<String>>);
+    impl EventListener for Events {
+        fn on_event(&self, json: String) {
+            self.0.lock().unwrap().push(json);
+        }
+    }
+
+    fn wait(f: impl Fn() -> bool) {
+        for _ in 0..200 {
+            if f() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("timed out");
+    }
+
+    /// The whole Android flow through the FFI surface, with a fake Kotlin player.
+    #[test]
+    fn json_commands_drive_the_core_and_native_player() {
+        let mock_rt = tokio::runtime::Runtime::new().unwrap();
+        let addr = mock_rt
+            .block_on(nimbus_test_fixtures::spawn("127.0.0.1:0".parse().unwrap(), nimbus_test_fixtures::default_media_path()))
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("nimbus-ffi-{}", std::process::id()));
+        let native = Arc::new(RecordingPlayer::default());
+        let events = Arc::new(Events::default());
+        let core =
+            NimbusCore::new(dir.display().to_string(), native.clone(), events.clone(), Arc::new(MemSecrets::default()), "Test TV".into())
+                .unwrap();
+
+        // Errors come back as AppError JSON.
+        let err =
+            core.call("provider_preview".into(), json!({"url": format!("http://{addr}/stremio/manifest.json")}).to_string()).unwrap_err();
+        let FfiError::App { json } = err;
+        let e: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(e["code"], "localNeedsApproval");
+
+        core.call("network_approve_host".into(), json!({"host": addr.to_string()}).to_string()).unwrap();
+        core.call("provider_install".into(), json!({"url": format!("http://{addr}/stremio/manifest.json")}).to_string()).unwrap();
+        let home: Value = serde_json::from_str(&core.call("home".into(), "{}".into()).unwrap()).unwrap();
+        assert_eq!(home["rows"].as_array().unwrap().len(), 3);
+        let engine: Value = serde_json::from_str(&core.call("player_engine".into(), String::new()).unwrap()).unwrap();
+        assert_eq!(engine["embedded"], true);
+        let status: Value = serde_json::from_str(&core.call("app_status".into(), "{}".into()).unwrap()).unwrap();
+        assert_eq!(status["torrentAvailable"], true, "the Android core registers a torrent factory");
+
+        core.call("details".into(), json!({"mediaType": "movie", "id": "nmock:1", "providerHint": null}).to_string()).unwrap();
+        let streams: Value = serde_json::from_str(
+            &core.call("streams".into(), json!({"target": {"mediaType": "movie", "id": "nmock:1"}}).to_string()).unwrap(),
+        )
+        .unwrap();
+        let id = streams["streams"][0]["id"].as_str().unwrap().to_owned();
+        core.call("play".into(), json!({"streamId": id, "fromStart": false}).to_string()).unwrap();
+        let prepared = native.calls.lock().unwrap().iter().find(|c| c.starts_with("prepare ")).cloned().unwrap();
+        let src: Value = serde_json::from_str(prepared.trim_start_matches("prepare ")).unwrap();
+        assert!(src["url"].as_str().unwrap().contains("/media/"));
+
+        // Kotlin reports events; the core sees them and forwards them back out.
+        core.player_event(json!({"type": "stateChanged", "state": "playing"}).to_string());
+        core.player_event(json!({"type": "position", "positionMs": 42_000, "durationMs": 90_000}).to_string());
+        let view: Value = serde_json::from_str(&core.call("player_state".into(), "{}".into()).unwrap()).unwrap();
+        assert_eq!(view["snapshot"]["positionMs"], 42_000);
+        assert_eq!(view["snapshot"]["state"], "playing");
+        wait(|| events.0.lock().unwrap().iter().any(|e| e.contains("\"positionMs\":42000")));
+
+        core.call("player_pause".into(), "{}".into()).unwrap();
+        core.call("player_audio".into(), json!({"trackId": 2}).to_string()).unwrap();
+        core.player_event(json!({"type": "stateChanged", "state": "paused"}).to_string());
+        // Pausing saves progress.
+        wait(|| {
+            let lib: Value = serde_json::from_str(&core.call("library".into(), "{}".into()).unwrap()).unwrap();
+            lib["continueWatching"].as_array().is_some_and(|a| a.len() == 1)
+        });
+        core.player_event("not json".into()); // ignored, no panic
+        let sync: Value = serde_json::from_str(&core.call("sync_status".into(), "{}".into()).unwrap()).unwrap();
+        assert_eq!(sync["available"], true);
+        assert_eq!(sync["deviceName"], "Test TV");
+        core.shutdown();
+        let calls = native.calls.lock().unwrap().clone();
+        assert!(
+            calls.contains(&"pause".to_string()) && calls.contains(&"audio 2".to_string()) && calls.contains(&"stop".to_string()),
+            "{calls:?}"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+}

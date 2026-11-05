@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-network-approve-host"
+description = "Enables the network_approve_host command without any pre-configured scope."
+commands.allow = ["network_approve_host"]
+
+[[permission]]
+identifier = "deny-network-approve-host"
+description = "Denies the network_approve_host command without any pre-configured scope."
+commands.deny = ["network_approve_host"]

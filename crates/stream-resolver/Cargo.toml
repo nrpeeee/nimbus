@@ -1,0 +1,17 @@
+[package]
+name = "nimbus-stream-resolver"
+description = "Stream compatibility checks and deterministic, explainable ranking"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nimbus-domain.workspace = true
+serde.workspace = true
+regex.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.Nimbus" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/nimbus_bg</item>
+        <item name="android:colorBackground">@color/nimbus_bg</item>
+        <item name="android:statusBarColor">@color/nimbus_bg</item>
+        <item name="android:navigationBarColor">@color/nimbus_bg</item>
+    </style>
+</resources>

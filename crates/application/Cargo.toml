@@ -1,0 +1,42 @@
+[package]
+name = "nimbus-application"
+description = "Use cases: providers, browsing, sources, playback, library, settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nimbus-domain.workspace = true
+nimbus-provider-api.workspace = true
+nimbus-security.workspace = true
+nimbus-stremio.workspace = true
+nimbus-custom-provider.workspace = true
+nimbus-stream-resolver.workspace = true
+nimbus-playback.workspace = true
+nimbus-local-store.workspace = true
+nimbus-sync-client.workspace = true
+nimbus-sync-protocol.workspace = true
+uuid.workspace = true
+getrandom.workspace = true
+regex.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+futures.workspace = true
+chrono.workspace = true
+url.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+nimbus-test-fixtures.workspace = true
+nimbus-sync-server = { workspace = true, features = ["testing"] }
+reqwest.workspace = true
+rusqlite.workspace = true
+nimbus-security.workspace = true
+
+[lints]
+workspace = true

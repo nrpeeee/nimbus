@@ -1,0 +1,484 @@
+//! PostgreSQL access. Every statement is parameterized and scoped to one
+//! user id that came from a verified token, never from the request body.
+
+use chrono::{DateTime, Utc};
+use nimbus_sync_protocol::{
+    AccountInfo, ChangesPage, DeviceInfo, OpResult, OpStatus, Operation, PushOp, PushResponse, Record, Stamp, SyncMedia, clamp_at,
+    encode_cursor, still_hidden,
+};
+use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+pub type Tx<'a> = Transaction<'a, Postgres>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum DbError {
+    #[error(transparent)]
+    Sql(#[from] sqlx::Error),
+    #[error("stored data is corrupt: {0}")]
+    Corrupt(String),
+}
+
+pub type Result<T> = std::result::Result<T, DbError>;
+
+fn media_json(m: &SyncMedia) -> serde_json::Value {
+    serde_json::to_value(m).expect("SyncMedia serializes")
+}
+
+fn media_from(v: serde_json::Value) -> Result<SyncMedia> {
+    serde_json::from_value(v).map_err(|e| DbError::Corrupt(e.to_string()))
+}
+
+// ───────────────────────────── users & devices ─────────────────────────────
+
+/// Find or create the user for a verified (issuer, subject).
+pub async fn user_for(pool: &PgPool, issuer: &str, subject: &str, display_name: Option<&str>) -> Result<Uuid> {
+    let row: Option<(Uuid, Option<String>)> = sqlx::query_as("SELECT id, display_name FROM users WHERE issuer = $1 AND subject = $2")
+        .bind(issuer)
+        .bind(subject)
+        .fetch_optional(pool)
+        .await?;
+    if let Some((id, name)) = row {
+        if display_name.is_some() && name.as_deref() != display_name {
+            sqlx::query("UPDATE users SET display_name = $2 WHERE id = $1").bind(id).bind(display_name).execute(pool).await?;
+        }
+        return Ok(id);
+    }
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (id, issuer, subject, display_name) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (issuer, subject) DO UPDATE SET display_name = COALESCE(EXCLUDED.display_name, users.display_name)
+         RETURNING id",
+    )
+    .bind(Uuid::new_v4())
+    .bind(issuer)
+    .bind(subject)
+    .bind(display_name)
+    .fetch_one(pool)
+    .await?;
+    Ok(id)
+}
+
+pub enum DeviceState {
+    Active,
+    Revoked,
+    Unknown,
+}
+
+/// Check a device and record that it was seen.
+pub async fn touch_device(pool: &PgPool, user: Uuid, device: Uuid) -> Result<DeviceState> {
+    let revoked: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
+        "UPDATE devices SET last_seen_at = now() WHERE user_id = $1 AND id = $2 AND revoked_at IS NULL RETURNING revoked_at",
+    )
+    .bind(user)
+    .bind(device)
+    .fetch_optional(pool)
+    .await?;
+    if revoked.is_some() {
+        return Ok(DeviceState::Active);
+    }
+    let exists: Option<bool> =
+        sqlx::query_scalar("SELECT true FROM devices WHERE user_id = $1 AND id = $2").bind(user).bind(device).fetch_optional(pool).await?;
+    Ok(if exists.is_some() { DeviceState::Revoked } else { DeviceState::Unknown })
+}
+
+type DeviceRow = (Uuid, String, String, DateTime<Utc>, DateTime<Utc>, Option<DateTime<Utc>>);
+
+fn device_info(r: DeviceRow, current: Uuid) -> DeviceInfo {
+    DeviceInfo { id: r.0, name: r.1, platform: r.2, created_at: r.3, last_seen_at: r.4, revoked_at: r.5, current: r.0 == current }
+}
+
+/// Register (or rename) a device. Returns `None` if the id was revoked.
+pub async fn register_device(pool: &PgPool, user: Uuid, device: Uuid, name: &str, platform: &str) -> Result<Option<DeviceInfo>> {
+    let row: Option<DeviceRow> = sqlx::query_as(
+        "INSERT INTO devices (user_id, id, name, platform) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (user_id, id) DO UPDATE SET name = EXCLUDED.name, platform = EXCLUDED.platform, last_seen_at = now()
+           WHERE devices.revoked_at IS NULL
+         RETURNING id, name, platform, created_at, last_seen_at, revoked_at",
+    )
+    .bind(user)
+    .bind(device)
+    .bind(name)
+    .bind(platform)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|r| device_info(r, device)))
+}
+
+pub async fn devices(pool: &PgPool, user: Uuid, current: Uuid) -> Result<Vec<DeviceInfo>> {
+    let rows: Vec<DeviceRow> = sqlx::query_as(
+        "SELECT id, name, platform, created_at, last_seen_at, revoked_at FROM devices WHERE user_id = $1
+         ORDER BY revoked_at IS NOT NULL, last_seen_at DESC",
+    )
+    .bind(user)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|r| device_info(r, current)).collect())
+}
+
+/// Revoke a device. Returns false if the user has no such device.
+pub async fn revoke_device(pool: &PgPool, user: Uuid, device: Uuid) -> Result<bool> {
+    let n = sqlx::query("UPDATE devices SET revoked_at = COALESCE(revoked_at, now()) WHERE user_id = $1 AND id = $2")
+        .bind(user)
+        .bind(device)
+        .execute(pool)
+        .await?
+        .rows_affected();
+    Ok(n > 0)
+}
+
+// ───────────────────────────── push ─────────────────────────────
+
+struct Seq(i64);
+impl Seq {
+    fn next(&mut self) -> i64 {
+        self.0 += 1;
+        self.0
+    }
+}
+
+fn status_str(s: OpStatus) -> &'static str {
+    match s {
+        OpStatus::Applied => "applied",
+        OpStatus::Superseded => "superseded",
+        OpStatus::Duplicate => "duplicate",
+        OpStatus::Rejected => "rejected",
+    }
+}
+
+/// Apply a batch of operations in one transaction, in order. The user row is
+/// locked for the duration, so this user's changes get gap-free, commit-ordered
+/// sequence numbers and two devices pushing at once are serialized.
+pub async fn push(pool: &PgPool, user: Uuid, device: Uuid, ops: Vec<PushOp>, poster_ok: impl Fn(&str) -> bool) -> Result<PushResponse> {
+    let now = Utc::now();
+    let mut tx = pool.begin().await?;
+    let start: i64 = sqlx::query_scalar("SELECT change_seq FROM users WHERE id = $1 FOR UPDATE").bind(user).fetch_one(&mut *tx).await?;
+    let mut seq = Seq(start);
+    let mut results = Vec::with_capacity(ops.len());
+    for PushOp { operation_id, mut op } in ops {
+        let prior: Option<(String, Option<i64>)> =
+            sqlx::query_as("SELECT status, revision FROM sync_operations WHERE user_id = $1 AND operation_id = $2")
+                .bind(user)
+                .bind(operation_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if let Some((_, revision)) = prior {
+            results.push(OpResult { operation_id, status: OpStatus::Duplicate, revision, error: None });
+            continue;
+        }
+        let (status, revision, error) = match op.validate() {
+            Err(e) => (OpStatus::Rejected, None, Some(e.to_string())),
+            Ok(()) => {
+                *op.at_mut() = clamp_at(op.at(), now);
+                strip_poster(&mut op, &poster_ok);
+                let (s, r) = apply(&mut tx, user, device, &op, &mut seq).await?;
+                (s, r, None)
+            }
+        };
+        sqlx::query("INSERT INTO sync_operations (user_id, operation_id, device_id, status, revision) VALUES ($1, $2, $3, $4, $5)")
+            .bind(user)
+            .bind(operation_id)
+            .bind(device)
+            .bind(status_str(status))
+            .bind(revision)
+            .execute(&mut *tx)
+            .await?;
+        results.push(OpResult { operation_id, status, revision, error });
+    }
+    if seq.0 != start {
+        sqlx::query("UPDATE users SET change_seq = $2 WHERE id = $1").bind(user).bind(seq.0).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(PushResponse { results, cursor: encode_cursor(seq.0) })
+}
+
+/// A poster URL that might carry a secret is dropped rather than stored.
+fn strip_poster(op: &mut Operation, ok: &impl Fn(&str) -> bool) {
+    if let Operation::Favorite { media, .. } | Operation::Progress { media, .. } = op
+        && media.poster.as_deref().is_some_and(|p| !ok(p))
+    {
+        media.poster = None;
+    }
+}
+
+async fn apply(tx: &mut Tx<'_>, user: Uuid, device: Uuid, op: &Operation, seq: &mut Seq) -> Result<(OpStatus, Option<i64>)> {
+    let incoming = Stamp::new(op.at(), device);
+    match op {
+        Operation::Favorite { media, favorite, at } => {
+            let id = media.id.to_string();
+            let stored: Option<(DateTime<Utc>, Uuid, i64)> =
+                sqlx::query_as("SELECT at, device_id, revision FROM favorites WHERE user_id = $1 AND media_id = $2")
+                    .bind(user)
+                    .bind(&id)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+            if let Some((sat, sdev, rev)) = stored
+                && !incoming.beats(&Stamp::new(sat, sdev))
+            {
+                return Ok((OpStatus::Superseded, Some(rev)));
+            }
+            let rev: i64 = sqlx::query_scalar(
+                "INSERT INTO favorites (user_id, media_id, media, favorite, at, device_id, revision, seq)
+                 VALUES ($1, $2, $3, $4, $5, $6, 1, $7)
+                 ON CONFLICT (user_id, media_id) DO UPDATE SET media = EXCLUDED.media, favorite = EXCLUDED.favorite, at = EXCLUDED.at,
+                   device_id = EXCLUDED.device_id, revision = favorites.revision + 1, seq = EXCLUDED.seq, updated_at = now()
+                 RETURNING revision",
+            )
+            .bind(user)
+            .bind(&id)
+            .bind(media_json(media))
+            .bind(favorite)
+            .bind(at)
+            .bind(device)
+            .bind(seq.next())
+            .fetch_one(&mut **tx)
+            .await?;
+            Ok((OpStatus::Applied, Some(rev)))
+        }
+        Operation::Progress { media, video_id, video_title, position_ms, duration_ms, completed, at } => {
+            let id = media.id.to_string();
+            let stored: Option<(DateTime<Utc>, Uuid, i64)> = sqlx::query_as(
+                "SELECT at, device_id, revision FROM playback_progress WHERE user_id = $1 AND media_id = $2 AND video_id = $3",
+            )
+            .bind(user)
+            .bind(&id)
+            .bind(video_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+            if let Some((sat, sdev, rev)) = stored
+                && !incoming.beats(&Stamp::new(sat, sdev))
+            {
+                return Ok((OpStatus::Superseded, Some(rev)));
+            }
+            let hide: Option<DateTime<Utc>> = sqlx::query_scalar("SELECT at FROM progress_hides WHERE user_id = $1 AND media_id = $2")
+                .bind(user)
+                .bind(&id)
+                .fetch_optional(&mut **tx)
+                .await?;
+            let hidden_at = hide.filter(|h| still_hidden(Some(*h), *at));
+            let rev: i64 = sqlx::query_scalar(
+                "INSERT INTO playback_progress (user_id, media_id, video_id, media, video_title, position_ms, duration_ms, completed, at, device_id, hidden_at, revision, seq)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, $12)
+                 ON CONFLICT (user_id, media_id, video_id) DO UPDATE SET media = EXCLUDED.media,
+                   video_title = COALESCE(EXCLUDED.video_title, playback_progress.video_title),
+                   position_ms = EXCLUDED.position_ms, duration_ms = EXCLUDED.duration_ms, completed = EXCLUDED.completed,
+                   at = EXCLUDED.at, device_id = EXCLUDED.device_id, hidden_at = EXCLUDED.hidden_at,
+                   revision = playback_progress.revision + 1, seq = EXCLUDED.seq, updated_at = now()
+                 RETURNING revision",
+            )
+            .bind(user)
+            .bind(&id)
+            .bind(video_id)
+            .bind(media_json(media))
+            .bind(video_title)
+            .bind(position_ms)
+            .bind(duration_ms)
+            .bind(completed)
+            .bind(at)
+            .bind(device)
+            .bind(hidden_at)
+            .bind(seq.next())
+            .fetch_one(&mut **tx)
+            .await?;
+            Ok((OpStatus::Applied, Some(rev)))
+        }
+        Operation::HideProgress { media_id, at } => {
+            let id = media_id.to_string();
+            let stored: Option<(DateTime<Utc>, Uuid)> =
+                sqlx::query_as("SELECT at, device_id FROM progress_hides WHERE user_id = $1 AND media_id = $2")
+                    .bind(user)
+                    .bind(&id)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+            if let Some((sat, sdev)) = stored
+                && !incoming.beats(&Stamp::new(sat, sdev))
+            {
+                return Ok((OpStatus::Superseded, None));
+            }
+            sqlx::query(
+                "INSERT INTO progress_hides (user_id, media_id, at, device_id) VALUES ($1, $2, $3, $4)
+                 ON CONFLICT (user_id, media_id) DO UPDATE SET at = EXCLUDED.at, device_id = EXCLUDED.device_id",
+            )
+            .bind(user)
+            .bind(&id)
+            .bind(at)
+            .bind(device)
+            .execute(&mut **tx)
+            .await?;
+            // Hide every episode watched up to then; each row gets its own sequence number.
+            let rows: Vec<String> = sqlx::query_scalar(
+                "SELECT video_id FROM playback_progress WHERE user_id = $1 AND media_id = $2 AND at <= $3
+                   AND (hidden_at IS NULL OR hidden_at < $3) ORDER BY video_id",
+            )
+            .bind(user)
+            .bind(&id)
+            .bind(at)
+            .fetch_all(&mut **tx)
+            .await?;
+            for video_id in rows {
+                sqlx::query(
+                    "UPDATE playback_progress SET hidden_at = $4, revision = revision + 1, seq = $5, updated_at = now()
+                     WHERE user_id = $1 AND media_id = $2 AND video_id = $3",
+                )
+                .bind(user)
+                .bind(&id)
+                .bind(&video_id)
+                .bind(at)
+                .bind(seq.next())
+                .execute(&mut **tx)
+                .await?;
+            }
+            Ok((OpStatus::Applied, None))
+        }
+        Operation::Preference { key, value, at } => {
+            let stored: Option<(DateTime<Utc>, Uuid, i64)> =
+                sqlx::query_as("SELECT at, device_id, revision FROM user_preferences WHERE user_id = $1 AND key = $2")
+                    .bind(user)
+                    .bind(key)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+            if let Some((sat, sdev, rev)) = stored
+                && !incoming.beats(&Stamp::new(sat, sdev))
+            {
+                return Ok((OpStatus::Superseded, Some(rev)));
+            }
+            let rev: i64 = sqlx::query_scalar(
+                "INSERT INTO user_preferences (user_id, key, value, at, device_id, revision, seq) VALUES ($1, $2, $3, $4, $5, 1, $6)
+                 ON CONFLICT (user_id, key) DO UPDATE SET value = EXCLUDED.value, at = EXCLUDED.at, device_id = EXCLUDED.device_id,
+                   revision = user_preferences.revision + 1, seq = EXCLUDED.seq, updated_at = now()
+                 RETURNING revision",
+            )
+            .bind(user)
+            .bind(key)
+            .bind(value)
+            .bind(at)
+            .bind(device)
+            .bind(seq.next())
+            .fetch_one(&mut **tx)
+            .await?;
+            Ok((OpStatus::Applied, Some(rev)))
+        }
+    }
+}
+
+// ───────────────────────────── pull ─────────────────────────────
+
+type FavRow = (i64, serde_json::Value, bool, DateTime<Utc>, i64);
+type ProgRow = (i64, serde_json::Value, String, Option<String>, i64, i64, bool, DateTime<Utc>, Option<DateTime<Utc>>, i64);
+type PrefRow = (i64, String, serde_json::Value, DateTime<Utc>, i64);
+
+/// Records changed after `cursor`, oldest first. All three tables are read
+/// in one REPEATABLE READ snapshot so a push committing mid-read can't leave
+/// a gap behind the returned cursor.
+pub async fn changes(pool: &PgPool, user: Uuid, device: Uuid, cursor: i64, limit: usize) -> Result<ChangesPage> {
+    let lim = limit as i64 + 1;
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY").execute(&mut *tx).await?;
+    let latest: i64 = sqlx::query_scalar("SELECT change_seq FROM users WHERE id = $1").bind(user).fetch_one(&mut *tx).await?;
+    let favs: Vec<FavRow> =
+        sqlx::query_as("SELECT seq, media, favorite, at, revision FROM favorites WHERE user_id = $1 AND seq > $2 ORDER BY seq LIMIT $3")
+            .bind(user)
+            .bind(cursor)
+            .bind(lim)
+            .fetch_all(&mut *tx)
+            .await?;
+    let progs: Vec<ProgRow> = sqlx::query_as(
+        "SELECT seq, media, video_id, video_title, position_ms, duration_ms, completed, at, hidden_at, revision
+         FROM playback_progress WHERE user_id = $1 AND seq > $2 ORDER BY seq LIMIT $3",
+    )
+    .bind(user)
+    .bind(cursor)
+    .bind(lim)
+    .fetch_all(&mut *tx)
+    .await?;
+    let prefs: Vec<PrefRow> =
+        sqlx::query_as("SELECT seq, key, value, at, revision FROM user_preferences WHERE user_id = $1 AND seq > $2 ORDER BY seq LIMIT $3")
+            .bind(user)
+            .bind(cursor)
+            .bind(lim)
+            .fetch_all(&mut *tx)
+            .await?;
+    tx.commit().await?;
+
+    let mut all: Vec<(i64, Record)> = Vec::with_capacity(favs.len() + progs.len() + prefs.len());
+    for (s, media, favorite, at, revision) in favs {
+        all.push((s, Record::Favorite { media: media_from(media)?, favorite, at, revision }));
+    }
+    for (s, media, video_id, video_title, position_ms, duration_ms, completed, at, hidden_at, revision) in progs {
+        all.push((
+            s,
+            Record::Progress {
+                media: media_from(media)?,
+                video_id,
+                video_title,
+                position_ms,
+                duration_ms,
+                completed,
+                at,
+                hidden_at,
+                revision,
+            },
+        ));
+    }
+    for (s, key, value, at, revision) in prefs {
+        all.push((s, Record::Preference { key, value, at, revision }));
+    }
+    all.sort_by_key(|(s, _)| *s);
+    let has_more = all.len() > limit;
+    all.truncate(limit);
+    let next = if has_more { all.last().map(|(s, _)| *s).unwrap_or(cursor) } else { latest.max(cursor) };
+    sqlx::query(
+        "INSERT INTO device_cursors (user_id, device_id, cursor) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, device_id) DO UPDATE SET cursor = EXCLUDED.cursor, updated_at = now()",
+    )
+    .bind(user)
+    .bind(device)
+    .bind(next)
+    .execute(pool)
+    .await?;
+    Ok(ChangesPage { records: all.into_iter().map(|(_, r)| r).collect(), cursor: encode_cursor(next), has_more })
+}
+
+// ───────────────────────────── account ─────────────────────────────
+
+pub async fn account(pool: &PgPool, user: Uuid) -> Result<AccountInfo> {
+    let (display_name, created_at): (Option<String>, DateTime<Utc>) =
+        sqlx::query_as("SELECT display_name, created_at FROM users WHERE id = $1").bind(user).fetch_one(pool).await?;
+    let devices: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM devices WHERE user_id = $1 AND revoked_at IS NULL").bind(user).fetch_one(pool).await?;
+    let favorites: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM favorites WHERE user_id = $1 AND favorite").bind(user).fetch_one(pool).await?;
+    let progress: i64 = sqlx::query_scalar("SELECT count(*) FROM playback_progress WHERE user_id = $1").bind(user).fetch_one(pool).await?;
+    Ok(AccountInfo { display_name, created_at, devices: devices as usize, favorites, progress })
+}
+
+/// Delete everything stored for this user, including the account row and
+/// every device registration. Returns the number of records removed.
+pub async fn delete_account_data(pool: &PgPool, user: Uuid) -> Result<i64> {
+    let requested = Utc::now();
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE").bind(user).execute(&mut *tx).await?;
+    let mut n = 0i64;
+    for table in ["favorites", "playback_progress", "progress_hides", "user_preferences", "sync_operations", "device_cursors", "devices"] {
+        // Table names are constants above, never user input.
+        n += sqlx::query(&format!("DELETE FROM {table} WHERE user_id = $1")).bind(user).execute(&mut *tx).await?.rows_affected() as i64;
+    }
+    sqlx::query("DELETE FROM users WHERE id = $1").bind(user).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO account_deletion_jobs (id, requested_at, completed_at, records_deleted) VALUES ($1, $2, now(), $3)")
+        .bind(Uuid::new_v4())
+        .bind(requested)
+        .bind(n)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(n)
+}
+
+/// Forget idempotency keys older than `days`. Replaying an operation that old
+/// is still safe: its stamp can't beat the state it already produced.
+pub async fn prune_operations(pool: &PgPool, days: i64) -> Result<u64> {
+    Ok(sqlx::query("DELETE FROM sync_operations WHERE received_at < now() - make_interval(days => $1)")
+        .bind(days as i32)
+        .execute(pool)
+        .await?
+        .rows_affected())
+}

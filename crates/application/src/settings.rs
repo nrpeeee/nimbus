@@ -1,0 +1,565 @@
+use crate::{AppCore, AppError, AppResult};
+use nimbus_playback::{AudioProcessing, AudioTuning, BufferTuning, PlayerTuning, SubtitleStyle, VideoTuning};
+use nimbus_security::NetworkPolicy;
+use nimbus_stream_resolver::{CodecPreference, HdrPreference, RankingPreferences, Resolution};
+use serde::{Deserialize, Serialize};
+
+pub(crate) const SETTINGS_KEY: &str = "settings";
+/// Local-only: approved hosts are about this machine's network, so they never sync.
+pub(crate) const NETWORK_KEY: &str = "network";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+/// How hard torrent streaming pulls: more peers and a higher download cap start
+/// faster and hold higher bitrates, but use more of your connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum TorrentProfile {
+    /// Gentle: for slow or shared connections.
+    Soft,
+    #[default]
+    Standard,
+    Fast,
+    UltraFast,
+}
+
+impl TorrentProfile {
+    /// Most peers connected at once for the torrent being watched.
+    pub fn peer_limit(self) -> usize {
+        match self {
+            Self::Soft => 30,
+            Self::Standard => 80,
+            Self::Fast => 200,
+            Self::UltraFast => 500,
+        }
+    }
+
+    /// Download cap in bytes per second; `None` is unlimited.
+    pub fn download_bytes_per_sec(self) -> Option<u32> {
+        match self {
+            Self::Soft => Some(3 * 1024 * 1024),
+            Self::Standard => Some(12 * 1024 * 1024),
+            Self::Fast | Self::UltraFast => None,
+        }
+    }
+}
+
+/// User preferences that follow the account across devices.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    pub preferred_resolution: Option<Resolution>,
+    /// ISO 639-1 codes, most preferred first.
+    pub audio_languages: Vec<String>,
+    pub subtitle_languages: Vec<String>,
+    pub hardware_decoding: bool,
+    pub theme: Theme,
+    /// Start playing the top-ranked source straight away from "Play".
+    pub quick_play: bool,
+    /// Offer the next episode near the end of one and play it automatically.
+    pub autoplay_next: bool,
+    /// Play torrent sources (when this build has the torrent engine). Per device.
+    pub torrent_enabled: bool,
+    /// Per device.
+    pub torrent_profile: TorrentProfile,
+    /// Move to another source when this one won't start or keeps stalling. Per device.
+    pub auto_switch_source: bool,
+    /// Favour this codec when sources offer a choice. `None` has no preference.
+    pub preferred_codec: Option<CodecPreference>,
+    pub hdr_preference: HdrPreference,
+    /// Rank sources that need more than this many Mbit/s far down (needs a known runtime and file size).
+    pub max_bitrate_mbps: Option<u32>,
+    // Buffering (per device: it depends on the connection this machine has).
+    /// Most media kept buffered ahead, in MiB.
+    pub buffer_cache_mib: u32,
+    /// After running dry, seconds of video to gather before resuming.
+    pub buffer_resume_secs: u32,
+    /// Seconds without data before a read gives up.
+    pub network_timeout_secs: u32,
+    // Subtitle appearance (per device: a TV and a laptop want different sizes).
+    pub subtitle_size_percent: u32,
+    pub subtitle_position: u32,
+    pub subtitle_outline: u32,
+    pub subtitle_shadow: u32,
+    pub subtitle_background: bool,
+    /// Font family for text subtitles; empty is the player's default.
+    pub subtitle_font: String,
+    /// `#RRGGBB`.
+    pub subtitle_color: String,
+    /// Keep the subtitle delay you set for each language and apply it next time that language is shown (per device).
+    pub remember_subtitle_delay: bool,
+    // Audio (per device: speakers, headphones and TVs differ)
+    /// Mix surround down to stereo.
+    pub audio_downmix: bool,
+    pub audio_processing: AudioProcessing,
+    /// Output device name from the player's list; empty is the system default.
+    pub audio_device: String,
+    // Video (per device, expert): see `VideoTuning` for the allowed values.
+    pub video_decoder: String,
+    pub video_renderer: String,
+    pub video_graphics_api: String,
+    pub video_tone_mapping: String,
+    pub video_deinterlace: bool,
+    pub video_hdr_output: bool,
+    pub video_quality: String,
+    /// Per profile, this device: the home rows in the order wanted, as `provider/type/catalog`. Rows not listed
+    /// (new ones) follow in their usual order.
+    pub home_row_order: Vec<String>,
+    /// Per profile, this device: home rows the user hid, same keys.
+    pub home_rows_hidden: Vec<String>,
+    /// Show the large featured banner at the top of Home.
+    pub home_show_featured: bool,
+    /// Show the Continue watching row on Home.
+    pub home_show_continue: bool,
+    /// Share of a title that has to play before it counts as watched, 50 to 100 (100: only the very end).
+    pub watched_percent: u32,
+    /// Offer the subtitles that add-ons supply. Subtitles inside the video file are always available.
+    pub addon_subtitles: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let (buffer, subs, video) = (BufferTuning::default(), SubtitleStyle::default(), VideoTuning::default());
+        Self {
+            preferred_resolution: Some(Resolution::FullHd),
+            audio_languages: vec!["en".into()],
+            subtitle_languages: vec![],
+            hardware_decoding: true,
+            theme: Theme::Dark,
+            quick_play: true,
+            autoplay_next: true,
+            torrent_enabled: true,
+            torrent_profile: TorrentProfile::Standard,
+            auto_switch_source: true,
+            preferred_codec: None,
+            hdr_preference: HdrPreference::Any,
+            max_bitrate_mbps: None,
+            buffer_cache_mib: buffer.cache_mib,
+            buffer_resume_secs: buffer.resume_after_secs,
+            network_timeout_secs: buffer.network_timeout_secs,
+            subtitle_size_percent: subs.size_percent,
+            subtitle_position: subs.position,
+            subtitle_outline: subs.outline,
+            subtitle_shadow: subs.shadow,
+            subtitle_background: subs.background,
+            subtitle_font: subs.font.clone(),
+            subtitle_color: subs.color.clone(),
+            remember_subtitle_delay: false,
+            audio_downmix: false,
+            audio_processing: AudioProcessing::Off,
+            audio_device: String::new(),
+            video_decoder: video.decoder,
+            video_renderer: video.renderer,
+            video_graphics_api: video.graphics_api,
+            video_tone_mapping: video.tone_mapping,
+            video_deinterlace: video.deinterlace,
+            video_hdr_output: video.hdr_output,
+            video_quality: video.quality,
+            home_row_order: vec![],
+            home_rows_hidden: vec![],
+            home_show_featured: true,
+            home_show_continue: true,
+            watched_percent: nimbus_domain::DEFAULT_WATCHED_PERCENT,
+            addon_subtitles: true,
+        }
+    }
+}
+
+impl Settings {
+    pub fn ranking(&self) -> RankingPreferences {
+        RankingPreferences {
+            resolution: self.preferred_resolution,
+            audio_languages: self.audio_languages.clone(),
+            subtitle_languages: self.subtitle_languages.clone(),
+            capabilities: Default::default(),
+            connection_mbps: None,
+            runtime_minutes: None,
+            codec: self.preferred_codec,
+            hdr: self.hdr_preference,
+            max_bitrate_mbps: self.max_bitrate_mbps.map(f64::from),
+            avoid_codecs: Vec::new(), // filled in from what this device has struggled with (see `compat`)
+        }
+    }
+
+    /// Buffering and subtitle look for the player, forced into safe ranges.
+    pub fn tuning(&self) -> PlayerTuning {
+        PlayerTuning {
+            buffer: BufferTuning {
+                cache_mib: self.buffer_cache_mib,
+                resume_after_secs: self.buffer_resume_secs,
+                network_timeout_secs: self.network_timeout_secs,
+            }
+            .clamped(),
+            subtitles: self.subtitle_style(),
+            audio: self.audio_tuning(),
+            video: self.video_tuning(),
+        }
+    }
+
+    pub fn video_tuning(&self) -> VideoTuning {
+        VideoTuning {
+            decoder: self.video_decoder.clone(),
+            renderer: self.video_renderer.clone(),
+            graphics_api: self.video_graphics_api.clone(),
+            tone_mapping: self.video_tone_mapping.clone(),
+            deinterlace: self.video_deinterlace,
+            hdr_output: self.video_hdr_output,
+            quality: self.video_quality.clone(),
+        }
+        .clamped()
+    }
+
+    pub fn audio_tuning(&self) -> AudioTuning {
+        AudioTuning { downmix: self.audio_downmix, processing: self.audio_processing, device: self.audio_device.clone() }.clamped()
+    }
+
+    pub fn subtitle_style(&self) -> SubtitleStyle {
+        SubtitleStyle {
+            size_percent: self.subtitle_size_percent,
+            position: self.subtitle_position,
+            outline: self.subtitle_outline,
+            shadow: self.subtitle_shadow,
+            background: self.subtitle_background,
+            font: self.subtitle_font.clone(),
+            color: self.subtitle_color.clone(),
+        }
+        .clamped()
+    }
+
+    fn validate(&mut self) -> AppResult<()> {
+        for list in [&mut self.audio_languages, &mut self.subtitle_languages] {
+            list.retain(|l| !l.trim().is_empty());
+            list.iter_mut().for_each(|l| *l = l.trim().to_ascii_lowercase());
+            list.dedup();
+            if list.len() > 8 || list.iter().any(|l| l.len() > 8 || !l.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')) {
+                return Err(AppError::invalid("languages must be short codes such as 'en' or 'pt-br'"));
+            }
+        }
+        // Row keys are only ever compared with the ones the home screen builds, so they just need bounding.
+        for list in [&mut self.home_row_order, &mut self.home_rows_hidden] {
+            list.retain(|k| !k.trim().is_empty() && k.len() <= 300);
+            let mut seen = std::collections::HashSet::new();
+            list.retain(|k| seen.insert(k.clone()));
+            list.truncate(200);
+        }
+        // Out-of-range numbers are corrected rather than refused: a slider dragged too far shouldn't be an error.
+        self.watched_percent = self.watched_percent.clamp(50, 100);
+        let t = self.tuning();
+        self.buffer_cache_mib = t.buffer.cache_mib;
+        self.buffer_resume_secs = t.buffer.resume_after_secs;
+        self.network_timeout_secs = t.buffer.network_timeout_secs;
+        self.subtitle_size_percent = t.subtitles.size_percent;
+        self.subtitle_position = t.subtitles.position;
+        self.subtitle_outline = t.subtitles.outline;
+        self.subtitle_shadow = t.subtitles.shadow;
+        self.subtitle_font = t.subtitles.font;
+        self.subtitle_color = t.subtitles.color;
+        self.audio_device = t.audio.device;
+        self.video_decoder = t.video.decoder;
+        self.video_renderer = t.video.renderer;
+        self.video_graphics_api = t.video.graphics_api;
+        self.video_tone_mapping = t.video.tone_mapping;
+        self.video_quality = t.video.quality;
+        self.max_bitrate_mbps = self.max_bitrate_mbps.filter(|n| *n > 0).map(|n| n.min(1000));
+        Ok(())
+    }
+}
+
+/// ISO 639-1 codes and the three-letter form providers and players use for them.
+const LANGUAGE_MAP: &[(&str, &str)] = &[
+    ("en", "eng"),
+    ("es", "spa"),
+    ("fr", "fre"),
+    ("de", "ger"),
+    ("it", "ita"),
+    ("pt", "por"),
+    ("ru", "rus"),
+    ("ja", "jpn"),
+    ("ko", "kor"),
+    ("zh", "chi"),
+    ("hi", "hin"),
+    ("ar", "ara"),
+    ("nl", "dut"),
+    ("sv", "swe"),
+    ("pl", "pol"),
+    ("tr", "tur"),
+];
+
+/// The two-letter code for any common spelling of a language (`eng`, `fra`, `pt-BR` all map to their ISO 639-1 form).
+pub(crate) fn iso1_for(code: &str) -> Option<&'static str> {
+    let c = code.trim().to_ascii_lowercase();
+    let base = c.split(['-', '_']).next().unwrap_or(&c);
+    let base = match base {
+        "fra" => "fre",
+        "deu" => "ger",
+        "zho" => "chi",
+        other => other,
+    };
+    LANGUAGE_MAP.iter().find(|(two, three)| *two == base || *three == base).map(|(two, _)| *two)
+}
+
+/// Map an ISO 639-1 code to the forms players and providers use (`en` → `en`, `eng`).
+pub(crate) fn expand_language(code: &str) -> Vec<String> {
+    let mut out = vec![code.to_owned()];
+    if let Some((_, three)) = LANGUAGE_MAP.iter().find(|(two, _)| *two == code) {
+        out.push((*three).to_owned());
+        if *three == "fre" {
+            out.push("fra".into());
+        }
+        if *three == "ger" {
+            out.push("deu".into());
+        }
+        if *three == "chi" {
+            out.push("zho".into());
+        }
+    }
+    out
+}
+
+/// Settings that describe this machine rather than the user; never synced.
+pub(crate) const LOCAL_ONLY_FIELDS: &[&str] = &[
+    "hardwareDecoding",
+    "torrentEnabled",
+    "torrentProfile",
+    "autoSwitchSource",
+    "bufferCacheMib",
+    "bufferResumeSecs",
+    "networkTimeoutSecs",
+    "subtitleSizePercent",
+    "subtitlePosition",
+    "subtitleOutline",
+    "subtitleShadow",
+    "subtitleBackground",
+    "subtitleFont",
+    "subtitleColor",
+    "rememberSubtitleDelay",
+    "audioDownmix",
+    "audioProcessing",
+    "audioDevice",
+    "videoDecoder",
+    "videoRenderer",
+    "videoGraphicsApi",
+    "videoToneMapping",
+    "videoDeinterlace",
+    "videoHdrOutput",
+    "videoQuality",
+    "homeRowOrder",
+    "homeRowsHidden",
+    "homeShowFeatured",
+    "homeShowContinue",
+];
+
+/// The settings fields that follow the account, as `(field, value)`.
+pub(crate) fn sync_fields(s: &Settings) -> Vec<(String, serde_json::Value)> {
+    match serde_json::to_value(s) {
+        Ok(serde_json::Value::Object(m)) => m.into_iter().filter(|(k, _)| !LOCAL_ONLY_FIELDS.contains(&k.as_str())).collect(),
+        _ => vec![],
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NetworkSettings {
+    /// `host` or `host:port` entries allowed even though they're local/private.
+    pub approved_hosts: Vec<String>,
+}
+
+impl AppCore {
+    pub async fn settings(&self) -> AppResult<Settings> {
+        let active = self.active_profile_id();
+        if let Ok(c) = self.settings_cache.read()
+            && let Some((id, cached)) = c.as_ref()
+            && *id == active
+        {
+            return Ok(cached.clone());
+        }
+        let loaded = self.pdb(|s| s.get_pref::<Settings>(SETTINGS_KEY)).await?.unwrap_or_default();
+        if let Ok(mut c) = self.settings_cache.write() {
+            *c = Some((active, loaded.clone()));
+        }
+        Ok(loaded)
+    }
+
+    /// Forget the cached copy, so the next read comes from the database (a sync pull changed them).
+    pub(crate) fn forget_settings(&self) {
+        if let Ok(mut c) = self.settings_cache.write() {
+            *c = None;
+        }
+    }
+
+    pub async fn set_settings(&self, mut settings: Settings) -> AppResult<Settings> {
+        settings.validate()?;
+        let old = self.settings().await?;
+        let changed: Vec<(String, serde_json::Value)> = {
+            let before = sync_fields(&old);
+            sync_fields(&settings)
+                .into_iter()
+                .filter(|(k, v)| before.iter().find(|(bk, _)| bk == k).is_none_or(|(_, bv)| bv != v))
+                .collect()
+        };
+        let s2 = settings.clone();
+        // One sync operation per changed field, so two devices changing
+        // different settings at the same time both keep their change.
+        if self.active_profile_is_default() {
+            self.pdb(move |s| s.set_pref_fields(SETTINGS_KEY, &s2, &changed)).await?;
+        } else {
+            // An extra profile's settings stay on this device.
+            self.pdb(move |s| s.set_pref(SETTINGS_KEY, &s2, false)).await?;
+        }
+        if let Ok(mut c) = self.settings_cache.write() {
+            *c = Some((self.active_profile_id(), settings.clone()));
+        }
+        self.clear_streams_view(); // ranking and language preferences feed the source order
+        // Subtitle look applies to what is playing right now, not only to the next playback.
+        let _ = self.player.set_subtitle_style(settings.subtitle_style());
+        let _ = self.player.set_audio_tuning(settings.audio_tuning());
+        let _ = self.player.set_video_tuning(settings.video_tuning());
+        self.remember_sub_delay.store(settings.remember_subtitle_delay, std::sync::atomic::Ordering::Relaxed);
+        self.sync_poke();
+        Ok(settings)
+    }
+
+    pub async fn network_settings(&self) -> AppResult<NetworkSettings> {
+        Ok(self.db(|s| s.get_pref::<NetworkSettings>(NETWORK_KEY)).await?.unwrap_or_default())
+    }
+
+    pub async fn set_approved_hosts(&self, hosts: Vec<String>) -> AppResult<NetworkSettings> {
+        let (policy, bad) = NetworkPolicy::from_strings(&hosts);
+        if let Some(b) = bad.first() {
+            return Err(AppError::invalid(format!("'{b}' isn't a host or host:port")));
+        }
+        let ns = NetworkSettings { approved_hosts: policy.approved().iter().map(|h| h.to_string()).collect() };
+        let ns2 = ns.clone();
+        self.db(move |s| s.set_pref(NETWORK_KEY, &ns2, false)).await?;
+        if let Ok(mut p) = self.policy.write() {
+            *p = policy;
+        }
+        self.clear_streams_view(); // newly approved hosts turn blocked sources playable
+        Ok(ns)
+    }
+
+    /// Allow one more local host (used by the "allow this local add-on?" prompt).
+    pub async fn approve_host(&self, host: &str) -> AppResult<NetworkSettings> {
+        let mut ns = self.network_settings().await?;
+        if !ns.approved_hosts.iter().any(|h| h == host) {
+            ns.approved_hosts.push(host.to_owned());
+        }
+        self.set_approved_hosts(ns.approved_hosts).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_watched_share_and_addon_subtitles_have_safe_defaults_and_limits() {
+        let d = Settings::default();
+        assert_eq!(d.watched_percent, 92);
+        assert!(d.addon_subtitles);
+        let mut s = Settings { watched_percent: 10, ..Settings::default() };
+        s.validate().unwrap();
+        assert_eq!(s.watched_percent, 50);
+        s.watched_percent = 500;
+        s.validate().unwrap();
+        assert_eq!(s.watched_percent, 100);
+        // Both are account-wide, so they must sync (not be listed as local-only).
+        assert!(!LOCAL_ONLY_FIELDS.contains(&"watchedPercent") && !LOCAL_ONLY_FIELDS.contains(&"addonSubtitles"));
+    }
+
+    #[test]
+    fn torrent_profiles_get_more_aggressive() {
+        use TorrentProfile::*;
+        assert!(
+            Soft.peer_limit() < Standard.peer_limit()
+                && Standard.peer_limit() < Fast.peer_limit()
+                && Fast.peer_limit() < UltraFast.peer_limit()
+        );
+        assert!(Soft.download_bytes_per_sec() < Standard.download_bytes_per_sec());
+        assert_eq!(Fast.download_bytes_per_sec(), None);
+        assert_eq!(serde_json::to_string(&UltraFast).unwrap(), "\"ultraFast\"");
+        // Torrent settings are per device and must not sync.
+        let keys: Vec<String> = sync_fields(&Settings::default()).into_iter().map(|(k, _)| k).collect();
+        assert!(!keys.iter().any(|k| k.starts_with("torrent")));
+    }
+
+    #[test]
+    fn languages() {
+        assert_eq!(expand_language("fr"), vec!["fr", "fre", "fra"]);
+        assert_eq!(expand_language("xx"), vec!["xx"]);
+        let mut s = Settings { audio_languages: vec![" EN ".into(), "".into()], ..Default::default() };
+        s.validate().unwrap();
+        assert_eq!(s.audio_languages, vec!["en"]);
+        s.subtitle_languages = vec!["<script>".into()];
+        assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn buffering_subtitle_and_audio_choices_never_leave_this_device() {
+        let fields: Vec<String> = sync_fields(&Settings::default()).into_iter().map(|(k, _)| k).collect();
+        for local in [
+            "bufferCacheMib",
+            "subtitleFont",
+            "subtitleColor",
+            "rememberSubtitleDelay",
+            "audioDownmix",
+            "audioProcessing",
+            "audioDevice",
+            "videoDecoder",
+            "videoRenderer",
+            "videoGraphicsApi",
+            "videoToneMapping",
+            "videoDeinterlace",
+            "videoHdrOutput",
+            "videoQuality",
+        ] {
+            assert!(!fields.iter().any(|f| f == local), "{local} must not sync");
+        }
+        // The stream-ranking preferences are the account's.
+        for synced in ["preferredCodec", "hdrPreference", "maxBitrateMbps"] {
+            assert!(fields.iter().any(|f| f == synced), "{synced} should sync");
+        }
+    }
+
+    #[test]
+    fn video_choices_are_checked_when_saved() {
+        let s = Settings {
+            video_decoder: "d3d11va\nvo=null".into(),
+            video_renderer: "gpu".into(),
+            video_quality: "high".into(),
+            ..Default::default()
+        };
+        let t = s.tuning().video;
+        assert_eq!((t.decoder.as_str(), t.renderer.as_str(), t.quality.as_str()), ("auto-safe", "gpu", "high"));
+    }
+
+    #[test]
+    fn home_layout_is_cleaned_and_stays_on_this_device() {
+        let mut s = Settings {
+            home_row_order: vec!["a/movie/top".into(), "".into(), "a/movie/top".into(), "b/series/new".into()],
+            ..Settings::default()
+        };
+        s.home_rows_hidden = vec!["x".repeat(400), "b/series/new".into()];
+        s.validate().unwrap();
+        assert_eq!(s.home_row_order, vec!["a/movie/top", "b/series/new"], "blanks and repeats go");
+        assert_eq!(s.home_rows_hidden, vec!["b/series/new"], "absurdly long keys go");
+        let keys: Vec<String> = sync_fields(&s).into_iter().map(|(k, _)| k).collect();
+        assert!(!keys.iter().any(|k| k.starts_with("home")), "the layout is not synced: {keys:?}");
+        assert!(Settings::default().home_show_featured && Settings::default().home_show_continue);
+    }
+
+    #[test]
+    fn audio_choices_reach_the_player_and_a_bad_device_name_is_dropped() {
+        let s = Settings { audio_downmix: true, audio_device: "bad\nname".into(), ..Default::default() };
+        let t = s.tuning();
+        assert!(t.audio.downmix);
+        assert_eq!(t.audio.device, "", "a device name with a line break never goes further");
+    }
+}

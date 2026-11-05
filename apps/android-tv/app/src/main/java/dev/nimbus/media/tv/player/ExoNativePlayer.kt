@@ -1,0 +1,304 @@
+package dev.nimbus.media.tv.player
+
+import android.content.Context
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import dev.nimbus.media.tv.core.CoreJson
+import dev.nimbus.media.tv.core.MediaSourceJson
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+/**
+ * The Android side of the playback contract, backed by Media3 ExoPlayer.
+ *
+ * The Rust core calls these methods from its own threads; every one hands
+ * its work to the main looper (ExoPlayer is single-threaded) and returns
+ * immediately. What happens is reported back as JSON `PlayerEvent`s through
+ * [eventSink], the same events libmpv produces on desktop.
+ */
+@OptIn(UnstableApi::class)
+class ExoNativePlayer(context: Context) : TvPlayer {
+    private val app = context.applicationContext
+    private val main = Handler(Looper.getMainLooper())
+
+    @Volatile override var eventSink: ((String) -> Unit)? = null
+
+    private val _player = MutableStateFlow<ExoPlayer?>(null)
+    /** The live ExoPlayer for the UI's PlayerView; null when nothing is loaded. */
+    val player: StateFlow<ExoPlayer?> = _player
+
+    /** Track ids we reported -> where they live in Media3's track groups. */
+    private var trackIndex: Map<Long, Pair<Tracks.Group, Int>> = emptyMap()
+    private var lastState: String? = null
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            val p = _player.value ?: return
+            reportPosition(p)
+            if (p.isPlaying) main.postDelayed(this, 1000)
+        }
+    }
+
+    private val listener = object : Player.Listener {
+        override fun onPlaybackStateChanged(playbackState: Int) = reportState()
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = reportState()
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            reportState()
+            main.removeCallbacks(ticker)
+            if (isPlaying) main.post(ticker) else _player.value?.let(::reportPosition)
+        }
+        override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+            _player.value?.let(::reportPosition)
+        }
+        override fun onTracksChanged(tracks: Tracks) = reportTracks(tracks)
+        override fun onVolumeChanged(volume: Float) {
+            emit(buildJsonObject {
+                put("type", "volumeChanged")
+                put("volume", (volume * 100.0))
+                put("muted", volume == 0f)
+            })
+        }
+        override fun onPlayerError(error: PlaybackException) {
+            emit(buildJsonObject {
+                put("type", "error")
+                put("message", describe(error))
+            })
+            setState("failed")
+        }
+    }
+
+    private fun ensurePlayer(): ExoPlayer = _player.value ?: run {
+        // Prefer hardware decoders but fall back to FFmpeg-less software ones.
+        val renderers = DefaultRenderersFactory(app).setEnableDecoderFallback(true)
+        ExoPlayer.Builder(app, renderers).build().also {
+            it.addListener(listener)
+            _player.value = it
+        }
+    }
+
+    override fun prepare(sourceJson: String) {
+        val src = CoreJson.decodeFromString<MediaSourceJson>(sourceJson)
+        main.post {
+            val p = ensurePlayer()
+            lastState = null
+            val headers = src.headers.associate { it.name to it.value }
+            val http = DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(15_000)
+                .setReadTimeoutMs(20_000)
+                .setUserAgent(headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: "Nimbus/0.1 (Android TV)")
+                .setDefaultRequestProperties(headers.filterKeys { !it.equals("User-Agent", true) })
+            p.setMediaSource(
+                DefaultMediaSourceFactory(http).createMediaSource(mediaItem(src)),
+                src.startMs ?: 0L,
+            )
+            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                .clearOverrides()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .setPreferredAudioLanguages(*src.audioLanguages.toTypedArray())
+                .setPreferredTextLanguages(*src.subtitleLanguages.toTypedArray())
+                .build()
+            p.playWhenReady = true
+            p.prepare()
+        }
+    }
+
+    private fun mediaItem(src: MediaSourceJson): MediaItem {
+        val uri = Uri.parse(src.url)
+        val path = (uri.path ?: "").lowercase()
+        val subs = src.subtitles.map { s ->
+            MediaItem.SubtitleConfiguration.Builder(Uri.parse(s.url))
+                .setMimeType(subtitleMime(s.url))
+                .setLanguage(s.lang)
+                .setLabel(s.title ?: s.lang)
+                .build()
+        }
+        return MediaItem.Builder()
+            .setUri(uri)
+            .apply {
+                // Many add-on URLs have no extension; help ExoPlayer pick adaptive formats.
+                when {
+                    path.endsWith(".m3u8") || src.url.contains("m3u8", ignoreCase = true) -> setMimeType(MimeTypes.APPLICATION_M3U8)
+                    path.endsWith(".mpd") -> setMimeType(MimeTypes.APPLICATION_MPD)
+                }
+            }
+            .setSubtitleConfigurations(subs)
+            .build()
+    }
+
+    private fun subtitleMime(url: String): String {
+        val p = (Uri.parse(url).path ?: "").lowercase()
+        return when {
+            p.endsWith(".vtt") -> MimeTypes.TEXT_VTT
+            p.endsWith(".ass") || p.endsWith(".ssa") -> MimeTypes.TEXT_SSA
+            p.endsWith(".ttml") || p.endsWith(".dfxp") -> MimeTypes.APPLICATION_TTML
+            else -> MimeTypes.APPLICATION_SUBRIP // what most subtitle add-ons serve
+        }
+    }
+
+    override fun play() = onMain { it.play() }
+    override fun pause() = onMain { it.pause() }
+    override fun seek(positionMs: Long) = onMain { it.seekTo(positionMs.coerceAtLeast(0)) }
+
+    override fun selectAudioTrack(trackId: Long) = onMain { p ->
+        val (group, index) = trackIndex[trackId] ?: return@onMain
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
+            .build()
+    }
+
+    override fun selectSubtitleTrack(trackId: Long?) = onMain { p ->
+        val b = p.trackSelectionParameters.buildUpon()
+        val target = trackId?.let { trackIndex[it] }
+        if (target == null) {
+            b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+        } else {
+            b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .setOverrideForType(TrackSelectionOverride(target.first.mediaTrackGroup, target.second))
+        }
+        p.trackSelectionParameters = b.build()
+    }
+
+    /** Media3 has no subtitle offset; the TV UI doesn't offer one. */
+    override fun setSubtitleDelay(delayMs: Long) {
+        emit(buildJsonObject {
+            put("type", "subtitleDelayChanged")
+            put("delayMs", 0)
+        })
+    }
+
+    override fun setVolume(volume: Double) = onMain { it.volume = (volume / 100.0).toFloat().coerceIn(0f, 1f) }
+    override fun setMuted(muted: Boolean) = onMain { it.volume = if (muted) 0f else 1f }
+
+    override fun stop() {
+        main.post {
+            main.removeCallbacks(ticker)
+            _player.value?.let {
+                it.removeListener(listener)
+                it.release() // frees the hardware decoder for whatever plays next
+            }
+            _player.value = null
+            trackIndex = emptyMap()
+            lastState = null
+        }
+    }
+
+    // ── reporting ──
+
+    private fun reportState() {
+        val p = _player.value ?: return
+        val state = when (p.playbackState) {
+            Player.STATE_BUFFERING -> "buffering"
+            Player.STATE_READY -> if (p.playWhenReady) "playing" else "paused"
+            Player.STATE_ENDED -> "ended"
+            else -> if (p.playerError != null) "failed" else return
+        }
+        setState(state)
+    }
+
+    private fun setState(state: String) {
+        if (state == lastState) return
+        lastState = state
+        emit(buildJsonObject {
+            put("type", "stateChanged")
+            put("state", state)
+        })
+    }
+
+    private fun reportPosition(p: ExoPlayer) {
+        val dur = p.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L
+        emit(buildJsonObject {
+            put("type", "position")
+            put("positionMs", p.currentPosition.coerceAtLeast(0))
+            put("durationMs", dur)
+        })
+    }
+
+    private fun reportTracks(tracks: Tracks) {
+        val index = HashMap<Long, Pair<Tracks.Group, Int>>()
+        var next = 1L
+        val list: JsonArray = buildJsonArray {
+            for (group in tracks.groups) {
+                val kind = when (group.type) {
+                    C.TRACK_TYPE_AUDIO -> "audio"
+                    C.TRACK_TYPE_TEXT -> "subtitle"
+                    C.TRACK_TYPE_VIDEO -> "video"
+                    else -> continue
+                }
+                for (i in 0 until group.length) {
+                    if (!group.isTrackSupported(i)) continue
+                    val f = group.getTrackFormat(i)
+                    val id = next++
+                    index[id] = group to i
+                    add(buildJsonObject {
+                        put("id", id)
+                        put("kind", kind)
+                        put("title", f.label?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull)
+                        put("lang", f.language?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull)
+                        put("codec", (f.codecs ?: f.sampleMimeType)?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull)
+                        put("selected", group.isTrackSelected(i))
+                        // Side-loaded subtitles get ids like "0:..." from Media3.
+                        put("external", kind == "subtitle" && (f.id?.contains(':') == true))
+                    })
+                }
+            }
+        }
+        trackIndex = index
+        emit(buildJsonObject {
+            put("type", "tracksChanged")
+            put("tracks", list)
+        })
+    }
+
+    private fun emit(o: JsonObject) {
+        eventSink?.invoke(o.toString())
+    }
+
+    private inline fun onMain(crossinline f: (ExoPlayer) -> Unit) {
+        main.post { _player.value?.let { f(it) } }
+    }
+
+    companion object {
+        private val urlPattern = Regex("""\b[a-z][a-z0-9+.-]*://\S+""", RegexOption.IGNORE_CASE)
+
+        /** A message safe to show and store: error codes, never URLs (they can carry tokens). */
+        fun describe(e: PlaybackException): String {
+            val reason = when (e.errorCode) {
+                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "The server refused the stream"
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "Couldn't reach the stream"
+                PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "The stream wasn't found"
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+                PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED -> "This file format isn't supported"
+                PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES -> "This TV can't decode this video"
+                PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED -> "The audio format isn't supported"
+                else -> "Playback failed"
+            }
+            val detail = (e.cause?.message ?: "").replace(urlPattern, "…").take(120)
+            return if (detail.isBlank()) "$reason (${e.errorCodeName})" else "$reason (${e.errorCodeName}: $detail)"
+        }
+    }
+}

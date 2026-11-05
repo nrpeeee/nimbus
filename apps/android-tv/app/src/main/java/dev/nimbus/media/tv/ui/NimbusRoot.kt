@@ -1,0 +1,275 @@
+package dev.nimbus.media.tv.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import androidx.tv.material3.Icon
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Text
+import dev.nimbus.media.tv.core.Core
+import dev.nimbus.media.tv.core.CoreEvent
+import dev.nimbus.media.tv.core.PlayableRef
+import dev.nimbus.media.tv.core.ProfileView
+import dev.nimbus.media.tv.core.ProfilesView
+import dev.nimbus.media.tv.core.Settings
+import dev.nimbus.media.tv.player.TvPlayer
+import dev.nimbus.media.tv.ui.components.BrandMark
+import dev.nimbus.media.tv.ui.screens.AddonBackupScreen
+import dev.nimbus.media.tv.ui.screens.AddonsScreen
+import dev.nimbus.media.tv.ui.screens.DetailsScreen
+import dev.nimbus.media.tv.ui.screens.DiscoverScreen
+import dev.nimbus.media.tv.ui.screens.HomeEditorScreen
+import dev.nimbus.media.tv.ui.screens.HomeScreen
+import dev.nimbus.media.tv.ui.screens.LibraryScreen
+import dev.nimbus.media.tv.ui.screens.PlayerScreen
+import dev.nimbus.media.tv.ui.screens.ProfileAvatar
+import dev.nimbus.media.tv.ui.screens.ProfilePicker
+import dev.nimbus.media.tv.ui.screens.clearLoadCache
+import kotlinx.coroutines.launch
+import dev.nimbus.media.tv.ui.screens.SearchScreen
+import dev.nimbus.media.tv.ui.screens.SettingsScreen
+import dev.nimbus.media.tv.ui.screens.SourcesScreen
+import dev.nimbus.media.tv.ui.theme.Neon
+import kotlinx.coroutines.delay
+
+sealed interface Screen {
+    enum class Top(val label: String, val icon: ImageVector) : Screen {
+        Home("Home", Icons.Filled.Home),
+        Search("Search", Icons.Filled.Search),
+        Library("Library", Icons.Filled.Favorite),
+        Addons("Add-ons", Icons.Filled.Build),
+        Settings("Settings", Icons.Filled.Settings),
+    }
+    data class Details(val mediaType: String, val id: String, val providerHint: String?) : Screen
+    data object Discover : Screen
+    data object HomeEditor : Screen
+    data object AddonBackup : Screen
+    /** [allowQuickPlay] is cleared once the player has opened from it, so coming back shows the list. */
+    data class Sources(val target: PlayableRef, val title: String, val fromStart: Boolean, val allowQuickPlay: Boolean = true) : Screen
+    data object Player : Screen
+}
+
+/** Navigation + transient messages, available to every screen. */
+class Nav(private val stack: MutableList<Screen>, private val toastState: (String, Boolean) -> Unit) {
+    val current: Screen get() = stack.last()
+
+    /** Last focused item per screen key (see [rememberedFocus]). */
+    val focusMemory = mutableMapOf<String, String>()
+    fun open(s: Screen) {
+        stack.add(s)
+    }
+    fun top(t: Screen) {
+        stack.clear()
+        stack.add(t)
+        focusMemory.clear()
+    }
+    fun back(): Boolean = if (stack.size > 1) {
+        stack.removeAt(stack.lastIndex)
+        true
+    } else false
+
+    /** Leave the player: drop it (and the sources list that led to it) from the stack. */
+    fun leavePlayer() {
+        while (stack.size > 1 && (stack.last() is Screen.Player || stack.last() is Screen.Sources)) stack.removeAt(stack.lastIndex)
+    }
+    fun replaceWithPlayer() {
+        val last = stack.last()
+        if (last is Screen.Player) return
+        if (last is Screen.Sources && last.allowQuickPlay) stack[stack.lastIndex] = last.copy(allowQuickPlay = false)
+        stack.add(Screen.Player)
+    }
+    fun toast(message: String, error: Boolean = false) = toastState(message, error)
+}
+
+val LocalNav = staticCompositionLocalOf<Nav> { error("no nav") }
+
+@Composable
+fun NimbusRoot(
+    core: Core,
+    player: TvPlayer,
+    onSettingsChanged: (Settings) -> Unit,
+    start: List<Screen> = listOf(Screen.Top.Home),
+) {
+    val stack = remember { mutableStateListOf<Screen>().apply { addAll(start) } }
+    var toast by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var toastSeq by remember { mutableStateOf(0) }
+    val nav = remember { Nav(stack) { m, e -> toast = m to e; toastSeq++ } }
+    val scope = rememberCoroutineScope()
+    // Keeps each screen's saved state (scroll positions) while it's under another one.
+    val stateHolder = rememberSaveableStateHolder()
+
+    LaunchedEffect(toastSeq) {
+        if (toast != null) {
+            delay(3500)
+            toast = null
+        }
+    }
+
+    BackHandler(enabled = stack.size > 1 || stack.last() != Screen.Top.Home) {
+        if (!nav.back()) nav.top(Screen.Top.Home)
+    }
+
+    // Who's watching: loaded once, and again whenever a profile is added, changed or switched.
+    var profiles by remember { mutableStateOf<ProfilesView?>(null) }
+    var picking by remember { mutableStateOf(false) }
+    LaunchedEffect(core) {
+        profiles = runCatching { core.profiles() }.getOrNull()
+        core.events.collect { if (it == CoreEvent.ProfileChanged) profiles = runCatching { core.profiles() }.getOrNull() }
+    }
+    val pv = profiles
+    BackHandler(enabled = picking && pv?.needsChoice != true) { picking = false }
+    if (pv != null && (pv.needsChoice || picking)) {
+        ProfilePicker(
+            core, pv,
+            onChosen = { next ->
+                val switched = next.activeId != pv.activeId
+                profiles = next
+                picking = false
+                if (switched) {
+                    clearLoadCache()
+                    nav.top(Screen.Top.Home)
+                    scope.launch { runCatching { core.settings() }.onSuccess { onSettingsChanged(it) } }
+                }
+            },
+            onCancel = if (pv.needsChoice) null else ({ picking = false }),
+        )
+        return
+    }
+    // Only offered when there is someone else to switch to.
+    val activeProfile = pv?.takeIf { it.profiles.size > 1 }?.let { v -> v.profiles.firstOrNull { it.id == v.activeId } }
+
+    CompositionLocalProvider(LocalNav provides nav) {
+        Box(Modifier.fillMaxSize()) {
+            val s = stack.last()
+            val screenKey = s.toString()
+            stateHolder.SaveableStateProvider(screenKey) {
+            CompositionLocalProvider(LocalScreenKey provides screenKey) {
+            when (s) {
+                is Screen.Top -> TopLevel(s, nav, activeProfile, { picking = true }) {
+                    when (s) {
+                        Screen.Top.Home -> HomeScreen(core)
+                        Screen.Top.Search -> SearchScreen(core)
+                        Screen.Top.Library -> LibraryScreen(core)
+                        Screen.Top.Addons -> AddonsScreen(core)
+                        Screen.Top.Settings -> SettingsScreen(core, onSettingsChanged)
+                    }
+                }
+                Screen.Discover -> TopLevel(s, nav, activeProfile, { picking = true }) { DiscoverScreen(core) }
+                Screen.HomeEditor -> HomeEditorScreen(core)
+                Screen.AddonBackup -> AddonBackupScreen(core)
+                is Screen.Details -> DetailsScreen(core, s)
+                is Screen.Sources -> SourcesScreen(core, s)
+                Screen.Player -> PlayerScreen(core, player, scope)
+            }
+            }
+            }
+            AnimatedVisibility(
+                visible = toast != null,
+                enter = fadeIn(), exit = fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 40.dp),
+            ) {
+                val (msg, err) = toast ?: ("" to false)
+                val c = Neon.c
+                Box(
+                    Modifier.clip(RoundedCornerShape(14.dp)).background(if (err) c.danger.copy(alpha = .95f) else c.surface2)
+                        .padding(horizontal = 22.dp, vertical = 12.dp),
+                ) { Text(msg, color = if (err) c.onAccent else c.text, style = MaterialTheme.typography.bodyLarge) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopLevel(current: Screen, nav: Nav, activeProfile: ProfileView?, onSwitchProfile: () -> Unit, content: @Composable () -> Unit) {
+    val c = Neon.c
+    Row(Modifier.fillMaxSize()) {
+        // A permanent rail, rather than a modal drawer: on a TV the drawer kept focus on its items and made the
+        // content to the right unreachable with the D-pad.
+        Column(
+            Modifier.fillMaxHeight().width(80.dp).background(c.sidebar).padding(horizontal = 12.dp, vertical = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(Modifier.padding(start = 10.dp, bottom = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                BrandMark(30.dp)
+            }
+            Screen.Top.entries.forEach { t ->
+                if (t == Screen.Top.Addons) Spacer(Modifier.height(18.dp))
+                if (t == Screen.Top.Library) {
+                    RailButton(selected = current == Screen.Discover, onClick = { if (current != Screen.Discover) nav.top(Screen.Discover) }) { focused ->
+                        Icon(
+                            Icons.Filled.Star,
+                            contentDescription = "Discover",
+                            tint = if (focused) c.onAccent else if (current == Screen.Discover) c.accent else c.muted,
+                        )
+                    }
+                }
+                RailButton(selected = t == current, onClick = { if (t != current) nav.top(t) }) { focused ->
+                    Icon(
+                        t.icon,
+                        contentDescription = t.label,
+                        tint = if (focused) c.onAccent else if (t == current) c.accent else c.muted,
+                    )
+                }
+            }
+            if (activeProfile != null) {
+                Spacer(Modifier.height(18.dp))
+                RailButton(selected = false, onClick = onSwitchProfile) {
+                    ProfileAvatar(activeProfile, 24.dp)
+                }
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxSize()) { content() }
+    }
+}
+
+@Composable
+private fun RailButton(selected: Boolean, onClick: () -> Unit, content: @Composable (Boolean) -> Unit) {
+    val c = Neon.c
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        Modifier.fillMaxWidth().height(50.dp).clip(RoundedCornerShape(12.dp))
+            .background(if (focused) c.accent else if (selected) c.accent.copy(alpha = .16f) else c.sidebar)
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { content(focused) }
+}

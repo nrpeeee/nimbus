@@ -1,0 +1,273 @@
+//! Tauri shell: owns the window, wires the libmpv player into the shared
+//! application core, and exposes a narrow set of typed commands.
+
+mod commands;
+#[cfg(windows)]
+mod media_keys;
+mod secrets;
+
+use nimbus_application::AppCore;
+use nimbus_playback_mpv::{MpvConfig, MpvPlayer};
+use std::sync::Arc;
+use tauri::{Emitter, Manager};
+
+pub struct Engine(pub Arc<MpvPlayer>);
+
+/// Portable mode: a file named `portable.txt` next to the executable keeps everything (database, logs,
+/// reports, web view storage) in a `data` folder beside it instead of the user profile.
+pub(crate) fn portable_data_dir() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    dir.join("portable.txt").is_file().then(|| dir.join("data"))
+}
+
+pub fn run() {
+    // Before any window or thread exists: send the web view's own storage into the portable folder too.
+    if let Some(dir) = portable_data_dir() {
+        // SAFETY: nothing else is running yet, so no other thread can be reading the environment.
+        unsafe { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", dir.join("webview")) };
+    }
+    tauri::Builder::default()
+        // Remember size, position and maximized state between runs. Restoring
+        // happens when the window is created; fit_to_work_area below still
+        // shrinks it if the saved size no longer fits (e.g. a smaller monitor).
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::SIZE
+                        | tauri_plugin_window_state::StateFlags::POSITION
+                        | tauri_plugin_window_state::StateFlags::MAXIMIZED,
+                )
+                .build(),
+        )
+        .setup(|app| {
+            let data_dir = match portable_data_dir() {
+                Some(dir) => {
+                    std::fs::create_dir_all(&dir)?;
+                    dir
+                }
+                None => app.path().app_data_dir()?,
+            };
+            // Log to the console and to a size-limited file in the data folder (Settings → About → diagnostic report).
+            {
+                use tracing_subscriber::prelude::*;
+                let filter = tracing_subscriber::EnvFilter::try_from_env("NIMBUS_LOG").unwrap_or_else(|_| "info".into());
+                tracing_subscriber::registry()
+                    .with(filter)
+                    .with(tracing_subscriber::fmt::layer())
+                    .with(
+                        tracing_subscriber::fmt::layer()
+                            .with_ansi(false)
+                            .with_writer(nimbus_application::diagnostics::RotatingLog::open(&data_dir)),
+                    )
+                    .init();
+            }
+            // Panics become redacted local crash reports (Settings → About).
+            nimbus_application::diagnostics::install_panic_hook(&data_dir);
+            let mut engine: Option<Arc<MpvPlayer>> = None;
+            let core = tauri::async_runtime::block_on(AppCore::start(&data_dir, |sink| {
+                let p = Arc::new(MpvPlayer::new(MpvConfig::default(), sink));
+                engine = Some(p.clone());
+                p
+            }))
+            .map_err(|e| Box::<dyn std::error::Error>::from(e.message))?;
+            let engine = engine.expect("player constructed");
+
+            // Torrent streaming (build with `--features torrent`).
+            #[cfg(feature = "torrent")]
+            {
+                // Not started here: the engine runs a lot of threads, so it starts the first time a torrent
+                // source is listed or played with torrents turned on.
+                let cache = data_dir.join("torrent-cache");
+                core.set_torrent_factory(Arc::new(move || {
+                    let config = nimbus_torrent::TorrentConfig::from_env(cache.clone());
+                    Box::pin(async move {
+                        let engine = nimbus_torrent::TorrentEngine::start(config).await.map_err(|e| e.to_string())?;
+                        Ok(engine as Arc<dyn nimbus_application::TorrentBackend>)
+                    })
+                }));
+            }
+
+            // The configured size can be taller than the usable screen (e.g.
+            // 1080p at 125% scaling minus the taskbar), which pushes the bottom
+            // of the window, and the player's controls, off screen.
+            if let Some(win) = app.get_webview_window("main")
+                && let Err(e) = fit_to_work_area(&win)
+            {
+                tracing::warn!("could not fit window to screen: {e}");
+            }
+
+            // Windows: draw video inside the main window, under a transparent
+            // webview, the way Stremio's shell does. Elsewhere mpv keeps its
+            // own window.
+            // Set NIMBUS_SEPARATE_PLAYER_WINDOW=1 to keep mpv in its own window.
+            #[cfg(windows)]
+            if std::env::var_os("NIMBUS_SEPARATE_PLAYER_WINDOW").is_none()
+                && let Some(win) = app.get_webview_window("main")
+            {
+                // Alpha 0 makes the WebView2 layer transparent; the page paints
+                // its own background everywhere except the player.
+                if let Err(e) = win.set_background_color(Some(tauri::window::Color(7, 11, 22, 0))) {
+                    tracing::warn!("transparent webview unavailable, using a separate player window: {e}");
+                } else if let Ok(hwnd) = win.hwnd() {
+                    engine.set_embed_window(Some(hwnd.0 as isize as i64));
+                }
+            }
+
+            // Account sync (optional; does nothing until the user signs in).
+            let platform = nimbus_application::SyncPlatform {
+                device_name: secrets::device_name(),
+                platform: std::env::consts::OS.into(),
+                secrets: Arc::new(secrets::DesktopSecrets::new(&data_dir)),
+            };
+            if let Err(e) = tauri::async_runtime::block_on(core.configure_sync(platform)) {
+                tracing::warn!("sync unavailable: {}", e.message);
+            }
+
+            // Apply the saved hardware-decoding preference.
+            if let Ok(s) = tauri::async_runtime::block_on(core.settings()) {
+                engine.set_hardware_decoding(s.hardware_decoding);
+            }
+
+            // Windows media keys and the volume flyout's now-playing card.
+            #[cfg(windows)]
+            let mut media = app
+                .get_webview_window("main")
+                .and_then(|w| w.hwnd().ok())
+                .and_then(|hwnd| media_keys::MediaKeys::start(hwnd.0 as isize, core.clone(), app.handle().clone()));
+            #[cfg(windows)]
+            let media_core = core.clone();
+
+            // Forward core events to the frontend.
+            let mut rx = core.subscribe();
+            let handle = app.handle().clone();
+            let event_core = core.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    let ev = match rx.recv().await {
+                        Ok(ev) => ev,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            // Events were dropped, and a lost state change would leave the UI showing the wrong thing:
+                            // send the current player state so it catches up.
+                            let state = event_core.player_view().snapshot.state;
+                            nimbus_application::AppEvent::Player { event: nimbus_playback::PlayerEvent::StateChanged { state } }
+                        }
+                        Err(_) => break,
+                    };
+                    #[cfg(windows)]
+                    if let (Some(m), nimbus_application::AppEvent::Player { event: nimbus_playback::PlayerEvent::StateChanged { .. } }) =
+                        (media.as_mut(), &ev)
+                    {
+                        m.sync(&media_core.player_view());
+                    }
+                    let _ = handle.emit("nimbus://event", ev);
+                }
+            });
+
+            app.manage(core);
+            app.manage(Engine(engine));
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Close the mpv window and save progress when the app closes.
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                let core = window.state::<Arc<AppCore>>().inner().clone();
+                let _ = tauri::async_runtime::block_on(core.stop());
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::app_status,
+            commands::install_info,
+            commands::player_engine,
+            commands::display_hdr,
+            commands::window_fullscreen,
+            commands::settings_get,
+            commands::settings_set,
+            commands::network_get,
+            commands::network_set_hosts,
+            commands::network_approve_host,
+            commands::providers_list,
+            commands::provider_preview,
+            commands::provider_install,
+            commands::provider_remove,
+            commands::provider_set_enabled,
+            commands::provider_move,
+            commands::provider_refresh,
+            commands::home,
+            commands::discover_catalogs,
+            commands::catalog_page,
+            commands::search,
+            commands::details,
+            commands::streams,
+            commands::play,
+            commands::player_state,
+            commands::player_pause,
+            commands::player_resume,
+            commands::player_seek,
+            commands::player_audio,
+            commands::player_subtitle,
+            commands::player_sub_delay,
+            commands::player_volume,
+            commands::player_mute,
+            commands::player_stop,
+            commands::library,
+            commands::favorite_set,
+            commands::continue_hide,
+            commands::watched_set,
+            commands::progress_set_position,
+            commands::history_remove,
+            commands::profiles_list,
+            commands::profile_select,
+            commands::profile_create,
+            commands::profile_update,
+            commands::profile_set_pin,
+            commands::profile_delete,
+            commands::profile_ask_at_launch,
+            commands::video_choices,
+            commands::player_stats,
+            commands::compat_list,
+            commands::compat_forget,
+            commands::player_audio_delay,
+            commands::audio_devices,
+            commands::player_subtitle_file,
+            commands::player_subtitle_vobsub,
+            commands::diagnostics_report,
+            commands::diagnostics_preview,
+            commands::diagnostics_open,
+            commands::diagnostics_crashes,
+            commands::diagnostics_clear,
+            commands::sync_status,
+            commands::sync_set_server,
+            commands::sync_sign_in,
+            commands::sync_cancel_sign_in,
+            commands::sync_now,
+            commands::sync_sign_out,
+            commands::sync_devices,
+            commands::sync_revoke_device,
+            commands::sync_delete_cloud_data,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Nimbus");
+}
+
+/// Shrink the window to 90% of the monitor's work area if it doesn't fit,
+/// then center it.
+fn fit_to_work_area(win: &tauri::WebviewWindow) -> tauri::Result<()> {
+    // Before the window is shown some platforms can't say which monitor it's on.
+    let Some(monitor) = win.current_monitor()?.or(win.primary_monitor()?) else { return Ok(()) };
+    let area = monitor.work_area();
+    let outer = win.outer_size()?;
+    tracing::debug!(?outer, work_area = ?area.size, "fitting window");
+    if outer.width <= area.size.width && outer.height <= area.size.height {
+        return Ok(());
+    }
+    let inner = win.inner_size()?;
+    // Title bar and borders, which set_size doesn't include.
+    let (frame_w, frame_h) = (outer.width.saturating_sub(inner.width), outer.height.saturating_sub(inner.height));
+    let target_w = outer.width.min(area.size.width * 9 / 10);
+    let target_h = outer.height.min(area.size.height * 9 / 10);
+    win.set_size(tauri::PhysicalSize::new(target_w.saturating_sub(frame_w), target_h.saturating_sub(frame_h)))?;
+    win.center()
+}

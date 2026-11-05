@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-player-mute"
+description = "Enables the player_mute command without any pre-configured scope."
+commands.allow = ["player_mute"]
+
+[[permission]]
+identifier = "deny-player-mute"
+description = "Denies the player_mute command without any pre-configured scope."
+commands.deny = ["player_mute"]

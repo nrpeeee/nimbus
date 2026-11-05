@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-provider-preview"
+description = "Enables the provider_preview command without any pre-configured scope."
+commands.allow = ["provider_preview"]
+
+[[permission]]
+identifier = "deny-provider-preview"
+description = "Denies the provider_preview command without any pre-configured scope."
+commands.deny = ["provider_preview"]

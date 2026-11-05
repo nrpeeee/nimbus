@@ -1,0 +1,47 @@
+[package]
+name = "nimbus-sync-server"
+description = "Nimbus account sync service: Axum + PostgreSQL behind an OpenID Connect provider"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "nimbus_sync_server"
+
+[[bin]]
+name = "nimbus-sync-server"
+path = "src/main.rs"
+
+[dependencies]
+nimbus-domain.workspace = true
+nimbus-security.workspace = true
+nimbus-sync-protocol.workspace = true
+axum.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+sqlx.workspace = true
+jsonwebtoken.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+# Only with the `testing` feature (helpers for tests here and in nimbus-application).
+nimbus-test-fixtures = { workspace = true, optional = true }
+
+[features]
+testing = ["dep:nimbus-test-fixtures"]
+
+[dev-dependencies]
+nimbus-sync-server = { path = ".", features = ["testing"] }
+nimbus-test-fixtures.workspace = true
+futures.workspace = true
+base64.workspace = true
+hmac-sha256 = "1.1"
+
+[lints]
+workspace = true

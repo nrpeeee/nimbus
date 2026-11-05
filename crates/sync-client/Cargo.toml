@@ -1,0 +1,29 @@
+[package]
+name = "nimbus-sync-client"
+description = "Sign-in (OIDC: PKCE loopback and device flow) and the HTTP client for the Nimbus sync service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nimbus-security.workspace = true
+nimbus-sync-protocol.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+url.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+sha2.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+qrcode.workspace = true
+
+[dev-dependencies]
+nimbus-test-fixtures.workspace = true
+
+[lints]
+workspace = true

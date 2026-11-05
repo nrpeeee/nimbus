@@ -1,0 +1,48 @@
+//! The security boundary between Nimbus and everything on the network.
+//!
+//! * [`NetworkPolicy`] decides which destinations may be contacted. Private,
+//!   loopback, link-local and metadata addresses are refused unless the user
+//!   approved that host (a local media server, a self-hosted add-on).
+//! * [`SafeHttpClient`] enforces the policy three times: on the URL as written,
+//!   on every address DNS returns (so a rebinding name can't sneak a private
+//!   address past the URL check), and on every redirect hop.
+//! * Responses are size-capped while streaming, not after.
+//! * [`redact_url`] strips query strings and credentials before anything is logged.
+
+mod client;
+mod headers;
+mod ip;
+mod policy;
+
+pub use client::{FetchedBytes, SafeHttpClient};
+pub use headers::{ALLOWED_PLAYBACK_HEADERS, validate_header};
+pub use ip::{IpClass, classify_ip};
+pub use policy::{NetworkPolicy, SharedPolicy, is_shareable_url, redact_url};
+
+#[derive(Debug, thiserror::Error)]
+pub enum SecurityError {
+    #[error("invalid URL: {0}")]
+    InvalidUrl(String),
+    #[error("URL scheme '{0}' is not allowed")]
+    SchemeNotAllowed(String),
+    #[error("URLs with embedded credentials are not allowed")]
+    CredentialsInUrl,
+    #[error("destination {host} is {class} and not approved; add it under Settings → Network to allow it")]
+    DestinationBlocked { host: String, class: IpClass },
+    #[error("host '{0}' is not allowed")]
+    HostBlocked(String),
+    #[error("too many redirects")]
+    TooManyRedirects,
+    #[error("response exceeded the {limit}-byte limit")]
+    ResponseTooLarge { limit: usize },
+    #[error("HTTP {status} from {url}")]
+    HttpStatus { status: u16, url: String },
+    #[error("request to {url} timed out")]
+    Timeout { url: String },
+    #[error("network error for {url}: {message}")]
+    Network { url: String, message: String },
+    #[error("invalid header: {0}")]
+    InvalidHeader(String),
+    #[error("could not decode response: {0}")]
+    Decode(String),
+}

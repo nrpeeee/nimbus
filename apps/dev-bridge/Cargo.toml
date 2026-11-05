@@ -1,0 +1,22 @@
+[package]
+name = "nimbus-dev-bridge"
+description = "Development only: serves the application core over loopback HTTP so the UI can run in a normal browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+nimbus-application.workspace = true
+nimbus-domain.workspace = true
+nimbus-playback-mpv.workspace = true
+axum.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+serde.workspace = true
+serde_json.workspace = true
+futures.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

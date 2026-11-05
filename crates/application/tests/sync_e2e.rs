@@ -1,0 +1,275 @@
+//! Two app instances syncing through the real sync server, PostgreSQL and the
+//! test identity provider. Needs `NIMBUS_TEST_DATABASE_URL` (see
+//! scripts/test-postgres.sh); skipped otherwise.
+
+mod common;
+
+use common::*;
+use nimbus_application::{AppCore, LoginView, MemorySecrets, Settings, SyncPhase, SyncPlatform, Theme};
+use nimbus_domain::{MediaId, MediaType, PlayableRef};
+use nimbus_playback::{PlaybackState, PlayerEvent};
+use nimbus_sync_server::testing::{TestServer, admin_url, spawn};
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+macro_rules! server {
+    () => {{
+        let Some(admin) = admin_url() else {
+            eprintln!("NIMBUS_TEST_DATABASE_URL not set; skipping");
+            return;
+        };
+        spawn(&admin).await
+    }};
+}
+
+async fn device(server: &TestServer, addon: SocketAddr, name: &str) -> (Arc<AppCore>, Arc<FakePlayer>) {
+    let (core, fake) = core_with_fake().await;
+    core.approve_host(&addon.to_string()).await.unwrap();
+    core.install_provider(&format!("http://{addon}/stremio/manifest.json")).await.unwrap();
+    core.configure_sync(SyncPlatform { device_name: name.into(), platform: "test".into(), secrets: Arc::new(MemorySecrets::default()) })
+        .await
+        .unwrap();
+    let status = core.sync_set_server(&server.url).await.unwrap();
+    assert!(status.supports_browser && status.supports_device && !status.signed_in);
+    (core, fake)
+}
+
+/// Desktop-style: open the authorize URL "in the browser".
+async fn sign_in_browser(core: &Arc<AppCore>) {
+    let LoginView::Browser { url } = core.sync_sign_in("browser").await.unwrap() else { panic!() };
+    let page = reqwest::get(url).await.unwrap().text().await.unwrap();
+    assert!(page.contains("Signed in"));
+    signed_in(core).await;
+}
+
+/// TV-style: show a code, approve it "on the phone".
+async fn sign_in_device(core: &Arc<AppCore>, server: &TestServer, subject: &str) {
+    let LoginView::Device { user_code, qr, .. } = core.sync_sign_in("device").await.unwrap() else { panic!() };
+    assert!(!qr.is_empty());
+    assert_eq!(core.sync_status().await.unwrap().phase, SyncPhase::SigningIn);
+    assert!(server.oidc.approve_device(&user_code, subject));
+    signed_in(core).await;
+}
+
+async fn signed_in(core: &Arc<AppCore>) {
+    eventually_within(15, || async {
+        let s = core.sync_status().await.unwrap();
+        assert!(s.last_error.is_none(), "{:?}", s.last_error);
+        s.signed_in && s.phase != SyncPhase::SigningIn
+    })
+    .await;
+}
+
+fn id(s: &str) -> MediaId {
+    s.parse().unwrap()
+}
+
+async fn watch(core: &Arc<AppCore>, fake: &FakePlayer, movie: &str, pos: i64) {
+    let sv = core.streams(PlayableRef { media_type: MediaType::Movie, id: id(movie), video_id: None }).await.unwrap();
+    core.play(&sv.streams[0].id, false).await.unwrap();
+    fake.emit(PlayerEvent::Position { position_ms: pos, duration_ms: 90_000 });
+    fake.emit(PlayerEvent::StateChanged { state: PlaybackState::Paused });
+    eventually(|| async { core.library().await.unwrap().continue_watching.iter().any(|e| e.progress.position_ms == pos) }).await;
+    core.stop().await.unwrap();
+}
+
+async fn is_fav(core: &Arc<AppCore>, m: &str) -> bool {
+    core.library().await.unwrap().favorites.iter().any(|f| f.id.to_string() == m)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn library_progress_and_settings_follow_the_account() {
+    let server = server!();
+    let addon = mock().await;
+    let (desktop, fake_d) = device(&server, addon, "Desktop").await;
+    let (tv, _fake_t) = device(&server, addon, "Living room TV").await;
+
+    // Offline, before signing in: the TV already has a favorite.
+    tv.set_favorite(MediaType::Movie, &id("nmock:3"), true).await.unwrap();
+
+    sign_in_browser(&desktop).await;
+    desktop.set_favorite(MediaType::Series, &id("nmock:101"), true).await.unwrap();
+    watch(&desktop, &fake_d, "nmock:1", 45_000).await;
+    desktop.sync_now().await.unwrap();
+
+    sign_in_device(&tv, &server, "user-1").await;
+    tv.sync_now().await.unwrap();
+    assert!(is_fav(&tv, "nmock:101").await, "desktop favorite reached the TV");
+    let cw = tv.library().await.unwrap().continue_watching;
+    assert_eq!(cw.len(), 1);
+    assert_eq!(cw[0].progress.position_ms, 45_000);
+    assert_eq!(cw[0].summary.name, "Signal Garden");
+    // And it resumes there on the TV.
+    let view = tv.details(MediaType::Movie, &id("nmock:1"), None).await.unwrap();
+    assert_eq!(view.resume.unwrap().position_ms, 45_000);
+
+    desktop.sync_now().await.unwrap();
+    assert!(is_fav(&desktop, "nmock:3").await, "the TV's offline favorite reached the desktop");
+
+    // Settings merge per field; machine-specific ones stay put.
+    let mut s = tv.settings().await.unwrap();
+    s.theme = Theme::Light;
+    s.hardware_decoding = false;
+    tv.set_settings(s).await.unwrap();
+    let mut d = desktop.settings().await.unwrap();
+    d.autoplay_next = false; // changed on the desktop at about the same time
+    desktop.set_settings(d).await.unwrap();
+    tv.sync_now().await.unwrap();
+    desktop.sync_now().await.unwrap();
+    tv.sync_now().await.unwrap();
+    let (ds, ts): (Settings, Settings) = (desktop.settings().await.unwrap(), tv.settings().await.unwrap());
+    assert_eq!(ds.theme, Theme::Light);
+    assert!(!ds.autoplay_next && !ts.autoplay_next, "both changes survive");
+    assert!(ds.hardware_decoding, "hardware decoding is per device");
+    assert!(!ts.hardware_decoding);
+
+    // Conflicting edits: the later one wins wherever it arrives first.
+    desktop.set_favorite(MediaType::Series, &id("nmock:101"), false).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    tv.set_favorite(MediaType::Series, &id("nmock:101"), true).await.unwrap();
+    tv.sync_now().await.unwrap();
+    desktop.sync_now().await.unwrap(); // its older removal is superseded
+    tv.sync_now().await.unwrap();
+    assert!(is_fav(&desktop, "nmock:101").await && is_fav(&tv, "nmock:101").await);
+
+    // Hiding from Continue Watching follows too.
+    tv.hide_from_continue_watching(&id("nmock:1")).await.unwrap();
+    tv.sync_now().await.unwrap();
+    desktop.sync_now().await.unwrap();
+    assert!(desktop.library().await.unwrap().continue_watching.is_empty());
+    assert_eq!(desktop.sync_status().await.unwrap().pending, 0);
+    server.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changes_sync_in_the_background() {
+    let server = server!();
+    let addon = mock().await;
+    let (a, _) = device(&server, addon, "A").await;
+    let (b, _) = device(&server, addon, "B").await;
+    sign_in_browser(&a).await;
+    sign_in_device(&b, &server, "user-1").await;
+    // No sync_now: A pushes shortly after the change; B polls every minute,
+    // so poke it the way a local change would.
+    a.set_favorite(MediaType::Movie, &id("nmock:2"), true).await.unwrap();
+    eventually_within(10, || async { a.sync_status().await.unwrap().pending == 0 }).await;
+    b.set_favorite(MediaType::Movie, &id("nmock:4"), true).await.unwrap();
+    eventually_within(10, || async { is_fav(&b, "nmock:2").await }).await;
+    server.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn revoked_devices_and_deleted_cloud_data_sign_out() {
+    let server = server!();
+    let addon = mock().await;
+    let (a, _) = device(&server, addon, "Desktop").await;
+    let (b, _) = device(&server, addon, "TV").await;
+    sign_in_browser(&a).await;
+    sign_in_device(&b, &server, "user-1").await;
+    b.set_favorite(MediaType::Movie, &id("nmock:2"), true).await.unwrap();
+
+    let devices = a.sync_devices().await.unwrap();
+    assert_eq!(devices.len(), 2);
+    let tv = devices.iter().find(|d| d.name == "TV").unwrap();
+    let tv_id_before = b.status().await.unwrap().device_id;
+    a.sync_revoke_device(tv.id).await.unwrap();
+    let st = b.sync_now().await;
+    let st = match st {
+        Ok(s) => s,
+        Err(_) => b.sync_status().await.unwrap(),
+    };
+    assert!(!st.signed_in);
+    assert!(st.last_error.unwrap().contains("signed out from another device"));
+    assert_ne!(b.status().await.unwrap().device_id, tv_id_before, "the revoked id is retired");
+    assert!(is_fav(&b, "nmock:2").await, "local library is untouched");
+    // Signing in again registers as a new device.
+    sign_in_device(&b, &server, "user-1").await;
+    assert_eq!(a.sync_devices().await.unwrap().iter().filter(|d| d.revoked_at.is_none()).count(), 2);
+
+    // Deleting the cloud copy signs everyone out but keeps each device's library.
+    b.sync_now().await.unwrap();
+    let st = a.sync_delete_cloud_data().await.unwrap();
+    assert!(!st.signed_in);
+    let _ = b.sync_now().await;
+    let st = b.sync_status().await.unwrap();
+    assert!(!st.signed_in);
+    assert!(st.last_error.unwrap().contains("deleted"));
+    assert!(is_fav(&b, "nmock:2").await);
+    server.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tokens_refresh_and_expired_sign_ins_are_reported() {
+    let server = server!();
+    let addon = mock().await;
+    // Access tokens this short are always "stale", so every call refreshes
+    // (and the provider rotates the refresh token each time).
+    server.oidc.set_token_ttl(Duration::from_secs(30));
+    let (a, _) = device(&server, addon, "A").await;
+    sign_in_browser(&a).await;
+    for i in 1..=3 {
+        a.set_favorite(MediaType::Movie, &id(&format!("nmock:{i}")), true).await.unwrap();
+        let st = a.sync_now().await.unwrap();
+        assert_eq!(st.phase, SyncPhase::Idle, "{:?}", st.last_error);
+    }
+    // The user signs out everywhere at the identity provider.
+    server.oidc.revoke_refresh_tokens();
+    let _ = a.sync_now().await;
+    let st = a.sync_status().await.unwrap();
+    assert!(!st.signed_in);
+    assert!(st.last_error.unwrap().contains("expired"));
+    server.cleanup().await;
+}
+
+/// Phase 8 exit criterion: a database from the previous version is upgraded,
+/// used offline, signed in and synchronized to another device.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upgraded_install_works_offline_then_syncs() {
+    let server = server!();
+    let addon = mock().await;
+    let dir = std::env::temp_dir().join(format!("nimbus-upgrade-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    {
+        // Schema 1, as 0.1.0 wrote it, with a favorite.
+        let c = rusqlite::Connection::open(dir.join("nimbus.db")).unwrap();
+        c.execute_batch(include_str!("../../../migrations/local/0001_init.sql")).unwrap();
+        c.pragma_update(None, "user_version", 1).unwrap();
+        let s = serde_json::json!({"id":"nmock:5","mediaType":"movie","name":"Old Favorite","poster":null,"releaseInfo":null,"rating":null,"genres":[],"description":null,"providerId":"x"});
+        c.execute("INSERT INTO media_items VALUES ('nmock:5','movie','Old Favorite',?1,'2026-01-01T00:00:00+00:00')", [s.to_string()])
+            .unwrap();
+        c.execute("INSERT INTO favorites VALUES ('nmock:5','2026-01-01T00:00:00+00:00',1,NULL)", []).unwrap();
+        c.execute("INSERT INTO sync_state (id, device_id) VALUES (1, ?1)", [uuid::Uuid::new_v4().to_string()]).unwrap();
+    }
+    let holder = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let h2 = holder.clone();
+    let old = AppCore::start(&dir, move |sink| {
+        let p = Arc::new(FakePlayer { sink, prepared: Default::default(), snap: Default::default() });
+        *h2.lock().unwrap() = Some(p.clone());
+        p
+    })
+    .await
+    .unwrap();
+    // Offline use first: add-on, another favorite.
+    old.approve_host(&addon.to_string()).await.unwrap();
+    old.install_provider(&format!("http://{addon}/stremio/manifest.json")).await.unwrap();
+    old.set_favorite(MediaType::Movie, &id("nmock:1"), true).await.unwrap();
+    old.configure_sync(SyncPlatform {
+        device_name: "Upgraded".into(),
+        platform: "test".into(),
+        secrets: Arc::new(MemorySecrets::default()),
+    })
+    .await
+    .unwrap();
+    old.sync_set_server(&server.url).await.unwrap();
+    sign_in_browser(&old).await;
+    old.sync_now().await.unwrap();
+
+    let (fresh, _) = device(&server, addon, "Fresh").await;
+    sign_in_device(&fresh, &server, "user-1").await;
+    fresh.sync_now().await.unwrap();
+    assert!(is_fav(&fresh, "nmock:5").await, "data from before the upgrade synced");
+    assert!(is_fav(&fresh, "nmock:1").await, "offline change synced");
+    server.cleanup().await;
+    std::fs::remove_dir_all(dir).ok();
+}

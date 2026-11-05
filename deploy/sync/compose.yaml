@@ -1,0 +1,45 @@
+# Nimbus sync server + PostgreSQL. Put a TLS reverse proxy (Caddy, nginx) in
+# front of port 8787; the apps refuse plain http except on your own network.
+#   cp .env.example .env && $EDITOR .env
+#   docker compose up -d --build
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: nimbus
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: nimbus
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nimbus -d nimbus"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  sync:
+    build:
+      context: ../..
+      dockerfile: deploy/sync/Dockerfile
+    environment:
+      DATABASE_URL: postgres://nimbus:${POSTGRES_PASSWORD}@db:5432/nimbus
+      OIDC_ISSUER: ${OIDC_ISSUER:?set OIDC_ISSUER in .env}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:?set OIDC_CLIENT_ID in .env}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
+      OIDC_REQUEST_AUDIENCE: ${OIDC_REQUEST_AUDIENCE:-}
+      OIDC_SCOPES: ${OIDC_SCOPES:-}
+      RUST_LOG: ${RUST_LOG:-info,sqlx=warn}
+    ports:
+      - "127.0.0.1:8787:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    restart: unless-stopped
+
+volumes:
+  pgdata:

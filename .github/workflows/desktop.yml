@@ -1,0 +1,96 @@
+name: desktop
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  frontend:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm build
+
+  bundle:
+    needs: frontend
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, bundles: nsis, mpv: x86_64, config: "", container: "" }
+          - { os: windows-latest, target: aarch64-pc-windows-msvc, bundles: nsis, mpv: aarch64, config: "--config src-tauri/tauri.windows-arm64.conf.json", container: "" }
+          # Linux builds run in an Ubuntu 22.04 container: the binary needs the glibc it was built
+          # against (2.35 here), so it also runs on Debian 12, Mint 21, Ubuntu 22.04 and newer.
+          # 22.04 is the oldest Ubuntu with webkit2gtk-4.1, which Tauri 2 needs.
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, bundles: "deb,rpm,appimage", config: "", container: "ubuntu:22.04" }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, bundles: "deb,rpm,appimage", config: "", container: "ubuntu:22.04" }
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    steps:
+      # Before checkout, so checkout finds git. The container runs as root and starts nearly empty.
+      - if: runner.os == 'Linux'
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config file xz-utils python3 libssl-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            rpm xvfb xauth x11-utils
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Separate cache for the container: build scripts compiled against the newer glibc won't run in it.
+          key: ${{ matrix.target }}${{ matrix.container && '-ubuntu2204' || '' }}
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+        working-directory: apps/desktop
+      # The Windows installer ships libmpv-2.dll (tauri.windows.conf.json).
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo shinchiro/mpv-winbuild-cmake --pattern 'mpv-dev-${{ matrix.mpv }}-[0-9]*.7z' --dir mpv-dl
+          7z e (Get-ChildItem mpv-dl/*.7z | Select-Object -First 1).FullName libmpv-2.dll -oapps/desktop/src-tauri/libmpv/${{ matrix.mpv }} -y
+      # Test bundles skip the updater signature: that needs the private key, which only release.yml has.
+      - run: pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config src-tauri/tauri.ci.conf.json ${{ matrix.config }}
+        working-directory: apps/desktop
+        env:
+          # AppImage tooling on CI: no FUSE, and linuxdeploy's strip trips on newer binaries.
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          NO_STRIP: "true"
+      - name: Verify Linux packages
+        if: runner.os == 'Linux'
+        run: bash scripts/verify-linux-packages.sh "target/${{ matrix.target }}/release/bundle"
+      - name: Smoke-test the packaged Linux app
+        if: runner.os == 'Linux'
+        run: bash scripts/smoke-linux-package.sh "target/${{ matrix.target }}/release/bundle"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nimbus-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/bundle/

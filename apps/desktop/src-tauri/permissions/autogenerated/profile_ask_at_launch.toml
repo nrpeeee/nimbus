@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-profile-ask-at-launch"
+description = "Enables the profile_ask_at_launch command without any pre-configured scope."
+commands.allow = ["profile_ask_at_launch"]
+
+[[permission]]
+identifier = "deny-profile-ask-at-launch"
+description = "Denies the profile_ask_at_launch command without any pre-configured scope."
+commands.deny = ["profile_ask_at_launch"]

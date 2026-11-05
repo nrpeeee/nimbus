@@ -1,0 +1,36 @@
+[package]
+name = "nimbus-ffi"
+description = "UniFFI bindings exposing the application core to Kotlin (Android TV)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "nimbus_ffi"
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "uniffi-bindgen.rs"
+required-features = ["cli"]
+
+[features]
+cli = ["uniffi/cli"]
+
+[dependencies]
+nimbus-application.workspace = true
+nimbus-playback.workspace = true
+# Torrent sources are part of the TV build: the engine is pure Rust and serves
+# the selected file to the player over loopback HTTP.
+nimbus-torrent = { workspace = true, features = ["engine"] }
+uniffi.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+nimbus-test-fixtures.workspace = true
+
+[lints]
+workspace = true

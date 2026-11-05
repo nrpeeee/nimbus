@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-provider-install"
+description = "Enables the provider_install command without any pre-configured scope."
+commands.allow = ["provider_install"]
+
+[[permission]]
+identifier = "deny-provider-install"
+description = "Denies the provider_install command without any pre-configured scope."
+commands.deny = ["provider_install"]

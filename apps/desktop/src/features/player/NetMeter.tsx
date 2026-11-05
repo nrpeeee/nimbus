@@ -1,0 +1,25 @@
+import type { PlayerSnapshot } from '../../services/types'
+import * as Icon from '../../components/Icons'
+
+/** Download speed and how much video is buffered ahead, from the player engine. */
+export function NetMeter({ s }: { s: PlayerSnapshot }) {
+  if (!['playing', 'paused', 'buffering'].includes(s.state)) return null
+  const bytes = s.netBytesPerSec ?? 0
+  const buffered = (s.bufferedMs ?? 0) / 1000
+  const mbit = (bytes * 8) / 1_000_000
+  // Under a few seconds of buffer a hiccup is close; flag it.
+  const low = buffered < 4
+  const speed = bytes < 1000 ? 'idle' : `${mbit >= 10 ? mbit.toFixed(0) : mbit.toFixed(1)} Mbit/s`
+  return (
+    <div
+      className={`netmeter${low ? ' low' : ''}`}
+      title="Download speed from the stream's server, and how much video is already buffered ahead. Idle means the buffer is full enough that nothing is being fetched."
+      aria-label={`Download ${speed}, ${Math.round(buffered)} seconds buffered`}
+    >
+      <Icon.Wifi />
+      <span>{speed}</span>
+      <span className="sep">·</span>
+      <span>{buffered < 1 ? '<1s' : `${Math.round(buffered)}s`} buffered</span>
+    </div>
+  )
+}

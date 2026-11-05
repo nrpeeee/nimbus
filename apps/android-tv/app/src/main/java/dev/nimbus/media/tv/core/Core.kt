@@ -1,0 +1,237 @@
+package dev.nimbus.media.tv.core
+
+import dev.nimbus.ffi.EventListener
+import dev.nimbus.ffi.FfiException
+import dev.nimbus.ffi.NativePlayer
+import dev.nimbus.ffi.NativeSecrets
+import dev.nimbus.ffi.NimbusCore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+
+/** Core events, decoded from the JSON the Rust side sends. */
+sealed interface CoreEvent {
+    data class State(val state: String) : CoreEvent
+    data class Position(val positionMs: Long, val durationMs: Long) : CoreEvent
+    data class Error(val message: String) : CoreEvent
+    data object TracksChanged : CoreEvent
+    data object LibraryChanged : CoreEvent
+    data object ProvidersChanged : CoreEvent
+    data object SettingsChanged : CoreEvent
+    data object ProfileChanged : CoreEvent
+    data object SyncChanged : CoreEvent
+}
+
+val CoreJson = Json {
+    ignoreUnknownKeys = true
+    explicitNulls = false
+    encodeDefaults = true
+    coerceInputValues = true
+}
+
+/**
+ * Typed access to the Rust core. Every command is the same JSON command the
+ * desktop app uses; calls run on [Dispatchers.IO] because the core blocks
+ * while it talks to add-ons and the database.
+ */
+class Core(dataDir: String, player: NativePlayer, secrets: NativeSecrets, deviceName: String) {
+    private val _events = MutableSharedFlow<CoreEvent>(extraBufferCapacity = 128)
+    val events: SharedFlow<CoreEvent> = _events.asSharedFlow()
+
+    private val native: NimbusCore = NimbusCore(dataDir, player, object : EventListener {
+        override fun onEvent(json: String) {
+            decodeEvent(json)?.let { _events.tryEmit(it) }
+        }
+    }, secrets, deviceName)
+
+    /** Forward a serialized player event from the native player. */
+    fun reportPlayerEvent(json: String) = native.playerEvent(json)
+
+    fun shutdown() = native.shutdown()
+
+    suspend fun raw(command: String, args: JsonObject = JsonObject(emptyMap())): String = withContext(Dispatchers.IO) {
+        try {
+            native.call(command, args.toString())
+        } catch (e: FfiException.App) {
+            throw decodeError(e.json)
+        }
+    }
+
+    suspend inline fun <reified T> call(command: String, args: JsonObject = JsonObject(emptyMap())): T =
+        CoreJson.decodeFromString(raw(command, args))
+
+    // ── catalog ──
+    suspend fun home(): HomeView = call("home")
+    suspend fun discoverCatalogs(): List<DiscoverCatalog> = call("discover_catalogs")
+    suspend fun catalogPage(providerId: String, catalogId: String, mediaType: String, genre: String?, skip: Int): CatalogPage =
+        call("catalog_page", buildJsonObject {
+            put("query", buildJsonObject {
+                put("providerId", providerId)
+                put("catalogId", catalogId)
+                put("mediaType", mediaType)
+                put("genre", genre?.let { JsonPrimitive(it) } ?: JsonNull)
+                put("skip", skip)
+            })
+        })
+    suspend fun search(query: String): List<SearchGroup> = call("search", buildJsonObject { put("query", query) })
+    suspend fun details(mediaType: String, id: String, providerHint: String? = null): DetailsView =
+        call("details", buildJsonObject {
+            put("mediaType", mediaType)
+            put("id", id)
+            put("providerHint", providerHint?.let { JsonPrimitive(it) } ?: JsonNull)
+        })
+
+    // ── playback ──
+    suspend fun streams(target: PlayableRef): StreamsView =
+        call("streams", buildJsonObject { put("target", CoreJson.encodeToJsonElement(target)) })
+
+    suspend fun play(streamId: String, fromStart: Boolean) {
+        raw("play", buildJsonObject {
+            put("streamId", streamId)
+            put("fromStart", fromStart)
+        })
+    }
+
+    suspend fun playerState(): PlayerView = call("player_state")
+    suspend fun stop() { raw("player_stop") }
+
+    // ── library ──
+    suspend fun library(): LibraryView = call("library")
+    suspend fun setFavorite(mediaType: String, id: String, favorite: Boolean) {
+        raw("favorite_set", buildJsonObject {
+            put("mediaType", mediaType)
+            put("id", id)
+            put("favorite", favorite)
+        })
+    }
+    suspend fun hideFromContinue(id: String) { raw("continue_hide", buildJsonObject { put("id", id) }) }
+
+    // ── add-ons ──
+    suspend fun providers(): List<ProviderInfo> = call("providers_list")
+    suspend fun preview(url: String): ProviderPreview = call("provider_preview", buildJsonObject { put("url", url) })
+    suspend fun install(url: String) { raw("provider_install", buildJsonObject { put("url", url) }) }
+    suspend fun remove(id: String) { raw("provider_remove", buildJsonObject { put("id", id) }) }
+    suspend fun setEnabled(id: String, enabled: Boolean) {
+        raw("provider_set_enabled", buildJsonObject {
+            put("id", id)
+            put("enabled", enabled)
+        })
+    }
+    suspend fun move(id: String, up: Boolean) {
+        raw("provider_move", buildJsonObject {
+            put("id", id)
+            put("up", up)
+        })
+    }
+    suspend fun refreshProvider(id: String): ProviderInfo = call("provider_refresh", buildJsonObject { put("id", id) })
+    suspend fun approveHost(host: String) { raw("network_approve_host", buildJsonObject { put("host", host) }) }
+    suspend fun network(): NetworkSettings = call("network_get")
+    suspend fun setApprovedHosts(hosts: List<String>) {
+        raw("network_set_hosts", buildJsonObject { put("hosts", CoreJson.encodeToJsonElement(hosts)) })
+    }
+
+    // ── settings ──
+    suspend fun settings(): Settings = call("settings_get")
+    suspend fun saveSettings(s: Settings) {
+        raw("settings_set", buildJsonObject { put("settings", CoreJson.encodeToJsonElement(s)) })
+    }
+    suspend fun status(): AppStatus = call("app_status")
+
+    // ── profiles ──
+    suspend fun profiles(): ProfilesView = call("profiles_list")
+    /** Switch profile (with its PIN, if it has one). Playback stops and progress is saved first. */
+    suspend fun selectProfile(id: String, pin: String? = null): ProfilesView =
+        call("profile_select", buildJsonObject {
+            put("id", id)
+            put("pin", pin?.let { JsonPrimitive(it) } ?: JsonNull)
+        })
+    suspend fun createProfile(name: String, pin: String? = null): ProfileView =
+        call("profile_create", buildJsonObject {
+            put("name", name)
+            put("color", JsonNull)
+            put("pin", pin?.let { JsonPrimitive(it) } ?: JsonNull)
+        })
+    /** Set, change or (newPin null) remove a PIN; changing or removing one needs the current PIN. */
+    suspend fun setProfilePin(id: String, newPin: String?, currentPin: String?): ProfileView =
+        call("profile_set_pin", buildJsonObject {
+            put("id", id)
+            put("newPin", newPin?.let { JsonPrimitive(it) } ?: JsonNull)
+            put("currentPin", currentPin?.let { JsonPrimitive(it) } ?: JsonNull)
+        })
+    suspend fun deleteProfile(id: String, pin: String? = null): ProfilesView =
+        call("profile_delete", buildJsonObject {
+            put("id", id)
+            put("pin", pin?.let { JsonPrimitive(it) } ?: JsonNull)
+        })
+    suspend fun setAskAtLaunch(ask: Boolean): ProfilesView = call("profile_ask_at_launch", buildJsonObject { put("ask", ask) })
+
+    suspend fun diagnosticReport(description: String = ""): DiagnosticReport =
+        call("diagnostics_report", buildJsonObject { put("description", description) })
+    suspend fun crashReports(): List<CrashReport> = call("diagnostics_crashes")
+    suspend fun clearCrashReports() { raw("diagnostics_clear") }
+
+    // ── account sync ──
+    suspend fun syncStatus(): SyncStatus = call("sync_status")
+    suspend fun syncSetServer(url: String): SyncStatus = call("sync_set_server", buildJsonObject { put("url", url) })
+    /** TVs sign in with a code approved on another device. */
+    suspend fun syncSignIn(): LoginView = call("sync_sign_in", buildJsonObject { put("method", "device") })
+    suspend fun syncCancelSignIn(): SyncStatus = call("sync_cancel_sign_in")
+    suspend fun syncNow(): SyncStatus = call("sync_now")
+    suspend fun syncSignOut(): SyncStatus = call("sync_sign_out")
+    suspend fun syncDevices(): List<SyncDevice> = call("sync_devices")
+    suspend fun syncRevokeDevice(id: String) { raw("sync_revoke_device", buildJsonObject { put("id", id) }) }
+    suspend fun syncDeleteCloudData(): SyncStatus = call("sync_delete_cloud_data")
+
+    private fun decodeError(json: String): AppException = try {
+        val o = CoreJson.parseToJsonElement(json).jsonObject
+        AppException(
+            code = o["code"]?.jsonPrimitive?.contentOrNull ?: "invalid",
+            message = o["message"]?.jsonPrimitive?.contentOrNull ?: "Something went wrong",
+            host = o["host"]?.let { (it as? JsonPrimitive)?.contentOrNull },
+        )
+    } catch (_: Exception) {
+        AppException("invalid", "Something went wrong")
+    }
+
+    companion object {
+        fun decodeEvent(json: String): CoreEvent? = try {
+            val o = CoreJson.parseToJsonElement(json).jsonObject
+            when (o.str("kind")) {
+                "libraryChanged" -> CoreEvent.LibraryChanged
+                "providersChanged" -> CoreEvent.ProvidersChanged
+                "settingsChanged" -> CoreEvent.SettingsChanged
+                "profileChanged" -> CoreEvent.ProfileChanged
+                "syncChanged" -> CoreEvent.SyncChanged
+                "player" -> {
+                    val e = o["event"]!!.jsonObject
+                    when (e.str("type")) {
+                        "stateChanged" -> CoreEvent.State(e.str("state") ?: "idle")
+                        "position" -> CoreEvent.Position(e.long("positionMs"), e.long("durationMs"))
+                        "error" -> CoreEvent.Error(e.str("message") ?: "Playback failed")
+                        "tracksChanged" -> CoreEvent.TracksChanged
+                        else -> null
+                    }
+                }
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        }
+
+        private fun JsonObject.str(k: String): String? = (this[k] as? JsonPrimitive)?.contentOrNull
+        private fun JsonObject.long(k: String): Long = (this[k] as? JsonPrimitive)?.longOrNull ?: 0L
+    }
+}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-compat-forget"
+description = "Enables the compat_forget command without any pre-configured scope."
+commands.allow = ["compat_forget"]
+
+[[permission]]
+identifier = "deny-compat-forget"
+description = "Denies the compat_forget command without any pre-configured scope."
+commands.deny = ["compat_forget"]

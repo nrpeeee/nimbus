@@ -1,0 +1,113 @@
+//! The command surface shared by every non-Tauri client (dev bridge, Android
+//! FFI): `dispatch(core, "home", args_json)`. Names and argument keys match the
+//! Tauri commands, so every frontend speaks the same protocol.
+//!
+//! Platform-specific commands (player engine status, window fullscreen) are
+//! handled by each shell before falling back to this.
+
+use crate::{AppCore, AppError, CatalogQuery, ErrorCode, Settings};
+use nimbus_domain::{MediaId, MediaType, PlayableRef};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+fn arg<T: DeserializeOwned>(args: &Value, name: &str) -> Result<T, AppError> {
+    serde_json::from_value(args.get(name).cloned().unwrap_or(Value::Null)).map_err(|e| AppError::invalid(format!("argument '{name}': {e}")))
+}
+
+fn ok<T: serde::Serialize>(v: T) -> Result<Value, AppError> {
+    Ok(serde_json::to_value(v).expect("serializes"))
+}
+
+pub async fn dispatch(core: &std::sync::Arc<AppCore>, cmd: &str, a: &Value) -> Result<Value, AppError> {
+    match cmd {
+        "app_status" => ok(core.status().await?),
+        "update_check" => ok(core.check_update(&arg::<String>(a, "manifestUrl")?).await?),
+        "settings_get" => ok(core.settings().await?),
+        "settings_set" => ok(core.set_settings(arg::<Settings>(a, "settings")?).await?),
+        "network_get" => ok(core.network_settings().await?),
+        "network_set_hosts" => ok(core.set_approved_hosts(arg(a, "hosts")?).await?),
+        "network_approve_host" => ok(core.approve_host(&arg::<String>(a, "host")?).await?),
+        "providers_list" => ok(core.list_providers()),
+        "provider_preview" => ok(core.preview_provider(&arg::<String>(a, "url")?).await?),
+        "provider_install" => ok(core.install_provider(&arg::<String>(a, "url")?).await?),
+        "provider_remove" => ok(core.remove_provider(&arg::<String>(a, "id")?).await?),
+        "provider_set_enabled" => ok(core.set_provider_enabled(&arg::<String>(a, "id")?, arg(a, "enabled")?).await?),
+        "provider_move" => ok(core.move_provider(&arg::<String>(a, "id")?, arg(a, "up")?).await?),
+        "provider_refresh" => ok(core.refresh_provider(&arg::<String>(a, "id")?).await?),
+        "home" => ok(core.home().await?),
+        "discover_catalogs" => ok(core.discover_catalogs()),
+        "catalog_page" => ok(core.catalog_page(arg::<CatalogQuery>(a, "query")?).await?),
+        "search" => ok(core.search(&arg::<String>(a, "query")?).await?),
+        "details" => {
+            let hint: Option<String> = arg(a, "providerHint")?;
+            ok(core.details(arg::<MediaType>(a, "mediaType")?, &arg::<MediaId>(a, "id")?, hint.as_deref()).await?)
+        }
+        "streams" => ok(core.streams(arg::<PlayableRef>(a, "target")?).await?),
+        "play" => ok(core.play(&arg::<String>(a, "streamId")?, arg(a, "fromStart")?).await?),
+        "player_state" => ok(core.player_view()),
+        "player_pause" => ok(core.pause()?),
+        "player_resume" => ok(core.resume_playback()?),
+        "player_seek" => ok(core.seek(arg(a, "positionMs")?)?),
+        "player_audio" => ok(core.select_audio_track(arg(a, "trackId")?)?),
+        "player_subtitle" => ok(core.select_subtitle_track(arg(a, "trackId")?)?),
+        "player_sub_delay" => ok(core.set_subtitle_delay(arg(a, "delayMs")?)?),
+        "player_volume" => ok(core.set_volume(arg(a, "volume")?)?),
+        "player_mute" => ok(core.set_muted(arg(a, "muted")?)?),
+        "player_stop" => ok(core.stop().await?),
+        "library" => ok(core.library().await?),
+        "favorite_set" => ok(core.set_favorite(arg(a, "mediaType")?, &arg::<MediaId>(a, "id")?, arg(a, "favorite")?).await?),
+        "progress_set_position" => {
+            ok(core.set_position(arg(a, "mediaType")?, &arg::<MediaId>(a, "id")?, arg(a, "videoId")?, arg(a, "positionMs")?).await?)
+        }
+        "watched_set" => {
+            ok(core.set_watched(arg(a, "mediaType")?, &arg::<MediaId>(a, "id")?, arg(a, "videoId")?, arg(a, "watched")?).await?)
+        }
+        "history_remove" => ok(core.remove_from_history(arg(a, "mediaType")?, &arg::<MediaId>(a, "id")?, arg(a, "videoId")?).await?),
+        "profiles_list" => ok(core.profiles_view()),
+        "profile_select" => ok(core.select_profile(&arg::<String>(a, "id")?, arg(a, "pin")?).await?),
+        "profile_create" => ok(core.create_profile(&arg::<String>(a, "name")?, arg(a, "color")?, arg(a, "pin")?).await?),
+        "profile_update" => ok(core.update_profile(&arg::<String>(a, "id")?, arg(a, "name")?, arg(a, "color")?).await?),
+        "profile_set_pin" => ok(core.set_profile_pin(&arg::<String>(a, "id")?, arg(a, "newPin")?, arg(a, "currentPin")?).await?),
+        "profile_delete" => ok(core.delete_profile(&arg::<String>(a, "id")?, arg(a, "pin")?).await?),
+        "profile_ask_at_launch" => ok(core.set_ask_at_launch(arg(a, "ask")?).await?),
+        "video_choices" => ok(crate::video::video_choices()),
+        "player_stats" => ok(core.playback_stats()),
+        "compat_list" => ok(core.compat_entries()),
+        "compat_forget" => {
+            core.forget_compat(&arg::<String>(a, "codec")?);
+            ok(core.compat_entries())
+        }
+        "player_audio_delay" => ok(core.set_audio_delay(arg(a, "delayMs")?)?),
+        "audio_devices" => ok(core.audio_devices().await),
+        "player_subtitle_vobsub" => ok(core
+            .add_vobsub(
+                &arg::<String>(a, "idxName")?,
+                &arg::<String>(a, "idxData")?,
+                &arg::<String>(a, "subName")?,
+                &arg::<String>(a, "subData")?,
+            )
+            .await?),
+        "player_subtitle_file" => ok(core.add_subtitle_file(&arg::<String>(a, "fileName")?, &arg::<String>(a, "data")?).await?),
+        "diagnostics_report" => ok(core.export_diagnostic_report(&arg::<Option<String>>(a, "description")?.unwrap_or_default()).await?),
+        "diagnostics_preview" => ok(core.preview_diagnostic_report(&arg::<Option<String>>(a, "description")?.unwrap_or_default()).await?),
+        "continue_hide" => ok(core.hide_from_continue_watching(&arg::<MediaId>(a, "id")?).await?),
+        "diagnostics_crashes" => ok(core.crash_reports()),
+        "diagnostics_clear" => {
+            core.clear_crash_reports();
+            ok(())
+        }
+        "sync_status" => ok(core.sync_status().await?),
+        "sync_set_server" => ok(core.sync_set_server(&arg::<String>(a, "url")?).await?),
+        "sync_sign_in" => ok(core.sync_sign_in(&arg::<String>(a, "method")?).await?),
+        "sync_cancel_sign_in" => {
+            core.sync_cancel_sign_in();
+            ok(core.sync_status().await?)
+        }
+        "sync_now" => ok(core.sync_now().await?),
+        "sync_sign_out" => ok(core.sync_sign_out().await?),
+        "sync_devices" => ok(core.sync_devices().await?),
+        "sync_revoke_device" => ok(core.sync_revoke_device(arg(a, "id")?).await?),
+        "sync_delete_cloud_data" => ok(core.sync_delete_cloud_data().await?),
+        _ => Err(AppError::new(ErrorCode::NotFound, format!("unknown command '{cmd}'"))),
+    }
+}

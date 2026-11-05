@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-progress-set-position"
+description = "Enables the progress_set_position command without any pre-configured scope."
+commands.allow = ["progress_set_position"]
+
+[[permission]]
+identifier = "deny-progress-set-position"
+description = "Denies the progress_set_position command without any pre-configured scope."
+commands.deny = ["progress_set_position"]

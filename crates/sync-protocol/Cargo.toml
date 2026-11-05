@@ -1,0 +1,17 @@
+[package]
+name = "nimbus-sync-protocol"
+description = "Wire types and conflict rules shared by the Nimbus sync client and server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nimbus-domain.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

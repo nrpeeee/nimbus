@@ -1,0 +1,22 @@
+[package]
+name = "nimbus-stremio"
+description = "Stremio add-on protocol adapter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nimbus-domain.workspace = true
+nimbus-provider-api.workspace = true
+nimbus-security.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+async-trait.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true

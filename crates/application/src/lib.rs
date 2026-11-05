@@ -1,0 +1,304 @@
+//! The application facade shared by every client.
+//!
+//! The desktop shell (and later the Android TV FFI layer) talks only to
+//! [`AppCore`]. It owns the provider registry, storage, network policy and the
+//! platform player, and exposes use cases with UI-ready return types.
+
+mod catalog;
+pub mod commands;
+mod compat;
+pub mod diagnostics;
+mod error;
+pub mod health;
+mod playback;
+mod profiles;
+mod providers;
+mod settings;
+mod subtitle_delay;
+mod subtitles;
+mod sync;
+mod torrent;
+mod updates;
+pub mod video;
+pub mod views;
+
+pub use compat::CompatEntry;
+pub use error::{AppError, AppResult, ErrorCode};
+pub use profiles::{ProfileView, ProfilesView};
+pub use settings::{NetworkSettings, Settings, Theme, TorrentProfile};
+pub use sync::{LoginView, MemorySecrets, SecretStore, SyncPhase, SyncPlatform, SyncStatusView};
+pub use torrent::{TorrentBackend, TorrentFactory, TorrentRequest, TorrentStream};
+pub use updates::{UpdateInfo, is_newer};
+pub use video::{Choice, VideoChoices};
+pub use views::*;
+
+use nimbus_domain::{MediaDetails, MediaId};
+use nimbus_local_store::Store;
+use nimbus_playback::{EventSink, Player, PlayerEvent};
+use nimbus_provider_api::MediaProvider;
+use nimbus_security::{NetworkPolicy, SafeHttpClient, SharedPolicy};
+use playback::{AutoSwitch, NowPlaying, SpeedTracker, StreamCacheEntry, Trouble};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+use tokio::sync::{broadcast, mpsc};
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Pushed to the UI (Tauri events / dev-bridge SSE).
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum AppEvent {
+    Player {
+        event: PlayerEvent,
+    },
+    LibraryChanged,
+    ProvidersChanged,
+    /// Settings changed from another device (via sync).
+    SettingsChanged,
+    /// A different profile is now active: everything personal (library, history, settings) has changed.
+    ProfileChanged,
+    /// Sync status changed: sign-in progress, a cycle started or finished.
+    SyncChanged,
+    /// Something the app did on its own that the user should hear about (a toast).
+    Notice {
+        message: String,
+    },
+}
+
+pub(crate) struct Installed {
+    pub provider: Arc<dyn MediaProvider>,
+    pub manifest_url: String,
+    pub enabled: bool,
+}
+
+pub struct AppCore {
+    /// The main database: add-ons, network settings, sync, and the default profile's library and settings.
+    pub(crate) store: Arc<Mutex<Store>>,
+    /// Which profile is in use, and where its library lives (see `profiles`).
+    pub(crate) profile: RwLock<profiles::ActiveProfile>,
+    /// The settings last read for the active profile. Progress saves happen every few seconds and would otherwise
+    /// re-read and re-parse the whole blob each time. Keyed by profile id, so switching profiles reads again.
+    pub(crate) settings_cache: RwLock<Option<(String, Settings)>>,
+    /// Whether someone has picked a profile since the app started (only matters with more than one).
+    pub(crate) profile_chosen: std::sync::atomic::AtomicBool,
+    pub(crate) pin_guard: Mutex<profiles::PinGuard>,
+    pub(crate) policy: SharedPolicy,
+    pub(crate) http: SafeHttpClient,
+    pub(crate) providers: RwLock<Vec<Installed>>,
+    pub(crate) player: Arc<dyn Player>,
+    pub(crate) events: broadcast::Sender<AppEvent>,
+    /// Timings and failures of recent add-on requests.
+    pub(crate) requests: Arc<health::RequestLog>,
+    pub(crate) streams: Mutex<HashMap<String, StreamCacheEntry>>,
+    /// The source last recorded as working for a title, so resuming doesn't write the same preference again.
+    pub(crate) last_source_note: Mutex<Option<(String, String)>>,
+    /// Recently fetched source lists by target, so asking again within a minute is instant.
+    pub(crate) streams_view: Mutex<HashMap<String, (std::time::Instant, std::time::Duration, StreamsView)>>,
+    /// One lock per target, so identical lookups wait for each other instead of all asking the add-ons at once.
+    pub(crate) streams_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Watches the current playback for trouble that warrants trying another source.
+    pub(crate) trouble: Mutex<Trouble>,
+    pub(crate) auto_switch: Mutex<AutoSwitch>,
+    /// Recent download speed samples, to learn what this connection can sustain.
+    pub(crate) speed: Mutex<SpeedTracker>,
+    /// The torrent engine, when this build has one.
+    pub(crate) torrent: RwLock<Option<Arc<dyn TorrentBackend>>>,
+    /// How to start the engine the first time a torrent source is needed (and torrents are turned on).
+    pub(crate) torrent_factory: RwLock<Option<TorrentFactory>>,
+    pub(crate) torrent_start: tokio::sync::Mutex<()>,
+    pub(crate) details: Mutex<HashMap<MediaId, MediaDetails>>,
+    pub(crate) now_playing: Mutex<Option<NowPlaying>>,
+    /// Settings → Subtitles → remember the delay per language (mirrors the saved setting).
+    pub(crate) remember_sub_delay: std::sync::atomic::AtomicBool,
+    /// When the current video started playing, and whether its decoder check has run (see `compat`).
+    pub(crate) compat_watch: Mutex<compat::Watch>,
+    /// The language whose remembered delay is in effect for the current playback.
+    pub(crate) sub_delay_lang: Mutex<Option<String>>,
+    pub(crate) data_dir: PathBuf,
+    pub(crate) sync: Mutex<sync::SyncRuntime>,
+    pub(crate) sync_wake: tokio::sync::Notify,
+    pub(crate) sync_token_lock: tokio::sync::Mutex<()>,
+    pub(crate) sync_cycle_lock: tokio::sync::Mutex<()>,
+}
+
+impl AppCore {
+    /// Open (or create) the database in `data_dir`, load installed providers
+    /// and start the player-event pump. `make_player` receives the sink the
+    /// platform player must report events to.
+    pub async fn start(data_dir: &Path, make_player: impl FnOnce(EventSink) -> Arc<dyn Player>) -> AppResult<Arc<Self>> {
+        std::fs::create_dir_all(data_dir)
+            .map_err(|e| AppError::new(ErrorCode::Storage, format!("can't create {}: {e}", data_dir.display())))?;
+        let store = Store::open(&data_dir.join("nimbus.db"))?;
+        Self::with_store(store, data_dir.to_path_buf(), make_player).await
+    }
+
+    /// In-memory database, for tests.
+    pub async fn start_in_memory(make_player: impl FnOnce(EventSink) -> Arc<dyn Player>) -> AppResult<Arc<Self>> {
+        Self::with_store(Store::open_in_memory()?, std::env::temp_dir(), make_player).await
+    }
+
+    async fn with_store(store: Store, data_dir: PathBuf, make_player: impl FnOnce(EventSink) -> Arc<dyn Player>) -> AppResult<Arc<Self>> {
+        let network: NetworkSettings = store.get_pref(settings::NETWORK_KEY)?.unwrap_or_default();
+        let remember_delay = store.get_pref::<Settings>(settings::SETTINGS_KEY)?.is_some_and(|s| s.remember_subtitle_delay);
+        let policy = NetworkPolicy::from_strings(&network.approved_hosts).0.shared();
+        let http = SafeHttpClient::new(policy.clone());
+
+        let (tx, rx) = mpsc::unbounded_channel::<PlayerEvent>();
+        let sink: EventSink = Arc::new(move |e| {
+            let _ = tx.send(e);
+        });
+        let player = make_player(sink);
+        let (events, _) = broadcast::channel(256);
+
+        let core = Arc::new(Self {
+            store: Arc::new(Mutex::new(store)),
+            profile: RwLock::new(profiles::ActiveProfile::default()),
+            settings_cache: RwLock::new(None),
+            profile_chosen: std::sync::atomic::AtomicBool::new(false),
+            pin_guard: Mutex::new(profiles::PinGuard::default()),
+            policy,
+            http,
+            providers: RwLock::new(Vec::new()),
+            player,
+            events,
+            requests: Arc::new(health::RequestLog::default()),
+            streams: Mutex::new(HashMap::new()),
+            last_source_note: Mutex::new(None),
+            streams_view: Mutex::new(HashMap::new()),
+            streams_locks: Mutex::new(HashMap::new()),
+            torrent: RwLock::new(None),
+            torrent_factory: RwLock::new(None),
+            torrent_start: tokio::sync::Mutex::new(()),
+            trouble: Mutex::new(Trouble::idle()),
+            auto_switch: Mutex::new(AutoSwitch::default()),
+            speed: Mutex::new(SpeedTracker::default()),
+            details: Mutex::new(HashMap::new()),
+            now_playing: Mutex::new(None),
+            remember_sub_delay: std::sync::atomic::AtomicBool::new(remember_delay),
+            sub_delay_lang: Mutex::new(None),
+            compat_watch: Mutex::new(compat::Watch::default()),
+            data_dir,
+            sync: Mutex::new(Default::default()),
+            sync_wake: tokio::sync::Notify::new(),
+            sync_token_lock: tokio::sync::Mutex::new(()),
+            sync_cycle_lock: tokio::sync::Mutex::new(()),
+        });
+        core.reload_providers()?;
+        core.init_profiles();
+        core.clear_subtitle_imports();
+        playback::spawn_event_pump(core.clone(), rx);
+        Ok(core)
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<AppEvent> {
+        self.events.subscribe()
+    }
+
+    pub(crate) fn emit(&self, e: AppEvent) {
+        // Add-ons or settings changed: what was ranked and marked playable may differ now.
+        if matches!(e, AppEvent::ProvidersChanged | AppEvent::SettingsChanged) {
+            self.clear_streams_view();
+        }
+        let _ = self.events.send(e);
+    }
+
+    /// Let torrent sources play through `backend`.
+    pub fn set_torrent_backend(&self, backend: Arc<dyn TorrentBackend>) {
+        if let Ok(mut t) = self.torrent.write() {
+            *t = Some(backend);
+        }
+        self.clear_streams_view(); // torrent sources were ranked as unplayable until now
+    }
+
+    /// Offer a way to start the torrent engine on demand. Nothing starts until a torrent source is listed or played
+    /// with torrents turned on; turning them off later does not stop an engine that is already running.
+    pub fn set_torrent_factory(&self, factory: TorrentFactory) {
+        if let Ok(mut f) = self.torrent_factory.write() {
+            *f = Some(factory);
+        }
+    }
+
+    /// Start the engine now if there is a factory and it isn't running yet. Failures are logged, and torrent
+    /// sources then stay unplayable.
+    pub(crate) async fn ensure_torrent(&self) {
+        if self.torrent_backend().is_some() {
+            return;
+        }
+        let Some(factory) = self.torrent_factory.read().ok().and_then(|f| f.clone()) else { return };
+        let _one_at_a_time = self.torrent_start.lock().await;
+        if self.torrent_backend().is_some() {
+            return;
+        }
+        let started = std::time::Instant::now();
+        match factory().await {
+            Ok(backend) => {
+                tracing::info!(ms = started.elapsed().as_millis() as u64, "torrent engine started on first use");
+                self.set_torrent_backend(backend);
+            }
+            Err(e) => tracing::warn!("torrent streaming unavailable: {e}"),
+        }
+    }
+
+    pub(crate) fn torrent_backend(&self) -> Option<Arc<dyn TorrentBackend>> {
+        self.torrent.read().ok().and_then(|t| t.clone())
+    }
+
+    /// Stop streaming and delete the torrent's data (a no-op without an engine).
+    pub(crate) async fn close_torrent(&self) {
+        if let Some(b) = self.torrent_backend() {
+            b.close().await;
+        }
+    }
+
+    pub(crate) fn clear_streams_view(&self) {
+        if let Ok(mut c) = self.streams_view.lock() {
+            c.clear();
+        }
+    }
+
+    /// Run a closure against the main database on the blocking pool (add-ons, caches, sync, device-wide settings).
+    pub(crate) async fn db<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Store) -> Result<T, nimbus_local_store::StoreError> + Send + 'static,
+    ) -> AppResult<T> {
+        Self::run_on(self.store.clone(), f).await
+    }
+
+    /// Run a closure against the active profile's database: its saved titles, history and settings. For the
+    /// default profile that is the main database.
+    pub(crate) async fn pdb<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Store) -> Result<T, nimbus_local_store::StoreError> + Send + 'static,
+    ) -> AppResult<T> {
+        Self::run_on(self.profile_store(), f).await
+    }
+
+    async fn run_on<T: Send + 'static>(
+        store: Arc<Mutex<Store>>,
+        f: impl FnOnce(&mut Store) -> Result<T, nimbus_local_store::StoreError> + Send + 'static,
+    ) -> AppResult<T> {
+        tokio::task::spawn_blocking(move || {
+            let mut s = store.lock().map_err(|_| AppError::new(ErrorCode::Storage, "database lock poisoned"))?;
+            f(&mut s).map_err(AppError::from)
+        })
+        .await
+        .map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))?
+    }
+
+    pub(crate) fn enabled_providers(&self) -> Vec<Arc<dyn MediaProvider>> {
+        self.providers.read().map(|p| p.iter().filter(|i| i.enabled).map(|i| i.provider.clone()).collect()).unwrap_or_default()
+    }
+
+    pub async fn status(&self) -> AppResult<AppStatus> {
+        let (device_id, outbox_pending) = self.db(|s| Ok((s.device_id()?, s.outbox_len()?))).await?;
+        Ok(AppStatus {
+            version: VERSION.into(),
+            data_dir: self.data_dir.display().to_string(),
+            device_id,
+            outbox_pending,
+            torrent_available: self.torrent_backend().is_some() || self.torrent_factory.read().is_ok_and(|f| f.is_some()),
+        })
+    }
+}

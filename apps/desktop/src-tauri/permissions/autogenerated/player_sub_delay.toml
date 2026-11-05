@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-player-sub-delay"
+description = "Enables the player_sub_delay command without any pre-configured scope."
+commands.allow = ["player_sub_delay"]
+
+[[permission]]
+identifier = "deny-player-sub-delay"
+description = "Denies the player_sub_delay command without any pre-configured scope."
+commands.deny = ["player_sub_delay"]

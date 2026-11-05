@@ -1,0 +1,223 @@
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
+import { api, isAppError } from '../../services/api'
+import { fmtTime, pct, titleHref, typeLabel } from '../../services/format'
+import type { CatalogRow, MediaSummary, WatchEntry } from '../../services/types'
+import { useAppEvents, useAsync, useSettings, useToast } from '../../app/state'
+import { arrangeRows, moveRow, rowKey } from './layout'
+import { Art, BrandMark, ErrorNotice, Loading, MetaLine, PosterCard, Rating, Row, isWide } from '../../components/ui'
+import * as Icon from '../../components/Icons'
+
+export const CINEMETA_URL = 'https://v3-cinemeta.strem.io/manifest.json'
+
+function Hero({ item }: { item: MediaSummary }) {
+  const details = useAsync(() => api.details(item.mediaType, item.id, item.providerId), [item.id])
+  const d = details.data?.details
+  const bg = d?.background ?? item.poster
+  return (
+    <section className="hero">
+      {bg && <div className="hero-bg" style={{ backgroundImage: `url("${encodeURI(bg)}")` }} />}
+      <div className="hero-body">
+        <div className="hero-kicker"><Icon.Sparkle width={14} /> Featured</div>
+        <h1>{item.name}</h1>
+        <MetaLine items={[item.releaseInfo, d?.runtime, <Rating key="r" value={item.rating} />, item.genres.slice(0, 3).join(' · ')]} />
+        {(d?.description ?? item.description) && <p>{d?.description ?? item.description}</p>}
+        <div className="hero-actions">
+          <Link className="btn primary lg" to={`${titleHref(item.mediaType, item.id, item.providerId)}${item.providerId ? '&' : '?'}play=1`}>
+            <Icon.Play /> Play
+          </Link>
+          <Link className="btn lg" to={titleHref(item.mediaType, item.id, item.providerId)}>
+            <Icon.Info /> Details
+          </Link>
+        </div>
+      </div>
+    </section>
+  )
+}
+
+function ContinueCard({ entry, onHide }: { entry: WatchEntry; onHide: () => void }) {
+  const { summary: s, progress: p } = entry
+  return (
+    <Link className="cw-card" to={titleHref(s.mediaType, s.id, s.providerId)} title={`Continue ${s.name}`}>
+      <Art src={s.poster} alt={s.name} />
+      <div className="cw-play"><Icon.Play /></div>
+      <button
+        className="cw-remove"
+        aria-label={`Remove ${s.name} from Continue Watching`}
+        onClick={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          onHide()
+        }}
+      >
+        <Icon.X />
+      </button>
+      <div className="cw-info">
+        <div className="t">{s.name}</div>
+        <div className="s">{entry.videoTitle ? `${entry.videoTitle} · ` : ''}{fmtTime(p.durationMs - p.positionMs)} left</div>
+      </div>
+      <div className="progress-track"><div className="progress-fill" style={{ width: `${pct(p.positionMs, p.durationMs)}%` }} /></div>
+    </Link>
+  )
+}
+
+export function Welcome({ onInstalled }: { onInstalled: () => void }) {
+  const toast = useToast()
+  const [busy, setBusy] = useState(false)
+  const installCinemeta = async () => {
+    setBusy(true)
+    try {
+      await api.installProvider(CINEMETA_URL)
+      toast('ok', 'Cinemeta installed')
+      onInstalled()
+    } catch (e) {
+      toast('error', isAppError(e) ? e.message : 'Install failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="welcome">
+      <BrandMark className="hero-mark" />
+      <h1>Welcome to <span className="grad-text">Nimbus</span></h1>
+      <p>Nimbus doesn't come with content. Add catalogs and sources from add-ons you trust. Your library and progress stay on this device.</p>
+      <div className="welcome-cards">
+        <div className="card welcome-card">
+          <div className="ico"><Icon.Film /></div>
+          <h3>Official Stremio catalog</h3>
+          <p>Cinemeta adds movie and series catalogs, search and details. It provides metadata only, no streams.</p>
+          <button className="btn primary sm" onClick={installCinemeta} disabled={busy}>{busy ? 'Installing…' : 'Install Cinemeta'}</button>
+        </div>
+        <div className="card welcome-card">
+          <div className="ico v"><Icon.Puzzle /></div>
+          <h3>Any add-on by URL</h3>
+          <p>Paste a Stremio add-on manifest or a Nimbus provider URL. You'll see what it can do before installing.</p>
+          <Link className="btn sm" to="/addons">Open Add-ons</Link>
+        </div>
+        <div className="card welcome-card">
+          <div className="ico"><Icon.Terminal /></div>
+          <h3>Try the test provider</h3>
+          <p>Run <code className="mono">cargo run -p nimbus-test-fixtures</code> and add <code className="mono">http://127.0.0.1:7878/stremio/manifest.json</code>.</p>
+          <Link className="btn sm" to="/addons?url=http%3A%2F%2F127.0.0.1%3A7878%2Fstremio%2Fmanifest.json">Add it</Link>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function Customise({ rows, onDone }: { rows: CatalogRow[]; onDone: () => void }) {
+  const { settings, save } = useSettings()
+  const toast = useToast()
+  if (!settings) return null
+  const { all } = arrangeRows(rows, settings.homeRowOrder, settings.homeRowsHidden)
+  const keys = all.map(rowKey)
+  const hidden = new Set(settings.homeRowsHidden)
+  const update = (patch: Partial<typeof settings>) => save({ ...settings, ...patch }).catch(() => toast('error', 'Could not save the layout'))
+  const toggle = (k: string) => update({ homeRowsHidden: hidden.has(k) ? settings.homeRowsHidden.filter((x) => x !== k) : [...settings.homeRowsHidden, k] })
+  return (
+    <section className="card home-edit" aria-label="Customise Home">
+      <div className="home-edit-head">
+        <h2>Customise Home</h2>
+        <span className="faint">Saved for this profile on this device.</span>
+        <span style={{ flex: 1 }} />
+        <button className="btn sm" onClick={onDone}>Done</button>
+      </div>
+      <label className="check">
+        <input type="checkbox" checked={settings.homeShowFeatured} onChange={(e) => update({ homeShowFeatured: e.target.checked })} /> Featured banner
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={settings.homeShowContinue} onChange={(e) => update({ homeShowContinue: e.target.checked })} /> Continue watching
+      </label>
+      <ol className="home-edit-rows">
+        {all.map((r, i) => {
+          const k = keys[i]
+          const off = hidden.has(k)
+          return (
+            <li key={k} className={off ? 'off' : undefined}>
+              <span className="name">{r.title} <span className="faint">{r.providerName} · {typeLabel(r.mediaType, true)}</span></span>
+              <button className="btn sm ghost" disabled={i === 0} aria-label={`Move ${r.title} up`} onClick={() => update({ homeRowOrder: moveRow(keys, k, -1) })}>↑</button>
+              <button className="btn sm ghost" disabled={i === all.length - 1} aria-label={`Move ${r.title} down`} onClick={() => update({ homeRowOrder: moveRow(keys, k, 1) })}>↓</button>
+              <button className="btn sm" aria-pressed={!off} onClick={() => toggle(k)}>{off ? 'Show' : 'Hide'}</button>
+            </li>
+          )
+        })}
+      </ol>
+      <button
+        className="btn sm ghost"
+        onClick={() => update({ homeRowOrder: [], homeRowsHidden: [], homeShowFeatured: true, homeShowContinue: true })}
+      >
+        Reset to default
+      </button>
+    </section>
+  )
+}
+
+export function HomePage() {
+  const { settings } = useSettings()
+  const [editing, setEditing] = useState(false)
+  const home = useAsync(() => api.home(), [])
+  const providers = useAsync(() => api.providers(), [])
+  const toast = useToast()
+  useAppEvents((e) => {
+    if (e.kind === 'libraryChanged') home.reload()
+    if (e.kind === 'providersChanged') {
+      providers.reload()
+      home.reload()
+    }
+  })
+
+  if (home.loading && !home.data) return <Loading />
+  if (home.error) return <ErrorNotice error={home.error} onRetry={home.reload} />
+  if (providers.data && providers.data.length === 0) return <Welcome onInstalled={() => { providers.reload(); home.reload() }} />
+  const data = home.data!
+  const layout = arrangeRows(data.rows, settings?.homeRowOrder ?? [], settings?.homeRowsHidden ?? [])
+  const heroItem = settings?.homeShowFeatured === false ? undefined : layout.shown.find((r) => r.items.length > 0)?.items[0]
+
+  return (
+    <>
+      {heroItem && <Hero item={heroItem} />}
+      <div className="home-tools">
+        <button className="btn ghost sm" onClick={() => setEditing((v) => !v)} aria-expanded={editing}>{editing ? 'Close' : 'Customise Home'}</button>
+      </div>
+      {editing && <Customise rows={data.rows} onDone={() => setEditing(false)} />}
+      {settings?.homeShowContinue !== false && data.continueWatching.length > 0 && (
+        <section className="section">
+          <div className="section-title"><h2>Continue watching</h2></div>
+          <Row className="cw-scroll">
+            {data.continueWatching.map((e) => (
+              <ContinueCard
+                key={e.summary.id}
+                entry={e}
+                onHide={() => api.hideFromContinue(e.summary.id).then(home.reload).catch(() => toast('error', 'Could not update'))}
+              />
+            ))}
+          </Row>
+        </section>
+      )}
+      {layout.shown.map((r) => (
+        <section className="section" key={`${r.providerId}/${r.mediaType}/${r.catalogId}`}>
+          <div className="section-title">
+            <h2>{r.title}</h2>
+            <span className="sub">{r.providerName} · {typeLabel(r.mediaType, true)}</span>
+            {r.stale && <span className="chip warn"><Icon.Wifi /> Offline copy</span>}
+            <span style={{ flex: 1 }} />
+            {!r.error && (
+              <Link className="btn ghost sm" to={`/discover?provider=${encodeURIComponent(r.providerId)}&catalog=${encodeURIComponent(r.catalogId)}&type=${r.mediaType}`}>
+                See all <Icon.ChevronRight />
+              </Link>
+            )}
+          </div>
+          {r.error ? (
+            <div className="notice warn"><Icon.Alert /><div className="grow">{r.error}</div></div>
+          ) : r.items.length === 0 ? (
+            <p className="muted">Nothing here yet.</p>
+          ) : (
+            <Row className={isWide(r.items) ? 'wide' : ''}>
+              {r.items.map((m) => <PosterCard key={m.id} item={m} />)}
+            </Row>
+          )}
+        </section>
+      ))}
+    </>
+  )
+}

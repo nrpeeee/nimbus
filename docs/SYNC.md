@@ -1,0 +1,175 @@
+# Account sync
+
+Sync is optional. Without it, Nimbus keeps everything on the device. With it, favorites, watch progress, "removed from Continue Watching" and settings follow you between the desktop app and the TV through **your own** sync server.
+
+```
+Desktop app ─┐                         ┌─ your identity provider (OIDC)
+             ├─ HTTPS ─ nimbus-sync ───┤     signs you in, issues tokens
+Android TV ──┘          (Axum)         └─ PostgreSQL
+```
+
+## What syncs
+
+| Synced | Never leaves the device |
+|---|---|
+| Favorites (and removals) | Installed add-ons and their URLs (they can contain tokens) |
+| Watch progress per movie/episode, completed flag | Stream links, subtitles, anything from a provider |
+| "Remove from Continue Watching", marking watched / not watched, removing from history (these are ordinary progress changes) | Approved local hosts (they describe *this* network) |
+| Settings: quality, codec / HDR / bitrate preferences, languages, quick play, autoplay next, theme | Hardware decoding, buffering, subtitle appearance and remembered subtitle delays (they describe *this* machine) |
+| A small summary per title (name, type, year, poster) so other devices can show it before fetching anything | Poster URLs that might carry a secret (query strings, long or key-like path segments) |
+
+## Profiles and sync
+
+Only the **main profile** syncs. Extra profiles (Settings → Profiles) are local to the device: their saved titles, history and settings live in their own database files under `profiles/` in the data folder, nothing from them is queued for the sync server, and they are not part of "Delete cloud data". Add-ons, network approvals and the sync account belong to the device, not to a profile. Syncing every profile would mean carrying a profile id in every sync operation and in the server's tables; that is not built.
+
+## How changes merge
+
+Every local change is written together with an outbox entry in one SQLite transaction. A sync cycle pushes the outbox (compacted to the newest change per record), then pulls everything after its cursor.
+
+The server and the apps apply the same rule (`crates/sync-protocol`):
+
+- **Last writer wins by event time**: the time the change happened on the device, not when it reached the server. A change that sat offline for a day loses to anything done since. Ties go to the higher device id, so every server agrees.
+- **Tombstones**: removing a favorite is stored as a removal, so an old copy of "add" can't bring it back.
+- **Progress** follows the same rule, so a delayed position update from an old session can't move you backwards, while deliberately starting over (a newer event) does.
+- **Hiding** from Continue Watching covers progress recorded *before* the hide, including progress for that title that arrives later; watching again afterwards brings the title back.
+- **Settings merge per field**: changing the theme on the TV and the audio language on the desktop at the same time keeps both.
+- **Clock skew**: events stamped more than 5 minutes in the future are clamped to the server's clock, so a device with a fast clock can't win every conflict.
+- **Idempotency**: every operation carries a unique id; sending it again (after a timeout, say) is answered with the original result.
+
+Signing in on a device uploads its whole local library into the account (the merge rules make that safe to repeat), then downloads the account. Local settings that were never changed are uploaded with the oldest possible time, so a fresh install doesn't overwrite your account's settings with defaults.
+
+Cycles run about 2 seconds after a local change, every minute while signed in, and with exponential backoff and jitter after network errors. Offline changes simply wait in the outbox.
+
+## Signing in
+
+Both apps are OAuth public clients: there is no client secret to steal.
+
+- **Desktop**: authorization code + PKCE (S256). The app opens your browser and receives the result on a one-time `http://127.0.0.1:<random port>/callback` listener (RFC 8252), checking the `state` parameter.
+- **Android TV**: the device authorization grant (RFC 8628). The TV shows a code and a QR code; you approve on your phone and the TV notices on its own.
+
+The refresh token is stored in the OS credential store: Windows Credential Manager, the macOS Keychain, the Secret Service on Linux (falls back to a 0600 file in the app's data folder if there is none, e.g. WSL), or on Android encrypted with a key held in the Android Keystore. Access tokens stay in memory. Refresh tokens are rotated when the provider rotates them.
+
+The server validates every access token's signature (keys from the provider's JWKS, refetched when a new key id appears), issuer, audience and expiry, and only accepts asymmetric algorithms. The user id comes from the token, never from the request.
+
+## Devices
+
+Each install registers a device (name and platform). **Settings → Sync → Devices** lists them; removing one signs it out. A removed device id is never accepted again: that device keeps its library and can sign in again as a new device.
+
+**Delete cloud data** removes everything the server holds for the account (an `account_deletion_jobs` row records that it happened, with no identifying data) and signs every device out. Devices keep their own libraries.
+
+## Running a server
+
+You need a host with Docker, a domain for the sync server (e.g. `sync.example.com`) with TLS in front, and an OpenID Connect provider.
+
+### 1. Identity provider
+
+Any OIDC provider that issues **JWT access tokens** and **refresh tokens** works. For the TV, it must also support the **device authorization grant**. Self-hosted options that do: [authentik](https://docs.goauthentik.io/add-secure-apps/providers/oauth2/device_code/), [ZITADEL](https://zitadel.com/docs/guides/integrate/login/oidc/device-authorization) and Keycloak.
+
+authentik, for example:
+
+1. **Applications → Providers → Create → OAuth2/OpenID Provider**
+   - Client type: **Public**
+   - Redirect URIs (regex): `http://127\.0\.0\.1:\d+/callback`
+   - Scopes: include `openid`, `profile`, `email`, `offline_access`
+2. Create an **Application** for it with slug `nimbus`. The issuer is then `https://auth.example.com/application/o/nimbus/`.
+3. For TV sign-in: create a flow (designation *Stage Configuration*, authentication *Require authentication*) and set it as **System → Brands → default brand → Default code flow**.
+
+authentik access tokens carry the client id as `aud`, which is the server's default.
+
+### 2. The server
+
+```bash
+cd deploy/sync
+cp .env.example .env     # set POSTGRES_PASSWORD, OIDC_ISSUER, OIDC_CLIENT_ID
+docker compose up -d --build
+docker compose logs -f sync
+```
+
+The server listens on `127.0.0.1:8787`. Put your reverse proxy in front of it:
+
+```caddy
+sync.example.com {
+    reverse_proxy 127.0.0.1:8787
+}
+```
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name sync.example.com;
+    # ssl_certificate ... (certbot)
+    location / {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        client_max_body_size 2m;
+    }
+}
+```
+
+Check it: `curl https://sync.example.com/v1/client-config` should show your issuer and client id.
+
+| Variable | Default | |
+|---|---|---|
+| `DATABASE_URL` | (required) | PostgreSQL connection string |
+| `OIDC_ISSUER` | (required) | Must match the provider's discovery document |
+| `OIDC_CLIENT_ID` | (required) | The public client the apps use |
+| `OIDC_AUDIENCE` | client id | Expected `aud` in access tokens |
+| `OIDC_REQUEST_AUDIENCE` | none | `audience` parameter the apps send (Auth0) |
+| `OIDC_SCOPES` | `openid profile offline_access` | |
+| `OIDC_ALLOW_HTTP` | off | Allow an `http://` issuer. Local testing only |
+| `NIMBUS_SYNC_BIND` | `0.0.0.0:8080` | |
+
+Migrations run on start. Operation ids older than 30 days are pruned daily.
+
+### 3. The apps
+
+**Settings → Sync**: enter `https://sync.example.com`, **Connect**, then **Sign in** (desktop) or **Sign in** and scan the code (TV). Plain `http://` is accepted only for loopback and private-network addresses, for a server at home.
+
+### Backups
+
+```bash
+docker compose exec db pg_dump -U nimbus -Fc nimbus > nimbus-$(date +%F).dump
+# restore: docker compose exec -T db pg_restore -U nimbus -d nimbus --clean < nimbus-YYYY-MM-DD.dump
+```
+
+## Trying it locally
+
+```bash
+eval "$(scripts/test-postgres.sh)"                       # throwaway PostgreSQL on :55432
+psql "$NIMBUS_TEST_DATABASE_URL" -c 'CREATE DATABASE nimbus_dev'
+cargo run -p nimbus-test-fixtures -- --idp 7879          # mock add-on + TEST identity provider
+OIDC_ISSUER=http://127.0.0.1:7879 OIDC_ALLOW_HTTP=1 OIDC_CLIENT_ID=nimbus-app \
+  OIDC_AUDIENCE=nimbus-sync OIDC_REQUEST_AUDIENCE=nimbus-sync NIMBUS_SYNC_BIND=127.0.0.1:8787 \
+  DATABASE_URL=postgres://nimbus@127.0.0.1:55432/nimbus_dev cargo run -p nimbus-sync-server
+```
+
+Then use `http://127.0.0.1:8787` as the sync server. The test provider signs you in without a password; approve TV codes at `http://127.0.0.1:7879/device?user_code=CODE`. Add `--lan` to the mock to reach it from a TV. Its signing key is published in this repository: never point a real server at it.
+
+## Tests
+
+```bash
+eval "$(scripts/test-postgres.sh)"
+cargo test -p nimbus-sync-server     # API: auth, merging, cursors under concurrent pushes, revocation, deletion
+cargo test -p nimbus-application --test sync_e2e   # two app instances syncing end to end
+```
+
+Without `NIMBUS_TEST_DATABASE_URL` these tests skip themselves.
+
+## API
+
+`nimbus-sync/1`, JSON, described in [sync-api.yaml](sync-api.yaml). All endpoints except `/healthz` and `/v1/client-config` need `Authorization: Bearer <access token>`; sync endpoints also need `X-Nimbus-Device: <registered device id>`.
+
+| | |
+|---|---|
+| `GET /v1/client-config` | Issuer, client id, scopes |
+| `POST /v1/devices/register` | Register or rename this device |
+| `GET /v1/devices` | This account's devices |
+| `DELETE /v1/devices/{id}` | Revoke a device |
+| `POST /v1/sync/changes` | Push up to 500 operations |
+| `GET /v1/sync/changes?cursor=` | Records changed after the cursor (pages of up to 500) |
+| `GET /v1/sync/snapshot` | Same, from the beginning |
+| `GET /v1/account` | Display name and counts |
+| `DELETE /v1/account/data` | Delete everything for this account |
+
+Change cursors are per-user sequence numbers assigned while the user's row is locked, and reads happen in one repeatable-read snapshot, so a client following cursors can't skip a change, even with several devices pushing at once (tested).

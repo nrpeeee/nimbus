@@ -1,0 +1,355 @@
+package dev.nimbus.media.tv.ui.screens
+
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Text
+import dev.nimbus.media.tv.core.AppStatus
+import dev.nimbus.media.tv.core.Core
+import dev.nimbus.media.tv.core.Settings
+import dev.nimbus.media.tv.ui.LocalNav
+import dev.nimbus.media.tv.ui.components.ButtonRow
+import dev.nimbus.media.tv.ui.components.LoadingBox
+import dev.nimbus.media.tv.ui.components.MessageBox
+import dev.nimbus.media.tv.ui.components.NeonButton
+import dev.nimbus.media.tv.ui.components.SectionTitle
+import dev.nimbus.media.tv.ui.components.TvTextField
+import dev.nimbus.media.tv.ui.theme.Neon
+import kotlinx.coroutines.launch
+
+private val resolutions = listOf(null, "2160p", "1080p", "720p", "480p")
+
+@Composable
+fun SettingsScreen(core: Core, onChanged: (Settings) -> Unit) {
+    val nav = LocalNav.current
+    val scope = rememberCoroutineScope()
+    val loaded = rememberLoad(core, "settings", setOf(dev.nimbus.media.tv.core.CoreEvent.SettingsChanged)) {
+        Triple(core.settings(), core.network().approvedHosts, core.status())
+    }
+    var settings by remember { mutableStateOf<Settings?>(null) }
+    var hosts by remember { mutableStateOf<List<String>>(emptyList()) }
+    var audio by remember { mutableStateOf("") }
+    var subs by remember { mutableStateOf("") }
+
+    LaunchedEffect(loaded.state) {
+        (loaded.state as? Load.Ok)?.value?.let { (s, h, _) ->
+            settings = s
+            hosts = h
+            audio = s.audioLanguages.joinToString(", ")
+            subs = s.subtitleLanguages.joinToString(", ")
+        }
+    }
+
+    fun save(next: Settings) {
+        val prev = settings
+        settings = next
+        scope.launch {
+            runCatching { core.saveSettings(next) }
+                .onSuccess { onChanged(next) }
+                .onFailure { settings = prev; nav.toast(it.userMessage(), true) }
+        }
+    }
+    fun langs(s: String) = s.split(',', ' ').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
+
+    val st = loaded.state
+    val s = settings
+    if (st is Load.Err) return MessageBox("Couldn't load settings", st.message)
+    if (s == null) return LoadingBox(Modifier.fillMaxSize())
+    val status = (st as? Load.Ok)?.value?.third
+
+    var tab by rememberSaveable { mutableStateOf("general") }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 32.dp, bottom = 48.dp, start = 48.dp, end = 48.dp),
+        verticalArrangement = Arrangement.spacedBy(22.dp),
+    ) {
+        item { Text("Settings", style = MaterialTheme.typography.headlineMedium, color = Neon.c.text) }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                listOf("general" to "General", "playback" to "Playback", "subtitles" to "Subtitles", "audio" to "Audio", "network" to "Sync & network", "about" to "About")
+                    .forEach { (id, label) -> NeonButton(label, { tab = id }, primary = tab == id) }
+            }
+        }
+        if (tab == "general") {
+        item { SectionTitle("Playback") }
+        item {
+            Setting("Preferred quality", "Sources at this resolution are ranked first.") {
+                resolutions.forEach { r ->
+                    NeonButton(r ?: "Any", { save(s.copy(preferredResolution = r)) }, primary = s.preferredResolution == r)
+                }
+            }
+        }
+        item {
+            Setting("Autoplay next episode", "Shows “Up next” near the end and plays it after a countdown.") {
+                Toggle(s.autoplayNext) { save(s.copy(autoplayNext = it)) }
+            }
+        }
+        item {
+            Setting("Quick play", "Skip the source list and play the best-ranked source.") {
+                Toggle(s.quickPlay) { save(s.copy(quickPlay = it)) }
+            }
+        }
+
+        item {
+            Setting("Auto-switch source", "If a source stalls or fails, try the next best one automatically.") {
+                Toggle(s.autoSwitchSource) { save(s.copy(autoSwitchSource = it)) }
+            }
+        }
+        item {
+            Setting("Count as watched at", "Titles are marked watched once you pass this much of them.") {
+                Choices(listOf(80, 90, 92, 95, 98).map { it to "$it%" }, s.watchedPercent) { save(s.copy(watchedPercent = it)) }
+            }
+        }
+
+        item { SectionTitle("Languages", Modifier.padding(top = 10.dp)) }
+        item {
+            Setting("Audio", "Language codes, most preferred first (e.g. en, ja).") {
+                TvTextField(audio, { audio = it }, "en", Modifier.width(320.dp), onSubmit = { save(s.copy(audioLanguages = langs(audio))) })
+                NeonButton("Save", { save(s.copy(audioLanguages = langs(audio))) })
+            }
+        }
+        item {
+            Setting("Subtitles", "Leave empty to start with subtitles off.") {
+                TvTextField(subs, { subs = it }, "off", Modifier.width(320.dp), onSubmit = { save(s.copy(subtitleLanguages = langs(subs))) })
+                NeonButton("Save", { save(s.copy(subtitleLanguages = langs(subs))) })
+            }
+        }
+
+        item { SectionTitle("Appearance", Modifier.padding(top = 10.dp)) }
+        item {
+            Setting("Theme", null) {
+                listOf("dark" to "Dark", "light" to "Light", "system" to "System").forEach { (v, l) ->
+                    NeonButton(l, { save(s.copy(theme = v)) }, primary = s.theme == v)
+                }
+            }
+        }
+
+        item { SectionTitle("Profiles", Modifier.padding(top = 10.dp)) }
+        item { ProfilesPanel(core) }
+
+        }
+        if (tab == "playback") {
+        item { SectionTitle("Source ranking", Modifier.padding(top = 10.dp)) }
+        item {
+            Setting("Preferred codec", "Sources using this codec are ranked first. Check your TV can decode it.") {
+                Choices(listOf<Pair<String?, String>>(null to "Any", "av1" to "AV1", "hevc" to "HEVC", "h264" to "H.264"), s.preferredCodec) { save(s.copy(preferredCodec = it)) }
+            }
+        }
+        item {
+            Setting("HDR", "Rank HDR sources higher, lower, or leave the order alone.") {
+                Choices(listOf("any" to "Any", "hdr" to "HDR", "sdr" to "SDR"), s.hdrPreference) { save(s.copy(hdrPreference = it)) }
+            }
+        }
+        item {
+            Setting("Biggest bitrate", "Sources above this many Mbps rank lower.") {
+                Choices(listOf<Pair<Int?, String>>(null to "No limit", 10 to "10", 25 to "25", 50 to "50", 100 to "100"), s.maxBitrateMbps) { save(s.copy(maxBitrateMbps = it)) }
+            }
+        }
+
+        item { SectionTitle("Buffering", Modifier.padding(top = 10.dp)) }
+        item {
+            Setting("Wait after running dry", "How much video to gather before resuming. Longer means fewer pauses.") {
+                Choices(listOf(2, 4, 8, 15).map { it to "$it s" }, s.bufferResumeSecs) { save(s.copy(bufferResumeSecs = it)) }
+            }
+        }
+        item {
+            Setting("Network timeout", "How long to wait for data before giving up on a source.") {
+                Choices(listOf(15, 30, 60, 120).map { it to "$it s" }, s.networkTimeoutSecs) { save(s.copy(networkTimeoutSecs = it)) }
+            }
+        }
+
+        }
+        if (tab == "subtitles") {
+        item { SectionTitle("Subtitles") }
+        item {
+            Setting("Subtitles from add-ons", "Offer subtitles that add-ons provide, alongside the ones in the file.") {
+                Toggle(s.addonSubtitles) { save(s.copy(addonSubtitles = it)) }
+            }
+        }
+        item {
+            Setting("Remember subtitle timing", "Keep a subtitle delay you set for a title the next time you watch it.") {
+                Toggle(s.rememberSubtitleDelay) { save(s.copy(rememberSubtitleDelay = it)) }
+            }
+        }
+
+        item { SectionTitle("Subtitle style", Modifier.padding(top = 10.dp)) }
+        item {
+            Setting("Size", "Applies to text subtitles, from the next video you start.") {
+                Choices(listOf(75, 100, 125, 150, 200).map { it to "$it%" }, s.subtitleSizePercent) { save(s.copy(subtitleSizePercent = it)) }
+            }
+        }
+        item {
+            Setting("Height", "Higher keeps them clear of the bottom edge on TVs that crop it.") {
+                Choices(listOf(100 to "Bottom", 94 to "Raised", 85 to "High"), s.subtitlePosition) { save(s.copy(subtitlePosition = it)) }
+            }
+        }
+        item {
+            Setting("Colour", null) {
+                Choices(
+                    listOf("#FFFFFF" to "White", "#FFFF00" to "Yellow", "#00FFFF" to "Cyan", "#00FF00" to "Green"),
+                    s.subtitleColor.uppercase(),
+                ) { save(s.copy(subtitleColor = it)) }
+            }
+        }
+        item {
+            Setting("Outline", null) {
+                Choices(listOf(0 to "None", 2 to "Thin", 3 to "Normal", 5 to "Thick"), s.subtitleOutline) { save(s.copy(subtitleOutline = it)) }
+            }
+        }
+        item {
+            Setting("Shadow", null) {
+                Choices(listOf(0 to "Off", 2 to "Soft", 4 to "Strong"), s.subtitleShadow) { save(s.copy(subtitleShadow = it)) }
+            }
+        }
+        item {
+            Setting("Background box", "A dark box behind the text, for busy scenes.") {
+                Toggle(s.subtitleBackground) { save(s.copy(subtitleBackground = it)) }
+            }
+        }
+
+        }
+        if (tab == "audio") {
+        item { SectionTitle("Audio", Modifier.padding(top = 10.dp)) }
+        item {
+            Setting("Mix down to stereo", "For a TV's own speakers or headphones that aren't surround.") {
+                Toggle(s.audioDownmix) { save(s.copy(audioDownmix = it)) }
+            }
+        }
+        item {
+            Setting("Sound", "Even out loud and quiet parts, or keep explosions down at night.") {
+                Choices(listOf("off" to "Off", "normalize" to "Even out", "night" to "Night"), s.audioProcessing) { save(s.copy(audioProcessing = it)) }
+            }
+        }
+
+        }
+        if (tab == "network") {
+        item { SectionTitle("Sync", Modifier.padding(top = 10.dp)) }
+        item { SyncPanel(core) }
+
+        item { SectionTitle("Local network", Modifier.padding(top = 10.dp)) }
+        item {
+            Text(
+                "Addresses on your own network you've allowed Nimbus to reach. Everything else private is blocked.",
+                color = Neon.c.muted, style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        if (hosts.isEmpty()) item { Text("None", color = Neon.c.faint) }
+        items(hosts, key = { it }) { h ->
+            Setting(h, null) {
+                NeonButton("Remove", {
+                    val next = hosts - h
+                    scope.launch {
+                        runCatching { core.setApprovedHosts(next) }.onSuccess { hosts = next }.onFailure { nav.toast(it.userMessage(), true) }
+                    }
+                })
+            }
+        }
+
+        }
+        if (tab == "about") {
+        item { SectionTitle("About", Modifier.padding(top = 10.dp)) }
+        item { About(status) }
+        item { ReportPanel(core) }
+        item { Crashes(core) }
+        }
+    }
+}
+
+@Composable
+internal fun Setting(title: String, help: String?, controls: @Composable () -> Unit) {
+    Row(Modifier.widthIn(max = 1200.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.width(360.dp).padding(end = 24.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = Neon.c.text)
+            if (help != null) Text(help, style = MaterialTheme.typography.bodySmall, color = Neon.c.muted)
+        }
+        ButtonRow { controls() }
+    }
+}
+
+/** One button per choice; the current one is highlighted. */
+@Composable
+private fun <T> Choices(options: List<Pair<T, String>>, current: T, onPick: (T) -> Unit) {
+    options.forEach { (value, label) -> NeonButton(label, { onPick(value) }, primary = value == current) }
+}
+
+@Composable
+internal fun Toggle(on: Boolean, onChange: (Boolean) -> Unit) {
+    NeonButton("On", { onChange(true) }, primary = on)
+    NeonButton("Off", { onChange(false) }, primary = !on)
+}
+
+@Composable
+private fun About(status: AppStatus?) {
+    // The app's own version name carries the build number ("0.3.0 (build 19)"); the core's version is the fallback.
+    val context = LocalContext.current
+    val appVersion = remember(context) {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Nimbus ${appVersion ?: status?.version ?: ""} · Android TV · ${dev.nimbus.media.tv.player.Players.engine}", color = Neon.c.text2)
+        status?.let {
+            Text("Device ${it.deviceId.take(8)} · data stays on this device", color = Neon.c.muted, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+/** Builds a report with the app's logs and settings (addresses and tokens removed) and saves it on the TV. */
+@Composable
+private fun ReportPanel(core: Core) {
+    val nav = LocalNav.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf<dev.nimbus.media.tv.core.DiagnosticReport?>(null) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Setting("Diagnostic report", "System, player, add-on health and recent logs, with tokens and private addresses removed. Saved on this TV, never sent.") {
+            NeonButton(if (busy) "Working…" else "Create report", {
+                busy = true
+                scope.launch {
+                    runCatching { core.diagnosticReport() }
+                        .onSuccess { saved = it; nav.toast("Report saved") }
+                        .onFailure { nav.toast(it.userMessage(), true) }
+                    busy = false
+                }
+            }, enabled = !busy)
+        }
+        saved?.let { r ->
+            Text("Saved to ${r.path}", color = Neon.c.text2, style = MaterialTheme.typography.bodySmall)
+            val pkg = androidx.compose.ui.platform.LocalContext.current.packageName
+            val relative = "files/" + r.path.substringAfter("/files/")
+            Text(
+                "To copy it to a computer (debug builds): adb shell run-as $pkg cat $relative > report.txt",
+                color = Neon.c.muted, style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
+}
+
+@Composable
+private fun Crashes(core: Core) {
+    val scope = rememberCoroutineScope()
+    val list = rememberLoad(core, "crashes") { core.crashReports() }
+    val n = (list.state as? Load.Ok)?.value?.size ?: 0
+    Setting("Crash reports", if (n == 0) "None. Reports stay on this TV and are never sent anywhere." else "$n saved on this TV, with addresses and tokens removed. Get them with adb (see docs/OPERATIONS.md).") {
+        if (n > 0) NeonButton("Delete all", { scope.launch { runCatching { core.clearCrashReports() }; list.reload() } })
+    }
+}

@@ -1,0 +1,67 @@
+# Arch Linux / Manjaro / EndeavourOS.
+#
+# The repository is not published yet, so this builds the working tree instead
+# of downloading a release tarball. From the repo root:
+#
+#   cd packaging/arch && makepkg -si
+#
+# Bump pkgver when Cargo.toml's version changes.
+
+pkgname=nimbus
+pkgver=0.3.0
+pkgrel=1
+pkgdesc="Local-first media discovery and playback"
+arch=('x86_64' 'aarch64')
+url="https://github.com/nrpeeee/nimbus"
+license=('GPL-3.0-or-later')
+depends=(
+  'gtk3'
+  'webkit2gtk-4.1'
+  'libayatana-appindicator'
+  'librsvg'
+  # Arch ships libmpv inside the mpv package; there is no libmpv package.
+  'mpv'
+  'openssl'
+  'hicolor-icon-theme'
+)
+makedepends=('rust' 'nodejs' 'pnpm' 'pkgconf')
+options=('!lto')
+
+# No remote sources: the tree this PKGBUILD sits in is the source.
+source=()
+sha256sums=()
+
+prepare() {
+  mkdir -p "$srcdir/nimbus"
+  tar -C "$startdir/../.." \
+    --exclude=./target --exclude=./.git --exclude=node_modules \
+    -cf - . | tar -C "$srcdir/nimbus" -xf -
+}
+
+build() {
+  cd "$srcdir/nimbus/apps/desktop"
+  pnpm install --frozen-lockfile
+  # --no-bundle: the package installs the binary, icon and desktop entry itself.
+  pnpm tauri build --no-bundle
+}
+
+package() {
+  cd "$srcdir/nimbus"
+  install -Dm755 target/release/nimbus-desktop "$pkgdir/usr/bin/nimbus"
+  install -Dm644 apps/desktop/src-tauri/icons/128x128.png "$pkgdir/usr/share/icons/hicolor/128x128/apps/nimbus.png"
+  install -Dm644 apps/desktop/src-tauri/icons/128x128@2x.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/nimbus.png"
+
+  install -d "$pkgdir/usr/share/applications"
+  cat > "$pkgdir/usr/share/applications/nimbus.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Nimbus
+Comment=Local-first media discovery and playback
+Exec=nimbus
+Icon=nimbus
+Terminal=false
+Categories=AudioVideo;Video;Player;
+StartupNotify=true
+StartupWMClass=nimbus-desktop
+EOF
+}

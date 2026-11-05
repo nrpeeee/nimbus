@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-compat-list"
+description = "Enables the compat_list command without any pre-configured scope."
+commands.allow = ["compat_list"]
+
+[[permission]]
+identifier = "deny-compat-list"
+description = "Denies the compat_list command without any pre-configured scope."
+commands.deny = ["compat_list"]

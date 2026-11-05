@@ -1,0 +1,522 @@
+// Mirrors the Rust view types (crates/application/src/views.rs and friends).
+
+export type MediaType = 'movie' | 'series' | 'episode' | 'channel' | 'tv'
+export type Resolution = '480p' | '720p' | '1080p' | '2160p'
+
+export type PosterShape = 'poster' | 'landscape' | 'square'
+
+export interface MediaSummary {
+  id: string
+  mediaType: MediaType
+  name: string
+  poster?: string | null
+  posterShape: PosterShape
+  releaseInfo?: string | null
+  rating?: number | null
+  genres: string[]
+  description?: string | null
+  providerId: string
+}
+
+export interface Video {
+  id: string
+  title: string
+  season?: number | null
+  episode?: number | null
+  released?: string | null
+  thumbnail?: string | null
+  overview?: string | null
+}
+
+export interface MediaDetails extends MediaSummary {
+  background?: string | null
+  logo?: string | null
+  runtime?: string | null
+  cast: string[]
+  directors: string[]
+  videos: Video[]
+}
+
+export interface PlaybackProgress {
+  key: { mediaId: string; videoId: string }
+  positionMs: number
+  durationMs: number
+  completed: boolean
+  updatedAt: string
+  revision: number
+}
+
+export interface WatchEntry {
+  summary: MediaSummary
+  progress: PlaybackProgress
+  videoTitle?: string | null
+}
+
+export interface CatalogDef {
+  id: string
+  mediaType: MediaType
+  name: string
+  supportsSearch: boolean
+  searchOnly: boolean
+  supportsSkip: boolean
+  genres: string[]
+  genreRequired: boolean
+}
+
+export type ResourceName = 'catalog' | 'meta' | 'stream' | 'subtitles'
+
+export interface ProviderManifest {
+  id: string
+  version: string
+  name: string
+  description?: string | null
+  logo?: string | null
+  protocol: 'stremio' | 'nimbusV1'
+  types: MediaType[]
+  resources: { resource: ResourceName; types: MediaType[]; idPrefixes?: string[] | null }[]
+  catalogs: CatalogDef[]
+  expiringUrls: boolean
+  requiresAuth: boolean
+}
+
+export interface ProviderHealth {
+  requests: number
+  failures: number
+  averageMs?: number | null
+  slowestMs?: number | null
+  lastMs?: number | null
+  lastError?: string | null
+  lastAt?: string | null
+}
+
+export interface ProviderInfo {
+  manifest: ProviderManifest
+  manifestUrl: string
+  enabled: boolean
+  /** How its recent requests went. */
+  health: ProviderHealth
+}
+
+/** What the player is doing right now. Every field is optional: players report different things. */
+export interface PlaybackStats {
+  engine?: string | null
+  videoOutput?: string | null
+  hwdec?: string | null
+  videoCodec?: string | null
+  width?: number | null
+  height?: number | null
+  fps?: number | null
+  displayFps?: number | null
+  /** Bits per second. */
+  videoBitrate?: number | null
+  audioCodec?: string | null
+  audioBitrate?: number | null
+  /** Channel layout in the file, e.g. `5.1(side)`, and what reaches the sound device. */
+  audioChannels?: string | null
+  audioOutChannels?: string | null
+  gamma?: string | null
+  container?: string | null
+  droppedFrames?: number | null
+  decoderDroppedFrames?: number | null
+}
+
+export interface DiagnosticReport {
+  /** Where the file was saved. */
+  path: string
+  text: string
+}
+
+export interface ProviderPreview {
+  manifest: ProviderManifest
+  manifestUrl: string
+  alreadyInstalled: boolean
+}
+
+export interface CatalogRow {
+  providerId: string
+  providerName: string
+  catalogId: string
+  mediaType: MediaType
+  title: string
+  items: MediaSummary[]
+  error?: string | null
+  stale: boolean
+}
+
+export interface HomeView {
+  continueWatching: WatchEntry[]
+  rows: CatalogRow[]
+}
+
+export interface DiscoverCatalog {
+  providerId: string
+  providerName: string
+  catalog: CatalogDef
+}
+
+export interface CatalogPage {
+  items: MediaSummary[]
+  hasMore: boolean
+}
+
+export interface ResumeHint {
+  videoId?: string | null
+  label: string
+  positionMs: number
+  durationMs: number
+}
+
+export interface DetailsView {
+  details: MediaDetails
+  favorite: boolean
+  progress: PlaybackProgress[]
+  resume?: ResumeHint | null
+  offline: boolean
+}
+
+export type StreamSource =
+  | { kind: 'url'; url: string }
+  | { kind: 'torrent'; infoHash: string; fileIdx?: number | null }
+  | { kind: 'youTube'; id: string }
+  | { kind: 'external'; url: string }
+
+export interface SubtitleDescriptor {
+  id: string
+  url: string
+  lang: string
+  label?: string | null
+  providerId: string
+}
+
+export interface StreamDescriptor {
+  providerId: string
+  providerName: string
+  source: StreamSource
+  name?: string | null
+  description?: string | null
+  filename?: string | null
+  sizeBytes?: number | null
+  bingeGroup?: string | null
+  headers: { name: string; value: string }[]
+  expires: boolean
+  subtitles: SubtitleDescriptor[]
+}
+
+export interface QualityInfo {
+  resolution?: Resolution | null
+  hdr: boolean
+  dolbyVision: boolean
+  codec?: string | null
+  source?: 'cam' | 'web' | 'bluRay' | 'remux' | null
+  audio?: string | null
+  sizeBytes?: number | null
+  languages: string[]
+  multiAudio: boolean
+}
+
+export interface RankedStream {
+  id: string
+  stream: StreamDescriptor
+  playable: boolean
+  unsupportedReason?: string | null
+  quality: QualityInfo
+  score: number
+  reasons: string[]
+}
+
+export interface StreamsView {
+  streams: RankedStream[]
+  failures: { providerId: string; providerName: string; message: string }[]
+  extraSubtitles: SubtitleDescriptor[]
+}
+
+export interface PlayableRef {
+  mediaType: MediaType
+  id: string
+  videoId?: string | null
+}
+
+export type PlaybackState = 'idle' | 'resolving' | 'ready' | 'playing' | 'paused' | 'buffering' | 'ended' | 'failed'
+
+export interface Track {
+  id: number
+  kind: 'video' | 'audio' | 'subtitle'
+  title?: string | null
+  lang?: string | null
+  codec?: string | null
+  selected: boolean
+  external: boolean
+}
+
+export interface PlayerSnapshot {
+  state: PlaybackState
+  positionMs: number
+  durationMs: number
+  volume: number
+  muted: boolean
+  subtitleDelayMs: number
+  /** Positive plays the sound later than the picture. */
+  audioDelayMs?: number
+  tracks: Track[]
+  title?: string | null
+  error?: string | null
+  /** Network read speed, bytes per second (0 when idle or unknown). */
+  netBytesPerSec?: number
+  /** Media buffered ahead of the playhead, milliseconds. */
+  bufferedMs?: number
+}
+
+export interface NextVideo {
+  id: string
+  title: string
+  season?: number | null
+  episode?: number | null
+}
+
+export interface NowPlayingInfo {
+  summary: MediaSummary
+  bingeGroup?: string | null
+  nextVideo?: NextVideo | null
+  videoId?: string | null
+  videoTitle?: string | null
+  streamId: string
+  streamLabel: string
+  providerName: string
+}
+
+export interface PlayerView {
+  snapshot: PlayerSnapshot
+  nowPlaying?: NowPlayingInfo | null
+}
+
+export type PlayerEvent =
+  | { type: 'stateChanged'; state: PlaybackState }
+  | { type: 'position'; positionMs: number; durationMs: number }
+  | { type: 'tracksChanged'; tracks: Track[] }
+  | { type: 'volumeChanged'; volume: number; muted: boolean }
+  | { type: 'subtitleDelayChanged'; delayMs: number }
+  | { type: 'audioDelayChanged'; delayMs: number }
+  | { type: 'netStats'; bytesPerSec: number; bufferedMs: number }
+  | { type: 'error'; message: string }
+  | { type: 'closed' }
+
+export type AppEvent =
+  | { kind: 'player'; event: PlayerEvent }
+  | { kind: 'libraryChanged' }
+  | { kind: 'providersChanged' }
+  | { kind: 'settingsChanged' }
+  | { kind: 'profileChanged' }
+  | { kind: 'syncChanged' }
+  | { kind: 'notice'; message: string }
+
+export interface LibraryView {
+  favorites: MediaSummary[]
+  continueWatching: WatchEntry[]
+  history: WatchEntry[]
+}
+
+export interface SearchGroup {
+  providerId: string
+  providerName: string
+  catalogName: string
+  mediaType: MediaType
+  items: MediaSummary[]
+  error?: string | null
+}
+
+export type Theme = 'dark' | 'light' | 'system'
+
+export interface Settings {
+  preferredResolution: Resolution | null
+  audioLanguages: string[]
+  subtitleLanguages: string[]
+  hardwareDecoding: boolean
+  theme: Theme
+  quickPlay: boolean
+  autoplayNext: boolean
+  torrentEnabled: boolean
+  torrentProfile: TorrentProfile
+  autoSwitchSource: boolean
+  preferredCodec: CodecPreference | null
+  hdrPreference: HdrPreference
+  /** Mbit/s; sources needing more are ranked far down. `null` is no limit. */
+  maxBitrateMbps: number | null
+  // Per device: buffering
+  bufferCacheMib: number
+  bufferResumeSecs: number
+  networkTimeoutSecs: number
+  // Per device: subtitle appearance
+  subtitleSizePercent: number
+  /** 0 is the top of the picture, 100 the bottom. */
+  subtitlePosition: number
+  subtitleOutline: number
+  subtitleShadow: number
+  subtitleBackground: boolean
+  /** Font family for text subtitles; empty is the player's default. */
+  subtitleFont: string
+  /** `#RRGGBB` */
+  subtitleColor: string
+  /** Per device: keep the delay you set for each language and apply it next time. */
+  rememberSubtitleDelay: boolean
+  // Per device: audio
+  audioDownmix: boolean
+  audioProcessing: AudioProcessing
+  /** The output device's name from `audioDevices`; empty is the system default. */
+  audioDevice: string
+  // Per device, expert: see `videoChoices` for the values on this computer
+  videoDecoder: string
+  videoRenderer: string
+  videoGraphicsApi: string
+  videoToneMapping: string
+  videoDeinterlace: boolean
+  videoHdrOutput: boolean
+  videoQuality: 'fast' | 'balanced' | 'high' | string
+  // Per profile, this device: Home layout. Row keys are `providerId/mediaType/catalogId`.
+  homeRowOrder: string[]
+  homeRowsHidden: string[]
+  homeShowFeatured: boolean
+  homeShowContinue: boolean
+  /** Share of a title that has to play before it counts as watched, 50 to 100. */
+  watchedPercent: number
+  /** Offer the subtitles that add-ons supply (those inside the video file always stay). */
+  addonSubtitles: boolean
+}
+
+export interface Choice {
+  value: string
+  label: string
+}
+
+/** The expert video choices that make sense on this computer. */
+export interface VideoChoices {
+  decoders: Choice[]
+  renderers: Choice[]
+  graphicsApis: Choice[]
+  toneMappings: Choice[]
+}
+
+export type AudioProcessing = 'off' | 'normalize' | 'night'
+
+/** One person's profile: their own saved titles, history and settings. */
+export interface ProfileView {
+  id: string
+  name: string
+  /** `#RRGGBB` */
+  color: string
+  hasPin: boolean
+  /** The original profile: it keeps syncing, and can't be deleted. */
+  isDefault: boolean
+}
+
+export interface ProfilesView {
+  profiles: ProfileView[]
+  activeId: string
+  /** Show "Who's watching?" before anything else. */
+  needsChoice: boolean
+  askAtLaunch: boolean
+}
+
+/** A codec that has struggled on this device (decoded in software, or dropped many frames). */
+export interface CompatEntry {
+  codec: string
+  reason: string
+  times: number
+  at: string
+}
+
+export interface AudioDevice {
+  name: string
+  description: string
+}
+
+export type CodecPreference = 'av1' | 'hevc' | 'h264'
+export type HdrPreference = 'any' | 'hdr' | 'sdr'
+
+export type TorrentProfile = 'soft' | 'standard' | 'fast' | 'ultraFast'
+
+export interface NetworkSettings {
+  approvedHosts: string[]
+}
+
+/** How this copy was installed, which decides how it can be updated. */
+export interface InstallInfo {
+  kind: 'installer' | 'portable' | 'appimage' | 'flatpak' | 'package' | 'other'
+  canSelfUpdate: boolean
+}
+
+export interface AppStatus {
+  version: string
+  dataDir: string
+  deviceId: string
+  outboxPending: number
+  torrentAvailable: boolean
+}
+
+/** What Windows reports about HDR on the active displays (true if any one qualifies). */
+export interface DisplayHdr {
+  supported: boolean
+  enabled: boolean
+}
+
+export interface EngineStatus {
+  available: boolean
+  detail: string
+  /** Video is drawn inside the app window, under the UI. */
+  embedded: boolean
+}
+
+export type ErrorCode = 'invalid' | 'notFound' | 'network' | 'blocked' | 'localNeedsApproval' | 'provider' | 'player' | 'storage'
+
+export interface AppError {
+  code: ErrorCode
+  message: string
+  host?: string | null
+}
+
+// ───────── account sync ─────────
+
+export type LoginView =
+  | { kind: 'browser'; url: string }
+  | {
+      kind: 'device'
+      userCode: string
+      verificationUri: string
+      verificationUriComplete?: string | null
+      /** QR modules, rows of '1' (dark) and '0'. */
+      qr: string[]
+      expiresAt: string
+    }
+
+export type SyncPhase = 'off' | 'signingIn' | 'syncing' | 'idle' | 'error'
+
+export interface SyncStatus {
+  available: boolean
+  serverUrl?: string | null
+  signedIn: boolean
+  accountName?: string | null
+  phase: SyncPhase
+  lastSyncAt?: string | null
+  lastError?: string | null
+  pending: number
+  login?: LoginView | null
+  supportsBrowser: boolean
+  supportsDevice: boolean
+  deviceName?: string | null
+}
+
+export interface SyncDevice {
+  id: string
+  name: string
+  platform: string
+  createdAt: string
+  lastSeenAt: string
+  revokedAt?: string | null
+  current: boolean
+}
+
+export interface CrashReport {
+  file: string
+  createdAt: string
+  /** Already redacted: no URLs with secrets, tokens or home paths. */
+  text: string
+}

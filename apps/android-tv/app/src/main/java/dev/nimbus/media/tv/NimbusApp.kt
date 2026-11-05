@@ -1,0 +1,67 @@
+package dev.nimbus.media.tv
+
+import android.app.Application
+import android.util.Log
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.crossfade
+import coil3.svg.SvgDecoder
+import dev.nimbus.media.tv.core.Core
+import dev.nimbus.media.tv.core.CrashReports
+import dev.nimbus.media.tv.core.KeystoreSecrets
+import dev.nimbus.media.tv.player.Players
+import dev.nimbus.media.tv.player.TvPlayer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import java.io.File
+
+sealed interface Startup {
+    data object Loading : Startup
+    data class Ready(val core: Core, val player: TvPlayer) : Startup
+    data class Failed(val message: String) : Startup
+}
+
+class NimbusApp : Application(), SingletonImageLoader.Factory {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val _startup = MutableStateFlow<Startup>(Startup.Loading)
+    val startup: StateFlow<Startup> = _startup
+
+    override fun onCreate() {
+        super.onCreate()
+        CrashReports.install(this)
+        val player = Players.create(this)
+        // Opening the database and loading add-ons blocks, so keep it off the main thread.
+        scope.launch(Dispatchers.IO) {
+            _startup.value = try {
+                val core = Core(File(filesDir, "nimbus").absolutePath, player, KeystoreSecrets(this@NimbusApp), deviceName())
+                player.eventSink = core::reportPlayerEvent
+                Startup.Ready(core, player)
+            } catch (t: Throwable) {
+                Log.e("Nimbus", "core failed to start", t)
+                Startup.Failed(t.message ?: t.javaClass.simpleName)
+            }
+        }
+    }
+
+    /** How this TV appears in the account's device list. */
+    private fun deviceName(): String {
+        val name = runCatching { android.provider.Settings.Global.getString(contentResolver, "device_name") }.getOrNull()
+            ?.takeIf { it.isNotBlank() } ?: android.os.Build.MODEL
+        return "Nimbus on $name".take(100)
+    }
+
+    override fun newImageLoader(context: PlatformContext): ImageLoader =
+        ImageLoader.Builder(context)
+            .components {
+                add(OkHttpNetworkFetcherFactory())
+                add(SvgDecoder.Factory())
+            }
+            .crossfade(true)
+            .build()
+}

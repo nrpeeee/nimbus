@@ -1,0 +1,51 @@
+[package]
+name = "nimbus-desktop"
+description = "Nimbus desktop shell (Tauri 2)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Torrent streaming. On by default (there is a switch in Settings); build without it with
+#   pnpm tauri build --no-default-features
+default = ["torrent"]
+torrent = ["dep:nimbus-torrent", "nimbus-torrent/engine"]
+
+[lib]
+name = "nimbus_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-window-state = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+nimbus-application.workspace = true
+nimbus-domain.workspace = true
+nimbus-playback.workspace = true
+nimbus-playback-mpv.workspace = true
+nimbus-provider-api.workspace = true
+nimbus-sync-protocol.workspace = true
+nimbus-torrent = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+# Opens the identity provider's sign-in page in the system browser.
+open = "5.3.6"
+
+# The sync refresh token goes in the OS credential store.
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6.3", features = ["windows-native"] }
+souvlaki = "0.8"
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", features = ["apple-native"] }
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust"] }
+
+[lints]
+workspace = true

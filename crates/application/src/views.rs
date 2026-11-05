@@ -1,0 +1,165 @@
+//! UI-facing return types. All camelCase JSON.
+
+use nimbus_domain::{MediaDetails, MediaSummary, MediaType, PlaybackProgress, SubtitleDescriptor};
+use nimbus_local_store::WatchEntry;
+use nimbus_playback::PlayerSnapshot;
+use nimbus_provider_api::{CatalogDef, ProviderManifest};
+use nimbus_stream_resolver::RankedStream;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppStatus {
+    pub version: String,
+    pub data_dir: String,
+    pub device_id: String,
+    pub outbox_pending: i64,
+    /// This build has a torrent engine running.
+    pub torrent_available: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderInfo {
+    pub manifest: ProviderManifest,
+    pub manifest_url: String,
+    pub enabled: bool,
+    /// How its recent requests went (empty until it has been used).
+    pub health: crate::health::ProviderHealth,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderPreview {
+    pub manifest: ProviderManifest,
+    pub manifest_url: String,
+    pub already_installed: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogRow {
+    pub provider_id: String,
+    pub provider_name: String,
+    pub catalog_id: String,
+    pub media_type: MediaType,
+    pub title: String,
+    pub items: Vec<MediaSummary>,
+    pub error: Option<String>,
+    /// Served from cache because the provider couldn't be reached.
+    pub stale: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HomeView {
+    pub continue_watching: Vec<WatchEntry>,
+    pub rows: Vec<CatalogRow>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverCatalog {
+    pub provider_id: String,
+    pub provider_name: String,
+    pub catalog: CatalogDef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogQuery {
+    pub provider_id: String,
+    pub catalog_id: String,
+    pub media_type: MediaType,
+    pub genre: Option<String>,
+    #[serde(default)]
+    pub skip: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetailsView {
+    pub details: MediaDetails,
+    pub favorite: bool,
+    pub progress: Vec<PlaybackProgress>,
+    /// What "Play" should do: the episode/movie to continue and where.
+    pub resume: Option<ResumeHint>,
+    /// Details came from cache because no provider answered.
+    pub offline: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeHint {
+    pub video_id: Option<String>,
+    pub label: String,
+    pub position_ms: i64,
+    pub duration_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderFailure {
+    pub provider_id: String,
+    pub provider_name: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamsView {
+    pub streams: Vec<RankedStream>,
+    pub failures: Vec<ProviderFailure>,
+    /// Subtitles from subtitle-only providers, added to whichever stream plays.
+    pub extra_subtitles: Vec<SubtitleDescriptor>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NowPlayingInfo {
+    pub summary: MediaSummary,
+    /// Provider's grouping for "same source, next episode" (Stremio `bingeGroup`).
+    pub binge_group: Option<String>,
+    /// The episode after this one, if any (series only).
+    pub next_video: Option<NextVideo>,
+    pub video_id: Option<String>,
+    pub video_title: Option<String>,
+    pub stream_id: String,
+    pub stream_label: String,
+    pub provider_name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NextVideo {
+    pub id: String,
+    pub title: String,
+    pub season: Option<u32>,
+    pub episode: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerView {
+    pub snapshot: PlayerSnapshot,
+    pub now_playing: Option<NowPlayingInfo>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryView {
+    pub favorites: Vec<MediaSummary>,
+    pub continue_watching: Vec<WatchEntry>,
+    pub history: Vec<WatchEntry>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchGroup {
+    pub provider_id: String,
+    pub provider_name: String,
+    pub catalog_name: String,
+    pub media_type: MediaType,
+    pub items: Vec<MediaSummary>,
+    pub error: Option<String>,
+}

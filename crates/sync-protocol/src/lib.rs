@@ -1,0 +1,516 @@
+//! `nimbus-sync/1`: what the sync client and server exchange, and the
+//! conflict rules both sides apply.
+//!
+//! Every change is an operation stamped with the time it happened on the
+//! device (`at`) and an idempotency key (`operationId`). The server merges
+//! operations into per-record state with [`Stamp`] ordering, which is
+//! last-writer-wins on *event time* (not arrival time), tie-broken by device
+//! id. A delayed or replayed operation from earlier therefore loses to
+//! anything newer, deletions are kept as tombstones so they can't be undone by
+//! an old copy, and settings merge per field.
+
+use chrono::{DateTime, Duration, Utc};
+use nimbus_domain::{MediaId, MediaSummary, MediaType, PosterShape};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub const PROTOCOL: &str = "nimbus-sync/1";
+
+/// Most operations accepted in one push.
+pub const MAX_PUSH_OPS: usize = 500;
+/// Most records returned by one changes page.
+pub const MAX_PAGE: usize = 500;
+/// Events stamped further in the future than this are clamped to the server
+/// clock, so a device with a fast clock can't win every conflict.
+pub const MAX_CLOCK_SKEW: Duration = Duration::minutes(5);
+
+/// Header carrying the device id on every authenticated request.
+pub const DEVICE_HEADER: &str = "x-nimbus-device";
+
+// ───────────────────────────── media ─────────────────────────────
+
+/// The few fields another device needs to show a synced title before it has
+/// fetched anything from an add-on. No provider ids, descriptions or URLs
+/// beyond a poster that passed [`SyncMedia::from_summary`]'s caller's check.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncMedia {
+    pub id: MediaId,
+    pub media_type: MediaType,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poster: Option<String>,
+    #[serde(default)]
+    pub poster_shape: PosterShape,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_info: Option<String>,
+}
+
+impl SyncMedia {
+    /// `poster_ok` decides whether the poster URL may leave the device
+    /// (see `nimbus_security::is_shareable_url`).
+    pub fn from_summary(s: &MediaSummary, poster_ok: impl Fn(&str) -> bool) -> Self {
+        Self {
+            id: s.id.clone(),
+            media_type: s.media_type,
+            name: truncate(&s.name, MAX_NAME),
+            poster: s.poster.clone().filter(|p| p.len() <= MAX_URL && poster_ok(p)),
+            poster_shape: s.poster_shape,
+            release_info: s.release_info.as_deref().map(|r| truncate(r, 40)),
+        }
+    }
+
+    pub fn to_summary(&self) -> MediaSummary {
+        MediaSummary {
+            id: self.id.clone(),
+            media_type: self.media_type,
+            name: self.name.clone(),
+            poster: self.poster.clone(),
+            poster_shape: self.poster_shape,
+            release_info: self.release_info.clone(),
+            rating: None,
+            genres: vec![],
+            description: None,
+            provider_id: String::new(),
+        }
+    }
+}
+
+const MAX_NAME: usize = 300;
+const MAX_URL: usize = 2048;
+const MAX_VIDEO_ID: usize = 256;
+const MAX_PREF_BYTES: usize = 4096;
+/// 30 days; anything longer is not a real position.
+const MAX_MS: i64 = 30 * 24 * 3600 * 1000;
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_owned();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_owned()
+}
+
+// ───────────────────────────── operations ─────────────────────────────
+
+/// One change made on a device.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Operation {
+    #[serde(rename_all = "camelCase")]
+    Favorite { media: SyncMedia, favorite: bool, at: DateTime<Utc> },
+    #[serde(rename_all = "camelCase")]
+    Progress {
+        media: SyncMedia,
+        /// `""` for movies, the episode id for series.
+        video_id: String,
+        #[serde(default)]
+        video_title: Option<String>,
+        position_ms: i64,
+        duration_ms: i64,
+        completed: bool,
+        at: DateTime<Utc>,
+    },
+    /// Remove a title from Continue Watching on every device. Progress
+    /// recorded after `at` brings it back, as it does locally.
+    #[serde(rename_all = "camelCase")]
+    HideProgress { media_id: MediaId, at: DateTime<Utc> },
+    /// One settings field, e.g. `settings.theme`.
+    #[serde(rename_all = "camelCase")]
+    Preference { key: String, value: serde_json::Value, at: DateTime<Utc> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidOperation {
+    #[error("title name is empty")]
+    EmptyName,
+    #[error("{0} is out of range")]
+    OutOfRange(&'static str),
+    #[error("{0} is too long")]
+    TooLong(&'static str),
+    #[error("preference key {0:?} is not allowed")]
+    BadKey(String),
+    #[error("poster must be an http(s) URL")]
+    BadPoster,
+}
+
+impl Operation {
+    pub fn at(&self) -> DateTime<Utc> {
+        match self {
+            Self::Favorite { at, .. } | Self::Progress { at, .. } | Self::HideProgress { at, .. } | Self::Preference { at, .. } => *at,
+        }
+    }
+
+    pub fn at_mut(&mut self) -> &mut DateTime<Utc> {
+        match self {
+            Self::Favorite { at, .. } | Self::Progress { at, .. } | Self::HideProgress { at, .. } | Self::Preference { at, .. } => at,
+        }
+    }
+
+    /// Structural checks the server applies before merging. (Poster URL
+    /// content is checked separately by the server's URL policy.)
+    pub fn validate(&self) -> Result<(), InvalidOperation> {
+        let media = |m: &SyncMedia| -> Result<(), InvalidOperation> {
+            if m.name.trim().is_empty() {
+                return Err(InvalidOperation::EmptyName);
+            }
+            if m.name.len() > MAX_NAME {
+                return Err(InvalidOperation::TooLong("name"));
+            }
+            if m.release_info.as_ref().is_some_and(|r| r.len() > 40) {
+                return Err(InvalidOperation::TooLong("releaseInfo"));
+            }
+            if let Some(p) = &m.poster {
+                if p.len() > MAX_URL {
+                    return Err(InvalidOperation::TooLong("poster"));
+                }
+                if !(p.starts_with("https://") || p.starts_with("http://")) {
+                    return Err(InvalidOperation::BadPoster);
+                }
+            }
+            Ok(())
+        };
+        match self {
+            Self::Favorite { media: m, .. } => media(m),
+            Self::Progress { media: m, video_id, video_title, position_ms, duration_ms, .. } => {
+                media(m)?;
+                if video_id.len() > MAX_VIDEO_ID {
+                    return Err(InvalidOperation::TooLong("videoId"));
+                }
+                if video_title.as_ref().is_some_and(|t| t.len() > MAX_NAME) {
+                    return Err(InvalidOperation::TooLong("videoTitle"));
+                }
+                if !(0..=MAX_MS).contains(position_ms) {
+                    return Err(InvalidOperation::OutOfRange("positionMs"));
+                }
+                if !(0..=MAX_MS).contains(duration_ms) {
+                    return Err(InvalidOperation::OutOfRange("durationMs"));
+                }
+                Ok(())
+            }
+            Self::HideProgress { .. } => Ok(()),
+            Self::Preference { key, value, .. } => {
+                if !valid_pref_key(key) {
+                    return Err(InvalidOperation::BadKey(key.clone()));
+                }
+                if value.to_string().len() > MAX_PREF_BYTES {
+                    return Err(InvalidOperation::TooLong("value"));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// `settings.<field>`: lowercase start, letters/digits/`_`/`.`, ≤ 64 bytes.
+pub fn valid_pref_key(key: &str) -> bool {
+    key.len() <= 64
+        && key.starts_with("settings.")
+        && key.len() > "settings.".len()
+        && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+}
+
+/// Clamp an event time to at most [`MAX_CLOCK_SKEW`] ahead of `now`.
+pub fn clamp_at(at: DateTime<Utc>, now: DateTime<Utc>) -> DateTime<Utc> {
+    at.min(now + MAX_CLOCK_SKEW)
+}
+
+/// Total order for conflict resolution: event time, then device id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Stamp {
+    pub at: DateTime<Utc>,
+    pub device: Uuid,
+}
+
+impl Stamp {
+    pub fn new(at: DateTime<Utc>, device: Uuid) -> Self {
+        Self { at, device }
+    }
+    /// Whether an incoming change should replace the stored one.
+    pub fn beats(&self, stored: &Stamp) -> bool {
+        self > stored
+    }
+}
+
+/// Whether progress hidden at `hidden_at` is still hidden after progress
+/// stamped `at`: hiding only covers what was watched before it.
+pub fn still_hidden(hidden_at: Option<DateTime<Utc>>, at: DateTime<Utc>) -> bool {
+    hidden_at.is_some_and(|h| h >= at)
+}
+
+// ───────────────────────────── requests ─────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushOp {
+    /// Idempotency key: sending the same operation twice applies it once.
+    pub operation_id: Uuid,
+    pub op: Operation,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushRequest {
+    pub operations: Vec<PushOp>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OpStatus {
+    /// Merged; it's now the current state.
+    Applied,
+    /// Valid but older than what the server has; nothing changed.
+    Superseded,
+    /// Seen before (same operation id); the original result is returned.
+    Duplicate,
+    /// Invalid; the client should drop it.
+    Rejected,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpResult {
+    pub operation_id: Uuid,
+    pub status: OpStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushResponse {
+    pub results: Vec<OpResult>,
+    /// The user's latest change cursor after this push.
+    pub cursor: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisterDevice {
+    pub device_id: Uuid,
+    pub name: String,
+    pub platform: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceInfo {
+    pub id: Uuid,
+    pub name: String,
+    pub platform: String,
+    pub created_at: DateTime<Utc>,
+    pub last_seen_at: DateTime<Utc>,
+    #[serde(default)]
+    pub revoked_at: Option<DateTime<Utc>>,
+    /// The device making the request.
+    #[serde(default)]
+    pub current: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountInfo {
+    /// Display name from the identity provider (`name`, `preferred_username` or `email`).
+    pub display_name: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub devices: usize,
+    pub favorites: i64,
+    pub progress: i64,
+}
+
+/// What a client needs to sign in to this server (`GET /v1/client-config`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientConfig {
+    pub protocol: String,
+    pub issuer: String,
+    pub client_id: String,
+    pub scopes: Vec<String>,
+    /// Sent as `audience` on token requests for providers that need it.
+    #[serde(default)]
+    pub audience: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiError {
+    pub error: ErrorCode,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ErrorCode {
+    Unauthorized,
+    DeviceNotRegistered,
+    DeviceRevoked,
+    BadRequest,
+    NotFound,
+    Internal,
+}
+
+// ───────────────────────────── changes ─────────────────────────────
+
+/// Current server state of one record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Record {
+    #[serde(rename_all = "camelCase")]
+    Favorite { media: SyncMedia, favorite: bool, at: DateTime<Utc>, revision: i64 },
+    #[serde(rename_all = "camelCase")]
+    Progress {
+        media: SyncMedia,
+        video_id: String,
+        #[serde(default)]
+        video_title: Option<String>,
+        position_ms: i64,
+        duration_ms: i64,
+        completed: bool,
+        at: DateTime<Utc>,
+        #[serde(default)]
+        hidden_at: Option<DateTime<Utc>>,
+        revision: i64,
+    },
+    #[serde(rename_all = "camelCase")]
+    Preference { key: String, value: serde_json::Value, at: DateTime<Utc>, revision: i64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangesPage {
+    pub records: Vec<Record>,
+    /// Pass back as `?cursor=` to continue.
+    pub cursor: String,
+    pub has_more: bool,
+}
+
+/// Cursors are opaque to clients; this one is the user's change sequence.
+pub fn encode_cursor(seq: i64) -> String {
+    format!("c{seq}")
+}
+
+pub fn decode_cursor(s: &str) -> Option<i64> {
+    if s.is_empty() || s == "0" {
+        return Some(0);
+    }
+    s.strip_prefix('c')?.parse().ok().filter(|n: &i64| *n >= 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn t(s: i64) -> DateTime<Utc> {
+        Utc.timestamp_opt(1_700_000_000 + s, 0).unwrap()
+    }
+    fn media() -> SyncMedia {
+        SyncMedia {
+            id: "imdb:tt0111161".parse().unwrap(),
+            media_type: MediaType::Movie,
+            name: "A Film".into(),
+            poster: Some("https://img.example/p.jpg".into()),
+            poster_shape: PosterShape::Poster,
+            release_info: Some("1994".into()),
+        }
+    }
+
+    #[test]
+    fn stamps_order_by_event_time_then_device() {
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        assert!(Stamp::new(t(10), a).beats(&Stamp::new(t(5), b)));
+        assert!(!Stamp::new(t(5), b).beats(&Stamp::new(t(10), a)), "a delayed older event never wins");
+        assert!(Stamp::new(t(5), b).beats(&Stamp::new(t(5), a)), "same instant: higher device id wins, on every server");
+        assert!(!Stamp::new(t(5), a).beats(&Stamp::new(t(5), a)), "a replay of the same change is not newer");
+    }
+
+    #[test]
+    fn future_events_are_clamped() {
+        assert_eq!(clamp_at(t(10_000), t(0)), t(0) + MAX_CLOCK_SKEW);
+        assert_eq!(clamp_at(t(10), t(0)), t(10));
+    }
+
+    #[test]
+    fn hiding_covers_only_earlier_progress() {
+        assert!(still_hidden(Some(t(10)), t(5)));
+        assert!(still_hidden(Some(t(10)), t(10)));
+        assert!(!still_hidden(Some(t(10)), t(11)), "watching again brings it back");
+        assert!(!still_hidden(None, t(1)));
+    }
+
+    #[test]
+    fn validation() {
+        let ok = Operation::Progress {
+            media: media(),
+            video_id: String::new(),
+            video_title: None,
+            position_ms: 1000,
+            duration_ms: 2000,
+            completed: false,
+            at: t(0),
+        };
+        assert_eq!(ok.validate(), Ok(()));
+        let mut bad = ok.clone();
+        if let Operation::Progress { position_ms, .. } = &mut bad {
+            *position_ms = -1;
+        }
+        assert_eq!(bad.validate(), Err(InvalidOperation::OutOfRange("positionMs")));
+        let mut m = media();
+        m.poster = Some("javascript:alert(1)".into());
+        assert_eq!(Operation::Favorite { media: m, favorite: true, at: t(0) }.validate(), Err(InvalidOperation::BadPoster));
+        let pref = |k: &str| Operation::Preference { key: k.into(), value: serde_json::json!(1), at: t(0) }.validate();
+        assert!(pref("settings.theme").is_ok());
+        assert!(pref("network.approvedHosts").is_err(), "local-only keys never sync");
+        assert!(pref("settings.").is_err());
+        assert!(pref("settings.a b").is_err());
+    }
+
+    #[test]
+    fn wire_format_is_stable() {
+        let op =
+            PushOp { operation_id: Uuid::from_u128(7), op: Operation::HideProgress { media_id: "nmock:1".parse().unwrap(), at: t(0) } };
+        let v = serde_json::to_value(&op).unwrap();
+        assert_eq!(v["op"]["kind"], "hideProgress");
+        assert_eq!(v["op"]["mediaId"], "nmock:1");
+        assert_eq!(serde_json::from_value::<PushOp>(v).unwrap(), op);
+        let r = Record::Favorite { media: media(), favorite: false, at: t(0), revision: 3 };
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["kind"], "favorite");
+        assert_eq!(v["media"]["mediaType"], "movie");
+    }
+
+    #[test]
+    fn cursors_round_trip_and_reject_garbage() {
+        assert_eq!(decode_cursor(&encode_cursor(42)), Some(42));
+        assert_eq!(decode_cursor(""), Some(0));
+        assert_eq!(decode_cursor("c-1"), None);
+        assert_eq!(decode_cursor("42; drop table"), None);
+    }
+
+    #[test]
+    fn long_names_truncate_on_char_boundaries() {
+        let mut s = MediaSummary {
+            id: "nmock:1".parse().unwrap(),
+            media_type: MediaType::Movie,
+            name: "é".repeat(400),
+            poster: Some("https://x/secret-token/p.jpg".into()),
+            poster_shape: PosterShape::Poster,
+            release_info: None,
+            rating: None,
+            genres: vec![],
+            description: None,
+            provider_id: "p".into(),
+        };
+        let m = SyncMedia::from_summary(&s, |u| !u.contains("token"));
+        assert!(m.name.len() <= MAX_NAME);
+        assert_eq!(m.poster, None, "a poster the policy rejects stays on the device");
+        s.poster = Some("https://img/p.jpg".into());
+        assert_eq!(SyncMedia::from_summary(&s, |_| true).poster.as_deref(), Some("https://img/p.jpg"));
+    }
+}

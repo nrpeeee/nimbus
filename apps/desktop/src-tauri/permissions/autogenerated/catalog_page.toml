@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-catalog-page"
+description = "Enables the catalog_page command without any pre-configured scope."
+commands.allow = ["catalog_page"]
+
+[[permission]]
+identifier = "deny-catalog-page"
+description = "Denies the catalog_page command without any pre-configured scope."
+commands.deny = ["catalog_page"]

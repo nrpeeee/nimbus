@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "libmpv/x86_64/libmpv-2.dll": null,
+      "libmpv/aarch64/libmpv-2.dll": "libmpv-2.dll"
+    }
+  }
+}

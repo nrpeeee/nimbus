@@ -1,0 +1,8 @@
+target/
+**/node_modules/
+apps/desktop/dist/
+apps/android-tv/build/
+apps/android-tv/app/build/
+apps/android-tv/.gradle/
+apps/android-tv/app/src/main/jniLibs/
+**/.env
