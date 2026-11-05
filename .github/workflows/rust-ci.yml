@@ -54,9 +54,11 @@ jobs:
           java-version: 21
       - run: cargo install cargo-ndk --locked
       - name: Rust core for Android
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
-        run: cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 24 -o apps/android-tv/app/src/main/jniLibs build --release -p nimbus-ffi
+        # ANDROID_NDK_LATEST_HOME is set by the runner image, so read it in the shell:
+        # ${{ env.* }} only sees variables defined in the workflow and would be empty.
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 24 -o apps/android-tv/app/src/main/jniLibs build --release -p nimbus-ffi
       - name: Host core for JVM tests
         run: cargo build -p nimbus-ffi -p nimbus-test-fixtures
       - name: Bindings are up to date

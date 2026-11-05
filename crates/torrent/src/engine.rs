@@ -81,10 +81,7 @@ impl TorrentEngine {
             ..Default::default()
         };
         if cfg.enable_dht {
-            opts.dht = Some(librqbit::DhtSessionConfig {
-                persistence: cfg.dht_persistence.then(Default::default),
-                ..Default::default()
-            });
+            opts.dht = Some(librqbit::DhtSessionConfig { persistence: cfg.dht_persistence.then(Default::default), ..Default::default() });
         } else {
             opts.dht = None;
         }
