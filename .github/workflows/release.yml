@@ -17,6 +17,11 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+# CI builds use the build number committed in version.json instead of bumping their own,
+# so what ships matches the repository. Bump it locally (node scripts/version.mjs bump) and commit.
+env:
+  NIMBUS_SKIP_BUMP: "1"
+
 jobs:
   check:
     runs-on: ubuntu-24.04
