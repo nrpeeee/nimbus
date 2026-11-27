@@ -65,20 +65,44 @@ pub enum DeviceState {
 }
 
 /// Check a device and record that it was seen.
-pub async fn touch_device(pool: &PgPool, user: Uuid, device: Uuid) -> Result<DeviceState> {
-    let revoked: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
-        "UPDATE devices SET last_seen_at = now() WHERE user_id = $1 AND id = $2 AND revoked_at IS NULL RETURNING revoked_at",
-    )
-    .bind(user)
-    .bind(device)
-    .fetch_optional(pool)
-    .await?;
-    if revoked.is_some() {
-        return Ok(DeviceState::Active);
+/// How often a device's "last seen" time is written. A device polls every minute; writing a row per request would mean
+/// a database write for every read the server answers.
+const LAST_SEEN_EVERY_SECS: i64 = 300;
+
+/// `revoked_at`, `last_seen_at`, `session_id` of a device.
+type DeviceSeen = (Option<DateTime<Utc>>, DateTime<Utc>, Option<String>);
+
+/// Check that a device is registered and not revoked. Its "last seen" time is brought up to date at most every few
+/// minutes, and the identity-provider session it uses is remembered when it changes (a device that signs in again
+/// gets a new one). Usually this is one read and no write.
+pub async fn touch_device(pool: &PgPool, user: Uuid, device: Uuid, session: Option<&str>) -> Result<DeviceState> {
+    let row: Option<DeviceSeen> = sqlx::query_as("SELECT revoked_at, last_seen_at, session_id FROM devices WHERE user_id = $1 AND id = $2")
+        .bind(user)
+        .bind(device)
+        .fetch_optional(pool)
+        .await?;
+    let Some((revoked_at, last_seen, known_session)) = row else { return Ok(DeviceState::Unknown) };
+    if revoked_at.is_some() {
+        return Ok(DeviceState::Revoked);
     }
-    let exists: Option<bool> =
-        sqlx::query_scalar("SELECT true FROM devices WHERE user_id = $1 AND id = $2").bind(user).bind(device).fetch_optional(pool).await?;
-    Ok(if exists.is_some() { DeviceState::Revoked } else { DeviceState::Unknown })
+    let stale = Utc::now() - last_seen >= chrono::Duration::seconds(LAST_SEEN_EVERY_SECS);
+    let new_session = session.is_some_and(|s| known_session.as_deref() != Some(s));
+    if stale || new_session {
+        // Still conditional on not being revoked: a revoke between the read and here wins.
+        let still_active: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
+            "UPDATE devices SET last_seen_at = now(), session_id = COALESCE($3, session_id)
+             WHERE user_id = $1 AND id = $2 AND revoked_at IS NULL RETURNING revoked_at",
+        )
+        .bind(user)
+        .bind(device)
+        .bind(session)
+        .fetch_optional(pool)
+        .await?;
+        if still_active.is_none() {
+            return Ok(DeviceState::Revoked);
+        }
+    }
+    Ok(DeviceState::Active)
 }
 
 type DeviceRow = (Uuid, String, String, DateTime<Utc>, DateTime<Utc>, Option<DateTime<Utc>>);
@@ -88,10 +112,18 @@ fn device_info(r: DeviceRow, current: Uuid) -> DeviceInfo {
 }
 
 /// Register (or rename) a device. Returns `None` if the id was revoked.
-pub async fn register_device(pool: &PgPool, user: Uuid, device: Uuid, name: &str, platform: &str) -> Result<Option<DeviceInfo>> {
+pub async fn register_device(
+    pool: &PgPool,
+    user: Uuid,
+    device: Uuid,
+    name: &str,
+    platform: &str,
+    session: Option<&str>,
+) -> Result<Option<DeviceInfo>> {
     let row: Option<DeviceRow> = sqlx::query_as(
-        "INSERT INTO devices (user_id, id, name, platform) VALUES ($1, $2, $3, $4)
-         ON CONFLICT (user_id, id) DO UPDATE SET name = EXCLUDED.name, platform = EXCLUDED.platform, last_seen_at = now()
+        "INSERT INTO devices (user_id, id, name, platform, session_id) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (user_id, id) DO UPDATE SET name = EXCLUDED.name, platform = EXCLUDED.platform, last_seen_at = now(),
+           session_id = COALESCE(EXCLUDED.session_id, devices.session_id)
            WHERE devices.revoked_at IS NULL
          RETURNING id, name, platform, created_at, last_seen_at, revoked_at",
     )
@@ -99,6 +131,7 @@ pub async fn register_device(pool: &PgPool, user: Uuid, device: Uuid, name: &str
     .bind(device)
     .bind(name)
     .bind(platform)
+    .bind(session)
     .fetch_optional(pool)
     .await?;
     Ok(row.map(|r| device_info(r, device)))
@@ -116,14 +149,47 @@ pub async fn devices(pool: &PgPool, user: Uuid, current: Uuid) -> Result<Vec<Dev
 }
 
 /// Revoke a device. Returns false if the user has no such device.
+///
+/// The identity-provider session it signed in with is revoked too: no new device can be registered with that
+/// session's tokens without a fresh sign-in (see [`session_revoked_at`]), and other devices of this account that
+/// signed in through the same session (e.g. two apps in one browser) are signed out with it.
 pub async fn revoke_device(pool: &PgPool, user: Uuid, device: Uuid) -> Result<bool> {
-    let n = sqlx::query("UPDATE devices SET revoked_at = COALESCE(revoked_at, now()) WHERE user_id = $1 AND id = $2")
+    let mut tx = pool.begin().await?;
+    let session: Option<Option<String>> = sqlx::query_scalar(
+        "UPDATE devices SET revoked_at = COALESCE(revoked_at, now()) WHERE user_id = $1 AND id = $2 RETURNING session_id",
+    )
+    .bind(user)
+    .bind(device)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(session) = session else { return Ok(false) };
+    if let Some(sid) = session {
+        // Revoking again later (after a fresh sign-in) moves the cut-off forward.
+        sqlx::query(
+            "INSERT INTO revoked_sessions (user_id, session_id) VALUES ($1, $2)
+             ON CONFLICT (user_id, session_id) DO UPDATE SET revoked_at = now()",
+        )
         .bind(user)
-        .bind(device)
-        .execute(pool)
-        .await?
-        .rows_affected();
-    Ok(n > 0)
+        .bind(&sid)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("UPDATE devices SET revoked_at = COALESCE(revoked_at, now()) WHERE user_id = $1 AND session_id = $2")
+            .bind(user)
+            .bind(&sid)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// When this identity-provider session was signed out from another device, if it was.
+pub async fn session_revoked_at(pool: &PgPool, user: Uuid, session: &str) -> Result<Option<DateTime<Utc>>> {
+    Ok(sqlx::query_scalar("SELECT revoked_at FROM revoked_sessions WHERE user_id = $1 AND session_id = $2")
+        .bind(user)
+        .bind(session)
+        .fetch_optional(pool)
+        .await?)
 }
 
 // ───────────────────────────── push ─────────────────────────────
@@ -154,15 +220,22 @@ pub async fn push(pool: &PgPool, user: Uuid, device: Uuid, ops: Vec<PushOp>, pos
     let start: i64 = sqlx::query_scalar("SELECT change_seq FROM users WHERE id = $1 FOR UPDATE").bind(user).fetch_one(&mut *tx).await?;
     let mut seq = Seq(start);
     let mut results = Vec::with_capacity(ops.len());
+    // Which of these operation ids were seen before, in one query rather than one per operation. Ids repeated within
+    // this batch are tracked here too, so the second copy is a duplicate of the first, as when they came separately.
+    let ids: Vec<Uuid> = ops.iter().map(|o| o.operation_id).collect();
+    let mut seen: std::collections::HashMap<Uuid, Option<i64>> = sqlx::query_as::<_, (Uuid, Option<i64>)>(
+        "SELECT operation_id, revision FROM sync_operations WHERE user_id = $1 AND operation_id = ANY($2)",
+    )
+    .bind(user)
+    .bind(&ids)
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .collect();
+    let (mut new_ids, mut new_statuses, mut new_revisions) = (Vec::new(), Vec::new(), Vec::new());
     for PushOp { operation_id, mut op } in ops {
-        let prior: Option<(String, Option<i64>)> =
-            sqlx::query_as("SELECT status, revision FROM sync_operations WHERE user_id = $1 AND operation_id = $2")
-                .bind(user)
-                .bind(operation_id)
-                .fetch_optional(&mut *tx)
-                .await?;
-        if let Some((_, revision)) = prior {
-            results.push(OpResult { operation_id, status: OpStatus::Duplicate, revision, error: None });
+        if let Some(revision) = seen.get(&operation_id) {
+            results.push(OpResult { operation_id, status: OpStatus::Duplicate, revision: *revision, error: None });
             continue;
         }
         let (status, revision, error) = match op.validate() {
@@ -174,15 +247,25 @@ pub async fn push(pool: &PgPool, user: Uuid, device: Uuid, ops: Vec<PushOp>, pos
                 (s, r, None)
             }
         };
-        sqlx::query("INSERT INTO sync_operations (user_id, operation_id, device_id, status, revision) VALUES ($1, $2, $3, $4, $5)")
-            .bind(user)
-            .bind(operation_id)
-            .bind(device)
-            .bind(status_str(status))
-            .bind(revision)
-            .execute(&mut *tx)
-            .await?;
+        seen.insert(operation_id, revision);
+        new_ids.push(operation_id);
+        new_statuses.push(status_str(status));
+        new_revisions.push(revision);
         results.push(OpResult { operation_id, status, revision, error });
+    }
+    // The idempotency records for the whole batch in one insert.
+    if !new_ids.is_empty() {
+        sqlx::query(
+            "INSERT INTO sync_operations (user_id, operation_id, device_id, status, revision)
+             SELECT $1, o.id, $2, o.status, o.revision FROM UNNEST($3::uuid[], $4::text[], $5::int8[]) AS o(id, status, revision)",
+        )
+        .bind(user)
+        .bind(device)
+        .bind(&new_ids)
+        .bind(&new_statuses)
+        .bind(&new_revisions)
+        .execute(&mut *tx)
+        .await?;
     }
     if seq.0 != start {
         sqlx::query("UPDATE users SET change_seq = $2 WHERE id = $1").bind(user).bind(seq.0).execute(&mut *tx).await?;

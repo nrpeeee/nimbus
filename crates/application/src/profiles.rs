@@ -11,11 +11,12 @@
 
 use crate::{AppCore, AppError, AppEvent, AppResult, ErrorCode, Settings};
 use nimbus_local_store::Store;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_ID: &str = "default";
@@ -67,9 +68,15 @@ impl Default for ActiveProfile {
     }
 }
 
-/// Wrong-PIN counting, so a PIN can't be guessed by hammering the button.
+/// Wrong-PIN counting, so a PIN can't be guessed by hammering the button. Counted per profile: guessing at one
+/// profile doesn't lock the others.
 #[derive(Default)]
 pub(crate) struct PinGuard {
+    by_profile: std::collections::HashMap<String, PinAttempts>,
+}
+
+#[derive(Default)]
+struct PinAttempts {
     failures: u32,
     last_failure: Option<Instant>,
 }
@@ -140,19 +147,19 @@ fn safe_id(id: &str) -> bool {
 
 impl AppCore {
     pub(crate) fn profile_store(&self) -> Arc<Mutex<Store>> {
-        self.profile.read().ok().and_then(|p| p.store.clone()).unwrap_or_else(|| self.store.clone())
+        self.profile.read().store.clone().unwrap_or_else(|| self.store.clone())
     }
 
     pub(crate) fn active_profile_is_default(&self) -> bool {
-        self.profile.read().map(|p| p.id == DEFAULT_ID).unwrap_or(true)
+        self.profile.read().id == DEFAULT_ID
     }
 
     pub(crate) fn active_profile_id(&self) -> String {
-        self.profile.read().map(|p| p.id.clone()).unwrap_or_else(|_| DEFAULT_ID.to_owned())
+        self.profile.read().id.clone()
     }
 
     fn load_blob(&self) -> Blob {
-        let mut blob: Blob = self.store.lock().ok().and_then(|s| s.get_pref::<Blob>(KEY).ok().flatten()).unwrap_or_default();
+        let mut blob: Blob = self.store.lock().get_pref::<Blob>(KEY).ok().flatten().unwrap_or_default();
         if !blob.profiles.iter().any(|p| p.id == DEFAULT_ID) {
             blob.profiles.insert(
                 0,
@@ -170,7 +177,7 @@ impl AppCore {
     }
 
     fn save_blob(&self, blob: &Blob) -> AppResult<()> {
-        let mut s = self.store.lock().map_err(|_| AppError::new(ErrorCode::Storage, "database lock poisoned"))?;
+        let mut s = self.store.lock();
         s.set_pref(KEY, blob, false).map_err(AppError::from)
     }
 
@@ -204,11 +211,12 @@ impl AppCore {
             if rec.id == DEFAULT_ID {
                 self.profile_chosen.store(true, Ordering::Relaxed);
             } else if let Ok(store) = self.open_profile_store(&rec.id) {
-                if let Ok(mut p) = self.profile.write() {
+                {
+                    let mut p = self.profile.write();
                     *p = ActiveProfile { id: rec.id.clone(), store: Some(store) };
                 }
                 self.profile_chosen.store(true, Ordering::Relaxed);
-                let remember = self.profile_store().lock().ok().and_then(|s| s.get_pref::<Settings>("settings").ok().flatten());
+                let remember = self.profile_store().lock().get_pref::<Settings>("settings").ok().flatten();
                 self.remember_sub_delay.store(remember.is_some_and(|s| s.remember_subtitle_delay), Ordering::Relaxed);
             }
         }
@@ -226,7 +234,7 @@ impl AppCore {
 
     pub fn profiles_view(&self) -> ProfilesView {
         let blob = self.load_blob();
-        let active_id = self.profile.read().map(|p| p.id.clone()).unwrap_or_else(|_| DEFAULT_ID.into());
+        let active_id = self.profile.read().id.clone();
         ProfilesView {
             needs_choice: blob.profiles.len() > 1 && !self.profile_chosen.load(Ordering::Relaxed),
             profiles: blob.profiles.iter().map(Self::view_of).collect(),
@@ -238,21 +246,23 @@ impl AppCore {
     /// Check a PIN for a profile that has one. Five wrong tries in a row lock the check for 30 seconds.
     fn verify_pin(&self, rec: &Record, pin: Option<&str>) -> AppResult<()> {
         let (Some(salt), Some(hash)) = (&rec.pin_salt, &rec.pin_hash) else { return Ok(()) };
-        let mut guard = self.pin_guard.lock().map_err(|_| AppError::new(ErrorCode::Storage, "lock"))?;
-        if guard.failures >= MAX_PIN_TRIES {
-            if guard.last_failure.is_some_and(|t| t.elapsed() < LOCKOUT) {
+        // A call without any PIN (a stale view that didn't know the profile has one) isn't a guess, so it isn't counted.
+        let Some(pin) = pin else { return Err(AppError::invalid("This profile needs its PIN")) };
+        let mut guard = self.pin_guard.lock();
+        let tries = guard.by_profile.entry(rec.id.clone()).or_default();
+        if tries.failures >= MAX_PIN_TRIES {
+            if tries.last_failure.is_some_and(|t| t.elapsed() < LOCKOUT) {
                 return Err(AppError::invalid("Too many wrong PINs. Wait half a minute and try again."));
             }
-            guard.failures = 0;
+            tries.failures = 0;
         }
-        let ok = pin.is_some_and(|p| valid_pin(p) && same(&hash_pin(salt, p), hash));
-        if ok {
-            *guard = PinGuard::default();
+        if valid_pin(pin) && same(&hash_pin(salt, pin), hash) {
+            guard.by_profile.remove(&rec.id);
             Ok(())
         } else {
-            guard.failures += 1;
-            guard.last_failure = Some(Instant::now());
-            Err(AppError::invalid(if pin.is_none() { "This profile needs its PIN" } else { "That PIN isn't right" }))
+            tries.failures += 1;
+            tries.last_failure = Some(Instant::now());
+            Err(AppError::invalid("That PIN isn't right"))
         }
     }
 
@@ -260,7 +270,7 @@ impl AppCore {
     pub async fn select_profile(&self, id: &str, pin: Option<String>) -> AppResult<ProfilesView> {
         let mut blob = self.load_blob();
         let rec = blob.profiles.iter().find(|p| p.id == id).cloned().ok_or_else(|| AppError::not_found("That profile doesn't exist"))?;
-        let already = self.profile.read().map(|p| p.id == id).unwrap_or(false);
+        let already = self.profile.read().id == id;
         // Staying on the profile that is already open doesn't need its PIN again, but the first choice at launch does.
         if !(already && self.profile_chosen.load(Ordering::Relaxed)) {
             self.verify_pin(&rec, pin.as_deref())?;
@@ -268,7 +278,8 @@ impl AppCore {
         if !already {
             let _ = self.stop().await; // saves progress to the profile that was watching
             let store = if id == DEFAULT_ID { None } else { Some(self.open_profile_store(id)?) };
-            if let Ok(mut p) = self.profile.write() {
+            {
+                let mut p = self.profile.write();
                 *p = ActiveProfile { id: id.to_owned(), store };
             }
             let settings = self.settings().await.unwrap_or_default();
@@ -303,8 +314,9 @@ impl AppCore {
         let id = random_hex(4);
         let color = color.as_deref().and_then(clean_color).unwrap_or_else(|| PALETTE[blob.profiles.len() % PALETTE.len()].to_owned());
         let store = self.open_profile_store(&id)?;
-        let seed: Option<Settings> = self.store.lock().ok().and_then(|s| s.get_pref::<Settings>("settings").ok().flatten());
-        if let (Some(seed), Ok(mut s)) = (seed, store.lock()) {
+        let seed: Option<Settings> = self.store.lock().get_pref::<Settings>("settings").ok().flatten();
+        if let Some(seed) = seed {
+            let mut s = store.lock();
             let _ = s.set_pref("settings", &seed, false);
         }
         let (pin_salt, pin_hash) = match pin {
@@ -375,7 +387,7 @@ impl AppCore {
         if id == DEFAULT_ID {
             return Err(AppError::invalid("The main profile can't be deleted"));
         }
-        if self.profile.read().map(|p| p.id == id).unwrap_or(false) {
+        if self.profile.read().id == id {
             return Err(AppError::invalid("Switch to another profile before deleting this one"));
         }
         let mut blob = self.load_blob();
@@ -405,12 +417,13 @@ impl AppCore {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use nimbus_domain::{MediaId, MediaSummary, MediaType};
     use nimbus_playback::*;
 
-    struct Silent;
+    /// A player that does nothing, for tests that only need the core.
+    pub(crate) struct Silent;
     impl Player for Silent {
         fn prepare(&self, _: MediaSource) -> Result<(), PlayerError> {
             Ok(())
@@ -462,7 +475,7 @@ mod tests {
         }
     }
 
-    async fn core() -> Arc<AppCore> {
+    pub(crate) async fn core() -> Arc<AppCore> {
         AppCore::start_in_memory(|_| Arc::new(Silent)).await.unwrap()
     }
 
@@ -560,6 +573,35 @@ mod tests {
         }
         let e = core.select_profile(&p.id, Some("2468".into())).await.unwrap_err();
         assert!(e.message.contains("Too many"), "even the right PIN waits: {}", e.message);
+    }
+
+    #[tokio::test]
+    async fn wrong_pins_for_one_profile_dont_lock_another() {
+        let core = core().await;
+        let kid = core.create_profile("Kid", None, Some("1111".into())).await.unwrap();
+        let parent = core.create_profile("Parent", None, Some("2468".into())).await.unwrap();
+        for _ in 0..5 {
+            assert!(core.select_profile(&kid.id, Some("0000".into())).await.is_err());
+        }
+        assert!(core.select_profile(&kid.id, Some("1111".into())).await.unwrap_err().message.contains("Too many"));
+        core.select_profile(&parent.id, Some("2468".into())).await.unwrap();
+        assert_eq!(core.profiles_view().active_id, parent.id, "the other profile opens normally");
+    }
+
+    #[tokio::test]
+    async fn asking_without_a_pin_isnt_a_wrong_guess() {
+        let core = core().await;
+        let p = core.create_profile("Locked", None, Some("2468".into())).await.unwrap();
+        // No PIN at all (e.g. a screen that didn't know the profile has one) is answered "needs its PIN", uncounted.
+        for _ in 0..10 {
+            let e = core.select_profile(&p.id, None).await.unwrap_err();
+            assert!(e.message.contains("needs its PIN"), "{}", e.message);
+        }
+        for _ in 0..4 {
+            assert!(core.select_profile(&p.id, Some("0000".into())).await.is_err());
+        }
+        core.select_profile(&p.id, Some("2468".into())).await.unwrap();
+        assert_eq!(core.profiles_view().active_id, p.id, "4 real wrong guesses, still under the limit");
     }
 
     #[tokio::test]

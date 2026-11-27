@@ -50,6 +50,14 @@ The Android app doesn't get a second API. `crates/application/src/commands.rs` m
 
 Errors cross as `FfiException.App(json)` carrying the same `AppError` (`code`, `message`, `host`) the desktop UI gets. `call` blocks, so Kotlin calls it on `Dispatchers.IO`; player methods hand their work to the main looper and return at once.
 
+### Adding a command
+
+1. Add the `AppCore` method, and an arm for it in `dispatch` (`crates/application/src/commands.rs`), which serves the dev bridge and Android.
+2. Desktop: a `#[tauri::command]` in `apps/desktop/src-tauri/src/commands.rs`, an entry in `generate_handler!` in `src/lib.rs`, and `"allow-<name>"` in `capabilities/default.json`. The build stops with what to add if one is missing.
+3. Call it from `api.ts` and, if the TV app needs it, `Core.kt`.
+
+`crates/application/tests/command_surface.rs` checks that these lists agree: the frontend and the Android app only call commands that exist, and every desktop command is in `dispatch` too unless it's listed there as desktop-only.
+
 ## Sync (`sync-protocol`, `sync-client`, `apps/sync-server`)
 
 ```

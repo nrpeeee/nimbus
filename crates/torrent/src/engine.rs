@@ -96,6 +96,9 @@ impl TorrentEngine {
     }
 
     async fn open_inner(&self, req: TorrentRequest) -> Result<TorrentStream, String> {
+        if !http::is_info_hash(&req.info_hash) {
+            return Err("The add-on gave an invalid torrent hash".into());
+        }
         self.close_inner().await;
         let magnet = format!("magnet:?xt=urn:btih:{}", req.info_hash);
         let opts = AddTorrentOptions {

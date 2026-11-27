@@ -280,8 +280,35 @@ fn parse_video(v: &Value) -> Option<Video> {
 
 // ───────────────────────────── streams ─────────────────────────────
 
-fn is_info_hash(s: &str) -> bool {
-    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
+/// A v1 info hash in the one form the rest of Nimbus uses: 40 lowercase hex digits. Add-ons send hex, but the
+/// 32-character base32 form (as in many magnet links) is the same hash, so it's accepted and converted; that way the
+/// same torrent from two add-ons is still recognized as one.
+fn info_hash_hex(s: &str) -> Option<String> {
+    match s.len() {
+        40 if s.bytes().all(|b| b.is_ascii_hexdigit()) => Some(s.to_ascii_lowercase()),
+        32 => {
+            // RFC 4648 base32: 32 characters × 5 bits = the hash's 160 bits.
+            let mut bits: u64 = 0;
+            let mut n = 0;
+            let mut out = String::with_capacity(40);
+            for b in s.bytes() {
+                let v = match b {
+                    b'A'..=b'Z' => b - b'A',
+                    b'a'..=b'z' => b - b'a',
+                    b'2'..=b'7' => b - b'2' + 26,
+                    _ => return None,
+                };
+                bits = (bits << 5) | u64::from(v);
+                n += 5;
+                if n >= 8 {
+                    n -= 8;
+                    out.push_str(&format!("{:02x}", (bits >> n) & 0xff));
+                }
+            }
+            Some(out)
+        }
+        _ => None,
+    }
 }
 
 /// Tracker URLs from a stream's `sources` (`"tracker:udp://..."` entries; the `dht:` ones are ignored).
@@ -303,8 +330,8 @@ fn torrent_trackers(v: &Value) -> Vec<String> {
 fn parse_stream(v: &Value, manifest: &ProviderManifest) -> Option<StreamDescriptor> {
     let source = if let Some(url) = http_url(str_of(v, "url")) {
         StreamSource::Url { url }
-    } else if let Some(h) = str_of(v, "infoHash").filter(|h| is_info_hash(h)) {
-        StreamSource::Torrent { info_hash: h.to_ascii_lowercase(), file_idx: small_u32(v, "fileIdx"), trackers: torrent_trackers(v) }
+    } else if let Some(h) = str_of(v, "infoHash").and_then(info_hash_hex) {
+        StreamSource::Torrent { info_hash: h, file_idx: small_u32(v, "fileIdx"), trackers: torrent_trackers(v) }
     } else if let Some(y) =
         str_of(v, "ytId").filter(|y| y.len() <= 20 && y.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
     {
@@ -450,6 +477,18 @@ mod tests {
         assert_eq!(d.videos[0].title, "Pilot");
         assert_eq!(d.videos[1].title, "S01E02");
         assert_eq!(parse_meta(&json!({"meta": null}), "p").unwrap(), None);
+    }
+
+    #[test]
+    fn info_hashes_in_either_form() {
+        // The same hash, written in hex and in base32.
+        let hex = "e2467cbf021192c241367b892230dc1e05c0580e";
+        assert_eq!(info_hash_hex(&hex.to_ascii_uppercase()).as_deref(), Some(hex));
+        assert_eq!(info_hash_hex("4JDHZPYCCGJMEQJWPOESEMG4DYC4AWAO").as_deref(), Some(hex));
+        assert_eq!(info_hash_hex("4jdhzpyccgjmeqjwpoesemg4dyc4awao").as_deref(), Some(hex), "base32 is case-insensitive");
+        for bad in ["", "short", "4JDHZPYCCGJMEQJWPOESEMG4DYC4AWA1", "e2467cbf021192c241367b892230dc1e05c0580g", &format!("{hex}&tr=x")] {
+            assert_eq!(info_hash_hex(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

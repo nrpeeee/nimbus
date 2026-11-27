@@ -89,10 +89,29 @@ fn classify_v6(ip: Ipv6Addr) -> IpClass {
         return classify_v4(v4);
     }
     let seg = ip.segments();
-    if seg[0] == 0x64 && seg[1] == 0xff9b {
-        // NAT64 well-known prefix: embedded IPv4 in the low 32 bits.
-        let v4 = Ipv4Addr::new((seg[6] >> 8) as u8, seg[6] as u8, (seg[7] >> 8) as u8, seg[7] as u8);
-        return classify_v4(v4);
+    let v4 = |hi: u16, lo: u16| Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8);
+    if seg[0] == 0x64 && seg[1] == 0xff9b && seg[2..6] == [0, 0, 0, 0] {
+        // NAT64 well-known prefix (64:ff9b::/96): embedded IPv4 in the low 32 bits.
+        return classify_v4(v4(seg[6], seg[7]));
+    }
+    if seg[0] == 0x64 && seg[1] == 0xff9b && seg[2] == 1 {
+        // Local-use NAT64 (64:ff9b:1::/48, RFC 8215): a translator inside one network, never a public destination.
+        // Where in it the IPv4 address sits depends on how that network set it up, so it isn't read out.
+        return IpClass::Private;
+    }
+    if seg[0] == 0x2002 {
+        // 6to4 (2002::/16): the IPv4 address follows the prefix. Judged by it, so 2002:7f00:1:: is loopback.
+        let embedded = classify_v4(v4(seg[1], seg[2]));
+        if !embedded.is_public() {
+            return embedded;
+        }
+    }
+    if seg[0] == 0x2001 && seg[1] == 0 {
+        // Teredo (2001::/32): the client's IPv4 address is the last 32 bits, inverted.
+        let embedded = classify_v4(v4(!seg[6], !seg[7]));
+        if !embedded.is_public() {
+            return embedded;
+        }
     }
     if seg == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x254] {
         return IpClass::Metadata;
@@ -157,5 +176,27 @@ mod tests {
         assert_eq!(c("fd00:ec2::254"), IpClass::Metadata);
         assert_eq!(c("2001:db8::1"), IpClass::Reserved);
         assert_eq!(c("::127.0.0.1"), IpClass::Reserved);
+    }
+
+    #[test]
+    fn v6_addresses_that_carry_an_ipv4_one() {
+        // 6to4: judged by the IPv4 address inside.
+        assert_eq!(c("2002:7f00:1::"), IpClass::Loopback, "6to4 of 127.0.0.1");
+        assert_eq!(c("2002:c0a8:101::1"), IpClass::Private, "6to4 of 192.168.1.1");
+        assert_eq!(c("2002:a9fe:a9fe::"), IpClass::Metadata, "6to4 of 169.254.169.254");
+        assert_eq!(c("2002:808:808::1"), IpClass::Public, "6to4 of 8.8.8.8");
+        // Teredo: the client address is stored inverted (127.0.0.1 -> 80ff:fffe).
+        assert_eq!(c("2001:0:4136:e378:8000:63bf:80ff:fffe"), IpClass::Loopback);
+        assert_eq!(c("2001:0:4136:e378:8000:63bf:3f57:fefe"), IpClass::Private, "Teredo of 192.168.1.1");
+        assert_eq!(c("2001:0:4136:e378:8000:63bf:f7f7:f7f7"), IpClass::Public, "Teredo of 8.8.8.8");
+        // Local-use NAT64 never leaves the network.
+        assert_eq!(c("64:ff9b:1::a00:1"), IpClass::Private);
+        assert_eq!(c("64:ff9b:1:ffff::808:808"), IpClass::Private);
+        // The well-known NAT64 prefix still reads the address out, and only from 64:ff9b::/96.
+        assert_eq!(c("64:ff9b::808:808"), IpClass::Public);
+        assert_eq!(c("64:ff9b::7f00:1"), IpClass::Loopback);
+        // Lookalikes that aren't these ranges.
+        assert_eq!(c("2001:db8::7f00:1"), IpClass::Reserved, "documentation, not Teredo");
+        assert_eq!(c("2001:4860::8888"), IpClass::Public);
     }
 }

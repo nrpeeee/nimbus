@@ -39,6 +39,29 @@ impl Dev {
         assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
         d
     }
+    /// A device signed in through identity-provider session `sid` (its tokens carry that `sid` claim).
+    async fn in_session(s: &TestServer, subject: &str, name: &str, sid: &str) -> Self {
+        let d = Self {
+            http: reqwest::Client::new(),
+            base: s.url.clone(),
+            token: s.oidc.session_access_token(subject, sid, Duration::from_secs(600)),
+            id: Uuid::new_v4(),
+        };
+        let r = d.post("/v1/devices/register", json!({"deviceId": d.id, "name": name, "platform": "test"})).await;
+        assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
+        d
+    }
+    /// The same tokens, presented as a new device id (what a revoked device would try).
+    fn as_new_device(&self) -> Self {
+        Self { http: self.http.clone(), base: self.base.clone(), token: self.token.clone(), id: Uuid::new_v4() }
+    }
+    async fn register(&self, id_token: Option<&str>) -> reqwest::Response {
+        let mut body = json!({"deviceId": self.id, "name": "Again", "platform": "test"});
+        if let Some(t) = id_token {
+            body["idToken"] = json!(t);
+        }
+        self.post("/v1/devices/register", body).await
+    }
     fn req(&self, m: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
         self.http.request(m, format!("{}{path}", self.base)).bearer_auth(&self.token).header("x-nimbus-device", self.id.to_string())
     }
@@ -131,7 +154,11 @@ async fn auth_is_required_and_checked() {
     let r = http.get(format!("{}/v1/account", s.url)).bearer_auth(forged).send().await.unwrap();
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 
-    let ok = http.get(format!("{}/v1/account", s.url)).bearer_auth(good).send().await.unwrap();
+    // A valid token alone isn't enough for the account: it takes a registered, signed-in device.
+    let r = http.get(format!("{}/v1/account", s.url)).bearer_auth(&good).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST, "the device header is required");
+    let device = Dev::new(&s, "u", "Desktop").await;
+    let ok = device.req(reqwest::Method::GET, "/v1/account").send().await.unwrap();
     assert_eq!(ok.status(), StatusCode::OK);
 
     // Sync endpoints need a registered device.
@@ -413,5 +440,181 @@ async fn hostile_tokens_and_requests_are_refused() {
     let r = a.push(vec![fav("nmock:x'); DROP TABLE favorites;--", true, 1)]).await;
     assert_eq!(r.results[0].status, OpStatus::Applied);
     assert_eq!(a.pull_all().await.len(), 1);
+    s.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_signed_out_device_can_neither_wipe_the_account_nor_come_back_under_a_new_id() {
+    let s = server!();
+    let a = Dev::in_session(&s, "ivan", "Desktop", "sid-a").await;
+    let b = Dev::in_session(&s, "ivan", "Laptop", "sid-b").await;
+    // A second app in the same browser shares that sign-in session.
+    let b_twin = Dev::in_session(&s, "ivan", "Laptop (second app)", "sid-b").await;
+    a.push(vec![fav("nmock:1", true, 1)]).await;
+    let signed_in_before = s.oidc.now();
+    tokio::time::sleep(Duration::from_millis(1100)).await; // auth_time has whole-second precision
+
+    let r = a.req(reqwest::Method::DELETE, &format!("/v1/devices/{}", b.id)).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+
+    // The revoked device can't read the account or delete its data.
+    let r = b.req(reqwest::Method::GET, "/v1/account").send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = b.req(reqwest::Method::DELETE, "/v1/account/data").send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert_eq!(r.json::<Value>().await.unwrap()["error"], "deviceRevoked");
+    assert_eq!(a.pull_all().await.len(), 1, "the library is still there");
+
+    // Everything that signed in through the same session went with it.
+    let r = b_twin.req(reqwest::Method::GET, "/v1/sync/changes").send().await.unwrap();
+    assert_eq!(r.json::<Value>().await.unwrap()["error"], "deviceRevoked");
+    let r = a.req(reqwest::Method::GET, "/v1/sync/changes").send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK, "other sessions are untouched");
+
+    // Its tokens can't register a fresh device id...
+    let fresh_id = b.as_new_device();
+    let r = fresh_id.register(None).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert_eq!(r.json::<Value>().await.unwrap()["error"], "sessionRevoked");
+    // ...not with an ID token from before the sign-out (which a copied refresh token would still produce)...
+    let stale = s.oidc.id_token("ivan", "sid-b", signed_in_before);
+    assert_eq!(fresh_id.register(Some(&stale)).await.status(), StatusCode::FORBIDDEN);
+    // ...nor with a fresh one from another session, another person, or the wrong audience.
+    let other_session = s.oidc.id_token("ivan", "sid-a", s.oidc.now());
+    assert_eq!(fresh_id.register(Some(&other_session)).await.status(), StatusCode::FORBIDDEN);
+    let other_person = s.oidc.id_token("mallory", "sid-b", s.oidc.now());
+    assert_eq!(fresh_id.register(Some(&other_person)).await.status(), StatusCode::FORBIDDEN);
+    let access_not_id = s.oidc.session_access_token("ivan", "sid-b", Duration::from_secs(600));
+    assert_eq!(fresh_id.register(Some(&access_not_id)).await.status(), StatusCode::FORBIDDEN);
+
+    // Entering the password again does let the person back in on that computer.
+    let reauth = s.oidc.id_token("ivan", "sid-b", s.oidc.now());
+    let r = fresh_id.register(Some(&reauth)).await;
+    assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
+    let r = fresh_id.req(reqwest::Method::GET, "/v1/sync/changes").send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    // Signing that one out again moves the cut-off on: the earlier password entry no longer counts.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let r = a.req(reqwest::Method::DELETE, &format!("/v1/devices/{}", fresh_id.id)).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(fresh_id.as_new_device().register(Some(&reauth)).await.status(), StatusCode::FORBIDDEN);
+    s.cleanup().await;
+}
+
+#[tokio::test]
+async fn without_a_session_claim_revocation_works_per_device_as_before() {
+    let s = server!();
+    let a = Dev::new(&s, "judy", "A").await;
+    let b = Dev::new(&s, "judy", "B").await;
+    let r = a.req(reqwest::Method::DELETE, &format!("/v1/devices/{}", b.id)).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = b.req(reqwest::Method::DELETE, "/v1/account/data").send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN, "the destructive call needs a device that is still signed in");
+    assert_eq!(b.as_new_device().register(None).await.status(), StatusCode::OK, "no session to tie it to");
+    s.cleanup().await;
+}
+
+/// How many times a device's row has been rewritten: `xmin` changes with every update.
+async fn row_version(s: &TestServer, device: Uuid) -> String {
+    sqlx::query_scalar("SELECT xmin::text FROM devices WHERE id = $1").bind(device).fetch_one(&s.db).await.unwrap()
+}
+
+#[tokio::test]
+async fn polling_doesnt_rewrite_the_device_row_every_time() {
+    let s = server!();
+    let d = Dev::in_session(&s, "karl", "TV", "sid-k").await;
+    let before = row_version(&s, d.id).await;
+    for _ in 0..10 {
+        assert_eq!(d.req(reqwest::Method::GET, "/v1/sync/changes").send().await.unwrap().status(), StatusCode::OK);
+    }
+    assert_eq!(row_version(&s, d.id).await, before, "ten polls, no writes");
+
+    // A last-seen time that's old enough gets brought up to date.
+    sqlx::query("UPDATE devices SET last_seen_at = now() - interval '10 minutes' WHERE id = $1").bind(d.id).execute(&s.db).await.unwrap();
+    let stale = row_version(&s, d.id).await;
+    d.req(reqwest::Method::GET, "/v1/sync/changes").send().await.unwrap();
+    assert_ne!(row_version(&s, d.id).await, stale);
+    let seen: chrono::DateTime<Utc> =
+        sqlx::query_scalar("SELECT last_seen_at FROM devices WHERE id = $1").bind(d.id).fetch_one(&s.db).await.unwrap();
+    assert!(Utc::now() - seen < CDuration::seconds(30));
+
+    // A new sign-in session is recorded straight away, throttle or not (revoking depends on it).
+    let mut again = d.as_new_device();
+    again.id = d.id;
+    again.token = s.oidc.session_access_token("karl", "sid-k2", Duration::from_secs(600));
+    again.req(reqwest::Method::GET, "/v1/sync/changes").send().await.unwrap();
+    let sid: Option<String> = sqlx::query_scalar("SELECT session_id FROM devices WHERE id = $1").bind(d.id).fetch_one(&s.db).await.unwrap();
+    assert_eq!(sid.as_deref(), Some("sid-k2"));
+    s.cleanup().await;
+}
+
+#[tokio::test]
+async fn an_account_deleted_through_another_server_instance_can_start_again() {
+    let s = server!();
+    // A second instance on the same database, with its own memory of who is who.
+    let config = nimbus_sync_server::Config {
+        database_url: String::new(),
+        oidc: nimbus_sync_server::auth::OidcSettings { issuer: s.oidc.issuer.clone(), audience: TEST_AUDIENCE.into(), allow_http: true },
+        client_id: TEST_CLIENT_ID.into(),
+        scopes: vec!["openid".into()],
+        token_audience: Some(TEST_AUDIENCE.into()),
+    };
+    let state = nimbus_sync_server::AppState::new(s.db.clone(), &config).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let other_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, nimbus_sync_server::router(state)).await.unwrap() });
+
+    let a = Dev::new(&s, "lena", "A").await;
+    let mut b = Dev::new(&s, "lena", "B").await;
+    b.base = other_url;
+    b.push(vec![fav("nmock:1", true, 1)]).await; // the second instance now remembers lena's account
+
+    // Deleted through the first instance...
+    let r = a.req(reqwest::Method::DELETE, "/v1/account/data").send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    // ...the second one still turns the old device away, and signing in again there starts a fresh account.
+    let r = b.req(reqwest::Method::GET, "/v1/sync/changes").send().await.unwrap();
+    assert_eq!(r.json::<Value>().await.unwrap()["error"], "deviceNotRegistered");
+    let mut fresh = b.as_new_device();
+    let r = fresh.register(None).await;
+    assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
+    fresh.base = b.base.clone();
+    let pushed = fresh.push(vec![fav("nmock:2", true, 2)]).await;
+    assert_eq!(pushed.results[0].status, OpStatus::Applied);
+    assert_eq!(fresh.pull_all().await.len(), 1, "only what came after the deletion");
+    s.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_batch_that_repeats_an_operation_applies_it_once() {
+    let s = server!();
+    let d = Dev::new(&s, "mona", "A").await;
+    let (id1, op1) = fav("nmock:1", true, 1);
+    let (id2, op2) = fav("nmock:2", true, 2);
+    // A retried request can carry the same operation twice, next to ones that are new.
+    let r = d.push(vec![(id1, op1.clone()), (id2, op2), (id1, op1.clone())]).await;
+    let statuses: Vec<_> = r.results.iter().map(|o| o.status).collect();
+    assert_eq!(statuses, vec![OpStatus::Applied, OpStatus::Applied, OpStatus::Duplicate]);
+    assert_eq!(r.results[2].revision, r.results[0].revision, "the duplicate reports the first one's revision");
+    // And across requests, as before.
+    let again = d.push(vec![(id1, op1)]).await;
+    assert_eq!(again.results[0].status, OpStatus::Duplicate);
+    assert_eq!(again.results[0].revision, r.results[0].revision);
+    let records: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_operations").fetch_one(&s.db).await.unwrap();
+    assert_eq!(records, 2, "one idempotency record per distinct operation");
+    s.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_full_batch_goes_through() {
+    let s = server!();
+    let d = Dev::new(&s, "nils", "A").await;
+    let ops: Vec<_> = (0..500).map(|i| fav(&format!("nmock:{i}"), i % 3 != 0, i + 1)).collect();
+    let began = std::time::Instant::now();
+    let r = d.push(ops).await;
+    eprintln!("500 operations pushed in {:?}", began.elapsed());
+    assert_eq!(r.results.len(), 500);
+    assert!(r.results.iter().all(|o| o.status == OpStatus::Applied));
+    assert_eq!(d.pull_all().await.len(), 500);
     s.cleanup().await;
 }

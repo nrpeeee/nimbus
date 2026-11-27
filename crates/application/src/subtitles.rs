@@ -28,7 +28,8 @@ const CP1252_HIGH: [u16; 32] = [
 /// Text of a subtitle file as UTF-8, whatever it was saved as: UTF-8 (with or without a byte-order
 /// mark), UTF-16 with a mark, or otherwise Windows-1252.
 // `as_chunks` would need a newer Rust than this workspace's minimum.
-#[allow(clippy::chunks_exact_to_as_chunks)]
+// `unknown_lints`: older and newer clippy versions don't all have this lint.
+#[allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
 pub(crate) fn decode_subtitle_text(bytes: &[u8]) -> String {
     let utf16 = |rest: &[u8], le: bool| {
         let units: Vec<u16> =

@@ -23,7 +23,7 @@ components:
       type: object
       required: [error, message]
       properties:
-        error: { enum: [unauthorized, deviceNotRegistered, deviceRevoked, badRequest, notFound, internal] }
+        error: { enum: [unauthorized, deviceNotRegistered, deviceRevoked, sessionRevoked, badRequest, notFound, internal] }
         message: { type: string }
     SyncMedia:
       type: object
@@ -127,9 +127,15 @@ paths:
                 deviceId: { type: string, format: uuid }
                 name: { type: string, maxLength: 100 }
                 platform: { type: string, maxLength: 40 }
+                idToken:
+                  type: string
+                  description: |
+                    The OpenID ID token from the same sign-in. Only needed when the access token's identity-provider
+                    session (`sid`) was signed out from another device: registering then needs an ID token for that
+                    session whose `auth_time` is at or after the sign-out (the password was entered again).
       responses:
         "200": { description: Registered, content: { application/json: { schema: { $ref: "#/components/schemas/Device" } } } }
-        "403": { description: The id was revoked, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "403": { description: "The id was revoked (deviceRevoked), or the sign-in session was ended from another device and no fresh ID token came with it (sessionRevoked)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /v1/devices:
     get:
       parameters: [{ $ref: "#/components/parameters/Device" }]
@@ -190,6 +196,7 @@ paths:
         "200": { description: Everything, paged, content: { application/json: { schema: { $ref: "#/components/schemas/ChangesPage" } } } }
   /v1/account:
     get:
+      parameters: [{ $ref: "#/components/parameters/Device" }]
       responses:
         "200":
           description: OK
@@ -206,5 +213,6 @@ paths:
   /v1/account/data:
     delete:
       summary: Delete everything stored for this account
+      parameters: [{ $ref: "#/components/parameters/Device" }]
       responses:
         "200": { description: Deleted, content: { application/json: { schema: { type: object, properties: { recordsDeleted: { type: integer } } } } } }

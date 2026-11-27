@@ -273,3 +273,47 @@ async fn an_upgraded_install_works_offline_then_syncs() {
     server.cleanup().await;
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signed_out_computer_signs_back_in_only_with_the_password() {
+    let server = server!();
+    let addon = mock().await;
+    let (laptop, _) = device(&server, addon, "Laptop").await;
+    let (tv, _) = device(&server, addon, "TV").await;
+    sign_in_browser(&laptop).await;
+    sign_in_device(&tv, &server, "user-1").await;
+    // auth_time has whole-second precision: let the laptop's sign-in be clearly before the sign-out.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
+    let devices = tv.sync_devices().await.unwrap();
+    let laptop_id = devices.iter().find(|d| d.name == "Laptop").unwrap().id;
+    tv.sync_revoke_device(laptop_id).await.unwrap();
+    let _ = laptop.sync_now().await;
+    assert!(!laptop.sync_status().await.unwrap().signed_in);
+    assert!(tv.sync_now().await.unwrap().signed_in, "the TV has a sign-in of its own and stays signed in");
+
+    // The browser is still signed in to the ended session. Coming back through it without the password is refused...
+    let LoginView::Browser { url } = laptop.sync_sign_in("browser").await.unwrap() else { panic!() };
+    assert!(url.contains("prompt=login"), "a signed-out device asks for the password straight away: {url}");
+    let skipped_password = url.replace("&prompt=login", "");
+    reqwest::get(skipped_password).await.unwrap().text().await.unwrap();
+    eventually_within(15, || async { laptop.sync_status().await.unwrap().phase != SyncPhase::SigningIn }).await;
+    let st = laptop.sync_status().await.unwrap();
+    assert!(!st.signed_in);
+    assert!(st.last_error.as_deref().unwrap_or("").contains("enter your password"), "{:?}", st.last_error);
+
+    // ...and entering the password gets it back in, as a new device.
+    let LoginView::Browser { url } = laptop.sync_sign_in("browser").await.unwrap() else { panic!() };
+    assert!(url.contains("prompt=login"));
+    reqwest::get(url).await.unwrap().text().await.unwrap();
+    signed_in(&laptop).await;
+    let active: Vec<_> = tv.sync_devices().await.unwrap().into_iter().filter(|d| d.revoked_at.is_none()).collect();
+    assert_eq!(active.len(), 2);
+    assert!(active.iter().all(|d| d.id != laptop_id), "the old id stays retired");
+
+    // Once back in, it signs in normally again.
+    let LoginView::Browser { url } = laptop.sync_sign_in("browser").await.unwrap() else { panic!() };
+    assert!(!url.contains("prompt=login"));
+    laptop.sync_cancel_sign_in();
+    server.cleanup().await;
+}

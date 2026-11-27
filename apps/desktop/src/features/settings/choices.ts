@@ -1,0 +1,60 @@
+// The fixed lists Settings offers. The core keeps every value inside the same lists (see `Settings::clamped`), so
+// these are only what the screen shows.
+import type { AudioProcessing, CodecPreference, HdrPreference, Resolution, TorrentProfile } from '../../services/types'
+
+export const TORRENT_PROFILES: { v: TorrentProfile; label: string; help: string }[] = [
+  { v: 'soft', label: 'Soft', help: 'Gentle on your connection: up to 30 peers and about 25 Mbit/s. Good on slow or shared internet; high-bitrate video may stall.' },
+  { v: 'standard', label: 'Default', help: 'Up to 80 peers and about 100 Mbit/s. Fine for most streams, including 1080p.' },
+  { v: 'fast', label: 'Fast', help: 'Up to 200 peers, no speed cap. Starts faster and holds high bitrates.' },
+  { v: 'ultraFast', label: 'Ultra fast', help: 'Up to 500 peers, no speed cap. Uses as much of your connection as it can; other devices may slow down.' },
+]
+
+export const RESOLUTIONS: { v: Resolution | null; label: string }[] = [
+  { v: null, label: 'Any' },
+  { v: '480p', label: '480p' },
+  { v: '720p', label: '720p' },
+  { v: '1080p', label: '1080p' },
+  { v: '2160p', label: '4K' },
+]
+
+export const CODECS: { v: CodecPreference | null; label: string }[] = [
+  { v: null, label: 'Any' },
+  { v: 'av1', label: 'AV1' },
+  { v: 'hevc', label: 'HEVC' },
+  { v: 'h264', label: 'H.264' },
+]
+
+export const HDR_CHOICES: { v: HdrPreference; label: string; help: string }[] = [
+  { v: 'any', label: 'Any', help: 'HDR or SDR doesn\'t affect the order.' },
+  { v: 'hdr', label: 'HDR', help: 'Sources labelled HDR or Dolby Vision rank higher. Needs a screen that can show HDR.' },
+  { v: 'sdr', label: 'SDR', help: 'HDR and Dolby Vision sources rank lower. HDR on a screen that can\'t show it looks washed out.' },
+]
+
+export const BITRATE_LIMITS: { v: number | null; label: string }[] = [
+  { v: null, label: 'No limit' },
+  { v: 10, label: '10' },
+  { v: 25, label: '25' },
+  { v: 50, label: '50' },
+  { v: 100, label: '100' },
+]
+
+// Common families; the player falls back to its own choice if one isn't installed.
+export const SUBTITLE_FONTS = ['Arial', 'Segoe UI', 'Verdana', 'Tahoma', 'Trebuchet MS', 'Georgia', 'Times New Roman', 'Courier New']
+
+export const SUBTITLE_COLORS: { v: string; label: string }[] = [
+  { v: '#FFFFFF', label: 'White' },
+  { v: '#FFD400', label: 'Yellow' },
+  { v: '#8EE3FF', label: 'Light blue' },
+  { v: '#A6F5A6', label: 'Light green' },
+  { v: '#FFB3B3', label: 'Pink' },
+]
+
+export const AUDIO_PROCESSING: { v: AudioProcessing; label: string; help: string }[] = [
+  { v: 'off', label: 'Off', help: 'Sound is played as it comes.' },
+  { v: 'normalize', label: 'Even out', help: 'Evens out loud and quiet stretches so dialogue and action sit closer together.' },
+  { v: 'night', label: 'Night mode', help: 'Strong compression with a limiter: explosions stay down, whispers stay audible. Good late at night.' },
+]
+
+export const CACHE_SIZES = [50, 150, 300, 600, 1200]
+export const RESUME_WAITS = [2, 4, 8, 15]
+export const TIMEOUTS = [15, 30, 60, 90]

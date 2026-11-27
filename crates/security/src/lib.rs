@@ -7,6 +7,10 @@
 //!   on every address DNS returns (so a rebinding name can't sneak a private
 //!   address past the URL check), and on every redirect hop.
 //! * Responses are size-capped while streaming, not after.
+//! * [`SafeHttpClient::allowed_trackers`] applies the same policy to torrent
+//!   trackers, which the torrent engine contacts on its own.
+//! * What it can't reach (the player's own requests, peers) is listed in
+//!   `docs/SECURITY.md` under "What the policy can't see".
 //! * [`redact_url`] strips query strings and credentials before anything is logged.
 
 mod client;
@@ -14,7 +18,7 @@ mod headers;
 mod ip;
 mod policy;
 
-pub use client::{FetchedBytes, SafeHttpClient};
+pub use client::{FetchedBytes, ResolvedPlayback, SafeHttpClient};
 pub use headers::{ALLOWED_PLAYBACK_HEADERS, validate_header};
 pub use ip::{IpClass, classify_ip};
 pub use policy::{NetworkPolicy, SharedPolicy, is_shareable_url, redact_url};

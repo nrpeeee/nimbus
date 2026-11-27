@@ -4,6 +4,7 @@
 mod commands;
 #[cfg(windows)]
 mod media_keys;
+mod private_file;
 mod secrets;
 
 use nimbus_application::AppCore;
@@ -12,6 +13,12 @@ use std::sync::Arc;
 use tauri::{Emitter, Manager};
 
 pub struct Engine(pub Arc<MpvPlayer>);
+
+/// Set once the window has started closing (see `on_window_event`).
+static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How long closing waits for playback to stop and progress to be saved. Deleting a torrent's data can be slow; if it
+/// doesn't finish, the torrent engine clears its cache the next time it starts anyway.
+const CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Portable mode: a file named `portable.txt` next to the executable keeps everything (database, logs,
 /// reports, web view storage) in a `data` folder beside it instead of the user profile.
@@ -171,10 +178,22 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Close the mpv window and save progress when the app closes.
-            if let tauri::WindowEvent::CloseRequested { .. } = event {
+            // Closing stops the player and saves progress first. That used to run right here, on the main thread, which
+            // froze the window for as long as it took. Now the window disappears at once, the stopping happens in the
+            // background (for at most CLOSE_TIMEOUT), and then the window really closes.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && !CLOSING.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                api.prevent_close();
+                let _ = window.hide();
                 let core = window.state::<Arc<AppCore>>().inner().clone();
-                let _ = tauri::async_runtime::block_on(core.stop());
+                let window = window.clone();
+                tauri::async_runtime::spawn(async move {
+                    if tokio::time::timeout(CLOSE_TIMEOUT, core.stop()).await.is_err() {
+                        tracing::warn!("stopping playback took longer than {CLOSE_TIMEOUT:?}; closing anyway");
+                    }
+                    let _ = window.destroy();
+                });
             }
         })
         .invoke_handler(tauri::generate_handler![

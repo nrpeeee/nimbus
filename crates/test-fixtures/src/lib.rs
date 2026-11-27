@@ -312,7 +312,11 @@ fn streams(ctx: &Ctx, video_id: &str, custom: bool) -> Vec<Value> {
         json!({"url": media("cam"), "name": format!("{label}\nCAM"), "description": "Sample.HDCAM.1080p.x264"}),
     ];
     if !custom {
-        list.push(json!({"infoHash": "0123456789abcdef0123456789abcdef01234567", "name": "Mock\nTorrent", "title": "A torrent source (not supported) 1080p"}));
+        list.push(json!({
+            "infoHash": "0123456789abcdef0123456789abcdef01234567", "name": "Mock\nTorrent", "title": "A torrent source (not supported) 1080p",
+            // One public tracker, and two that point inside the network (which Nimbus must not hand to the engine).
+            "sources": ["tracker:udp://93.184.216.34:1337/announce", "tracker:http://192.168.1.1/announce", "tracker:udp://127.0.0.1:6969/announce", "dht:0123456789abcdef0123456789abcdef01234567"],
+        }));
         list.push(json!({"externalUrl": "https://example.com/", "name": "Mock\nWebsite", "title": "Opens in the browser"}));
     }
     if custom {

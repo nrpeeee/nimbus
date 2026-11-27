@@ -45,6 +45,17 @@ pub fn host_ok(host: Option<&str>, port: u16) -> bool {
     host.is_some_and(|h| h == format!("127.0.0.1:{port}") || h == format!("localhost:{port}"))
 }
 
+/// A BitTorrent v1 info hash as a magnet link writes it: 40 hex digits or 32 base32 characters. Checked here too, not
+/// only where add-ons are read, because it goes straight into a magnet URI, where anything else (`&tr=…`, `&x.pe=…`)
+/// would add trackers or peers of the sender's choosing.
+pub fn is_info_hash(s: &str) -> bool {
+    match s.len() {
+        40 => s.bytes().all(|b| b.is_ascii_hexdigit()),
+        32 => s.bytes().all(|b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'2'..=b'7')),
+        _ => false,
+    }
+}
+
 /// The secret in `/t/<token>/<file name>`.
 pub fn route_token(path: &str) -> Option<&str> {
     let rest = path.strip_prefix("/t/")?;
@@ -141,6 +152,22 @@ mod tests {
         assert!(!host_ok(r.host.as_deref(), 5000));
         assert!(!host_ok(None, 5000));
         assert!(parse_request("NOT HTTP").is_none());
+    }
+
+    #[test]
+    fn info_hashes() {
+        assert!(is_info_hash("0123456789abcdef0123456789ABCDEF01234567"), "hex");
+        assert!(is_info_hash("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"), "base32");
+        for bad in [
+            "",
+            "0123456789abcdef0123456789abcdef0123456",                  // 39
+            "0123456789abcdef0123456789abcdef01234567&tr=udp://x:1",    // injection
+            "0123456789abcdef0123456789abcdef0123456g",                 // not hex
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ234561",                         // 1 isn't base32
+            "0123456789abcdef0123456789abcdef0123456789abcdef01234567", // v2 (not supported)
+        ] {
+            assert!(!is_info_hash(bad), "{bad:?}");
+        }
     }
 
     #[test]

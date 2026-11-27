@@ -40,6 +40,10 @@ pub enum SyncError {
     SignInExpired,
     #[error("this device was signed out of sync")]
     DeviceRevoked,
+    /// This sign-in was ended from another device; signing in again needs the password, not just the browser's
+    /// remembered session.
+    #[error("this sign-in was ended from another device")]
+    SessionRevoked,
     #[error("this device isn't registered with the sync server")]
     DeviceNotRegistered,
     #[error("sign-in was canceled or denied")]
@@ -93,6 +97,9 @@ pub struct TokenSet {
     pub access_token: String,
     pub refresh_token: Option<String>,
     pub expires_at: DateTime<Utc>,
+    /// The OpenID ID token, if the provider sent one (the sync server may ask for it when registering a device).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_token: Option<String>,
 }
 
 impl TokenSet {
@@ -109,6 +116,8 @@ struct TokenResponse {
     refresh_token: Option<String>,
     #[serde(default)]
     expires_in: Option<i64>,
+    #[serde(default)]
+    id_token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -222,6 +231,7 @@ impl SyncClient {
             access_token: t.access_token,
             refresh_token: t.refresh_token,
             expires_at: Utc::now() + chrono::Duration::seconds(t.expires_in.unwrap_or(300).clamp(30, 86_400)),
+            id_token: t.id_token,
         })
     }
 
@@ -241,7 +251,9 @@ impl SyncClient {
 
     // ── browser sign-in (authorization code + PKCE, loopback redirect) ──
 
-    pub async fn start_browser_login(&self, info: &ServerInfo) -> Result<BrowserLogin> {
+    /// `ask_password`: have the provider ask for the password even if the browser is still signed in
+    /// (`prompt=login`), as the sync server requires after this sign-in was ended from another device.
+    pub async fn start_browser_login(&self, info: &ServerInfo, ask_password: bool) -> Result<BrowserLogin> {
         let auth = info
             .endpoints
             .authorization_endpoint
@@ -267,6 +279,9 @@ impl SyncClient {
                 .append_pair("code_challenge_method", "S256");
             if let Some(a) = &info.config.audience {
                 q.append_pair("audience", a);
+            }
+            if ask_password {
+                q.append_pair("prompt", "login");
             }
         }
         Ok(BrowserLogin { authorize_url: url.to_string(), listener, redirect_uri, verifier, state })
@@ -372,6 +387,7 @@ impl SyncClient {
         Err(match err.map(|e| (e.error, e.message)) {
             Some((ErrorCode::Unauthorized, _)) => SyncError::Unauthorized,
             Some((ErrorCode::DeviceRevoked, _)) => SyncError::DeviceRevoked,
+            Some((ErrorCode::SessionRevoked, _)) => SyncError::SessionRevoked,
             Some((ErrorCode::DeviceNotRegistered, _)) => SyncError::DeviceNotRegistered,
             Some((_, m)) => SyncError::Server(m),
             None if status == reqwest::StatusCode::UNAUTHORIZED => SyncError::Unauthorized,
@@ -577,7 +593,7 @@ mod tests {
         assert!(info.supports_browser() && info.supports_device());
 
         // Browser: follow the authorize URL like a browser would.
-        let login = client.start_browser_login(&info).await.unwrap();
+        let login = client.start_browser_login(&info, false).await.unwrap();
         assert!(login.authorize_url.contains("code_challenge_method=S256"));
         let url = login.authorize_url.clone();
         let browser = tokio::spawn(async move { reqwest::get(url).await.unwrap().text().await.unwrap() });

@@ -10,6 +10,11 @@
 //! There's no login page: `/authorize` signs in as the `login_hint`
 //! parameter (or the default subject), and device codes are approved with
 //! [`MockOidc::approve_device`] or `GET /device?user_code=…&subject=…`.
+//!
+//! Sessions behave like Keycloak's: a browser sign-in reuses the subject's
+//! existing session (same `sid`, and `auth_time` unchanged, as with a still
+//! valid SSO cookie) unless `prompt=login` asks for the password again, which
+//! moves `auth_time` on. Each device-code sign-in is a new session.
 
 use axum::extract::{Form, Query, State};
 use axum::http::StatusCode;
@@ -38,7 +43,15 @@ struct Code {
     client_id: String,
     redirect_uri: String,
     challenge: String,
+    grant: Grant,
+}
+
+/// Who signed in, in which session, and when they last entered a password.
+#[derive(Clone)]
+struct Grant {
     subject: String,
+    sid: String,
+    auth_time: u64,
 }
 
 struct DeviceAuth {
@@ -56,8 +69,10 @@ struct Inner {
     token_ttl: Duration,
     codes: HashMap<String, Code>,
     devices: HashMap<String, DeviceAuth>,
-    /// refresh token -> subject
-    refresh: HashMap<String, String>,
+    /// refresh token -> the sign-in it continues
+    refresh: HashMap<String, Grant>,
+    /// subject -> the browser's single sign-on session (sid, auth_time), like a provider's session cookie
+    sso: HashMap<String, (String, u64)>,
     counter: u64,
 }
 
@@ -118,7 +133,24 @@ impl MockOidc {
     /// Mint an access token directly (for server tests).
     pub fn access_token(&self, subject: &str, audience: &str, ttl: Duration) -> String {
         let g = self.inner.lock().unwrap();
-        sign(&g.issuer, subject, audience, ttl)
+        sign(&g.issuer, subject, audience, ttl, json!({}))
+    }
+
+    /// An access token from identity-provider session `sid` (for server tests).
+    pub fn session_access_token(&self, subject: &str, sid: &str, ttl: Duration) -> String {
+        let g = self.inner.lock().unwrap();
+        sign(&g.issuer, subject, TEST_AUDIENCE, ttl, json!({"sid": sid}))
+    }
+
+    /// An ID token for session `sid`, saying the password was last entered at `auth_time` (Unix seconds).
+    pub fn id_token(&self, subject: &str, sid: &str, auth_time: u64) -> String {
+        let g = self.inner.lock().unwrap();
+        sign(&g.issuer, subject, TEST_CLIENT_ID, g.token_ttl, json!({"sid": sid, "auth_time": auth_time}))
+    }
+
+    /// The current time as the provider sees it (for `auth_time`).
+    pub fn now(&self) -> u64 {
+        now_secs()
     }
 }
 
@@ -126,12 +158,15 @@ fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
 }
 
-fn sign(issuer: &str, subject: &str, audience: &str, ttl: Duration) -> String {
+fn sign(issuer: &str, subject: &str, audience: &str, ttl: Duration, extra: Value) -> String {
     let now = now_secs();
-    let claims = json!({
+    let mut claims = json!({
         "iss": issuer, "sub": subject, "aud": audience,
         "iat": now, "exp": now + ttl.as_secs(), "name": format!("Test user {subject}"),
     });
+    if let (Some(c), Value::Object(extra)) = (claims.as_object_mut(), extra) {
+        c.extend(extra);
+    }
     let mut h = Header::new(Algorithm::RS256);
     h.kid = Some(TEST_KID.into());
     jsonwebtoken::encode(&h, &claims, &EncodingKey::from_rsa_pem(TEST_KEY_PEM.as_bytes()).expect("test key")).expect("sign")
@@ -154,6 +189,7 @@ pub async fn spawn_oidc_as(addr: SocketAddr, issuer: Option<String>) -> std::io:
         codes: HashMap::new(),
         devices: HashMap::new(),
         refresh: HashMap::new(),
+        sso: HashMap::new(),
         counter: 0,
     }));
     let mock = MockOidc { issuer, inner };
@@ -206,6 +242,8 @@ struct AuthorizeQuery {
     code_challenge_method: Option<String>,
     #[serde(default)]
     login_hint: Option<String>,
+    #[serde(default)]
+    prompt: Option<String>,
 }
 
 async fn authorize(State(m): State<MockOidc>, Query(q): Query<AuthorizeQuery>) -> Response {
@@ -220,7 +258,15 @@ async fn authorize(State(m): State<MockOidc>, Query(q): Query<AuthorizeQuery>) -
     let mut g = m.inner.lock().unwrap();
     let code = g.random("code-");
     let subject = q.login_hint.unwrap_or_else(|| g.default_subject.clone());
-    g.codes.insert(code.clone(), Code { client_id: q.client_id, redirect_uri: q.redirect_uri.clone(), challenge, subject });
+    // Single sign-on: the existing session is reused, and only a real password prompt moves auth_time on.
+    let (sid, auth_time) = match g.sso.get(&subject).cloned() {
+        Some((sid, _)) if q.prompt.as_deref() == Some("login") => (sid, now_secs()),
+        Some(existing) => existing,
+        None => (g.random("sid-"), now_secs()),
+    };
+    g.sso.insert(subject.clone(), (sid.clone(), auth_time));
+    let grant = Grant { subject, sid, auth_time };
+    g.codes.insert(code.clone(), Code { client_id: q.client_id, redirect_uri: q.redirect_uri.clone(), challenge, grant });
     let mut url = url_with(&q.redirect_uri, &[("code", &code)]);
     if let Some(s) = q.state {
         url = url_with(&url, &[("state", &s)]);
@@ -308,11 +354,11 @@ struct TokenForm {
     device_code: Option<String>,
 }
 
-fn tokens(g: &mut Inner, subject: String) -> Response {
-    let access = sign(&g.issuer, &subject, TEST_AUDIENCE, g.token_ttl);
-    let id_token = sign(&g.issuer, &subject, TEST_CLIENT_ID, g.token_ttl);
+fn tokens(g: &mut Inner, grant: Grant) -> Response {
+    let access = sign(&g.issuer, &grant.subject, TEST_AUDIENCE, g.token_ttl, json!({"sid": grant.sid}));
+    let id_token = sign(&g.issuer, &grant.subject, TEST_CLIENT_ID, g.token_ttl, json!({"sid": grant.sid, "auth_time": grant.auth_time}));
     let refresh = g.random("rt-");
-    g.refresh.insert(refresh.clone(), subject);
+    g.refresh.insert(refresh.clone(), grant);
     Json(json!({
         "access_token": access, "token_type": "Bearer", "expires_in": g.token_ttl.as_secs(),
         "refresh_token": refresh, "id_token": id_token, "scope": "openid profile offline_access",
@@ -335,14 +381,14 @@ async fn token(State(m): State<MockOidc>, Form(f): Form<TokenForm>) -> Response 
             if c.client_id != TEST_CLIENT_ID || f.redirect_uri.as_deref() != Some(c.redirect_uri.as_str()) || challenge != c.challenge {
                 return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant");
             }
-            tokens(&mut g, c.subject)
+            tokens(&mut g, c.grant)
         }
         "refresh_token" => {
             // Rotation: the old refresh token stops working.
-            let Some(subject) = f.refresh_token.as_deref().and_then(|t| g.refresh.remove(t)) else {
+            let Some(grant) = f.refresh_token.as_deref().and_then(|t| g.refresh.remove(t)) else {
                 return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant");
             };
-            tokens(&mut g, subject)
+            tokens(&mut g, grant)
         }
         "urn:ietf:params:oauth:grant-type:device_code" => {
             let Some(code) = f.device_code else { return oauth_error(StatusCode::BAD_REQUEST, "invalid_request") };
@@ -365,7 +411,9 @@ async fn token(State(m): State<MockOidc>, Form(f): Form<TokenForm>) -> Response 
                 None => oauth_error(StatusCode::BAD_REQUEST, "authorization_pending"),
                 Some(subject) => {
                     g.devices.remove(&code);
-                    tokens(&mut g, subject)
+                    // A TV signs in on its own: a session of its own.
+                    let grant = Grant { subject, sid: g.random("sid-"), auth_time: now_secs() };
+                    tokens(&mut g, grant)
                 }
             }
         }

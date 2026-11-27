@@ -1,0 +1,454 @@
+//! Finding sources and playing them: the source lookup (`sources`), starting and controlling playback (here), noticing
+//! trouble and moving to another source (`recovery`), and the loop that handles the player's events (`events`).
+
+mod events;
+mod recovery;
+mod sources;
+
+use crate::catalog::timed;
+use crate::settings::expand_language;
+use crate::{
+    AppCore, AppError, AppEvent, AppResult, ErrorCode, NextVideo, NowPlayingInfo, PlayerView, ProviderFailure, StreamsView, TorrentRequest,
+};
+use futures::future::join_all;
+use nimbus_domain::{HttpHeader, MediaSummary, PlayableRef, ProgressKey, StreamSource, SubtitleDescriptor};
+use nimbus_playback::{ExternalSubtitle, MediaSource, PlaybackState, PlayerEvent, ProgressThrottle, Track, TrackKind};
+use nimbus_provider_api::Resource;
+use nimbus_security::SecurityError;
+use nimbus_stream_resolver::{RankedStream, rank_streams};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+
+const PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
+const MAX_SUBTITLES_PER_PLAY: usize = 24;
+/// How long a complete source list is reused.
+const STREAMS_VIEW_TTL: Duration = Duration::from_secs(60);
+/// Once the sources are in, how much longer to wait for a slow subtitle add-on before showing them without it.
+const SUBTITLES_GRACE: Duration = Duration::from_millis(1500);
+/// How long a list with a failed add-on (or no sources) is reused: just long enough that a double click
+/// or a second screen asking at the same moment doesn't send the add-ons another round of requests.
+const STREAMS_FAILED_TTL: Duration = Duration::from_secs(5);
+/// How many sources `play` can find by id. Every list shown refreshes its own, so one still on screen keeps working.
+pub(crate) const REMEMBERED_SOURCES: usize = 1_000;
+/// How many recent source lists are kept for reuse.
+pub(crate) const REMEMBERED_SOURCE_LISTS: usize = 50;
+
+/// Local-only: the download speed this connection has recently sustained.
+const SPEED_KEY: &str = "connection_speed";
+
+/// The source that last played for a title, so Resume (and the next visit) starts from one that is known to work.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct LastSource {
+    id: String,
+}
+
+fn last_source_key(target: &PlayableRef) -> String {
+    format!("last_source:{:?}|{}|{}", target.media_type, target.id.to_stremio(), target.video_id.as_deref().unwrap_or(""))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ConnectionSpeed {
+    mbps: f64,
+}
+
+pub(crate) use events::spawn_event_pump;
+pub(crate) use recovery::{AutoSwitch, SpeedTracker, Trouble, start_deadline};
+
+/// A link check that ran out of time says so in plain words, naming where it was waiting, instead of showing a long
+/// address. Everything else keeps its usual message.
+fn link_error(url: &str, e: SecurityError) -> AppError {
+    match e {
+        SecurityError::Timeout { .. } => {
+            let host = url
+                .split("://")
+                .nth(1)
+                .and_then(|rest| rest.split(['/', '?', ':']).next())
+                .filter(|h| !h.is_empty())
+                .unwrap_or("The source");
+            AppError::new(ErrorCode::Network, format!("{host} took too long to answer. Try again in a moment, or pick another source."))
+        }
+        other => other.into(),
+    }
+}
+
+static RE_HOURS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+)\s*h").expect("static regex"));
+static RE_MINUTES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+)\s*m").expect("static regex"));
+
+/// Minutes from a runtime such as "142 min", "2h 22min" or "1h"; a bare number is minutes.
+fn runtime_minutes(s: &str) -> Option<u32> {
+    let s = s.to_ascii_lowercase();
+    let h = RE_HOURS.captures(&s).and_then(|c| c[1].parse::<u32>().ok());
+    let m = RE_MINUTES.captures(&s).and_then(|c| c[1].parse::<u32>().ok());
+    // Saturating: the string comes from an add-on, and "99999999h" must not overflow.
+    let total = if h.is_none() && m.is_none() {
+        s.trim().parse::<u32>().ok()?
+    } else {
+        h.unwrap_or(0).saturating_mul(60).saturating_add(m.unwrap_or(0))
+    };
+    (total > 0 && total < 1_000).then_some(total)
+}
+
+pub(crate) struct StreamCacheEntry {
+    pub target: PlayableRef,
+    /// Shared: `play` copies the entry out, and a copy of the source itself is not needed for that.
+    pub ranked: Arc<RankedStream>,
+    /// One list shared by every source of a lookup: up to 100 subtitles, cloned per source otherwise.
+    pub extra_subtitles: Arc<Vec<SubtitleDescriptor>>,
+    pub video_title: Option<String>,
+}
+
+pub(crate) struct NowPlaying {
+    pub summary: MediaSummary,
+    pub target: PlayableRef,
+    pub video_title: Option<String>,
+    pub stream_id: String,
+    pub stream_label: String,
+    pub provider_name: String,
+    pub binge_group: Option<String>,
+    pub next_video: Option<NextVideo>,
+    pub throttle: ProgressThrottle,
+    pub position_ms: i64,
+    pub duration_ms: i64,
+}
+
+fn stream_label(r: &RankedStream) -> String {
+    let mut parts = Vec::new();
+    if let Some(res) = r.quality.resolution {
+        parts.push(res.label().to_owned());
+    }
+    if r.quality.dolby_vision {
+        parts.push("DV".into());
+    } else if r.quality.hdr {
+        parts.push("HDR".into());
+    }
+    if parts.is_empty() {
+        parts.push(r.stream.name.clone().unwrap_or_else(|| "Source".into()).replace('\n', " "));
+    }
+    parts.join(" ")
+}
+
+impl AppCore {
+    /// Play a source previously returned by [`AppCore::streams`].
+    pub async fn play(&self, stream_id: &str, from_start: bool) -> AppResult<PlayerView> {
+        // The user chose this one themselves: start counting automatic switches afresh.
+        {
+            let mut a = self.auto_switch.lock();
+            *a = AutoSwitch::default();
+        }
+        // A newer choice wins over one still starting (or an automatic switch under way).
+        self.play_generation.fetch_add(1, Ordering::SeqCst);
+        self.play_inner(stream_id, from_start, None).await
+    }
+
+    /// `start_override` (ms) replaces the saved resume point, for switching source mid-episode.
+    async fn play_inner(&self, stream_id: &str, from_start: bool, start_override: Option<i64>) -> AppResult<PlayerView> {
+        // Which request this is. Anything that calls `play` or `stop` afterwards moves it on, and this one then gives
+        // way instead of starting a player over the newer choice.
+        let generation = self.play_generation.load(Ordering::SeqCst);
+        // One start-up at a time: two at once would each create a player, and the one replaced last would keep
+        // playing with nothing left that can stop it (and each would close the other's torrent).
+        let _one_at_a_time = self.play_lock.lock().await;
+        if self.play_generation.load(Ordering::SeqCst) != generation {
+            return Ok(self.player_view());
+        }
+        let (target, ranked, extra, video_title) = {
+            let cache = self.streams.lock();
+            let e = cache.get(stream_id).ok_or_else(|| AppError::not_found("That source is no longer available; reload the sources"))?;
+            (e.target.clone(), e.ranked.clone(), e.extra_subtitles.clone(), e.video_title.clone())
+        };
+        if !ranked.playable {
+            return Err(AppError::new(
+                ErrorCode::Blocked,
+                ranked.unsupported_reason.clone().unwrap_or_else(|| "This source can't be played".into()),
+            ));
+        }
+        // One copy of the settings for the whole start-up (the link check, the torrent choices and the player tuning all
+        // use it), so a change saved part-way through can't give them different answers.
+        let settings = self.settings().await?;
+        // Whatever was streaming before (a torrent's data) is done with.
+        self.close_torrent().await;
+        let (play_url, play_headers) = match &ranked.stream.source {
+            StreamSource::Url { url } => {
+                let headers: Vec<(String, String)> = ranked.stream.headers.iter().map(|h| (h.name.clone(), h.value.clone())).collect();
+                // Follow and validate redirects ourselves; the player gets the final URL.
+                let checked = Instant::now();
+                // Some providers resolve the real address on demand and need well over 20 s when busy, so the check gets
+                // the same allowance as a source gets to start (the connection time-out setting plus a margin).
+                let link_timeout = start_deadline(settings.network_timeout_secs);
+                let resolved = self.http.resolve_playback(url, &headers, Some(link_timeout)).await.map_err(|e| link_error(url, e))?;
+                tracing::info!(ms = checked.elapsed().as_millis() as u64, "play: link checked");
+                // Only the headers that may go to where the link ended up: credentials meant for the provider's own
+                // origin were dropped if a redirect left it, and the player mustn't send them there either.
+                let kept: Vec<HttpHeader> = ranked
+                    .stream
+                    .headers
+                    .iter()
+                    .filter(|h| resolved.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(&h.name)))
+                    .cloned()
+                    .collect();
+                (resolved.url.to_string(), kept)
+            }
+            StreamSource::Torrent { info_hash, file_idx, trackers } => {
+                self.ensure_torrent().await;
+                let backend = self
+                    .torrent_backend()
+                    .ok_or_else(|| AppError::new(ErrorCode::Player, "Torrent streaming isn't available in this build"))?;
+                if !settings.torrent_enabled {
+                    return Err(AppError::new(ErrorCode::Player, "Torrent streaming is turned off in Settings"));
+                }
+                // The engine announces to trackers itself, so they go through the same network policy as add-on URLs.
+                let trackers = self.http.allowed_trackers(trackers).await;
+                let opened = backend
+                    .open(TorrentRequest { info_hash: info_hash.clone(), file_idx: *file_idx, trackers, profile: settings.torrent_profile })
+                    .await
+                    .map_err(|m| AppError::new(ErrorCode::Player, m))?;
+                // The engine serves this on loopback itself, so the network policy (which is about add-on-supplied URLs) doesn't apply.
+                (opened.url, Vec::new())
+            }
+            _ => return Err(AppError::new(ErrorCode::Player, "This source can't be played")),
+        };
+
+        let policy = self.policy.read().map(|p| p.clone()).unwrap_or_default();
+        let provider_names: std::collections::HashMap<String, String> =
+            self.enabled_providers().iter().map(|p| (p.provider_id().to_owned(), p.manifest().name.clone())).collect();
+        let subtitles: Vec<ExternalSubtitle> = ranked
+            .stream
+            .subtitles
+            .iter()
+            .chain(extra.iter())
+            .filter(|_| settings.addon_subtitles)
+            .filter(|s| policy.check_url(&s.url).is_ok())
+            .take(MAX_SUBTITLES_PER_PLAY)
+            .map(|s| ExternalSubtitle {
+                url: s.url.clone(),
+                lang: s.lang.clone(),
+                // Label the track with where it came from, so several subtitles
+                // in one language can be told apart.
+                title: s.label.clone().or_else(|| provider_names.get(&s.provider_id).cloned()),
+            })
+            .collect();
+
+        let summary = self
+            .summary_for(if target.video_id.is_some() { nimbus_domain::MediaType::Series } else { target.media_type }, &target.id)
+            .await?;
+        let key = ProgressKey { media_id: target.id.clone(), video_id: target.video_id.clone().unwrap_or_default() };
+        let start_ms = if from_start {
+            None
+        } else if let Some(at) = start_override {
+            Some(at)
+        } else {
+            let k = key.clone();
+            self.pdb(move |s| s.get_progress(&k)).await?.and_then(|p| p.resume_position_ms())
+        };
+        let title = match &video_title {
+            Some(v) => format!("{} — {v}", summary.name),
+            None => summary.name.clone(),
+        };
+        let source = MediaSource {
+            url: play_url,
+            headers: play_headers,
+            title,
+            start_ms,
+            subtitles,
+            audio_languages: settings.audio_languages.iter().flat_map(|l| expand_language(l)).collect(),
+            subtitle_languages: settings.subtitle_languages.iter().flat_map(|l| expand_language(l)).collect(),
+            tuning: settings.tuning(),
+            dolby_vision: ranked.quality.dolby_vision,
+        };
+
+        // The slow part (the link check, finding torrent peers) is over: if something newer was asked for meanwhile,
+        // give way to it rather than start this one.
+        if self.play_generation.load(Ordering::SeqCst) != generation {
+            tracing::info!("play: a newer request came in while this one was starting; dropping it");
+            if matches!(ranked.stream.source, StreamSource::Torrent { .. }) {
+                self.close_torrent().await;
+            }
+            return Ok(self.player_view());
+        }
+
+        // Save where the previous session got to before replacing it.
+        self.flush_progress(false).await;
+
+        let label = stream_label(&ranked);
+        let next_video = self.next_video(&target);
+        *self.now_playing.lock() = Some(NowPlaying {
+            summary,
+            target,
+            video_title,
+            stream_id: stream_id.to_owned(),
+            stream_label: label,
+            provider_name: ranked.stream.provider_name.clone(),
+            binge_group: ranked.stream.binge_group.clone(),
+            next_video,
+            throttle: ProgressThrottle::new(PROGRESS_INTERVAL),
+            position_ms: start_ms.unwrap_or(0),
+            duration_ms: 0,
+        });
+
+        {
+            let mut t = self.trouble.lock();
+            *t = Trouble::new(
+                matches!(ranked.stream.source, StreamSource::Url { .. }),
+                ranked.quality.size_bytes,
+                start_deadline(settings.network_timeout_secs),
+            );
+        }
+        self.forget_subtitle_language();
+        self.compat_reset();
+        let player = self.player.clone();
+        let handed_over = Instant::now();
+        let r = tokio::task::spawn_blocking(move || player.prepare(source))
+            .await
+            .map_err(|e| AppError::new(ErrorCode::Player, e.to_string()))?;
+        tracing::info!(ms = handed_over.elapsed().as_millis() as u64, "play: player started loading");
+        if let Err(e) = r {
+            {
+                let mut np = self.now_playing.lock();
+                *np = None;
+            }
+            self.close_torrent().await;
+            return Err(e.into());
+        }
+        Ok(self.player_view())
+    }
+
+    pub fn player_view(&self) -> PlayerView {
+        let now_playing = self.now_playing.lock().as_ref().map(|n| NowPlayingInfo {
+            summary: n.summary.clone(),
+            binge_group: n.binge_group.clone(),
+            next_video: n.next_video.clone(),
+            video_id: n.target.video_id.clone(),
+            video_title: n.video_title.clone(),
+            stream_id: n.stream_id.clone(),
+            stream_label: n.stream_label.clone(),
+            provider_name: n.provider_name.clone(),
+        });
+        PlayerView { snapshot: self.player.snapshot(), now_playing }
+    }
+
+    /// Persist the current position. `ended` marks the item finished.
+    pub(crate) async fn flush_progress(&self, ended: bool) {
+        let job = self.now_playing.lock().as_mut().and_then(|n| {
+            let (pos, dur) = if ended && n.duration_ms > 0 { (n.duration_ms, n.duration_ms) } else { (n.position_ms, n.duration_ms) };
+            if dur <= 0 || pos <= 0 {
+                return None;
+            }
+            n.throttle.mark(pos, Instant::now());
+            Some((n.summary.clone(), n.target.video_id.clone().unwrap_or_default(), n.video_title.clone(), pos, dur))
+        });
+        if let Some((summary, vid, vtitle, pos, dur)) = job {
+            let watched_percent = self.settings().await.map_or(nimbus_domain::DEFAULT_WATCHED_PERCENT, |s| s.watched_percent);
+            match self.pdb(move |s| s.save_progress_at(&summary, &vid, vtitle.as_deref(), pos, dur, watched_percent)).await {
+                Ok(_) => {
+                    self.emit(AppEvent::LibraryChanged);
+                    self.sync_poke();
+                }
+                Err(e) => tracing::warn!("progress not saved: {e}"),
+            }
+        }
+    }
+
+    pub async fn stop(&self) -> AppResult<()> {
+        // A source still starting shouldn't begin playing after this.
+        self.play_generation.fetch_add(1, Ordering::SeqCst);
+        self.flush_progress(false).await;
+        let player = self.player.clone();
+        tokio::task::spawn_blocking(move || player.stop()).await.map_err(|e| AppError::new(ErrorCode::Player, e.to_string()))??;
+        {
+            let mut np = self.now_playing.lock();
+            *np = None;
+        }
+        self.close_torrent().await;
+        Ok(())
+    }
+
+    pub fn pause(&self) -> AppResult<()> {
+        Ok(self.player.pause()?)
+    }
+    pub fn resume_playback(&self) -> AppResult<()> {
+        Ok(self.player.play()?)
+    }
+    pub fn seek(&self, position_ms: i64) -> AppResult<()> {
+        {
+            let mut t = self.trouble.lock();
+            t.last_seek = Some(Instant::now());
+        }
+        Ok(self.player.seek(position_ms)?)
+    }
+    pub fn select_audio_track(&self, id: i64) -> AppResult<()> {
+        Ok(self.player.select_audio_track(id)?)
+    }
+    pub fn select_subtitle_track(&self, id: Option<i64>) -> AppResult<()> {
+        Ok(self.player.select_subtitle_track(id)?)
+    }
+    pub fn set_subtitle_delay(&self, ms: i64) -> AppResult<()> {
+        if ms.abs() > 600_000 {
+            return Err(AppError::invalid("Subtitle delay is limited to ±10 minutes"));
+        }
+        self.player.set_subtitle_delay(ms)?;
+        self.note_manual_delay(ms);
+        Ok(())
+    }
+    /// Shift the sound against the picture. Limited to ±1 minute; real offsets are fractions of a second.
+    pub fn set_audio_delay(&self, ms: i64) -> AppResult<()> {
+        if ms.abs() > 60_000 {
+            return Err(AppError::invalid("Audio delay is limited to ±1 minute"));
+        }
+        Ok(self.player.set_audio_delay(ms)?)
+    }
+
+    /// The audio outputs this device offers (asks the audio system, so it runs off the async threads).
+    pub async fn audio_devices(&self) -> Vec<nimbus_playback::AudioDevice> {
+        let player = self.player.clone();
+        tokio::task::spawn_blocking(move || player.audio_devices()).await.unwrap_or_default()
+    }
+
+    pub fn set_volume(&self, v: f64) -> AppResult<()> {
+        Ok(self.player.set_volume(v)?)
+    }
+    pub fn set_muted(&self, m: bool) -> AppResult<()> {
+        Ok(self.player.set_muted(m)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{link_error, runtime_minutes, start_deadline};
+    use nimbus_security::SecurityError;
+    use std::time::Duration;
+
+    #[test]
+    fn a_link_check_that_timed_out_is_explained_in_plain_words() {
+        let timed_out = SecurityError::Timeout { url: "https://pengu.uk/direct/x/video.mkv?token=secret".into() };
+        let e = link_error("https://pengu.uk/direct/x/video.mkv?token=secret", timed_out);
+        assert!(e.message.starts_with("pengu.uk took too long to answer"), "{}", e.message);
+        assert!(!e.message.contains("token") && !e.message.contains("video.mkv"), "no address in the message: {}", e.message);
+        // Other failures keep their own wording.
+        let blocked = link_error("https://x.example/v", SecurityError::HttpStatus { status: 404, url: "u".into() });
+        assert!(blocked.message.contains("404"), "{}", blocked.message);
+    }
+
+    #[test]
+    fn a_source_gets_the_connection_timeout_plus_a_margin_to_start() {
+        // The default 30 s timeout gives 40 s: a provider that needs ~27 s to open a stream is no longer abandoned at 25 s.
+        assert_eq!(start_deadline(30), Duration::from_secs(40));
+        assert!(start_deadline(30) > Duration::from_secs(27));
+        // A short timeout never drops below the floor; a long one is respected.
+        assert_eq!(start_deadline(5), Duration::from_secs(25));
+        assert_eq!(start_deadline(120), Duration::from_secs(130));
+    }
+
+    #[test]
+    fn runtimes() {
+        assert_eq!(runtime_minutes("142 min"), Some(142));
+        assert_eq!(runtime_minutes("2h 22min"), Some(142));
+        assert_eq!(runtime_minutes("1h"), Some(60));
+        assert_eq!(runtime_minutes("45"), Some(45));
+        assert_eq!(runtime_minutes("soon"), None);
+    }
+}

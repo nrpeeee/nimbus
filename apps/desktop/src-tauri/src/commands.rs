@@ -12,6 +12,13 @@ use tauri::State;
 type Core<'a> = State<'a, Arc<AppCore>>;
 type R<T> = Result<T, AppError>;
 
+/// Run work that can block (a call into libmpv, which waits while mpv is busy opening a slow stream; a Windows display
+/// query) on the blocking pool. A command that isn't `async` runs on the main thread, which also runs the window, so
+/// blocking work there freezes the whole app until it returns.
+async fn off_main_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> R<T> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| AppError::new(ErrorCode::Player, e.to_string()))
+}
+
 #[tauri::command]
 pub async fn app_status(core: Core<'_>) -> R<AppStatus> {
     core.status().await
@@ -68,20 +75,25 @@ pub struct EngineStatus {
     embedded: bool,
 }
 
+/// The first call loads libmpv, which takes a moment.
 #[tauri::command]
-pub fn player_engine(engine: State<'_, Engine>) -> EngineStatus {
-    let embedded = engine.0.is_embedded();
-    match engine.0.probe() {
-        Ok(detail) => EngineStatus { available: true, detail, embedded },
-        Err(detail) => EngineStatus { available: false, detail, embedded: false },
-    }
+pub async fn player_engine(engine: State<'_, Engine>) -> R<EngineStatus> {
+    let player = engine.0.clone();
+    off_main_thread(move || {
+        let embedded = player.is_embedded();
+        match player.probe() {
+            Ok(detail) => EngineStatus { available: true, detail, embedded },
+            Err(detail) => EngineStatus { available: false, detail, embedded: false },
+        }
+    })
+    .await
 }
 
 /// Whether the screen can show HDR and Windows has it switched on, so Settings can warn when "HDR output" would
 /// only wash the picture out. `None` when this can't be told (not Windows, or Windows didn't say).
 #[tauri::command]
-pub fn display_hdr() -> Option<nimbus_playback_mpv::display::DisplayHdr> {
-    nimbus_playback_mpv::display::display_hdr()
+pub async fn display_hdr() -> R<Option<nimbus_playback_mpv::display::DisplayHdr>> {
+    off_main_thread(nimbus_playback_mpv::display::display_hdr).await
 }
 
 /// Enter or leave fullscreen; returns the new state.
@@ -199,43 +211,51 @@ pub fn player_state(core: Core<'_>) -> PlayerView {
 }
 
 #[tauri::command]
-pub fn player_pause(core: Core<'_>) -> R<()> {
-    core.pause()
+pub async fn player_pause(core: Core<'_>) -> R<()> {
+    let core = core.inner().clone();
+    off_main_thread(move || core.pause()).await?
 }
 
 #[tauri::command]
-pub fn player_resume(core: Core<'_>) -> R<()> {
-    core.resume_playback()
+pub async fn player_resume(core: Core<'_>) -> R<()> {
+    let core = core.inner().clone();
+    off_main_thread(move || core.resume_playback()).await?
 }
 
 #[tauri::command]
-pub fn player_seek(core: Core<'_>, position_ms: i64) -> R<()> {
-    core.seek(position_ms)
+pub async fn player_seek(core: Core<'_>, position_ms: i64) -> R<()> {
+    let core = core.inner().clone();
+    off_main_thread(move || core.seek(position_ms)).await?
 }
 
 #[tauri::command]
-pub fn player_audio(core: Core<'_>, track_id: i64) -> R<()> {
-    core.select_audio_track(track_id)
+pub async fn player_audio(core: Core<'_>, track_id: i64) -> R<()> {
+    let core = core.inner().clone();
+    off_main_thread(move || core.select_audio_track(track_id)).await?
 }
 
 #[tauri::command]
-pub fn player_subtitle(core: Core<'_>, track_id: Option<i64>) -> R<()> {
-    core.select_subtitle_track(track_id)
+pub async fn player_subtitle(core: Core<'_>, track_id: Option<i64>) -> R<()> {
+    let core = core.inner().clone();
+    off_main_thread(move || core.select_subtitle_track(track_id)).await?
 }
 
 #[tauri::command]
-pub fn player_sub_delay(core: Core<'_>, delay_ms: i64) -> R<()> {
-    core.set_subtitle_delay(delay_ms)
+pub async fn player_sub_delay(core: Core<'_>, delay_ms: i64) -> R<()> {
+    let core = core.inner().clone();
+    off_main_thread(move || core.set_subtitle_delay(delay_ms)).await?
 }
 
 #[tauri::command]
-pub fn player_volume(core: Core<'_>, volume: f64) -> R<()> {
-    core.set_volume(volume)
+pub async fn player_volume(core: Core<'_>, volume: f64) -> R<()> {
+    let core = core.inner().clone();
+    off_main_thread(move || core.set_volume(volume)).await?
 }
 
 #[tauri::command]
-pub fn player_mute(core: Core<'_>, muted: bool) -> R<()> {
-    core.set_muted(muted)
+pub async fn player_mute(core: Core<'_>, muted: bool) -> R<()> {
+    let core = core.inner().clone();
+    off_main_thread(move || core.set_muted(muted)).await?
 }
 
 #[tauri::command]
@@ -405,13 +425,16 @@ pub fn video_choices() -> VideoChoices {
 
 /// Decoder, codec, resolution, bitrate and dropped frames, for the stats overlay.
 #[tauri::command]
-pub fn player_stats(core: Core<'_>) -> Option<nimbus_playback::PlaybackStats> {
-    core.playback_stats()
+/// Asked for every second while the stats panel is open, and each call reads several properties from mpv.
+pub async fn player_stats(core: Core<'_>) -> R<Option<nimbus_playback::PlaybackStats>> {
+    let core = core.inner().clone();
+    off_main_thread(move || core.playback_stats()).await
 }
 
 #[tauri::command]
-pub fn player_audio_delay(core: Core<'_>, delay_ms: i64) -> R<()> {
-    core.set_audio_delay(delay_ms)
+pub async fn player_audio_delay(core: Core<'_>, delay_ms: i64) -> R<()> {
+    let core = core.inner().clone();
+    off_main_thread(move || core.set_audio_delay(delay_ms)).await?
 }
 
 /// The audio outputs this computer offers, for Settings → Audio.
@@ -447,10 +470,13 @@ pub async fn diagnostics_preview(core: Core<'_>, description: Option<String>) ->
 /// Open the newest saved diagnostic report in the default app (or, with `folder`, the folder it is in).
 /// The page can't choose what is opened: it is always the newest file in the app's own `diagnostics` folder.
 #[tauri::command]
-pub fn diagnostics_open(core: Core<'_>, folder: bool) -> R<()> {
+pub async fn diagnostics_open(core: Core<'_>, folder: bool) -> R<()> {
     let file = core.latest_report_path().ok_or_else(|| AppError::not_found("No report has been saved yet"))?;
     let target = if folder { file.parent().map(|p| p.to_path_buf()).unwrap_or(file) } else { file };
-    open::that_detached(&target).map_err(|e| AppError::new(ErrorCode::Storage, format!("couldn't open it: {e}")))
+    // Asking the system to open something can take a moment on Windows.
+    off_main_thread(move || open::that_detached(&target))
+        .await?
+        .map_err(|e| AppError::new(ErrorCode::Storage, format!("couldn't open it: {e}")))
 }
 
 #[tauri::command]

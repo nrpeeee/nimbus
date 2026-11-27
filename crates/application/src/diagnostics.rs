@@ -12,10 +12,11 @@
 //! stats, add-on health, recent logs) that the user can copy or attach to a bug
 //! report.
 
+use parking_lot::Mutex;
 use regex::Regex;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 const DIR: &str = "crash-reports";
 const KEEP: usize = 10;
@@ -186,7 +187,7 @@ impl RotatingLog {
 impl std::io::Write for &RotatingLog {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         // Logging must never take the app down: a full disk or a locked file just drops the line.
-        let Ok(mut state) = self.state.lock() else { return Ok(buf.len()) };
+        let mut state = self.state.lock();
         if state.1 + buf.len() as u64 > LOG_MAX_BYTES {
             self.rotate(&mut state);
         }
@@ -199,9 +200,7 @@ impl std::io::Write for &RotatingLog {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        if let Ok(mut state) = self.state.lock()
-            && let Some(f) = state.0.as_mut()
-        {
+        if let Some(f) = self.state.lock().0.as_mut() {
             let _ = f.flush();
         }
         Ok(())

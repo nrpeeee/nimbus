@@ -295,6 +295,11 @@ pub struct RegisterDevice {
     pub device_id: Uuid,
     pub name: String,
     pub platform: String,
+    /// The ID token from the same sign-in, when the provider issued one. Only needed to register again under an
+    /// identity-provider session that was signed out from another device: it shows when the person last entered
+    /// their password (`auth_time`), which a copied refresh token can't fake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_token: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -349,6 +354,9 @@ pub enum ErrorCode {
     Unauthorized,
     DeviceNotRegistered,
     DeviceRevoked,
+    /// The identity-provider session behind this token was signed out from another device. Registering a device
+    /// with it needs a fresh sign-in (the password entered again).
+    SessionRevoked,
     BadRequest,
     NotFound,
     Internal,

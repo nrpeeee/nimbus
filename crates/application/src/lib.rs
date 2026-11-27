@@ -4,6 +4,7 @@
 //! [`AppCore`]. It owns the provider registry, storage, network policy and the
 //! platform player, and exposes use cases with UI-ready return types.
 
+mod cache;
 mod catalog;
 pub mod commands;
 mod compat;
@@ -37,11 +38,12 @@ use nimbus_local_store::Store;
 use nimbus_playback::{EventSink, Player, PlayerEvent};
 use nimbus_provider_api::MediaProvider;
 use nimbus_security::{NetworkPolicy, SafeHttpClient, SharedPolicy};
+use parking_lot::{Mutex, RwLock};
 use playback::{AutoSwitch, NowPlaying, SpeedTracker, StreamCacheEntry, Trouble};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -91,12 +93,13 @@ pub struct AppCore {
     pub(crate) events: broadcast::Sender<AppEvent>,
     /// Timings and failures of recent add-on requests.
     pub(crate) requests: Arc<health::RequestLog>,
-    pub(crate) streams: Mutex<HashMap<String, StreamCacheEntry>>,
+    pub(crate) streams: Mutex<cache::Lru<String, StreamCacheEntry>>,
     /// The source last recorded as working for a title, so resuming doesn't write the same preference again.
     pub(crate) last_source_note: Mutex<Option<(String, String)>>,
     /// Recently fetched source lists by target, so asking again within a minute is instant.
-    pub(crate) streams_view: Mutex<HashMap<String, (std::time::Instant, std::time::Duration, StreamsView)>>,
-    /// One lock per target, so identical lookups wait for each other instead of all asking the add-ons at once.
+    pub(crate) streams_view: Mutex<cache::Lru<String, StreamsView>>,
+    /// One lock per target, so identical lookups wait for each other instead of all asking the add-ons at once. An
+    /// entry lives only while a lookup for that target is under way.
     pub(crate) streams_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Watches the current playback for trouble that warrants trying another source.
     pub(crate) trouble: Mutex<Trouble>,
@@ -108,7 +111,11 @@ pub struct AppCore {
     /// How to start the engine the first time a torrent source is needed (and torrents are turned on).
     pub(crate) torrent_factory: RwLock<Option<TorrentFactory>>,
     pub(crate) torrent_start: tokio::sync::Mutex<()>,
-    pub(crate) details: Mutex<HashMap<MediaId, MediaDetails>>,
+    /// Held while a source starts (see `play_inner`), so two start-ups never overlap.
+    pub(crate) play_lock: tokio::sync::Mutex<()>,
+    /// Moved on by every `play` and `stop`; a start-up that sees it change gives way to the newer request.
+    pub(crate) play_generation: std::sync::atomic::AtomicU64,
+    pub(crate) details: Mutex<cache::Lru<MediaId, MediaDetails>>,
     pub(crate) now_playing: Mutex<Option<NowPlaying>>,
     /// Settings → Subtitles → remember the delay per language (mirrors the saved setting).
     pub(crate) remember_sub_delay: std::sync::atomic::AtomicBool,
@@ -164,17 +171,19 @@ impl AppCore {
             player,
             events,
             requests: Arc::new(health::RequestLog::default()),
-            streams: Mutex::new(HashMap::new()),
+            streams: Mutex::new(cache::Lru::new(playback::REMEMBERED_SOURCES)),
             last_source_note: Mutex::new(None),
-            streams_view: Mutex::new(HashMap::new()),
+            streams_view: Mutex::new(cache::Lru::new(playback::REMEMBERED_SOURCE_LISTS)),
             streams_locks: Mutex::new(HashMap::new()),
             torrent: RwLock::new(None),
             torrent_factory: RwLock::new(None),
             torrent_start: tokio::sync::Mutex::new(()),
+            play_lock: tokio::sync::Mutex::new(()),
+            play_generation: std::sync::atomic::AtomicU64::new(0),
             trouble: Mutex::new(Trouble::idle()),
             auto_switch: Mutex::new(AutoSwitch::default()),
             speed: Mutex::new(SpeedTracker::default()),
-            details: Mutex::new(HashMap::new()),
+            details: Mutex::new(cache::Lru::new(catalog::REMEMBERED_DETAILS)),
             now_playing: Mutex::new(None),
             remember_sub_delay: std::sync::atomic::AtomicBool::new(remember_delay),
             sub_delay_lang: Mutex::new(None),
@@ -206,7 +215,8 @@ impl AppCore {
 
     /// Let torrent sources play through `backend`.
     pub fn set_torrent_backend(&self, backend: Arc<dyn TorrentBackend>) {
-        if let Ok(mut t) = self.torrent.write() {
+        {
+            let mut t = self.torrent.write();
             *t = Some(backend);
         }
         self.clear_streams_view(); // torrent sources were ranked as unplayable until now
@@ -215,7 +225,8 @@ impl AppCore {
     /// Offer a way to start the torrent engine on demand. Nothing starts until a torrent source is listed or played
     /// with torrents turned on; turning them off later does not stop an engine that is already running.
     pub fn set_torrent_factory(&self, factory: TorrentFactory) {
-        if let Ok(mut f) = self.torrent_factory.write() {
+        {
+            let mut f = self.torrent_factory.write();
             *f = Some(factory);
         }
     }
@@ -226,7 +237,7 @@ impl AppCore {
         if self.torrent_backend().is_some() {
             return;
         }
-        let Some(factory) = self.torrent_factory.read().ok().and_then(|f| f.clone()) else { return };
+        let Some(factory) = self.torrent_factory.read().clone() else { return };
         let _one_at_a_time = self.torrent_start.lock().await;
         if self.torrent_backend().is_some() {
             return;
@@ -242,7 +253,7 @@ impl AppCore {
     }
 
     pub(crate) fn torrent_backend(&self) -> Option<Arc<dyn TorrentBackend>> {
-        self.torrent.read().ok().and_then(|t| t.clone())
+        self.torrent.read().clone()
     }
 
     /// Stop streaming and delete the torrent's data (a no-op without an engine).
@@ -253,9 +264,7 @@ impl AppCore {
     }
 
     pub(crate) fn clear_streams_view(&self) {
-        if let Ok(mut c) = self.streams_view.lock() {
-            c.clear();
-        }
+        self.streams_view.lock().clear();
     }
 
     /// Run a closure against the main database on the blocking pool (add-ons, caches, sync, device-wide settings).
@@ -280,7 +289,7 @@ impl AppCore {
         f: impl FnOnce(&mut Store) -> Result<T, nimbus_local_store::StoreError> + Send + 'static,
     ) -> AppResult<T> {
         tokio::task::spawn_blocking(move || {
-            let mut s = store.lock().map_err(|_| AppError::new(ErrorCode::Storage, "database lock poisoned"))?;
+            let mut s = store.lock();
             f(&mut s).map_err(AppError::from)
         })
         .await
@@ -288,7 +297,7 @@ impl AppCore {
     }
 
     pub(crate) fn enabled_providers(&self) -> Vec<Arc<dyn MediaProvider>> {
-        self.providers.read().map(|p| p.iter().filter(|i| i.enabled).map(|i| i.provider.clone()).collect()).unwrap_or_default()
+        self.providers.read().iter().filter(|i| i.enabled).map(|i| i.provider.clone()).collect()
     }
 
     pub async fn status(&self) -> AppResult<AppStatus> {
@@ -298,7 +307,7 @@ impl AppCore {
             data_dir: self.data_dir.display().to_string(),
             device_id,
             outbox_pending,
-            torrent_available: self.torrent_backend().is_some() || self.torrent_factory.read().is_ok_and(|f| f.is_some()),
+            torrent_available: self.torrent_backend().is_some() || self.torrent_factory.read().is_some(),
         })
     }
 }

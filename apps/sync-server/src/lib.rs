@@ -71,6 +71,59 @@ pub struct AppState {
     db: PgPool,
     verifier: Arc<OidcVerifier>,
     client_config: Arc<ClientConfig>,
+    users: Arc<UserCache>,
+}
+
+/// Which account a token's (issuer, subject) belongs to, remembered for a minute so that an ordinary request doesn't
+/// need a database read just to find out who it's from.
+///
+/// Safe to be briefly out of date: requests that read or write the account also need a registered device, which is
+/// checked in the database every time, and registering one (the only way to start using an account again after its
+/// data was deleted, possibly through another server instance) always looks the account up afresh.
+#[derive(Default)]
+struct UserCache {
+    entries: std::sync::Mutex<std::collections::HashMap<(String, String), CachedUser>>,
+}
+
+struct CachedUser {
+    id: Uuid,
+    display_name: Option<String>,
+    at: std::time::Instant,
+}
+
+const USER_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+const USER_CACHE_MAX: usize = 10_000;
+
+impl UserCache {
+    fn get(&self, issuer: &str, subject: &str, display_name: Option<&str>) -> Option<Uuid> {
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let e = entries.get(&(issuer.to_owned(), subject.to_owned()))?;
+        // A changed display name goes to the database so it gets saved.
+        (e.at.elapsed() < USER_CACHE_TTL && (display_name.is_none() || e.display_name.as_deref() == display_name)).then_some(e.id)
+    }
+
+    fn put(&self, issuer: &str, subject: &str, display_name: Option<&str>, id: Uuid) {
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if entries.len() >= USER_CACHE_MAX {
+            entries.retain(|_, e| e.at.elapsed() < USER_CACHE_TTL);
+            if entries.len() >= USER_CACHE_MAX {
+                entries.clear();
+            }
+        }
+        let display_name = display_name.map(str::to_owned);
+        entries.insert((issuer.to_owned(), subject.to_owned()), CachedUser { id, display_name, at: std::time::Instant::now() });
+    }
+
+    fn forget(&self, id: Uuid) {
+        self.entries.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, e| e.id != id);
+    }
+}
+
+/// The account for a verified token, from the database (and remembered).
+async fn lookup_user(s: &AppState, issuer: &str, subject: &str, display_name: Option<&str>) -> ApiResult<Uuid> {
+    let id = db::user_for(&s.db, issuer, subject, display_name).await?;
+    s.users.put(issuer, subject, display_name, id);
+    Ok(id)
 }
 
 impl AppState {
@@ -85,6 +138,7 @@ impl AppState {
                 scopes: config.scopes.clone(),
                 audience: config.token_audience.clone(),
             }),
+            users: Arc::default(),
         })
     }
 }
@@ -171,7 +225,12 @@ type ApiResult<T> = Result<T, ApiFailure>;
 /// A verified user. The user id comes only from the token.
 pub struct Authed {
     user: Uuid,
+    issuer: String,
+    subject: String,
+    display_name: Option<String>,
     device: Option<Uuid>,
+    /// The identity-provider session the token came from, when the provider names it.
+    session: Option<String>,
 }
 
 fn device_header(h: &HeaderMap) -> ApiResult<Option<Uuid>> {
@@ -185,9 +244,12 @@ impl FromRequestParts<AppState> for Authed {
     type Rejection = ApiFailure;
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> ApiResult<Self> {
         let token = bearer(parts.headers.get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()))?;
-        let Principal { issuer, subject, display_name } = state.verifier.verify(token).await?;
-        let user = db::user_for(&state.db, &issuer, &subject, display_name.as_deref()).await?;
-        Ok(Self { user, device: device_header(&parts.headers)? })
+        let Principal { issuer, subject, display_name, session } = state.verifier.verify(token).await?;
+        let user = match state.users.get(&issuer, &subject, display_name.as_deref()) {
+            Some(id) => id,
+            None => lookup_user(state, &issuer, &subject, display_name.as_deref()).await?,
+        };
+        Ok(Self { user, issuer, subject, display_name, device: device_header(&parts.headers)?, session })
     }
 }
 
@@ -202,7 +264,7 @@ impl FromRequestParts<AppState> for OnDevice {
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> ApiResult<Self> {
         let a = Authed::from_request_parts(parts, state).await?;
         let device = a.device.ok_or_else(|| ApiFailure::bad(format!("{DEVICE_HEADER} header required")))?;
-        match db::touch_device(&state.db, a.user, device).await? {
+        match db::touch_device(&state.db, a.user, device, a.session.as_deref()).await? {
             db::DeviceState::Active => Ok(Self { user: a.user, device }),
             db::DeviceState::Revoked => {
                 Err(ApiFailure(StatusCode::FORBIDDEN, ErrorCode::DeviceRevoked, "this device was signed out".into()))
@@ -220,7 +282,9 @@ async fn client_config(State(s): State<AppState>) -> Json<ClientConfig> {
     Json((*s.client_config).clone())
 }
 
-async fn register(State(s): State<AppState>, a: Authed, Json(req): Json<RegisterDevice>) -> ApiResult<Json<DeviceInfo>> {
+async fn register(State(s): State<AppState>, mut a: Authed, Json(req): Json<RegisterDevice>) -> ApiResult<Json<DeviceInfo>> {
+    // Always from the database: the account may have been deleted (and its id retired) since it was remembered.
+    a.user = lookup_user(&s, &a.issuer, &a.subject, a.display_name.as_deref()).await?;
     let name = req.name.trim();
     let platform = req.platform.trim();
     if name.is_empty() || name.chars().count() > 100 || platform.is_empty() || platform.chars().count() > 40 {
@@ -229,9 +293,43 @@ async fn register(State(s): State<AppState>, a: Authed, Json(req): Json<Register
     if a.device.is_some_and(|d| d != req.device_id) {
         return Err(ApiFailure::bad("device header and body disagree"));
     }
-    match db::register_device(&s.db, a.user, req.device_id, name, platform).await? {
+    if let Some(session) = a.session.as_deref()
+        && let Some(revoked_at) = db::session_revoked_at(&s.db, a.user, session).await?
+        && !signed_in_since(&s, &a, session, req.id_token.as_deref(), revoked_at).await
+    {
+        return Err(ApiFailure(
+            StatusCode::FORBIDDEN,
+            ErrorCode::SessionRevoked,
+            "this sign-in was ended from another device; sign in again with your password to use it here".into(),
+        ));
+    }
+    match db::register_device(&s.db, a.user, req.device_id, name, platform, a.session.as_deref()).await? {
         Some(d) => Ok(Json(d)),
         None => Err(ApiFailure(StatusCode::FORBIDDEN, ErrorCode::DeviceRevoked, "this device id was revoked; register a new one".into())),
+    }
+}
+
+/// Whether `id_token` proves the person entered their password in this session after it was revoked. Without it, the
+/// revoked device's own refresh token could keep minting access tokens for the session and register a "new" device.
+async fn signed_in_since(
+    s: &AppState,
+    a: &Authed,
+    session: &str,
+    id_token: Option<&str>,
+    revoked_at: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    let Some(token) = id_token else { return false };
+    match s.verifier.verify_id_token(token, &s.client_config.client_id).await {
+        Ok(sign_in) => {
+            sign_in.subject == a.subject
+                && sign_in.session.as_deref() == Some(session)
+                // Whole seconds: a password entered in the same second as the revoke counts as after it.
+                && sign_in.auth_time.is_some_and(|t| t >= revoked_at.timestamp())
+        }
+        Err(e) => {
+            tracing::info!("register: ID token refused: {e}");
+            false
+        }
     }
 }
 
@@ -278,12 +376,15 @@ async fn push(State(s): State<AppState>, d: OnDevice, Json(req): Json<PushReques
     Ok(Json(db::push(&s.db, d.user, d.device, req.operations, nimbus_security::is_shareable_url).await?))
 }
 
-async fn account(State(s): State<AppState>, a: Authed) -> ApiResult<Json<AccountInfo>> {
-    Ok(Json(db::account(&s.db, a.user).await?))
+// Both need a registered device that is still signed in: a device that was signed out from another one must not be
+// able to read the account or, worse, delete everything in it.
+async fn account(State(s): State<AppState>, d: OnDevice) -> ApiResult<Json<AccountInfo>> {
+    Ok(Json(db::account(&s.db, d.user).await?))
 }
 
-async fn delete_data(State(s): State<AppState>, a: Authed) -> ApiResult<Json<serde_json::Value>> {
-    let n = db::delete_account_data(&s.db, a.user).await?;
+async fn delete_data(State(s): State<AppState>, d: OnDevice) -> ApiResult<Json<serde_json::Value>> {
+    let n = db::delete_account_data(&s.db, d.user).await?;
+    s.users.forget(d.user);
     tracing::info!(records = n, "account data deleted");
     Ok(Json(serde_json::json!({ "recordsDeleted": n })))
 }

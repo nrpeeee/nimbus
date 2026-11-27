@@ -209,3 +209,122 @@ async fn a_connection_that_drops_mid_playback_is_retried_once_before_switching_s
     eventually(|| async { prepared() == 3 }).await;
     assert_ne!(url_of(2), url_of(0), "switched to another source");
 }
+
+#[tokio::test]
+async fn two_plays_at_once_start_one_player_and_the_newer_choice_wins() {
+    let addr = mock().await;
+    let (core, fake) = core_with_fake().await;
+    core.approve_host(&addr.to_string()).await.unwrap();
+    core.install_provider(&format!("http://{addr}/stremio/manifest.json")).await.unwrap();
+    let home = core.home().await.unwrap();
+    let movie = home.rows[0].items.iter().find(|m| m.name == "Signal Garden").unwrap().clone();
+    let target = PlayableRef { media_type: MediaType::Movie, id: movie.id.clone(), video_id: None };
+    let sv = core.streams(target).await.unwrap();
+    let playable: Vec<_> = sv.streams.iter().filter(|s| s.playable).collect();
+    assert!(playable.len() >= 2, "the mock offers several playable sources");
+    let (first, second) = (playable[0].id.clone(), playable[1].id.clone());
+
+    // Clicked one after the other, the first still starting (its link check) when the second comes in.
+    let (a, b) = tokio::join!(core.play(&first, false), core.play(&second, false));
+    a.unwrap();
+    b.unwrap();
+
+    let prepared = fake.prepared.lock().unwrap().clone();
+    assert_eq!(prepared.len(), 1, "only one player was started, not one per click");
+    assert_eq!(core.player_view().now_playing.unwrap().stream_id, second, "the later choice is the one playing");
+}
+
+#[tokio::test]
+async fn stop_while_a_source_is_starting_keeps_it_from_playing() {
+    let addr = mock().await;
+    let (core, fake) = core_with_fake().await;
+    core.approve_host(&addr.to_string()).await.unwrap();
+    core.install_provider(&format!("http://{addr}/stremio/manifest.json")).await.unwrap();
+    let home = core.home().await.unwrap();
+    let movie = home.rows[0].items.iter().find(|m| m.name == "Signal Garden").unwrap().clone();
+    let target = PlayableRef { media_type: MediaType::Movie, id: movie.id.clone(), video_id: None };
+    let sv = core.streams(target).await.unwrap();
+    let id = sv.streams.iter().find(|s| s.playable).unwrap().id.clone();
+
+    let (played, stopped) = tokio::join!(core.play(&id, false), async {
+        tokio::task::yield_now().await; // let the play reach its link check first
+        core.stop().await
+    });
+    played.unwrap();
+    stopped.unwrap();
+    assert!(fake.prepared.lock().unwrap().is_empty(), "nothing started after Stop");
+    assert!(core.player_view().now_playing.is_none());
+}
+
+/// Records what it was asked to open, and pretends to stream it.
+#[derive(Default)]
+struct RecordingTorrents {
+    opened: std::sync::Mutex<Vec<nimbus_application::TorrentRequest>>,
+}
+
+impl nimbus_application::TorrentBackend for RecordingTorrents {
+    fn open<'a>(
+        &'a self,
+        request: nimbus_application::TorrentRequest,
+    ) -> futures::future::BoxFuture<'a, Result<nimbus_application::TorrentStream, String>> {
+        self.opened.lock().unwrap().push(request);
+        Box::pin(async { Ok(nimbus_application::TorrentStream { url: "http://127.0.0.1:9/t/x/video.mkv".into(), title: None }) })
+    }
+    fn close<'a>(&'a self) -> futures::future::BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
+#[tokio::test]
+async fn torrent_trackers_inside_the_network_never_reach_the_engine() {
+    let addr = mock().await;
+    let (core, _) = core_with_fake().await;
+    let engine = std::sync::Arc::new(RecordingTorrents::default());
+    core.set_torrent_backend(engine.clone());
+    core.approve_host(&addr.to_string()).await.unwrap();
+    core.install_provider(&format!("http://{addr}/stremio/manifest.json")).await.unwrap();
+    let home = core.home().await.unwrap();
+    let movie = home.rows[0].items.iter().find(|m| m.name == "Signal Garden").unwrap().clone();
+    let sv = core.streams(PlayableRef { media_type: MediaType::Movie, id: movie.id.clone(), video_id: None }).await.unwrap();
+    let torrent = sv.streams.iter().find(|s| s.stream.name.as_deref().unwrap_or("").contains("Torrent")).unwrap();
+    assert!(torrent.playable, "playable with an engine and torrents on");
+
+    core.play(&torrent.id, false).await.unwrap();
+    let opened = engine.opened.lock().unwrap().clone();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0].trackers, vec!["udp://93.184.216.34:1337/announce"], "only the public tracker");
+}
+
+#[tokio::test]
+async fn a_source_list_still_on_screen_keeps_working_after_many_other_lookups() {
+    let addr = mock().await;
+    let (core, fake) = core_with_fake().await;
+    core.approve_host(&addr.to_string()).await.unwrap();
+    core.install_provider(&format!("http://{addr}/stremio/manifest.json")).await.unwrap();
+    let series = MediaId::new("nmock", "101").unwrap();
+    let episode =
+        |s: u32, e: u32| PlayableRef { media_type: MediaType::Series, id: series.clone(), video_id: Some(format!("nmock:101:{s}:{e}")) };
+
+    // Browse a lot of episodes: just short of the number of sources kept in memory...
+    let mut seen = std::collections::HashSet::new();
+    let (first, second) = (core.streams(episode(1, 1)).await.unwrap(), core.streams(episode(1, 2)).await.unwrap());
+    assert_ne!(first.streams[0].id, second.streams[0].id, "every episode has sources of its own");
+    seen.extend(first.streams.iter().chain(&second.streams).map(|s| s.id.clone()));
+    let mut e = 3;
+    while seen.len() + first.streams.len() <= 1_000 {
+        seen.extend(core.streams(episode(1, e)).await.unwrap().streams.into_iter().map(|s| s.id));
+        e += 1;
+    }
+    // ...then open one episode's sources, and keep browsing while that list stays open.
+    let open = core.streams(episode(9, 1)).await.unwrap();
+    seen.extend(open.streams.iter().map(|s| s.id.clone()));
+    for e in 1..=40 {
+        seen.extend(core.streams(episode(2, e)).await.unwrap().streams.into_iter().map(|s| s.id));
+    }
+    assert!(seen.len() > 1_100, "well past the limit, so some sources were forgotten ({} distinct)", seen.len());
+
+    // A source from the open list still plays (before, the whole map was emptied when full, taking this list with it).
+    let pick = open.streams.iter().find(|s| s.playable).unwrap();
+    core.play(&pick.id, false).await.unwrap();
+    assert_eq!(fake.prepared.lock().unwrap().len(), 1);
+}

@@ -29,7 +29,7 @@ fn protocol_name(p: ProviderProtocol) -> &'static str {
 
 impl AppCore {
     pub(crate) fn reload_providers(&self) -> AppResult<()> {
-        let rows = self.store.lock().map_err(|_| AppError::new(ErrorCode::Storage, "lock"))?.providers()?;
+        let rows = self.store.lock().providers()?;
         let mut list = Vec::new();
         for r in rows {
             let manifest: ProviderManifest = match serde_json::from_str(&r.manifest_json) {
@@ -56,7 +56,8 @@ impl AppCore {
                 Err(e) => tracing::warn!(provider = %r.provider_id, "provider not loaded: {e}"),
             }
         }
-        if let Ok(mut p) = self.providers.write() {
+        {
+            let mut p = self.providers.write();
             *p = list;
         }
         Ok(())
@@ -65,17 +66,14 @@ impl AppCore {
     pub fn list_providers(&self) -> Vec<ProviderInfo> {
         self.providers
             .read()
-            .map(|p| {
-                p.iter()
-                    .map(|i| ProviderInfo {
-                        manifest: i.provider.manifest().clone(),
-                        manifest_url: i.manifest_url.clone(),
-                        enabled: i.enabled,
-                        health: self.requests.health(i.provider.provider_id()),
-                    })
-                    .collect()
+            .iter()
+            .map(|i| ProviderInfo {
+                manifest: i.provider.manifest().clone(),
+                manifest_url: i.manifest_url.clone(),
+                enabled: i.enabled,
+                health: self.requests.health(i.provider.provider_id()),
             })
-            .unwrap_or_default()
+            .collect()
     }
 
     /// Fetch and validate a provider without installing it. Works out the
@@ -122,7 +120,7 @@ impl AppCore {
     pub async fn preview_provider(&self, url: &str) -> AppResult<ProviderPreview> {
         let (p, manifest_url) = self.load_provider(url).await?;
         let id = p.provider_id().to_owned();
-        let already_installed = self.providers.read().map(|l| l.iter().any(|i| i.provider.provider_id() == id)).unwrap_or(false);
+        let already_installed = self.providers.read().iter().any(|i| i.provider.provider_id() == id);
         Ok(ProviderPreview { manifest: p.manifest().clone(), manifest_url, already_installed })
     }
 

@@ -101,6 +101,8 @@ export function SourcesDrawer({ target, title, subtitle, progress, onClose }: {
   }, [onClose])
 
   const play = async (id: string) => {
+    // One at a time: a second click while a source is still starting would only queue behind it.
+    if (busy !== null) return
     setBusy(id)
     const ok = await player.play(id, fromStart)
     setBusy(null)

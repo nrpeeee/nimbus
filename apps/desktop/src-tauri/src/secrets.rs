@@ -2,7 +2,8 @@
 //! Manager, the macOS Keychain, or the Secret Service on Linux (GNOME
 //! Keyring, KWallet). If none is available (e.g. a bare WSL install), it
 //! falls back to a file in the app's data folder readable only by you, and
-//! says so in the log.
+//! says so in the log. That file is replaced in one step on every write (see
+//! [`crate::private_file`]), so a crash can't leave half a sign-in behind.
 
 use nimbus_application::SecretStore;
 use std::collections::HashMap;
@@ -18,7 +19,10 @@ pub struct DesktopSecrets {
 
 impl DesktopSecrets {
     pub fn new(data_dir: &std::path::Path) -> Self {
-        Self { fallback: data_dir.join("sync-secrets.json"), lock: Mutex::new(()) }
+        let fallback = data_dir.join("sync-secrets.json");
+        // Older versions could leave it readable by other users.
+        crate::private_file::tighten(&fallback);
+        Self { fallback, lock: Mutex::new(()) }
     }
 
     fn read_file(&self) -> HashMap<String, String> {
@@ -31,23 +35,7 @@ impl DesktopSecrets {
             return Ok(());
         }
         let json = serde_json::to_string(map).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut f = std::fs::OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&self.fallback)
-                .map_err(|e| e.to_string())?;
-            f.write_all(json.as_bytes()).map_err(|e| e.to_string())
-        }
-        #[cfg(not(unix))]
-        {
-            std::fs::write(&self.fallback, json).map_err(|e| e.to_string())
-        }
+        crate::private_file::write(&self.fallback, json.as_bytes()).map_err(|e| e.to_string())
     }
 }
 

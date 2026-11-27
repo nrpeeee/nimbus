@@ -18,17 +18,25 @@ The client ignores proxy environment variables, because a proxy would resolve na
 
 Responses are size-capped while streaming (manifest 512 KB, catalog 4 MB, meta 8 MB). Requests time out.
 
+**Torrent trackers** are contacted by the torrent engine, not by `SafeHttpClient`, so before a torrent opens the core keeps only the trackers the policy allows: each tracker's address is checked like a URL (`http`, `https` and `udp` trackers), a tracker given by name must resolve only to allowed addresses, and addresses not written in the standard form are dropped so the engine can't read them differently. The info hash is checked again in the engine before it goes into a magnet link.
+
+### What the policy can't see
+
+- **The player's own requests.** mpv opens the final URL itself, resolving its name again, and fetches HLS/DASH variant playlists and segments, which can name other hosts. These are plain GETs whose responses go to the decoder (nothing comes back to the add-on), but a provider could still point them at a local address, or answer mpv's second DNS lookup differently. Closing this would take a filtering proxy between mpv and the network.
+- **Tracker DNS later on.** The engine resolves tracker names again when it announces; a name that answered with a public address at check time could answer with a private one then.
+- **Peers.** BitTorrent peers come from trackers, the DHT and other peers, and can be any address, including on the local network. That is how BitTorrent works; turn torrents off (Settings) if that matters on your network.
+
 ## Playback
 
 - The UI references sources by id; the core looks up the URL. The webview never supplies a URL to the player.
-- Before playback the core resolves redirects itself (validating each hop) and gives mpv the final URL.
+- Before playback the core resolves redirects itself (validating each hop) and gives mpv the final URL, with only the headers that may go there: when a redirect leaves the provider's origin, `Authorization` and `Cookie` are dropped for the player too, not just for the check.
 - mpv is started with `config=no`, `load-scripts=no`, `ytdl=no` (no yt-dlp execution), no auto-loading of local subtitle/audio files, and an FFmpeg `protocol_whitelist` of network protocols only. A test proves an HTTP-served HLS playlist pointing at `file://` can't play.
 - Provider-requested headers pass an allowlist (`User-Agent`, `Referer`, `Origin`, `Cookie`, `Authorization`, `Accept-Language`) and reject control characters.
 - `$` is stripped from titles passed to mpv's window title (property expansion).
 
 ## Desktop shell
 
-- Each command is declared in `build.rs` and granted to the `main` window only via `capabilities/default.json`. No filesystem, shell or HTTP plugins are enabled.
+- Each command is registered in `generate_handler!` (`src/lib.rs`) and granted to the `main` window only via `capabilities/default.json`; `build.rs` fails the build if the two (or the `#[tauri::command]` functions) disagree, so a new command can't be callable without a grant and a removed one can't stay granted. No filesystem, shell or HTTP plugins are enabled.
 - CSP: scripts from the app only; images may load from http(s) (posters); `connect-src` is IPC only.
 - Command arguments deserialize into validated domain types (`MediaId`, `MediaType`, …).
 
@@ -52,6 +60,7 @@ Responses are size-capped while streaming (manifest 512 KB, catalog 4 MB, meta 8
 - The server accepts only asymmetrically signed JWTs from the configured issuer with the expected audience, checks expiry, and takes the user id from the token. Unknown key ids trigger at most one JWKS refetch a minute.
 - Synced data is deliberately small: no add-on URLs, stream links, network approvals, or poster URLs that could carry a secret. Every operation is validated (sizes, ranges, key allowlist) and future timestamps are clamped.
 - Revoked device ids are never accepted again; "Delete cloud data" removes the account's rows in one transaction.
+- Revoking a device also ends its identity-provider session (`sid`), so its tokens can't register a new device id without a fresh password entry (ID token `auth_time`). Reading or deleting the account needs a registered, unrevoked device. See [SYNC.md](SYNC.md#devices).
 - The test identity provider in `test-fixtures` has its signing key in the repository. It's for tests and local trials only.
 
 ## Crash reports

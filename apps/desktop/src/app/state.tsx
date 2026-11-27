@@ -23,6 +23,9 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[]) {
   return { data, error, loading, reload: run, setData }
 }
 
+/** What `useAsync` gives back, for passing one down to a component. */
+export type AsyncState<T> = ReturnType<typeof useAsync<T>>
+
 // ───────── events ─────────
 type Listener = (e: AppEvent) => void
 const listeners = new Set<Listener>()

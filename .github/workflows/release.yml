@@ -84,10 +84,8 @@ jobs:
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Separate cache for the container: build scripts compiled against the newer glibc won't run in it.
-          key: ${{ matrix.target }}${{ matrix.container && '-ubuntu2204' || '' }}
+      # No build cache here: this job holds the updater signing key, and a cache restored from another workflow's run
+      # (for example one a pull request filled) could put code into the signed build. Release builds take longer, once.
       # Node first: pnpm/action-setup installs itself with npm, and the Linux build container has none.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:

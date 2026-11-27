@@ -15,9 +15,10 @@ use chrono::{DateTime, Utc};
 use nimbus_local_store::{OutboxEntry, Store};
 use nimbus_sync_client::{ServerInfo, SyncClient, SyncError, TokenSet, qr_rows};
 use nimbus_sync_protocol::{DeviceInfo, OpStatus, Operation, PushOp, PushRequest, RegisterDevice, SyncMedia};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -42,14 +43,15 @@ pub struct MemorySecrets(Mutex<HashMap<String, String>>);
 
 impl SecretStore for MemorySecrets {
     fn get(&self, key: &str) -> Option<String> {
-        self.0.lock().ok()?.get(key).cloned()
+        self.0.lock().get(key).cloned()
     }
     fn set(&self, key: &str, value: &str) -> Result<(), String> {
-        self.0.lock().map_err(|e| e.to_string())?.insert(key.into(), value.into());
+        self.0.lock().insert(key.into(), value.into());
         Ok(())
     }
     fn delete(&self, key: &str) {
-        if let Ok(mut m) = self.0.lock() {
+        {
+            let mut m = self.0.lock();
             m.remove(key);
         }
     }
@@ -128,6 +130,9 @@ pub(crate) struct SyncRuntime {
     last_error: Option<String>,
     login: Option<(LoginView, tokio::task::AbortHandle)>,
     engine: bool,
+    /// The last sign-in was refused because it continued a session that was signed out from another device: the next
+    /// browser sign-in asks the identity provider for the password instead of reusing the browser's session.
+    ask_password: bool,
 }
 
 impl Default for SyncRuntime {
@@ -140,11 +145,19 @@ impl Default for SyncRuntime {
             last_error: None,
             login: None,
             engine: false,
+            ask_password: false,
         }
     }
 }
 
+/// Shown when a sign-in continues a session that was ended from another device.
+const SESSION_REVOKED_MESSAGE: &str = "This sign-in was ended from another device. Sign in again and enter your password to confirm \
+     it's you. (For a TV code, first sign out in the browser you approve it with.)";
+
 fn sync_err(e: SyncError) -> AppError {
+    if e == SyncError::SessionRevoked {
+        return AppError::new(ErrorCode::Provider, SESSION_REVOKED_MESSAGE);
+    }
     let code = match e {
         SyncError::Network(_) => ErrorCode::Network,
         SyncError::Config(_) => ErrorCode::Invalid,
@@ -163,8 +176,8 @@ fn backoff(attempt: u32) -> Duration {
 }
 
 impl AppCore {
-    fn rt(&self) -> std::sync::MutexGuard<'_, SyncRuntime> {
-        self.sync.lock().unwrap_or_else(|e| e.into_inner())
+    fn rt(&self) -> parking_lot::MutexGuard<'_, SyncRuntime> {
+        self.sync.lock()
     }
 
     async fn sync_prefs(&self) -> AppResult<SyncPrefs> {
@@ -244,7 +257,8 @@ impl AppCore {
         let core = self.clone();
         let (view, task) = match method {
             "browser" => {
-                let login = client.start_browser_login(&info).await.map_err(sync_err)?;
+                let ask_password = self.rt().ask_password;
+                let login = client.start_browser_login(&info, ask_password).await.map_err(sync_err)?;
                 let view = LoginView::Browser { url: login.authorize_url.clone() };
                 let info2 = info.clone();
                 let task = tokio::spawn(async move {
@@ -332,16 +346,23 @@ impl AppCore {
         };
         // Register; a revoked id from an earlier session is replaced with a fresh one.
         let mut device = self.sync_device_id().await?;
-        let reg = |d: Uuid| RegisterDevice { device_id: d, name: name.clone(), platform: platform.clone() };
-        match client.register(&info, &tokens.access_token, &reg(device)).await {
+        let reg =
+            |d: Uuid| RegisterDevice { device_id: d, name: name.clone(), platform: platform.clone(), id_token: tokens.id_token.clone() };
+        let registered = match client.register(&info, &tokens.access_token, &reg(device)).await {
             Err(SyncError::DeviceRevoked) => {
                 device = Uuid::parse_str(&self.db(|s| s.rotate_device_id()).await?).map_err(|e| AppError::invalid(e.to_string()))?;
-                client.register(&info, &tokens.access_token, &reg(device)).await.map_err(sync_err)?;
+                client.register(&info, &tokens.access_token, &reg(device)).await
             }
-            other => {
-                other.map_err(sync_err)?;
-            }
+            other => other,
+        };
+        // The browser was still signed in to a session another device ended: the next try asks for the password
+        // (and keeps asking until a sign-in gets through).
+        match &registered {
+            Err(SyncError::SessionRevoked) => self.rt().ask_password = true,
+            Ok(_) => self.rt().ask_password = false,
+            Err(_) => {}
         }
+        registered.map_err(sync_err)?;
         let account = client.account(&info, &tokens.access_token, device).await.map_err(sync_err)?;
         secrets.set(REFRESH_SECRET, &refresh).map_err(|e| AppError::new(ErrorCode::Storage, format!("can't save the sign-in: {e}")))?;
         self.rt().tokens = Some(tokens);
@@ -458,9 +479,15 @@ impl AppCore {
     async fn handle_fatal(&self, e: &SyncError) -> AppResult<bool> {
         let reason = match e {
             SyncError::DeviceRevoked => "This device was signed out from another device.",
+            SyncError::SessionRevoked => SESSION_REVOKED_MESSAGE,
             SyncError::DeviceNotRegistered => "The cloud copy of your library was deleted. Sign in again to start syncing.",
             _ => return Ok(false),
         };
+        // The browser may still be signed in to the session that was ended, which the server won't take again
+        // without the password: ask for it straight away rather than after one refused try.
+        if matches!(e, SyncError::DeviceRevoked | SyncError::SessionRevoked) {
+            self.rt().ask_password = true;
+        }
         self.local_sign_out(Some(reason.into()), true).await?;
         Ok(true)
     }
@@ -682,7 +709,7 @@ impl SyncFailure {
 impl From<SyncError> for SyncFailure {
     fn from(e: SyncError) -> Self {
         match e {
-            SyncError::DeviceRevoked | SyncError::DeviceNotRegistered => Self::Fatal(e),
+            SyncError::DeviceRevoked | SyncError::DeviceNotRegistered | SyncError::SessionRevoked => Self::Fatal(e),
             other => Self::Other(other),
         }
     }

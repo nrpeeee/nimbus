@@ -17,6 +17,13 @@ pub struct SafeHttpClient {
     policy: SharedPolicy,
 }
 
+/// Where a playback URL ends up, and the request headers that may still be sent there.
+#[derive(Debug, Clone)]
+pub struct ResolvedPlayback {
+    pub url: Url,
+    pub headers: Vec<(String, String)>,
+}
+
 #[derive(Debug)]
 pub struct FetchedBytes {
     pub final_url: Url,
@@ -83,7 +90,7 @@ impl SafeHttpClient {
 
     /// GET a URL and return at most `max_bytes` of body.
     pub async fn fetch(&self, raw: &str, max_bytes: usize) -> Result<FetchedBytes, SecurityError> {
-        let (final_url, resp) = self.send_following(raw, HeaderMap::new(), None).await?;
+        let (final_url, resp, _) = self.send_following(raw, HeaderMap::new(), None).await?;
         let content_type = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_owned);
         let bytes = read_limited(resp, max_bytes, &final_url).await?;
         Ok(FetchedBytes { final_url, content_type, bytes })
@@ -111,6 +118,19 @@ impl SafeHttpClient {
         headers: &[(String, String)],
         timeout: Option<Duration>,
     ) -> Result<Url, SecurityError> {
+        Ok(self.resolve_playback(raw, headers, timeout).await?.url)
+    }
+
+    /// Follow a playback URL's redirects like [`Self::resolve_playback_url_within`], and also return which of
+    /// `headers` may go to where it ends up. Credentials (`Authorization`, `Cookie`, …) given for one origin are
+    /// dropped once a redirect leaves it, and the player must be handed this filtered list, not the original one:
+    /// otherwise it would send them to the other origin itself.
+    pub async fn resolve_playback(
+        &self,
+        raw: &str,
+        headers: &[(String, String)],
+        timeout: Option<Duration>,
+    ) -> Result<ResolvedPlayback, SecurityError> {
         let mut map = HeaderMap::new();
         for (k, v) in headers {
             let name = HeaderName::from_bytes(k.as_bytes()).map_err(|_| SecurityError::InvalidHeader(k.clone()))?;
@@ -118,9 +138,54 @@ impl SafeHttpClient {
             map.insert(name, value);
         }
         map.insert(RANGE, HeaderValue::from_static("bytes=0-0"));
-        let (url, resp) = self.send_following(raw, map, timeout).await?;
+        let (url, resp, sent) = self.send_following(raw, map, timeout).await?;
         drop(resp); // don't read the body
-        Ok(url)
+        // Every name parsed above, so the lookup can't fail; RANGE was our own and isn't in `headers`.
+        let headers =
+            headers.iter().filter(|(k, _)| HeaderName::from_bytes(k.as_bytes()).is_ok_and(|n| sent.contains_key(&n))).cloned().collect();
+        Ok(ResolvedPlayback { url, headers })
+    }
+
+    /// The torrent trackers from `trackers` that the policy lets the torrent engine announce to.
+    ///
+    /// The engine contacts trackers itself (HTTP or UDP), outside this client, so an add-on could otherwise point it
+    /// at a router or NAS on the local network. Each tracker's address is checked like a URL, and a tracker given by
+    /// name must also resolve only to allowed addresses. Names that don't resolve within a moment are dropped too:
+    /// they couldn't be checked, and the torrent still finds peers through the DHT and the other trackers.
+    pub async fn allowed_trackers(&self, trackers: &[String]) -> Vec<String> {
+        const RESOLVE_TIMEOUT: Duration = Duration::from_millis(1500);
+        let policy = self.snapshot();
+        let checks = trackers.iter().map(|raw| {
+            let policy = policy.clone();
+            async move {
+                let (host, port) = tracker_address(raw)?;
+                // The same rules as for a URL: literal private and loopback addresses, local names, metadata hosts.
+                let as_http = if host.contains(':') { format!("http://[{host}]:{port}/") } else { format!("http://{host}:{port}/") };
+                let url = policy.check_url(&as_http).ok()?;
+                // Only pass on an address written the standard way (no `0x7f.1`, `2130706433`, …): the engine parses
+                // it again itself, and must not read anything other than what was checked here.
+                if !url.host_str()?.trim_start_matches('[').trim_end_matches(']').eq_ignore_ascii_case(&host) {
+                    return None;
+                }
+                if let Some(url::Host::Domain(name)) = url.host() {
+                    let resolved = tokio::time::timeout(RESOLVE_TIMEOUT, tokio::net::lookup_host((name, port))).await.ok()?.ok()?;
+                    let addrs: Vec<SocketAddr> = resolved.collect();
+                    if addrs.is_empty() || !addrs.iter().all(|a| policy.allow_resolved(name, a.ip())) {
+                        return None;
+                    }
+                }
+                Some(raw.clone())
+            }
+        });
+        let kept: Vec<String> = futures::future::join_all(checks).await.into_iter().flatten().collect();
+        if kept.len() < trackers.len() {
+            tracing::info!(
+                kept = kept.len(),
+                dropped = trackers.len() - kept.len(),
+                "torrent trackers outside the network policy were dropped"
+            );
+        }
+        kept
     }
 
     async fn send_following(
@@ -128,7 +193,7 @@ impl SafeHttpClient {
         raw: &str,
         mut headers: HeaderMap,
         timeout: Option<Duration>,
-    ) -> Result<(Url, reqwest::Response), SecurityError> {
+    ) -> Result<(Url, reqwest::Response, HeaderMap), SecurityError> {
         let policy = self.snapshot();
         let mut url = policy.check_url(raw)?;
         let began = std::time::Instant::now();
@@ -167,7 +232,7 @@ impl SafeHttpClient {
             if !status.is_success() {
                 return Err(SecurityError::HttpStatus { status: status.as_u16(), url: redact_url(url.as_str()) });
             }
-            return Ok((url, resp));
+            return Ok((url, resp, headers));
         }
         Err(SecurityError::TooManyRedirects)
     }
@@ -210,6 +275,22 @@ fn map_reqwest(e: reqwest::Error, url: &Url) -> SecurityError {
         src = s.source();
     }
     SecurityError::Network { url, message }
+}
+
+/// Host and port of an `http(s)://` or `udp://` tracker URL. (For `udp://` the URL parser keeps the host as plain
+/// text, so it is checked by re-reading it as an `http://` address.)
+fn tracker_address(raw: &str) -> Option<(String, u16)> {
+    let url = Url::parse(raw.trim()).ok()?;
+    let port = match url.scheme() {
+        "http" | "https" => url.port_or_known_default()?,
+        "udp" => url.port()?,
+        _ => return None,
+    };
+    if !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let host = url.host_str()?.trim_start_matches('[').trim_end_matches(']').to_owned();
+    (!host.is_empty()).then_some((host, port))
 }
 
 #[cfg(test)]
@@ -291,6 +372,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_player_is_not_handed_credentials_for_another_origin() {
+        let body = "HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx";
+        let target = serve(body.to_string()).await;
+        let first = serve(redirect(&format!("http://localhost:{target}/video.mp4"))).await;
+        let c = client(&[&format!("127.0.0.1:{first}"), &format!("localhost:{target}")]);
+        let headers = [
+            ("authorization".to_owned(), "Bearer secret".to_owned()),
+            ("cookie".to_owned(), "sid=1".to_owned()),
+            ("referer".to_owned(), "http://127.0.0.1/".to_owned()),
+            ("user-agent".to_owned(), "VLC/3".to_owned()),
+        ];
+        let r = c.resolve_playback(&format!("http://127.0.0.1:{first}/play"), &headers, None).await.unwrap();
+        assert_eq!(r.url.host_str(), Some("localhost"));
+        let names: Vec<&str> = r.headers.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names, vec!["referer", "user-agent"], "only the headers that survived the redirect");
+    }
+
+    #[tokio::test]
+    async fn the_player_keeps_every_header_when_the_origin_stays_the_same() {
+        let port = serve("HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx".into()).await;
+        let c = client(&[&format!("127.0.0.1:{port}")]);
+        let headers = [("authorization".to_owned(), "Bearer secret".to_owned()), ("cookie".to_owned(), "sid=1".to_owned())];
+        let r = c.resolve_playback(&format!("http://127.0.0.1:{port}/play"), &headers, None).await.unwrap();
+        assert_eq!(r.headers, headers.to_vec());
+    }
+
+    #[tokio::test]
     async fn same_origin_redirects_keep_the_provider_s_headers() {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
@@ -320,6 +428,43 @@ mod tests {
         c.resolve_playback_url_within(&format!("http://127.0.0.1:{port}/play"), &headers, None).await.unwrap();
         let last = seen.lock().unwrap().last().cloned().unwrap_or_default();
         assert!(last.contains("bearer secret"), "a same-origin hop keeps its credentials: {last}");
+    }
+
+    #[tokio::test]
+    async fn trackers_on_the_local_network_are_dropped() {
+        let c = client(&["127.0.0.1:6969"]);
+        let trackers: Vec<String> = [
+            "udp://93.184.216.34:1337/announce",        // public: kept
+            "http://93.184.216.34/announce",            // public: kept
+            "udp://192.168.1.1:80/announce",            // the router
+            "http://10.0.0.5:8080/announce",            // something on the LAN
+            "udp://[::1]:6969/announce",                // loopback, v6
+            "http://localhost:6969/announce",           // a local name
+            "http://169.254.169.254/latest/meta-data/", // cloud metadata
+            "udp://0x7f.1:6969/announce",               // 127.0.0.1 in another spelling, even though approved
+            "udp://127.0.0.1:6969/announce",            // approved by the user: kept
+            "udp://127.0.0.1:22/announce",              // approved for another port only
+            "wss://93.184.216.34/announce",             // not a tracker scheme the engine uses
+            "udp://user:pw@93.184.216.34:1337/",        // credentials
+            "udp://93.184.216.34/announce",             // UDP without a port
+            "udp://tracker.invalid:1337/announce",      // a name that doesn't resolve
+        ]
+        .map(String::from)
+        .to_vec();
+        let kept = c.allowed_trackers(&trackers).await;
+        assert_eq!(kept, vec!["udp://93.184.216.34:1337/announce", "http://93.184.216.34/announce", "udp://127.0.0.1:6969/announce"]);
+    }
+
+    #[tokio::test]
+    async fn a_tracker_name_that_resolves_to_a_private_address_is_dropped() {
+        // "localhost" stands in for a public-looking name whose DNS points inside the network.
+        let c = client(&[]);
+        assert!(c.allowed_trackers(&["udp://localhost.:6969/announce".into()]).await.is_empty());
+        assert!(c.allowed_trackers(&["udp://LocalHost:6969/announce".into()]).await.is_empty(), "capitals don't hide it");
+        // Approved by name, its loopback answers are fine.
+        let c = client(&["localhost:6969"]);
+        assert_eq!(c.allowed_trackers(&["udp://localhost:6969/announce".into()]).await.len(), 1);
+        assert_eq!(c.allowed_trackers(&["udp://LOCALHOST:6969/announce".into()]).await.len(), 1, "names are case-insensitive");
     }
 
     #[tokio::test]

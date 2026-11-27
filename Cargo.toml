@@ -70,6 +70,7 @@ sha2 = "0.10.9"
 base64 = "0.22.1"
 getrandom = "0.2"
 qrcode = { version = "0.14.1", default-features = false }
+parking_lot = "0.12"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

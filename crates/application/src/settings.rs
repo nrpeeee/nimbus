@@ -374,14 +374,14 @@ pub struct NetworkSettings {
 impl AppCore {
     pub async fn settings(&self) -> AppResult<Settings> {
         let active = self.active_profile_id();
-        if let Ok(c) = self.settings_cache.read()
-            && let Some((id, cached)) = c.as_ref()
+        if let Some((id, cached)) = self.settings_cache.read().as_ref()
             && *id == active
         {
             return Ok(cached.clone());
         }
         let loaded = self.pdb(|s| s.get_pref::<Settings>(SETTINGS_KEY)).await?.unwrap_or_default();
-        if let Ok(mut c) = self.settings_cache.write() {
+        {
+            let mut c = self.settings_cache.write();
             *c = Some((active, loaded.clone()));
         }
         Ok(loaded)
@@ -389,7 +389,8 @@ impl AppCore {
 
     /// Forget the cached copy, so the next read comes from the database (a sync pull changed them).
     pub(crate) fn forget_settings(&self) {
-        if let Ok(mut c) = self.settings_cache.write() {
+        {
+            let mut c = self.settings_cache.write();
             *c = None;
         }
     }
@@ -413,7 +414,8 @@ impl AppCore {
             // An extra profile's settings stay on this device.
             self.pdb(move |s| s.set_pref(SETTINGS_KEY, &s2, false)).await?;
         }
-        if let Ok(mut c) = self.settings_cache.write() {
+        {
+            let mut c = self.settings_cache.write();
             *c = Some((self.active_profile_id(), settings.clone()));
         }
         self.clear_streams_view(); // ranking and language preferences feed the source order
@@ -438,8 +440,8 @@ impl AppCore {
         let ns = NetworkSettings { approved_hosts: policy.approved().iter().map(|h| h.to_string()).collect() };
         let ns2 = ns.clone();
         self.db(move |s| s.set_pref(NETWORK_KEY, &ns2, false)).await?;
-        if let Ok(mut p) = self.policy.write() {
-            *p = policy;
+        {
+            *self.policy.write().unwrap_or_else(|e| e.into_inner()) = policy;
         }
         self.clear_streams_view(); // newly approved hosts turn blocked sources playable
         Ok(ns)

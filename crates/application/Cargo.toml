@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+parking_lot.workspace = true
 nimbus-domain.workspace = true
 nimbus-provider-api.workspace = true
 nimbus-security.workspace = true

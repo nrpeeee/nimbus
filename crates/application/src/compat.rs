@@ -87,11 +87,12 @@ pub(crate) fn assess(st: &PlaybackStats, hardware_decoding_on: bool, playing_sec
 
 impl AppCore {
     fn load_notes(&self) -> BTreeMap<String, Note> {
-        self.store.lock().ok().and_then(|s| s.get_pref::<BTreeMap<String, Note>>(KEY).ok().flatten()).unwrap_or_default()
+        self.store.lock().get_pref::<BTreeMap<String, Note>>(KEY).ok().flatten().unwrap_or_default()
     }
 
     fn save_notes(&self, notes: &BTreeMap<String, Note>) {
-        if let Ok(mut s) = self.store.lock() {
+        {
+            let mut s = self.store.lock();
             let _ = s.set_pref(KEY, notes, false);
         }
     }
@@ -130,15 +131,15 @@ impl AppCore {
 
     /// A new playback is starting: look again once it has settled.
     pub(crate) fn compat_reset(&self) {
-        if let Ok(mut w) = self.compat_watch.lock() {
+        {
+            let mut w = self.compat_watch.lock();
             *w = Watch::default();
         }
     }
 
     pub(crate) fn compat_mark_playing(&self) {
-        if let Ok(mut w) = self.compat_watch.lock()
-            && w.playing_since.is_none()
-        {
+        let mut w = self.compat_watch.lock();
+        if w.playing_since.is_none() {
             w.playing_since = Some(Instant::now());
         }
     }
@@ -146,7 +147,7 @@ impl AppCore {
     /// Once a second: when a video has been playing for a while, check how it is coping, once.
     pub(crate) async fn compat_tick(&self) {
         let secs = {
-            let Ok(mut w) = self.compat_watch.lock() else { return };
+            let mut w = self.compat_watch.lock();
             let Some(since) = w.playing_since.filter(|_| !w.done) else { return };
             if since.elapsed() < LOOK_AFTER || self.player.snapshot().state != PlaybackState::Playing {
                 return;
@@ -282,7 +283,7 @@ mod tests {
         assert!(core.codec_troubles().is_empty());
         // Playing for long enough: the check runs once and remembers HEVC.
         core.compat_mark_playing();
-        core.compat_watch.lock().unwrap().playing_since = Some(Instant::now() - Duration::from_secs(25));
+        core.compat_watch.lock().playing_since = Some(Instant::now() - Duration::from_secs(25));
         core.compat_tick().await;
         let t = core.codec_troubles();
         assert_eq!(t.len(), 1);

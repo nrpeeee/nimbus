@@ -6,9 +6,10 @@
 
 use nimbus_domain::{MediaDetails, MediaId, MediaType, PlayableRef, StreamDescriptor, SubtitleDescriptor};
 use nimbus_provider_api::{CatalogPage, CatalogRequest, MediaProvider, ProviderError, ProviderManifest};
+use parking_lot::Mutex;
 use serde::Serialize;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 
 /// Records kept in total; the oldest are dropped first.
@@ -56,7 +57,8 @@ impl RequestLog {
             e
         });
         let rec = RequestRecord { provider_id: provider_id.to_owned(), kind, ms, error, at: chrono::Utc::now().to_rfc3339() };
-        if let Ok(mut q) = self.records.lock() {
+        {
+            let mut q = self.records.lock();
             if q.len() >= KEEP {
                 q.pop_front();
             }
@@ -66,11 +68,11 @@ impl RequestLog {
 
     /// Newest first.
     pub fn recent(&self, limit: usize) -> Vec<RequestRecord> {
-        self.records.lock().map(|q| q.iter().rev().take(limit).cloned().collect()).unwrap_or_default()
+        self.records.lock().iter().rev().take(limit).cloned().collect()
     }
 
     pub fn health(&self, provider_id: &str) -> ProviderHealth {
-        let Ok(q) = self.records.lock() else { return ProviderHealth::default() };
+        let q = self.records.lock();
         let mine: Vec<&RequestRecord> = q.iter().rev().filter(|r| r.provider_id == provider_id).take(WINDOW).collect();
         let Some(last) = mine.first() else { return ProviderHealth::default() };
         let total: u64 = mine.iter().map(|r| r.ms).sum();

@@ -33,18 +33,20 @@ fn showing_language(tracks: &[Track]) -> Option<String> {
 
 impl AppCore {
     fn load_delays(&self) -> BTreeMap<String, i64> {
-        self.store.lock().ok().and_then(|s| s.get_pref::<BTreeMap<String, i64>>(KEY).ok().flatten()).unwrap_or_default()
+        self.store.lock().get_pref::<BTreeMap<String, i64>>(KEY).ok().flatten().unwrap_or_default()
     }
 
     fn save_delays(&self, delays: &BTreeMap<String, i64>) {
-        if let Ok(mut s) = self.store.lock() {
+        {
+            let mut s = self.store.lock();
             let _ = s.set_pref(KEY, delays, false);
         }
     }
 
     /// A new playback starts with no language chosen (and the player starts at no delay).
     pub(crate) fn forget_subtitle_language(&self) {
-        if let Ok(mut l) = self.sub_delay_lang.lock() {
+        {
+            let mut l = self.sub_delay_lang.lock();
             *l = None;
         }
     }
@@ -56,7 +58,7 @@ impl AppCore {
         }
         let Some(lang) = showing_language(tracks) else { return };
         {
-            let Ok(mut current) = self.sub_delay_lang.lock() else { return };
+            let mut current = self.sub_delay_lang.lock();
             if current.as_deref() == Some(lang.as_str()) {
                 return;
             }
@@ -80,7 +82,7 @@ impl AppCore {
         if !self.remember_sub_delay.load(Ordering::Relaxed) {
             return;
         }
-        let Some(lang) = self.sub_delay_lang.lock().ok().and_then(|l| l.clone()) else { return };
+        let Some(lang) = self.sub_delay_lang.lock().clone() else { return };
         let mut delays = self.load_delays();
         if ms == 0 {
             delays.remove(&lang);
@@ -95,7 +97,8 @@ impl AppCore {
 mod tests {
     use super::*;
     use nimbus_playback::*;
-    use std::sync::{Arc, Mutex};
+    use parking_lot::Mutex;
+    use std::sync::Arc;
 
     #[test]
     fn languages_share_one_key_however_they_are_spelled() {
@@ -141,7 +144,7 @@ mod tests {
             Ok(())
         }
         fn set_subtitle_delay(&self, ms: i64) -> Result<(), PlayerError> {
-            *self.delay.lock().unwrap() = ms;
+            *self.delay.lock() = ms;
             Ok(())
         }
         fn set_volume(&self, _: f64) -> Result<(), PlayerError> {
@@ -154,7 +157,7 @@ mod tests {
             Ok(())
         }
         fn snapshot(&self) -> PlayerSnapshot {
-            PlayerSnapshot { subtitle_delay_ms: *self.delay.lock().unwrap(), ..Default::default() }
+            PlayerSnapshot { subtitle_delay_ms: *self.delay.lock(), ..Default::default() }
         }
     }
 
@@ -167,7 +170,7 @@ mod tests {
         let mock = Arc::new(Mock::default());
         let m2 = mock.clone();
         let core = AppCore::start_in_memory(move |_| m2 as Arc<dyn Player>).await.unwrap();
-        let delay = || *mock.delay.lock().unwrap();
+        let delay = || *mock.delay.lock();
 
         // Off: nothing is remembered or applied.
         core.on_tracks_for_delay(&showing("eng"));
@@ -194,7 +197,7 @@ mod tests {
         }
 
         // A new playback begins from nothing, then picks the saved delay up when English shows.
-        *mock.delay.lock().unwrap() = 0;
+        *mock.delay.lock() = 0;
         core.forget_subtitle_language();
         core.on_tracks_for_delay(&showing("eng"));
         assert_eq!(delay(), 1500);

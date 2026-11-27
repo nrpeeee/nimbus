@@ -22,12 +22,13 @@ Schema 2 (`0002_sync.sql`) adds what the sync engine needs to merge remote chang
 
 ## Sync server (PostgreSQL)
 
-Schema in [`migrations/sync/0001_init.sql`](../migrations/sync/0001_init.sql), applied by the server on start (sqlx migrations).
+Schema in [`migrations/sync/`](../migrations/sync/) (`0001_init.sql`, `0002_session_revocation.sql`), applied by the server on start (sqlx migrations).
 
 | Table | Purpose |
 |---|---|
 | `users` | One row per (issuer, subject) from the identity provider; `change_seq` is the user's change counter |
-| `devices` | Registered devices; `revoked_at` retires an id for good |
+| `devices` | Registered devices; `revoked_at` retires an id for good; `session_id` is the identity-provider session (`sid`) it last used |
+| `revoked_sessions` | Identity-provider sessions ended by removing a device, and when; registering under one needs a newer password entry |
 | `favorites`, `playback_progress`, `user_preferences` | Current state per record: event time, device, revision and the `seq` it last changed at |
 | `progress_hides` | "Removed from Continue Watching" per title, so it also covers progress that arrives late |
 | `sync_operations` | Operation ids seen (idempotency), pruned after 30 days |

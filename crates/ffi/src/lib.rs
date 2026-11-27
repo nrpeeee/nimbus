@@ -14,8 +14,9 @@
 
 use nimbus_application::{AppCore, AppError};
 use nimbus_playback::{EventSink, MediaSource, PlaybackState, Player, PlayerError, PlayerEvent, PlayerSnapshot};
+use parking_lot::Mutex;
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 uniffi::setup_scaffolding!();
 
@@ -96,7 +97,7 @@ impl BridgePlayer {
     }
 
     fn apply(&self, e: &PlayerEvent) {
-        let Ok(mut s) = self.snap.lock() else { return };
+        let mut s = self.snap.lock();
         match e {
             PlayerEvent::StateChanged { state } => s.state = *state,
             PlayerEvent::Position { position_ms, duration_ms } => {
@@ -125,7 +126,8 @@ impl BridgePlayer {
 impl Player for BridgePlayer {
     fn prepare(&self, source: MediaSource) -> Result<(), PlayerError> {
         let json = serde_json::to_string(&source).map_err(|e| PlayerError::Command(e.to_string()))?;
-        if let Ok(mut s) = self.snap.lock() {
+        {
+            let mut s = self.snap.lock();
             *s = PlayerSnapshot { state: PlaybackState::Buffering, volume: 100.0, title: Some(source.title.clone()), ..Default::default() };
         }
         self.emit(PlayerEvent::StateChanged { state: PlaybackState::Buffering });
@@ -166,14 +168,14 @@ impl Player for BridgePlayer {
     }
     fn stop(&self) -> Result<(), PlayerError> {
         self.native.stop();
-        let changed = self.snap.lock().map(|mut s| std::mem::take(&mut *s).state != PlaybackState::Idle).unwrap_or(false);
+        let changed = std::mem::take(&mut *self.snap.lock()).state != PlaybackState::Idle;
         if changed {
             self.emit(PlayerEvent::StateChanged { state: PlaybackState::Idle });
         }
         Ok(())
     }
     fn snapshot(&self) -> PlayerSnapshot {
-        self.snap.lock().map(|s| s.clone()).unwrap_or_default()
+        self.snap.lock().clone()
     }
 }
 

@@ -20,6 +20,9 @@ pub(crate) async fn timed<T>(fut: impl std::future::Future<Output = Result<T, ni
     }
 }
 
+/// How many titles' details are kept in memory (the next episode and the runtime are read from them when playing).
+pub(crate) const REMEMBERED_DETAILS: usize = 200;
+
 impl AppCore {
     fn provider(&self, id: &str) -> AppResult<Arc<dyn MediaProvider>> {
         self.enabled_providers()
@@ -220,12 +223,7 @@ impl AppCore {
                 }
             }
         };
-        if let Ok(mut d) = self.details.lock() {
-            if d.len() > 200 {
-                d.clear();
-            }
-            d.insert(details.id.clone(), details.clone());
-        }
+        self.details.lock().insert(details.id.clone(), details.clone());
         let id2 = details.id.clone();
         let (favorite, progress) = self.pdb(move |s| Ok((s.is_favorite(&id2)?, s.progress_for_media(&id2)?))).await?;
         let resume = resume_hint(&details, &progress);
@@ -233,7 +231,7 @@ impl AppCore {
     }
 
     pub(crate) async fn summary_for(&self, media_type: MediaType, id: &MediaId) -> AppResult<MediaSummary> {
-        if let Some(d) = self.details.lock().ok().and_then(|d| d.get(id).cloned()) {
+        if let Some(d) = self.details.lock().get(id).cloned() {
             return Ok(d.summary());
         }
         let id2 = id.clone();
