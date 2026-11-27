@@ -1,0 +1,19 @@
+[package]
+name = "sqlx-sqlite"
+version = "0.8.6"
+edition = "2024"
+description = "Empty stand-in so sqlx's unused SQLite driver does not pull a second libsqlite3-sys"
+publish = false
+
+[features]
+any = []
+bundled = []
+chrono = []
+json = []
+migrate = []
+offline = []
+preupdate-hook = []
+regexp = []
+time = []
+unbundled = []
+uuid = []

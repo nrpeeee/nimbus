@@ -46,7 +46,10 @@ jobs:
         with:
           toolchain: stable
       - run: cargo install cargo-audit --locked
-      - run: cargo audit
+      # Two advisories have no fix available yet:
+      # RUSTSEC-2026-0293 ringbuf 0.4 (inside librqbit-utp; remove when librqbit moves to ringbuf >= 0.5.2)
+      # RUSTSEC-2023-0071 rsa 0.9 (only sqlx-mysql, which is not built)
+      - run: cargo audit --ignore RUSTSEC-2026-0293 --ignore RUSTSEC-2023-0071
 
   android:
     # The shared core cross-compiled with the NDK, the Kotlin bindings tested

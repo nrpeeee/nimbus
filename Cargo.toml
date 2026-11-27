@@ -58,7 +58,7 @@ uuid = { version = "1", features = ["v4", "v5", "serde"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 async-trait = "0.1"
 futures = "0.3"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 libloading = "0.8"
 axum = "0.8"
 tower-http = { version = "0.6", features = ["fs"] }
@@ -83,3 +83,6 @@ todo = "warn"
 lto = "thin"
 codegen-units = 4
 strip = true
+
+[patch.crates-io]
+sqlx-sqlite = { path = "vendor/sqlx-sqlite-stub" }
