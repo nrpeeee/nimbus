@@ -42,7 +42,7 @@ body:
     attributes:
       label: Nimbus version and build
       description: Shown in Settings → About.
-      placeholder: "0.3.2 (build …)"
+      placeholder: "0.4.0 (build …)"
     validations:
       required: true
   - type: textarea

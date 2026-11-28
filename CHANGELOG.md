@@ -2,13 +2,16 @@
 
 Notable changes per release. Dates are when the tag was created. Versions follow [Semantic Versioning](https://semver.org/); while Nimbus is 0.x, any release may change behavior.
 
-## Unreleased
+## 0.4.0 (Nov 28, 2026)
 
 ### Added
 - Discord Rich Presence: an optional "Watching Nimbus" status with the poster, title and a progress bar while something plays. On by default; switch it off under Settings → Playback → Discord Rich Presence. The setting syncs with your account.
+- Chromecast casting from the desktop player, with a cast button in the player controls.
+- Android: add-on backup and restore.
 - Linux: video renders inside the app window (mpv's render API into a GTK GL area) with the Nimbus controls on top. Tested only with software GL in a sandbox; set `NIMBUS_SEPARATE_PLAYER_WINDOW=1` to get the old separate mpv window back.
 
 ### Changed
+- A broad hardening pass: playback (volume and mute now carry across titles, player events stay in order, position handling is overflow-safe), profiles and PINs, sync (settings that stay on one device are never overwritten by the account), the local library (favorites, history and Continue Watching edge cases), add-on parsing, subtitles, updates, and Android focus and list handling.
 - README: install section, a clearer verified-versus-built status table, refreshed screenshots.
 - The cargo-about license template and config moved to `scripts/about/`.
 
