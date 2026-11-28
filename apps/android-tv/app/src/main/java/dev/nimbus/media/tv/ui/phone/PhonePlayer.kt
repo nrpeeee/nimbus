@@ -31,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
@@ -62,6 +64,7 @@ import dev.nimbus.media.tv.player.TvPlayer
 import dev.nimbus.media.tv.ui.LocalNav
 import dev.nimbus.media.tv.ui.components.Spinner
 import dev.nimbus.media.tv.ui.components.episodeLabel
+import dev.nimbus.media.tv.ui.components.formatTime
 import dev.nimbus.media.tv.ui.screens.MpvSurface
 import dev.nimbus.media.tv.ui.screens.userMessage
 import dev.nimbus.media.tv.ui.theme.Neon
@@ -144,7 +147,11 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
         }
     }
 
+    // "Ended" and the Back button can both leave; the second one must not pop the stack again.
+    var leaving by remember { mutableStateOf(false) }
     fun leave() {
+        if (leaving) return
+        leaving = true
         appScope.launch { runCatching { core.stop() } }
         nav.leavePlayer()
     }
@@ -276,9 +283,9 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
                     ) {
                         PButton("‹", { leave() })
                         Column(Modifier.weight(1f)) {
-                            Text(np?.summary?.name ?: "", style = MaterialTheme.typography.titleLarge, color = Color.White, maxLines = 1)
+                            Text(np?.summary?.name ?: "", style = MaterialTheme.typography.titleLarge, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             val sub = listOfNotNull(np?.videoTitle, np?.streamLabel?.replace('\n', ' ')).joinToString("  ·  ")
-                            if (sub.isNotBlank()) Text(sub, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = .75f), maxLines = 1)
+                            if (sub.isNotBlank()) Text(sub, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = .75f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         PButton("Audio & subtitles", { panel = true; touch++ })
                     }
@@ -334,11 +341,19 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
                         PButton("Earlier", { send("player_sub_delay", "delayMs", subDelay - 100) })
                         PButton("Later", { send("player_sub_delay", "delayMs", subDelay + 100) })
                     }
+                    Text("Audio timing", style = MaterialTheme.typography.titleMedium, color = c.accent, modifier = Modifier.padding(top = 10.dp))
+                    val audioDelay by mpv.audioDelayMs.collectAsStateWithLifecycle()
+                    Text("%+.1f s".format(java.util.Locale.ROOT, audioDelay / 1000.0), color = c.text2, style = MaterialTheme.typography.bodyMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PButton("Sound earlier", { send("player_audio_delay", "delayMs", audioDelay - 100) })
+                        PButton("Sound later", { send("player_audio_delay", "delayMs", audioDelay + 100) })
+                    }
                 }
             }
         }
 
-        val loading = if (mpv != null) state == "buffering" || startingNext else exo == null
+        // Media3 reports buffering too, and PlayerView draws no spinner of its own.
+        val loading = state == "buffering" || startingNext || (mpv == null && exo == null)
         if (loading && error == null && state != "ended" && state != "failed") {
             Box(Modifier.align(Alignment.Center)) { Spinner(56.dp) }
         }
@@ -365,21 +380,44 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
 @Composable
 private fun SeekBar(position: Long, duration: Long, dragging: Float?, onDrag: (Float?) -> Unit, onSeek: (Float) -> Unit) {
     val c = Neon.c
+    // The gestures read the newest values instead of restarting when `duration` changes: a restart in the middle of a
+    // drag (a growing stream updates its length) would cancel it and leave the thumb stuck.
+    val currentDuration by rememberUpdatedState(duration)
+    val currentOnDrag by rememberUpdatedState(onDrag)
+    val currentOnSeek by rememberUpdatedState(onSeek)
     val frac = dragging ?: if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
     Box(
         Modifier.fillMaxWidth().height(36.dp)
-            .pointerInput(duration) {
-                detectTapGestures { o -> if (duration > 0) onSeek((o.x / size.width).coerceIn(0f, 1f)) }
+            .pointerInput(Unit) {
+                detectTapGestures { o -> if (currentDuration > 0L && size.width > 0) currentOnSeek((o.x / size.width).coerceIn(0f, 1f)) }
             }
-            .pointerInput(duration) {
+            .pointerInput(Unit) {
                 var last = 0f
+                var active = false
                 detectHorizontalDragGestures(
-                    onDragStart = { o -> last = (o.x / size.width).coerceIn(0f, 1f); onDrag(last) },
-                    onDragEnd = { onSeek(last) },
-                    onDragCancel = { onDrag(null) },
+                    onDragStart = { o ->
+                        // Nothing to seek in a stream without a length.
+                        if (currentDuration <= 0L || size.width <= 0) return@detectHorizontalDragGestures
+                        active = true
+                        last = (o.x / size.width).coerceIn(0f, 1f)
+                        currentOnDrag(last)
+                    },
+                    onDragEnd = {
+                        if (active) {
+                            active = false
+                            currentOnSeek(last)
+                        }
+                    },
+                    onDragCancel = {
+                        if (active) {
+                            active = false
+                            currentOnDrag(null)
+                        }
+                    },
                 ) { change, _ ->
+                    if (!active || size.width <= 0) return@detectHorizontalDragGestures
                     last = (change.position.x / size.width).coerceIn(0f, 1f)
-                    onDrag(last)
+                    currentOnDrag(last)
                 }
             },
         contentAlignment = Alignment.CenterStart,

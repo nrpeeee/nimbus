@@ -15,8 +15,10 @@ import java.security.cert.X509Certificate
 object CaBundle {
     private const val MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
 
+    @Synchronized
     fun file(context: Context): File? = try {
-        val out = File(context.filesDir, "cacert.pem")
+        val dir = context.filesDir
+        val out = File(dir, "cacert.pem")
         if (out.isFile && out.length() > 0 && System.currentTimeMillis() - out.lastModified() < MAX_AGE_MS) {
             out
         } else {
@@ -32,10 +34,14 @@ object CaBundle {
             if (pem.isEmpty()) {
                 null
             } else {
-                val tmp = File(context.filesDir, "cacert.pem.tmp")
-                tmp.writeText(pem.toString())
-                if (!tmp.renameTo(out)) { out.delete(); tmp.renameTo(out) }
-                out.takeIf { it.isFile }
+                val tmp = File.createTempFile("cacert-", ".tmp", dir)
+                try {
+                    tmp.writeText(pem.toString())
+                    if (!tmp.renameTo(out)) out.writeText(pem.toString())
+                } finally {
+                    tmp.delete()
+                }
+                out.takeIf { it.isFile && it.length() > 0 }
             }
         }
     } catch (_: Exception) {

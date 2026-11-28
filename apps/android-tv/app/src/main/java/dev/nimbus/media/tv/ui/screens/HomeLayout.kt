@@ -15,6 +15,7 @@ data class HomeLayout(
 fun arrangeHomeRows(rows: List<CatalogRow>, order: List<String>, hidden: List<String>): HomeLayout {
     val position = order.withIndex().associate { it.value to it.index }
     val ordered = rows
+        .distinctBy(::homeRowKey)
         .mapIndexed { i, row -> row to (position[homeRowKey(row)] ?: (order.size + i)) }
         .sortedBy { it.second }
         .map { it.first }

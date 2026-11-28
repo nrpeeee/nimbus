@@ -40,6 +40,7 @@ import dev.nimbus.media.tv.ui.components.MessageBox
 import dev.nimbus.media.tv.ui.components.NeonButton
 import dev.nimbus.media.tv.ui.components.Pill
 import dev.nimbus.media.tv.ui.components.Spinner
+import dev.nimbus.media.tv.ui.components.formatSize
 import dev.nimbus.media.tv.ui.theme.Neon
 import kotlinx.coroutines.launch
 
@@ -133,13 +134,18 @@ private fun SourceList(view: StreamsView, starting: String?, onPick: (RankedStre
                 supportingContent = {
                     Column {
                         if (desc.isNotEmpty()) Text(desc, maxLines = 2, overflow = TextOverflow.Ellipsis, color = c.muted)
+                        if (r.stream.source.kind == "torrent" && r.playable) {
+                            Text("Downloaded peer to peer; other peers can see your IP address", color = c.warn)
+                        }
                         if (!r.playable) Text(r.unsupportedReason ?: "Can't be played on this device", color = c.warn)
                     }
                 },
                 trailingContent = {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (r.stream.source.kind == "torrent") Pill("Torrent", c.warn)
+                        if (r.stream.expires) Pill("Expiring link", c.muted)
                         if (q.dolbyVision) Pill("DV", c.violet) else if (q.hdr) Pill("HDR", c.violet)
-                        q.sizeBytes?.let { Pill(formatSize(it), c.muted) }
+                        formatSize(q.sizeBytes)?.let { Pill(it, c.muted) }
                     }
                 },
             )
@@ -155,8 +161,3 @@ private fun SourceList(view: StreamsView, starting: String?, onPick: (RankedStre
     }
 }
 
-private fun formatSize(b: Long): String = when {
-    b >= 1L shl 30 -> "%.1f GB".format(b / (1L shl 30).toDouble())
-    b >= 1L shl 20 -> "%.0f MB".format(b / (1L shl 20).toDouble())
-    else -> "${b / 1024} KB"
-}

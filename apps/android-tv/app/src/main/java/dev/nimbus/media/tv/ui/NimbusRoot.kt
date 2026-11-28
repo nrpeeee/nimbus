@@ -153,7 +153,13 @@ fun NimbusRoot(
     var picking by remember { mutableStateOf(false) }
     LaunchedEffect(core) {
         profiles = runCatching { core.profiles() }.getOrNull()
-        core.events.collect { if (it == CoreEvent.ProfileChanged) profiles = runCatching { core.profiles() }.getOrNull() }
+        core.events.collect {
+            when (it) {
+                CoreEvent.ProfileChanged -> profiles = runCatching { core.profiles() }.getOrNull()
+                is CoreEvent.Notice -> nav.toast(it.message)
+                else -> {}
+            }
+        }
     }
     val pv = profiles
     BackHandler(enabled = picking && pv?.needsChoice != true) { picking = false }

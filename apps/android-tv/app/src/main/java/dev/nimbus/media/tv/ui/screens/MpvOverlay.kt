@@ -105,6 +105,7 @@ fun MpvOverlay(
     var pendingSeek by remember { mutableLongStateOf(-1L) }
     var tracks by remember { mutableStateOf<List<Track>>(emptyList()) }
     val subDelay by player.subDelayMs.collectAsStateWithLifecycle()
+    val audioDelay by player.audioDelayMs.collectAsStateWithLifecycle()
     var showStats by remember { mutableStateOf(false) }
     var stats by remember { mutableStateOf<TvStats?>(null) }
     // Poll mpv once a second, but only while the overlay is open.
@@ -256,6 +257,12 @@ fun MpvOverlay(
                 ButtonRow {
                     NeonButton("Earlier", { send("player_sub_delay", "delayMs", subDelay - 100) })
                     NeonButton("Later", { send("player_sub_delay", "delayMs", subDelay + 100) })
+                }
+                Text("Audio timing", style = MaterialTheme.typography.titleMedium, color = c.accent, modifier = Modifier.padding(top = 12.dp))
+                Text("%+.1f s".format(java.util.Locale.ROOT, audioDelay / 1000.0), style = MaterialTheme.typography.bodyMedium, color = c.text2)
+                ButtonRow {
+                    NeonButton("Sound earlier", { send("player_audio_delay", "delayMs", audioDelay - 100) })
+                    NeonButton("Sound later", { send("player_audio_delay", "delayMs", audioDelay + 100) })
                 }
             }
         }

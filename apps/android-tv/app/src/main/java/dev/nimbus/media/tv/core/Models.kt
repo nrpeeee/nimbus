@@ -60,6 +60,9 @@ data class PlaybackProgress(
     val positionMs: Long,
     val durationMs: Long,
     val completed: Boolean = false,
+    /** When this was last written (an ISO time) and its revision, which sync uses to order updates. */
+    val updatedAt: String? = null,
+    val revision: Long = 0,
 ) {
     val fraction: Float get() = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
 }
@@ -98,7 +101,18 @@ data class DetailsView(
 data class PlayableRef(val mediaType: String, val id: String, val videoId: String? = null)
 
 @Serializable
-data class StreamSource(val kind: String, val url: String? = null)
+data class StreamSource(
+    /** `url`, `torrent`, `youTube` or `external`. */
+    val kind: String,
+    /** A direct address (`url`) or a web page to open in a browser (`external`). */
+    val url: String? = null,
+    /** `torrent`: the info hash, the file within it (when the add-on named one) and the trackers it listed. */
+    val infoHash: String? = null,
+    val fileIdx: Int? = null,
+    val trackers: List<String> = emptyList(),
+    /** `youTube`: the video id. */
+    val id: String? = null,
+)
 
 @Serializable
 data class StreamDescriptor(
@@ -110,6 +124,10 @@ data class StreamDescriptor(
     val filename: String? = null,
     val sizeBytes: Long? = null,
     val bingeGroup: String? = null,
+    val headers: List<HttpHeader> = emptyList(),
+    /** The add-on says this link expires and must not be stored. */
+    val expires: Boolean = false,
+    val subtitles: List<SubtitleDescriptor> = emptyList(),
 )
 
 @Serializable
@@ -140,7 +158,24 @@ data class RankedStream(
 data class StreamFailure(val providerId: String, val providerName: String, val message: String)
 
 @Serializable
-data class StreamsView(val streams: List<RankedStream> = emptyList(), val failures: List<StreamFailure> = emptyList())
+data class AddonBackupEntry(val url: String, val enabled: Boolean = true)
+
+@Serializable
+data class SubtitleDescriptor(
+    val id: String,
+    val url: String,
+    val lang: String,
+    val label: String? = null,
+    val providerId: String,
+)
+
+@Serializable
+data class StreamsView(
+    val streams: List<RankedStream> = emptyList(),
+    val failures: List<StreamFailure> = emptyList(),
+    /** Subtitles from subtitle-only add-ons, added to whichever stream plays. */
+    val extraSubtitles: List<SubtitleDescriptor> = emptyList(),
+)
 
 @Serializable
 data class NextVideo(val id: String, val title: String, val season: Int? = null, val episode: Int? = null)
@@ -176,6 +211,12 @@ data class PlayerSnapshot(
     val tracks: List<Track> = emptyList(),
     val title: String? = null,
     val error: String? = null,
+    val volume: Double = 100.0,
+    val muted: Boolean = false,
+    val subtitleDelayMs: Long = 0,
+    val audioDelayMs: Long = 0,
+    val netBytesPerSec: Long = 0,
+    val bufferedMs: Long = 0,
 )
 
 @Serializable
@@ -221,7 +262,7 @@ data class DiscoverCatalog(
 data class CatalogPage(val items: List<MediaSummary> = emptyList(), val hasMore: Boolean = false)
 
 @Serializable
-data class ProviderResource(val resource: String, val types: List<String> = emptyList())
+data class ProviderResource(val resource: String, val types: List<String> = emptyList(), val idPrefixes: List<String>? = null)
 
 @Serializable
 data class ProviderHealth(
@@ -306,7 +347,7 @@ data class Settings(
     // Account-wide (synced) choices the TV does not show yet; carried so saving here never resets them.
     val watchedPercent: Int = 92,
     val addonSubtitles: Boolean = true,
-    val discordRichPresence: Boolean = true,
+    val discordRichPresence: Boolean = false,
     // Desktop-only (local) choice; carried so saving on the TV never changes the field's default.
     val videoHdrOutput: Boolean = false,
 )
@@ -335,7 +376,13 @@ data class ProfilesView(
 data class NetworkSettings(val approvedHosts: List<String> = emptyList())
 
 @Serializable
-data class AppStatus(val version: String, val dataDir: String, val deviceId: String, val outboxPending: Long = 0)
+data class AppStatus(
+    val version: String,
+    val dataDir: String,
+    val deviceId: String,
+    val outboxPending: Long = 0,
+    val torrentAvailable: Boolean = false,
+)
 
 /** A saved diagnostic report: where the file is, and its text. */
 @Serializable
@@ -401,6 +448,8 @@ data class MediaSourceJson(
     val audioLanguages: List<String> = emptyList(),
     val subtitleLanguages: List<String> = emptyList(),
     val tuning: PlayerTuning = PlayerTuning(),
+    /** Labelled Dolby Vision: profile 5 needs a renderer that applies its own color conversion. */
+    val dolbyVision: Boolean = false,
 )
 
 /** Per-device buffering, subtitle look and audio choices that arrive with each video (video choices are mpv-on-desktop only). */
@@ -409,6 +458,18 @@ data class PlayerTuning(
     val buffer: BufferTuning = BufferTuning(),
     val subtitles: SubtitleStyle = SubtitleStyle(),
     val audio: AudioTuning = AudioTuning(),
+    val video: VideoTuning = VideoTuning(),
+)
+
+@Serializable
+data class VideoTuning(
+    val decoder: String = "auto-safe",
+    val renderer: String = "auto",
+    val graphicsApi: String = "auto",
+    val toneMapping: String = "auto",
+    val deinterlace: Boolean = false,
+    val hdrOutput: Boolean = false,
+    val quality: String = "balanced",
 )
 
 @Serializable

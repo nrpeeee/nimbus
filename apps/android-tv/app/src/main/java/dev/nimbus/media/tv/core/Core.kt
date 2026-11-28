@@ -6,6 +6,7 @@ import dev.nimbus.ffi.NativePlayer
 import dev.nimbus.ffi.NativeSecrets
 import dev.nimbus.ffi.NimbusCore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -15,7 +16,9 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -28,11 +31,19 @@ sealed interface CoreEvent {
     data class Position(val positionMs: Long, val durationMs: Long) : CoreEvent
     data class Error(val message: String) : CoreEvent
     data object TracksChanged : CoreEvent
+    data class VolumeChanged(val volume: Double, val muted: Boolean) : CoreEvent
+    data class SubtitleDelayChanged(val delayMs: Long) : CoreEvent
+    data class AudioDelayChanged(val delayMs: Long) : CoreEvent
+    data class NetStats(val bytesPerSec: Long, val bufferedMs: Long) : CoreEvent
+    /** The player was closed. */
+    data object Closed : CoreEvent
     data object LibraryChanged : CoreEvent
     data object ProvidersChanged : CoreEvent
     data object SettingsChanged : CoreEvent
     data object ProfileChanged : CoreEvent
     data object SyncChanged : CoreEvent
+    /** Something the core did on its own that the user should hear about (playback recovery, compatibility notes). */
+    data class Notice(val message: String) : CoreEvent
 }
 
 val CoreJson = Json {
@@ -48,7 +59,10 @@ val CoreJson = Json {
  * while it talks to add-ons and the database.
  */
 class Core(dataDir: String, player: NativePlayer, secrets: NativeSecrets, deviceName: String) {
-    private val _events = MutableSharedFlow<CoreEvent>(extraBufferCapacity = 128)
+    private val _events = MutableSharedFlow<CoreEvent>(
+        extraBufferCapacity = 128,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
     val events: SharedFlow<CoreEvent> = _events.asSharedFlow()
 
     private val native: NimbusCore = NimbusCore(dataDir, player, object : EventListener {
@@ -58,9 +72,13 @@ class Core(dataDir: String, player: NativePlayer, secrets: NativeSecrets, device
     }, secrets, deviceName)
 
     /** Forward a serialized player event from the native player. */
-    fun reportPlayerEvent(json: String) = native.playerEvent(json)
+    fun reportPlayerEvent(json: String) {
+        runCatching { native.playerEvent(json) }
+    }
 
-    fun shutdown() = native.shutdown()
+    fun shutdown() {
+        runCatching { native.shutdown() }
+    }
 
     suspend fun raw(command: String, args: JsonObject = JsonObject(emptyMap())): String = withContext(Dispatchers.IO) {
         try {
@@ -121,6 +139,10 @@ class Core(dataDir: String, player: NativePlayer, secrets: NativeSecrets, device
 
     // ── add-ons ──
     suspend fun providers(): List<ProviderInfo> = call("providers_list")
+    /** The installed add-ons as backup text (the same `nimbus-addons` format the desktop app uses). */
+    suspend fun addonsBackup(): String = call("addons_backup")
+    /** Read backup text into add-on links; fails with a message fit to show when it can't be read. */
+    suspend fun parseAddonsBackup(text: String): List<AddonBackupEntry> = call("addons_backup_parse", buildJsonObject { put("text", text) })
     suspend fun preview(url: String): ProviderPreview = call("provider_preview", buildJsonObject { put("url", url) })
     suspend fun install(url: String) { raw("provider_install", buildJsonObject { put("url", url) }) }
     suspend fun remove(id: String) { raw("provider_remove", buildJsonObject { put("id", id) }) }
@@ -137,10 +159,14 @@ class Core(dataDir: String, player: NativePlayer, secrets: NativeSecrets, device
         })
     }
     suspend fun refreshProvider(id: String): ProviderInfo = call("provider_refresh", buildJsonObject { put("id", id) })
-    suspend fun approveHost(host: String) { raw("network_approve_host", buildJsonObject { put("host", host) }) }
+    suspend fun approveHost(host: String) {
+        raw("network_approve_host", buildJsonObject { put("host", host) })
+        runCatching { ArtworkGuard.setApproved(network().approvedHosts) }
+    }
     suspend fun network(): NetworkSettings = call("network_get")
     suspend fun setApprovedHosts(hosts: List<String>) {
         raw("network_set_hosts", buildJsonObject { put("hosts", CoreJson.encodeToJsonElement(hosts)) })
+        ArtworkGuard.setApproved(hosts)
     }
 
     // ── settings ──
@@ -215,13 +241,19 @@ class Core(dataDir: String, player: NativePlayer, secrets: NativeSecrets, device
                 "settingsChanged" -> CoreEvent.SettingsChanged
                 "profileChanged" -> CoreEvent.ProfileChanged
                 "syncChanged" -> CoreEvent.SyncChanged
+                "notice" -> o.str("message")?.takeIf { it.isNotBlank() }?.let { CoreEvent.Notice(it) }
                 "player" -> {
-                    val e = o["event"]!!.jsonObject
+                    val e = o["event"] as? JsonObject ?: return null
                     when (e.str("type")) {
                         "stateChanged" -> CoreEvent.State(e.str("state") ?: "idle")
                         "position" -> CoreEvent.Position(e.long("positionMs"), e.long("durationMs"))
                         "error" -> CoreEvent.Error(e.str("message") ?: "Playback failed")
                         "tracksChanged" -> CoreEvent.TracksChanged
+                        "volumeChanged" -> CoreEvent.VolumeChanged((e["volume"] as? JsonPrimitive)?.doubleOrNull ?: 100.0, (e["muted"] as? JsonPrimitive)?.booleanOrNull ?: false)
+                        "subtitleDelayChanged" -> CoreEvent.SubtitleDelayChanged(e.long("delayMs"))
+                        "audioDelayChanged" -> CoreEvent.AudioDelayChanged(e.long("delayMs"))
+                        "netStats" -> CoreEvent.NetStats(e.long("bytesPerSec"), e.long("bufferedMs"))
+                        "closed" -> CoreEvent.Closed
                         else -> null
                     }
                 }

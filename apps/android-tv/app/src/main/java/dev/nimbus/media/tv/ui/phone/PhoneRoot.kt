@@ -27,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
@@ -75,7 +76,13 @@ fun PhoneRoot(
     var profiles by remember { mutableStateOf<ProfilesView?>(null) }
     LaunchedEffect(core) {
         profiles = runCatching { core.profiles() }.getOrNull()
-        core.events.collect { if (it == CoreEvent.ProfileChanged) profiles = runCatching { core.profiles() }.getOrNull() }
+        core.events.collect {
+            when (it) {
+                CoreEvent.ProfileChanged -> profiles = runCatching { core.profiles() }.getOrNull()
+                is CoreEvent.Notice -> nav.toast(it.message)
+                else -> {}
+            }
+        }
     }
     val pv = profiles
     if (pv != null && pv.needsChoice) {
@@ -92,6 +99,18 @@ fun PhoneRoot(
             )
         }
         return
+    }
+
+    // A screen that has left the stack keeps its saved state until it is removed. Drop it for the screens opened from
+    // others (details, sources); the top-level tabs keep theirs so they come back where they were.
+    val activeKeys = stack.map { it.toString() }
+    val seen = remember { mutableMapOf<String, Screen>() }
+    LaunchedEffect(activeKeys) {
+        stack.forEach { seen[it.toString()] = it }
+        for (gone in seen.keys - activeKeys.toSet()) {
+            if (seen[gone] !is Screen.Top) stateHolder.removeState(gone)
+            seen.remove(gone)
+        }
     }
 
     CompositionLocalProvider(LocalNav provides nav) {
@@ -145,7 +164,7 @@ private fun BottomBar(current: Screen.Top, nav: Nav) {
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Icon(t.icon, contentDescription = t.label, tint = if (on) c.accent else c.muted, modifier = Modifier.size(24.dp))
-                Text(t.label, color = if (on) c.accent else c.muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                Text(t.label, color = if (on) c.accent else c.muted, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

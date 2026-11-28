@@ -279,6 +279,8 @@ fun MediaRow(
     trailing: String? = null,
     initialFocus: Boolean = false,
 ) {
+    // A catalog can repeat a title; a LazyRow crashes when two items share a key.
+    val items = remember(items) { items.distinctBy { it.mediaType + "|" + it.providerId + "|" + it.id } }
     val wide = items.isNotEmpty() && items.count { it.wide } * 2 >= items.size
     Column(modifier) {
         SectionTitle(title, Modifier.padding(start = 48.dp), trailing)
@@ -286,8 +288,8 @@ fun MediaRow(
             contentPadding = PaddingValues(horizontal = 48.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            itemsIndexed(items, key = { _, m -> m.providerId + "|" + m.id }) { i, m ->
-                PosterCard(m, { onOpen(m) }, wide = wide, focusId = "$title|${m.providerId}|${m.id}", initialFocus = initialFocus && i == 0)
+            itemsIndexed(items, key = { _, m -> m.mediaType + "|" + m.providerId + "|" + m.id }) { i, m ->
+                PosterCard(m, { onOpen(m) }, wide = wide, focusId = "$title|${m.mediaType}|${m.providerId}|${m.id}", initialFocus = initialFocus && i == 0)
             }
         }
     }
@@ -392,7 +394,16 @@ fun formatTime(ms: Long): String {
     val h = total / 3600
     val m = (total % 3600) / 60
     val s = total % 60
-    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+    return if (h > 0) "%d:%02d:%02d".format(java.util.Locale.ROOT, h, m, s) else "%d:%02d".format(java.util.Locale.ROOT, m, s)
+}
+
+/** "1.4 GB", "700 MB" or "512 KB"; null when the size is unknown or zero. */
+fun formatSize(bytes: Long?): String? = bytes?.takeIf { it > 0 }?.let {
+    when {
+        it >= 1L shl 30 -> "%.1f GB".format(java.util.Locale.ROOT, it / (1L shl 30).toDouble())
+        it >= 1L shl 20 -> "%.0f MB".format(java.util.Locale.ROOT, it / (1L shl 20).toDouble())
+        else -> "${it / 1024} KB"
+    }
 }
 
 fun episodeLabel(season: Int?, episode: Int?): String? =

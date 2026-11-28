@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.runtime.remember
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -80,6 +81,8 @@ fun PPoster(item: MediaSummary, onClick: () -> Unit, width: Dp = 116.dp, progres
 /** A titled horizontal row of posters. */
 @Composable
 fun PRow(title: String, items: List<MediaSummary>, onOpen: (MediaSummary) -> Unit, progress: ((MediaSummary) -> Float?)? = null) {
+    // A catalog can repeat a title; a LazyRow crashes when two items share a key.
+    val items = remember(items) { items.distinctBy { it.mediaType + "|" + it.id } }
     if (items.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(title, style = MaterialTheme.typography.titleMedium, color = Neon.c.text, modifier = Modifier.padding(horizontal = 16.dp), maxLines = 1)
@@ -89,14 +92,3 @@ fun PRow(title: String, items: List<MediaSummary>, onOpen: (MediaSummary) -> Uni
     }
 }
 
-fun formatSize(bytes: Long?): String? = bytes?.takeIf { it > 0 }?.let {
-    if (it >= 1L shl 30) "%.1f GB".format(it / (1L shl 30).toDouble()) else "%d MB".format(it shr 20)
-}
-
-fun formatTime(ms: Long): String {
-    val s = (ms / 1000).coerceAtLeast(0)
-    val h = s / 3600
-    val m = (s % 3600) / 60
-    val sec = s % 60
-    return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
-}

@@ -52,7 +52,7 @@ fun DiscoverScreen(core: Core) {
         Load.Loading -> LoadingBox(Modifier.fillMaxSize())
         is Load.Err -> MessageBox("Couldn't load catalogs", s.message) { NeonButton("Try again", catalogs.reload, primary = true) }
         is Load.Ok -> {
-            val available = s.value.filter { !it.catalog.searchOnly }
+            val available = s.value.filter { !it.catalog.searchOnly }.distinctBy(::catalogKey)
             if (available.isEmpty()) {
                 MessageBox("No catalogs yet", "Install an add-on that provides catalogs to browse here.") {
                     NeonButton("Open Add-ons", { nav.top(Screen.Top.Addons) }, primary = true)
@@ -76,6 +76,8 @@ private fun DiscoverContent(core: Core, catalogs: List<DiscoverCatalog>) {
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
+    // Bumped whenever the catalog/genre changes so a late "Load more" can't write into the new list.
+    var generation by remember { mutableIntStateOf(0) }
 
     val selected = catalogs.firstOrNull { catalogKey(it) == selectedKey } ?: catalogs.first()
     val activeKey = catalogKey(selected)
@@ -83,6 +85,7 @@ private fun DiscoverContent(core: Core, catalogs: List<DiscoverCatalog>) {
     val activeGenre = genre?.takeIf { it in selected.catalog.genres }
         ?: selected.catalog.genres.firstOrNull().takeIf { selected.catalog.genreRequired }
     LaunchedEffect(activeKey, activeGenre, reload) {
+        generation++
         loading = true
         error = null
         items = emptyList()
@@ -91,7 +94,7 @@ private fun DiscoverContent(core: Core, catalogs: List<DiscoverCatalog>) {
             val page = core.catalogPage(
                 selected.providerId, selected.catalog.id, selected.catalog.mediaType, activeGenre, 0,
             )
-            items = page.items
+            items = page.items.distinctBy { "${it.providerId}|${it.id}" }
             hasMore = page.hasMore
         } catch (e: CancellationException) {
             throw e
@@ -106,19 +109,21 @@ private fun DiscoverContent(core: Core, catalogs: List<DiscoverCatalog>) {
         if (loading || !hasMore) return
         loading = true
         error = null
+        val gen = generation
         scope.launch {
             try {
                 val page = core.catalogPage(
                     selected.providerId, selected.catalog.id, selected.catalog.mediaType, activeGenre, items.size,
                 )
+                if (gen != generation) return@launch
                 items = (items + page.items).distinctBy { "${it.providerId}|${it.id}" }
                 hasMore = page.hasMore
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = e.userMessage()
+                if (gen == generation) error = e.userMessage()
             } finally {
-                loading = false
+                if (gen == generation) loading = false
             }
         }
     }
@@ -152,7 +157,8 @@ private fun DiscoverContent(core: Core, catalogs: List<DiscoverCatalog>) {
                 )
             }
         }
-        if (selected.catalog.genres.isNotEmpty()) {
+        val genres = selected.catalog.genres.distinct()
+        if (genres.isNotEmpty()) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 48.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -162,8 +168,8 @@ private fun DiscoverContent(core: Core, catalogs: List<DiscoverCatalog>) {
                         NeonButton("All", { genre = null }, primary = activeGenre == null)
                     }
                 }
-                items(selected.catalog.genres.size, key = { selected.catalog.genres[it] }) { index ->
-                    val g = selected.catalog.genres[index]
+                items(genres.size, key = { genres[it] }) { index ->
+                    val g = genres[index]
                     NeonButton(g, { genre = g }, primary = activeGenre == g)
                 }
             }

@@ -115,13 +115,14 @@ fun ContinueRow(
     initialFocus: Boolean = false,
     onOpen: (WatchEntry) -> Unit,
 ) {
+    val unique = entries.distinctBy { it.summary.id + "|" + it.progress.key.videoId }
     Column {
         SectionTitle(title, Modifier.padding(start = 48.dp))
         LazyRow(
             contentPadding = PaddingValues(horizontal = 48.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            itemsIndexed(entries, key = { _, e -> e.summary.id + "|" + e.progress.key.videoId }) { i, e ->
+            itemsIndexed(unique, key = { _, e -> e.summary.id + "|" + e.progress.key.videoId }) { i, e ->
                 val left = (e.progress.durationMs - e.progress.positionMs).coerceAtLeast(0)
                 val sub = listOfNotNull(
                     e.videoTitle,

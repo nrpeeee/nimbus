@@ -8,7 +8,9 @@ import coil3.SingletonImageLoader
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
 import coil3.svg.SvgDecoder
+import dev.nimbus.media.tv.core.ArtworkGuard
 import dev.nimbus.media.tv.core.Core
+import dev.nimbus.media.tv.core.CoreEvent
 import dev.nimbus.media.tv.core.CrashReports
 import dev.nimbus.media.tv.core.KeystoreSecrets
 import dev.nimbus.media.tv.player.Players
@@ -41,6 +43,15 @@ class NimbusApp : Application(), SingletonImageLoader.Factory {
             _startup.value = try {
                 val core = Core(File(filesDir, "nimbus").absolutePath, player, KeystoreSecrets(this@NimbusApp), deviceName())
                 player.eventSink = core::reportPlayerEvent
+                // Artwork is fetched by Coil, outside the core, so it gets the approved-host list from here.
+                runCatching { ArtworkGuard.setApproved(core.network().approvedHosts) }
+                scope.launch(Dispatchers.IO) {
+                    core.events.collect {
+                        if (it == CoreEvent.SettingsChanged || it == CoreEvent.ProvidersChanged) {
+                            runCatching { ArtworkGuard.setApproved(core.network().approvedHosts) }
+                        }
+                    }
+                }
                 Startup.Ready(core, player)
             } catch (t: Throwable) {
                 Log.e("Nimbus", "core failed to start", t)
@@ -59,7 +70,7 @@ class NimbusApp : Application(), SingletonImageLoader.Factory {
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         ImageLoader.Builder(context)
             .components {
-                add(OkHttpNetworkFetcherFactory())
+                add(OkHttpNetworkFetcherFactory(callFactory = { ArtworkGuard.client }))
                 add(SvgDecoder.Factory())
             }
             .crossfade(true)

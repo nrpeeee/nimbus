@@ -1,5 +1,6 @@
 package dev.nimbus.media.tv.player
 
+import dev.nimbus.ffi.PlayerProperty
 import android.content.Context
 import android.net.Uri
 import android.os.Handler
@@ -27,6 +28,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The Android side of the playback contract, backed by Media3 ExoPlayer.
@@ -50,6 +52,9 @@ class ExoNativePlayer(context: Context) : TvPlayer {
     /** Track ids we reported -> where they live in Media3's track groups. */
     private var trackIndex: Map<Long, Pair<Tracks.Group, Int>> = emptyMap()
     private var lastState: String? = null
+    /** Bumped by every prepare() and stop(), so a queued prepare that was overtaken does nothing. */
+    private val prepareGen = AtomicInteger(0)
+    private var userVolume = 1f
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -97,16 +102,27 @@ class ExoNativePlayer(context: Context) : TvPlayer {
     }
 
     override fun prepare(sourceJson: String) {
-        val src = CoreJson.decodeFromString<MediaSourceJson>(sourceJson)
+        val gen = prepareGen.incrementAndGet()
+        val src = try {
+            CoreJson.decodeFromString<MediaSourceJson>(sourceJson)
+        } catch (_: Exception) {
+            emit(buildJsonObject {
+                put("type", "error")
+                put("message", "Invalid playback source")
+            })
+            main.post { if (gen == prepareGen.get()) setState("failed") }
+            return
+        }
         main.post {
+            if (gen != prepareGen.get()) return@post
             val p = ensurePlayer()
             lastState = null
-            val headers = src.headers.associate { it.name to it.value }
+            val timeoutMs = src.tuning.buffer.networkTimeoutSecs.coerceIn(5, 120) * 1000
+            val headers = src.headers.associate { it.name to it.value.replace('\r', ' ').replace('\n', ' ') } // a header value stays on one line
             val http = DefaultHttpDataSource.Factory()
-                .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(15_000)
-                .setReadTimeoutMs(20_000)
-                .setUserAgent(headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: "Nimbus/0.1 (Android TV)")
+                .setConnectTimeoutMs(timeoutMs)
+                .setReadTimeoutMs(timeoutMs)
+                .setUserAgent(headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: defaultUserAgent)
                 .setDefaultRequestProperties(headers.filterKeys { !it.equals("User-Agent", true) })
             p.setMediaSource(
                 DefaultMediaSourceFactory(http).createMediaSource(mediaItem(src)),
@@ -121,6 +137,13 @@ class ExoNativePlayer(context: Context) : TvPlayer {
             p.playWhenReady = true
             p.prepare()
         }
+    }
+
+    /** "Nimbus/<version> (Android TV)", with the installed version rather than a hardcoded one. */
+    private val defaultUserAgent: String by lazy {
+        val v = runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }.getOrNull()
+            ?.substringBefore(' ')?.takeIf { it.isNotBlank() } ?: "0"
+        "Nimbus/$v (Android TV)"
     }
 
     private fun mediaItem(src: MediaSourceJson): MediaItem {
@@ -187,10 +210,19 @@ class ExoNativePlayer(context: Context) : TvPlayer {
         })
     }
 
-    override fun setVolume(volume: Double) = onMain { it.volume = (volume / 100.0).toFloat().coerceIn(0f, 1f) }
-    override fun setMuted(muted: Boolean) = onMain { it.volume = if (muted) 0f else 1f }
+    override fun setVolume(volume: Double) = onMain {
+        userVolume = (volume / 100.0).toFloat().coerceIn(0f, 1f)
+        it.volume = userVolume
+    }
+    override fun setMuted(muted: Boolean) = onMain { it.volume = if (muted) 0f else userVolume }
+
+    /** Media3 has no audio offset or mpv properties; these are mpv-only controls. */
+    override fun setAudioDelay(delayMs: Long) {}
+    override fun setProperties(properties: List<PlayerProperty>) {}
+    override fun addSubtitleFile(path: String) {}
 
     override fun stop() {
+        prepareGen.incrementAndGet()
         main.post {
             main.removeCallbacks(ticker)
             _player.value?.let {
@@ -279,7 +311,7 @@ class ExoNativePlayer(context: Context) : TvPlayer {
     }
 
     companion object {
-        private val urlPattern = Regex("""\b[a-z][a-z0-9+.-]*://\S+""", RegexOption.IGNORE_CASE)
+        private val urlPattern = Regex("""\b(?:[a-z][a-z0-9+.-]*://|magnet:)\S+""", RegexOption.IGNORE_CASE)
 
         /** A message safe to show and store: error codes, never URLs (they can carry tokens). */
         fun describe(e: PlaybackException): String {

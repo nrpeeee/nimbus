@@ -65,6 +65,7 @@ import dev.nimbus.media.tv.ui.components.Art
 import dev.nimbus.media.tv.ui.components.LoadingBox
 import dev.nimbus.media.tv.ui.components.MessageBox
 import dev.nimbus.media.tv.ui.components.episodeLabel
+import dev.nimbus.media.tv.ui.components.formatSize
 import dev.nimbus.media.tv.ui.screens.Load
 import dev.nimbus.media.tv.ui.screens.ProfilesPanel
 import dev.nimbus.media.tv.ui.screens.SyncPanel
@@ -121,7 +122,8 @@ private fun PhoneHero(core: Core, item: MediaSummary, onOpen: () -> Unit, onPlay
     }
     val d = view?.details
     val bg = d?.background ?: item.poster
-    val firstEpisode = d?.videos?.firstOrNull()?.takeIf { d.mediaType != "movie" }
+    // The first real episode, not a Season 0 special that an add-on happens to list first.
+    val firstEpisode = d?.takeIf { it.mediaType != "movie" }?.let { firstEpisodeOf(it.videos) }
     Box(Modifier.fillMaxWidth().height(300.dp)) {
         // No alt text: the placeholder would print the title behind the real one.
         Art(bg, "", Modifier.fillMaxSize(), ContentScale.Crop)
@@ -252,10 +254,7 @@ private fun PhoneDetailsContent(core: Core, view: DetailsView) {
         val title = if (video != null) listOfNotNull(m.name, episodeLabel(video.season, video.episode)).joinToString(" · ") else m.name
         nav.open(Screen.Sources(PlayableRef(m.mediaType, m.id, video?.id), title, fromStart))
     }
-    val firstEpisode = remember(m.videos, seasons) {
-        val s0 = seasons.firstOrNull { it > 0 } ?: seasons.firstOrNull()
-        m.videos.filter { it.season == s0 }.minByOrNull { it.episode ?: Int.MAX_VALUE } ?: m.videos.firstOrNull()
-    }
+    val firstEpisode = remember(m.videos) { firstEpisodeOf(m.videos) }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         item("hero") {
@@ -300,7 +299,7 @@ private fun PhoneDetailsContent(core: Core, view: DetailsView) {
                     items(seasons) { sn -> PChip(if (sn == 0) "Specials" else "Season $sn", sn == season) { season = sn } }
                 }
             }
-            val eps = m.videos.filter { it.season == season || seasons.isEmpty() }.sortedBy { it.episode ?: Int.MAX_VALUE }
+            val eps = m.videos.filter { it.season == season || seasons.isEmpty() }.distinctBy { it.id }.sortedBy { it.episode ?: Int.MAX_VALUE }
             items(eps, key = { it.id }) { v ->
                 val p = progressByVideo[v.id]
                 Row(
@@ -331,6 +330,13 @@ fun PhoneSources(core: Core, screen: Screen.Sources) {
     val data = rememberLoad(core, screen) { core.streams(screen.target) to core.settings().quickPlay }
     var starting by remember(screen) { mutableStateOf<String?>(null) }
     var autoPlayed by remember(screen) { mutableStateOf(false) }
+
+    val context = LocalContext.current
+    fun copyLink(url: String) {
+        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+        clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Link", url))
+        nav.toast("Link copied")
+    }
 
     fun start(s: RankedStream) {
         if (starting != null) return
@@ -372,24 +378,33 @@ fun PhoneSources(core: Core, screen: Screen.Sources) {
                 if (view.streams.isEmpty()) {
                     MessageBox("No sources found", view.failures.joinToString("\n") { "${it.providerName}: ${it.message}" }.ifBlank { "None of your add-ons had a stream for this." })
                 } else LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(view.streams, key = { it.id }) { r ->
+                    items(view.streams.distinctBy { it.id }, key = { it.id }) { r ->
                         val q = r.quality
                         val name = (r.stream.name ?: r.stream.providerName).split('\n').map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" · ")
                         val tags = listOfNotNull(
+                            if (r.stream.source.kind == "torrent") "Torrent" else null,
                             q.resolution, if (q.dolbyVision) "Dolby Vision" else if (q.hdr) "HDR" else null, q.codec,
                             formatSize(q.sizeBytes ?: r.stream.sizeBytes), r.stream.providerName,
                         )
                         val desc = (r.stream.description ?: r.stream.filename ?: "").replace('\n', ' ').trim()
+                        // A page for the browser, not something to play: all that can be done here is copy its link.
+                        val externalUrl = r.stream.source.url.takeIf { r.stream.source.kind == "external" }
                         Column(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                                 .background(if (starting == r.id) c.accent.copy(alpha = .2f) else c.surface)
-                                .clickable(enabled = r.playable && starting == null) { start(r) }.padding(14.dp),
+                                .clickable(enabled = (r.playable || externalUrl != null) && starting == null) {
+                                    if (r.playable) start(r) else externalUrl?.let { copyLink(it) }
+                                }.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(name, color = if (r.playable) c.text else c.faint, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(tags.joinToString("  ·  "), color = c.accent, style = MaterialTheme.typography.labelMedium, maxLines = 2)
                             if (desc.isNotBlank()) Text(desc, color = c.muted, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (r.stream.source.kind == "torrent" && r.playable) {
+                                Text("Downloaded peer to peer; other peers can see your IP address", color = c.warn, style = MaterialTheme.typography.bodySmall)
+                            }
                             if (!r.playable) Text(r.unsupportedReason ?: "Can't be played", color = c.warn, style = MaterialTheme.typography.bodySmall)
+                            if (externalUrl != null && !r.playable) Text("Tap to copy the link", color = c.muted, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
@@ -418,7 +433,7 @@ fun PhoneAddons(core: Core) {
             try {
                 preview = core.preview(u)
             } catch (e: AppException) {
-                if (e.host != null && e.code.contains("ocal", ignoreCase = true)) needsApproval = e.host else nav.toast(e.message, true)
+                if (e.host != null && e.code == "localNeedsApproval") needsApproval = e.host else nav.toast(e.message, true)
             } catch (e: Exception) {
                 nav.toast(e.userMessage(), true)
             } finally {
@@ -433,7 +448,14 @@ fun PhoneAddons(core: Core) {
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 BasicTextField(
                     value = url,
-                    onValueChange = { url = it },
+                    onValueChange = {
+                        // What was looked up belongs to the old address.
+                        if (it != url) {
+                            url = it
+                            preview = null
+                            needsApproval = null
+                        }
+                    },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.text),
                     cursorBrush = SolidColor(c.accent),
@@ -661,4 +683,11 @@ fun PhoneSettings(core: Core, onChanged: (Settings) -> Unit) {
             }
         }
     }
+}
+
+/** The first episode to play for a series: the first of the first real season (Season 0 is specials), by episode number. */
+private fun firstEpisodeOf(videos: List<Video>): Video? {
+    val seasons = videos.mapNotNull { it.season }.distinct().sorted()
+    val first = seasons.firstOrNull { it > 0 } ?: seasons.firstOrNull()
+    return videos.filter { it.season == first }.minByOrNull { it.episode ?: Int.MAX_VALUE } ?: videos.firstOrNull()
 }

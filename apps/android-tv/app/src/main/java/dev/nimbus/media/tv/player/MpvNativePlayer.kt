@@ -1,5 +1,6 @@
 package dev.nimbus.media.tv.player
 
+import dev.nimbus.ffi.PlayerProperty
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -22,6 +23,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The Android side of the playback contract, backed by libmpv (the same engine
@@ -45,11 +47,17 @@ class MpvNativePlayer(context: Context) : TvPlayer {
     /** Current subtitle delay, for the UI's subtitle-timing buttons. */
     val subDelayMs: StateFlow<Long> = _subDelayMs
 
+    private val _audioDelayMs = MutableStateFlow(0L)
+    /** Current audio/video sync offset; positive plays the sound later than the picture. */
+    val audioDelayMs: StateFlow<Long> = _audioDelayMs
+
     // ── main-thread state ──
     private var mpv: MPVLib? = null
     private var observer: MPVLib.EventObserver? = null
     private var logObserver: MPVLib.LogObserver? = null
     private var session = 0
+    /** Bumped by every prepare() and stop(), so a queued start that was overtaken does nothing. */
+    private val prepareGen = AtomicInteger(0)
     private var source: MediaSourceJson? = null
     private var surface: Surface? = null
     private var surfaceSize: String? = null
@@ -79,8 +87,14 @@ class MpvNativePlayer(context: Context) : TvPlayer {
     // ── NativePlayer ──
 
     override fun prepare(sourceJson: String) {
-        val src = CoreJson.decodeFromString<MediaSourceJson>(sourceJson)
-        main.post { start(src) }
+        val gen = prepareGen.incrementAndGet()
+        val src = try {
+            CoreJson.decodeFromString<MediaSourceJson>(sourceJson)
+        } catch (_: Exception) {
+            main.post { if (gen == prepareGen.get()) fail("Invalid playback source") }
+            return
+        }
+        main.post { if (gen == prepareGen.get()) start(src) }
     }
 
     override fun play() { main.post { setFlag("pause", false) } }
@@ -119,7 +133,31 @@ class MpvNativePlayer(context: Context) : TvPlayer {
         main.post { setFlag("mute", muted) }
     }
 
+    override fun setAudioDelay(delayMs: Long) {
+        main.post { runCatching { mpv?.setPropertyDouble("audio-delay", delayMs / 1000.0) } }
+    }
+
+    /** Subtitle style, audio and video tuning: the core works out the mpv values, each is applied on its own. */
+    override fun setProperties(properties: List<PlayerProperty>) {
+        main.post {
+            val m = mpv ?: return@post
+            for (p in properties) {
+                runCatching { m.setPropertyString(p.name, p.value) }.onFailure { Log.d(TAG, "mpv rejected property ${p.name}") }
+            }
+        }
+    }
+
+    override fun addSubtitleFile(path: String) {
+        main.post {
+            // Local files only: sub-add would also accept a URL.
+            val file = java.io.File(path)
+            if (!file.isFile) return@post
+            runCatching { mpv?.command(arrayOf("sub-add", file.absolutePath, "select", file.name)) }
+        }
+    }
+
     override fun stop() {
+        prepareGen.incrementAndGet()
         main.post {
             teardown()
             resetPlaybackState()
@@ -215,6 +253,7 @@ class MpvNativePlayer(context: Context) : TvPlayer {
             "volume" to F.MPV_FORMAT_DOUBLE,
             "mute" to F.MPV_FORMAT_FLAG,
             "sub-delay" to F.MPV_FORMAT_DOUBLE,
+            "audio-delay" to F.MPV_FORMAT_DOUBLE,
         )) m.observeProperty(name, fmt)
 
         surface?.let { applySurface(m, it) }
@@ -248,6 +287,7 @@ class MpvNativePlayer(context: Context) : TvPlayer {
         lastError = null
         trackMap = emptyMap()
         _subDelayMs.value = 0
+        _audioDelayMs.value = 0
     }
 
     /** The settings screen's subtitle look, as mpv options. Later options win, so these override the defaults above. */
@@ -375,6 +415,14 @@ class MpvNativePlayer(context: Context) : TvPlayer {
                 _subDelayMs.value = ms
                 emit(buildJsonObject {
                     put("type", "subtitleDelayChanged")
+                    put("delayMs", ms)
+                })
+            }
+            "audio-delay" -> (value as? Double)?.let {
+                val ms = Math.round(it * 1000)
+                _audioDelayMs.value = ms
+                emit(buildJsonObject {
+                    put("type", "audioDelayChanged")
                     put("delayMs", ms)
                 })
             }

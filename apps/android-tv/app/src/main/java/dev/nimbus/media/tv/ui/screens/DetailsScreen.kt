@@ -171,7 +171,7 @@ private fun DetailsContent(core: Core, view: DetailsView) {
                 } else {
                     item("sp") { Box(Modifier.height(28.dp)) }
                 }
-                val eps = m.videos.filter { seasons.isEmpty() || it.season == season }.sortedBy { it.episode ?: 0 }
+                val eps = m.videos.filter { seasons.isEmpty() || it.season == season }.distinctBy { it.id }.sortedBy { it.episode ?: 0 }
                 items(eps, key = { it.id }) { v ->
                     val p = progressByVideo[v.id]
                     ListItem(

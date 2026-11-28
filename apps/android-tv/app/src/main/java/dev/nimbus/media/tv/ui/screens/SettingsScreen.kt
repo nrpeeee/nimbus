@@ -194,7 +194,7 @@ fun SettingsScreen(core: Core, onChanged: (Settings) -> Unit) {
 
         item { SectionTitle("Subtitle style", Modifier.padding(top = 10.dp)) }
         item {
-            Setting("Size", "Applies to text subtitles, from the next video you start.") {
+            Setting("Size", "Applies to text subtitles, right away while a video plays.") {
                 Choices(listOf(75, 100, 125, 150, 200).map { it to "$it%" }, s.subtitleSizePercent) { save(s.copy(subtitleSizePercent = it)) }
             }
         }

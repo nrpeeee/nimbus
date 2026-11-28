@@ -2,6 +2,7 @@ package dev.nimbus.media.tv.core
 
 import dev.nimbus.ffi.NativePlayer
 import dev.nimbus.ffi.NativeSecrets
+import dev.nimbus.ffi.PlayerProperty
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -39,6 +40,9 @@ class CoreBindingTest {
         override fun setSubtitleDelay(delayMs: Long) {}
         override fun setVolume(volume: Double) {}
         override fun setMuted(muted: Boolean) {}
+        override fun setAudioDelay(delayMs: Long) {}
+        override fun setProperties(properties: List<PlayerProperty>) {}
+        override fun addSubtitleFile(path: String) {}
         override fun stop() { calls += "stop" }
     }
 
