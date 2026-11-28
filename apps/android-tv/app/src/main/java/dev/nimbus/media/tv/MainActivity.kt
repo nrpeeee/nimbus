@@ -42,10 +42,12 @@ class MainActivity : ComponentActivity() {
         // Phones: hardware volume keys should change playback volume, not the ringtone.
         volumeControlStream = android.media.AudioManager.STREAM_MUSIC
         // Phones and tablets get the touch screens; TVs keep the remote-driven ones. `--ez phone true` forces the
-        // touch version on any device (for testing it on a TV emulator).
+        // touch version on any device (for testing it on a TV emulator); ignored in release builds, since
+        // the activity is exported and another app could otherwise force it.
         val onTv = (getSystemService(UI_MODE_SERVICE) as? android.app.UiModeManager)?.currentModeType ==
             android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
-        phone = !onTv || intent.getBooleanExtra("phone", false)
+        val debuggable = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        phone = !onTv || (debuggable && intent.getBooleanExtra("phone", false))
         if (!phone) requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         setContent {
             val startup by app.startup.collectAsStateWithLifecycle()
@@ -67,9 +69,11 @@ class MainActivity : ComponentActivity() {
                         is Startup.Ready -> {
                             LaunchedEffect(s.core) {
                                 runCatching { s.core.settings() }.onSuccess { theme = it.theme }
-                                // Settings can also change on another device and arrive through sync.
+                                // Settings can also change on another device (sync) or with a profile switch.
                                 s.core.events.collect { e ->
-                                    if (e == dev.nimbus.media.tv.core.CoreEvent.SettingsChanged) {
+                                    if (e == dev.nimbus.media.tv.core.CoreEvent.SettingsChanged ||
+                                        e == dev.nimbus.media.tv.core.CoreEvent.ProfileChanged
+                                    ) {
                                         runCatching { s.core.settings() }.onSuccess { theme = it.theme }
                                     }
                                 }

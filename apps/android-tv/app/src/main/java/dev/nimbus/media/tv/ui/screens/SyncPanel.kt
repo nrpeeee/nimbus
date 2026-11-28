@@ -99,13 +99,17 @@ fun SyncPanel(core: Core, compact: Boolean = false) {
     LaunchedEffect(s?.serverUrl) { if (server.isEmpty()) server = s?.serverUrl.orEmpty() }
 
     fun run(ok: String? = null, block: suspend () -> Unit) {
+        if (busy) return
         busy = true
         scope.launch {
-            runCatching { block() }
-                .onSuccess { ok?.let { nav.toast(it) } }
-                .onFailure { nav.toast(it.userMessage(), true) }
-            busy = false
-            status.reload()
+            try {
+                runCatching { block() }
+                    .onSuccess { ok?.let { nav.toast(it) } }
+                    .onFailure { nav.toast(it.userMessage(), true) }
+            } finally {
+                busy = false
+                status.reload()
+            }
         }
     }
 
@@ -270,16 +274,26 @@ private fun Devices(core: Core, compact: Boolean) {
     val scope = rememberCoroutineScope()
     val devices = rememberLoad(core, "sync-devices", setOf(CoreEvent.SyncChanged)) { core.syncDevices() }
     var armed by remember { mutableStateOf<String?>(null) }
+    var revokingId by remember { mutableStateOf<String?>(null) }
     val list = (devices.state as? Load.Ok<List<SyncDevice>>)?.value?.filter { it.revokedAt == null } ?: return
     Text("Devices", style = MaterialTheme.typography.titleMedium, color = c.text)
     list.forEach { d ->
+      androidx.compose.runtime.key(d.id) {
+        val revoking = revokingId == d.id
         val revoke: () -> Unit = {
-            armed = null
-            scope.launch {
-                runCatching { core.syncRevokeDevice(d.id) }
-                    .onSuccess { nav.toast("${d.name} signed out") }
-                    .onFailure { nav.toast(it.userMessage(), true) }
-                devices.reload()
+            if (revokingId == null) {
+                armed = null
+                revokingId = d.id
+                scope.launch {
+                    try {
+                        runCatching { core.syncRevokeDevice(d.id) }
+                            .onSuccess { nav.toast("${d.name} signed out") }
+                            .onFailure { nav.toast(it.userMessage(), true) }
+                        devices.reload()
+                    } finally {
+                        revokingId = null
+                    }
+                }
             }
         }
         if (compact) {
@@ -292,8 +306,8 @@ private fun Devices(core: Core, compact: Boolean) {
                     if (d.current) Pill("This device", c.accent)
                 }
                 Text("${d.platform} · seen ${ago(d.lastSeenAt)}", color = c.muted, style = MaterialTheme.typography.bodySmall)
-                if (armed == d.id) PButton("Sign it out", revoke, Modifier.fillMaxWidth(), primary = true)
-                else PButton("Remove", { armed = d.id }, Modifier.fillMaxWidth())
+                if (armed == d.id) PButton("Sign it out", revoke, Modifier.fillMaxWidth(), primary = true, enabled = !revoking)
+                else PButton("Remove", { armed = d.id }, Modifier.fillMaxWidth(), enabled = !revoking)
             }
         } else {
             Row(
@@ -308,9 +322,10 @@ private fun Devices(core: Core, compact: Boolean) {
                     }
                     Text("${d.platform} · seen ${ago(d.lastSeenAt)}", color = c.muted, style = MaterialTheme.typography.bodySmall)
                 }
-                if (armed == d.id) NeonButton("Sign it out", revoke, primary = true)
-                else NeonButton("Remove", { armed = d.id })
+                if (armed == d.id) NeonButton("Sign it out", revoke, primary = true, enabled = !revoking)
+                else NeonButton("Remove", { armed = d.id }, enabled = !revoking)
             }
         }
+      }
     }
 }

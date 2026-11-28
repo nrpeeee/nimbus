@@ -237,7 +237,7 @@ fun MpvOverlay(
                 val audio = tracks.filter { it.kind == "audio" }
                 if (audio.isEmpty()) Text("No audio tracks", style = MaterialTheme.typography.bodyMedium, color = c.text2)
                 audio.forEachIndexed { i, t ->
-                    NeonButton(label(t), { pick("player_audio", t.id) }, if (i == 0) Modifier.focusRequester(first) else Modifier)
+                    NeonButton(label(t), { pick("player_audio", t.id) }, if (i == 0) Modifier.focusRequester(first) else Modifier, primary = t.selected)
                 }
 
                 Text("Subtitles", style = MaterialTheme.typography.titleMedium, color = c.accent, modifier = Modifier.padding(top = 12.dp))
@@ -246,8 +246,9 @@ fun MpvOverlay(
                     if (subs.none { it.selected }) "Off  ✓" else "Off",
                     { pick("player_subtitle", null) },
                     if (audio.isEmpty()) Modifier.focusRequester(first) else Modifier,
+                    primary = subs.none { it.selected },
                 )
-                subs.forEach { t -> NeonButton(label(t), { pick("player_subtitle", t.id) }) }
+                subs.forEach { t -> NeonButton(label(t), { pick("player_subtitle", t.id) }, primary = t.selected) }
 
                 Text("Playback stats", style = MaterialTheme.typography.titleMedium, color = c.accent, modifier = Modifier.padding(top = 12.dp))
                 NeonButton(if (showStats) "Hide stats  (Info key)" else "Show stats  (Info key)", { showStats = !showStats })

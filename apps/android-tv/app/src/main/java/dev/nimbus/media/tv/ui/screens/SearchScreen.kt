@@ -13,6 +13,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -46,19 +47,23 @@ fun SearchScreen(core: Core) {
     var query by rememberSaveable { mutableStateOf("") }
     var result by remember { mutableStateOf<Load<List<SearchGroup>>?>(null) }
     val focus = remember { FocusRequester() }
+    // Only the newest search may write its result; older ones can finish out of order.
+    var searchGen by remember { mutableIntStateOf(0) }
 
     fun run() {
         val q = query.trim()
         if (q.isEmpty()) return
+        val gen = ++searchGen
         result = Load.Loading
         scope.launch {
-            result = try {
+            val next = try {
                 Load.Ok(core.search(q))
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Load.Err(e.userMessage())
             }
+            if (gen == searchGen) result = next
         }
     }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
@@ -92,7 +97,7 @@ fun SearchScreen(core: Core) {
                 val groups = r.value.filter { it.items.isNotEmpty() || it.error != null }
                 if (groups.none { it.items.isNotEmpty() }) item("none") { MessageBox("No results", "Nothing matched “${query.trim()}”.") }
                 val firstItems = groups.indexOfFirst { it.items.isNotEmpty() }
-                itemsIndexed(groups, key = { _, g -> g.providerId + g.catalogName + g.mediaType }) { index, g ->
+                itemsIndexed(groups, key = { i, g -> "${g.providerId}|${g.catalogName}|${g.mediaType}|$i" }) { index, g ->
                     if (g.items.isNotEmpty()) {
                         MediaRow(
                             g.catalogName, g.items, { nav.open(detailsOf(it)) },

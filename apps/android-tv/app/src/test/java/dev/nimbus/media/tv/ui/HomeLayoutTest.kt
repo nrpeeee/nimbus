@@ -38,6 +38,14 @@ class HomeLayoutTest {
     }
 
     @Test
+    fun dropsDuplicateRowsSoListKeysStayUnique() {
+        val rows = listOf(row("a"), row("b"), row("a"))
+        val layout = arrangeHomeRows(rows, emptyList(), emptyList())
+        assertEquals(listOf("a", "b"), ids(layout.all))
+        assertEquals(listOf("a", "b"), ids(layout.shown))
+    }
+
+    @Test
     fun movesRowsWithoutMutatingTheInput() {
         val keys = listOf("a", "b", "c")
         assertEquals(listOf("b", "a", "c"), moveHomeRow(keys, "b", -1))

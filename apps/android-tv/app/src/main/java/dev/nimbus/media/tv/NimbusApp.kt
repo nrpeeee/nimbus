@@ -47,7 +47,7 @@ class NimbusApp : Application(), SingletonImageLoader.Factory {
                 runCatching { ArtworkGuard.setApproved(core.network().approvedHosts) }
                 scope.launch(Dispatchers.IO) {
                     core.events.collect {
-                        if (it == CoreEvent.SettingsChanged || it == CoreEvent.ProvidersChanged) {
+                        if (it == CoreEvent.SettingsChanged || it == CoreEvent.ProvidersChanged || it == CoreEvent.ProfileChanged) {
                             runCatching { ArtworkGuard.setApproved(core.network().approvedHosts) }
                         }
                     }
@@ -55,7 +55,7 @@ class NimbusApp : Application(), SingletonImageLoader.Factory {
                 Startup.Ready(core, player)
             } catch (t: Throwable) {
                 Log.e("Nimbus", "core failed to start", t)
-                Startup.Failed(t.message ?: t.javaClass.simpleName)
+                Startup.Failed(CrashReports.redact(t.message ?: t.javaClass.simpleName))
             }
         }
     }
@@ -63,12 +63,21 @@ class NimbusApp : Application(), SingletonImageLoader.Factory {
     /** How this TV appears in the account's device list. */
     private fun deviceName(): String {
         val name = runCatching { android.provider.Settings.Global.getString(contentResolver, "device_name") }.getOrNull()
-            ?.takeIf { it.isNotBlank() } ?: android.os.Build.MODEL
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) && !it.equals("unknown", ignoreCase = true) }
+            ?: android.os.Build.MODEL?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "Android"
         return "Nimbus on $name".take(100)
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         ImageLoader.Builder(context)
+            // Coil's default is 25% of the heap; libmpv needs room too on low-memory TV sticks.
+            .memoryCache {
+                coil3.memory.MemoryCache.Builder()
+                    .maxSizePercent(context, 0.15)
+                    .build()
+            }
             .components {
                 add(OkHttpNetworkFetcherFactory(callFactory = { ArtworkGuard.client }))
                 add(SvgDecoder.Factory())

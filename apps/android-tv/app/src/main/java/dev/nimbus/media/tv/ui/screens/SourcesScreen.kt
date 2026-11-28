@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -72,7 +72,7 @@ fun SourcesScreen(core: Core, screen: Screen.Sources) {
     Column(Modifier.fillMaxSize().padding(top = 40.dp)) {
         Column(Modifier.padding(horizontal = 56.dp, vertical = 8.dp)) {
             Text("Choose a source", style = MaterialTheme.typography.headlineMedium, color = Neon.c.text)
-            Text(screen.title, style = MaterialTheme.typography.bodyLarge, color = Neon.c.muted)
+            Text(screen.title, style = MaterialTheme.typography.bodyLarge, color = Neon.c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         when (val s = data.state) {
             Load.Loading -> LoadingBox(Modifier.fillMaxSize())
@@ -104,7 +104,7 @@ private fun SourceList(view: StreamsView, starting: String?, onPick: (RankedStre
     }
     val firstPlayable = view.streams.firstOrNull { it.playable }?.id
     LazyColumn(contentPadding = PaddingValues(start = 48.dp, end = 48.dp, top = 12.dp, bottom = 48.dp)) {
-        items(view.streams, key = { it.id }) { r ->
+        itemsIndexed(view.streams, key = { index, r -> "${r.id}|$index" }) { _, r ->
             val q = r.quality
             val lines = (r.stream.name ?: r.stream.providerName).split('\n').map { it.trim() }.filter { it.isNotEmpty() }
             val desc = (r.stream.description ?: r.stream.filename ?: "").replace('\n', ' ').trim()

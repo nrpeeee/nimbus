@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import dev.nimbus.media.tv.core.AppException
 import dev.nimbus.media.tv.core.Core
@@ -54,9 +55,12 @@ fun <T> rememberLoad(
     @Suppress("UNCHECKED_CAST")
     var state by remember(key) { mutableStateOf<Load<T>>(LoadCache[key]?.let { Load.Ok(it as T) } ?: Load.Loading) }
     var tick by remember(key) { mutableIntStateOf(0) }
+    // The key decides when to reload; the lambda and event set may change between recompositions.
+    val currentBlock by rememberUpdatedState(block)
+    val currentRefresh by rememberUpdatedState(refreshOn)
     LaunchedEffect(key, tick) {
         state = try {
-            Load.Ok(block().also { LoadCache[key] = it })
+            Load.Ok(currentBlock().also { LoadCache[key] = it })
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: AppException) {
@@ -67,7 +71,7 @@ fun <T> rememberLoad(
     }
     if (refreshOn.isNotEmpty()) {
         LaunchedEffect(key) {
-            core.events.collect { if (it in refreshOn) tick++ }
+            core.events.collect { if (it in currentRefresh) tick++ }
         }
     }
     return Loader(state) { tick++ }

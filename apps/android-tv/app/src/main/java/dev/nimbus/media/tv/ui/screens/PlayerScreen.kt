@@ -34,6 +34,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -98,7 +99,10 @@ fun PlayerScreen(core: Core, native: TvPlayer, appScope: CoroutineScope) {
         if (mpvPlayer != null) runCatching { videoFocus.requestFocus() } else playerView?.requestFocus()
     }
 
+    var leaving by remember { mutableStateOf(false) }
     fun leave() {
+        if (leaving) return
+        leaving = true
         appScope.launch { runCatching { core.stop() } }
         nav.leavePlayer()
     }
@@ -191,6 +195,7 @@ fun PlayerScreen(core: Core, native: TvPlayer, appScope: CoroutineScope) {
     BackHandler {
         val v = playerView
         when {
+            error != null || state == "failed" -> leave()
             upNextVisible -> {
                 dismissedFor = currentVideo
                 focusVideo()
@@ -253,13 +258,13 @@ fun PlayerScreen(core: Core, native: TvPlayer, appScope: CoroutineScope) {
                     .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .75f), Color.Transparent)))
                     .padding(start = 48.dp, end = 48.dp, top = 28.dp, bottom = 40.dp),
             ) {
-                Text(np?.summary?.name ?: "", style = MaterialTheme.typography.headlineMedium, color = Color.White)
+                Text(np?.summary?.name ?: "", style = MaterialTheme.typography.headlineMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val sub = listOfNotNull(np?.videoTitle, np?.streamLabel?.replace('\n', ' '), np?.providerName).joinToString("  ·  ")
-                if (sub.isNotBlank()) Text(sub, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = .75f), maxLines = 1)
+                if (sub.isNotBlank()) Text(sub, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = .75f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
 
-        val loading = if (mpvPlayer != null) state == "buffering" else exo == null
+        val loading = startingNext || if (mpvPlayer != null) state == "buffering" else exo == null
         if (loading && error == null && state != "ended" && state != "failed") {
             Box(Modifier.align(Alignment.Center)) { Spinner(56.dp) }
         }

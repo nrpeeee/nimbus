@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
@@ -40,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Icon
@@ -94,22 +97,32 @@ class Nav(private val stack: MutableList<Screen>, private val toastState: (Strin
 
     /** Last focused item per screen key (see [rememberedFocus]). */
     val focusMemory = mutableMapOf<String, String>()
+
+    /** The screen key that has had something take focus since it was last entered. */
+    var claimedFocusScreen: String? = null
+
     fun open(s: Screen) {
+        claimedFocusScreen = null
         stack.add(s)
     }
     fun top(t: Screen) {
         stack.clear()
         stack.add(t)
         focusMemory.clear()
+        claimedFocusScreen = null
     }
     fun back(): Boolean = if (stack.size > 1) {
-        stack.removeAt(stack.lastIndex)
+        focusMemory.remove(stack.removeAt(stack.lastIndex).toString())
+        claimedFocusScreen = null
         true
     } else false
 
     /** Leave the player: drop it (and the sources list that led to it) from the stack. */
     fun leavePlayer() {
-        while (stack.size > 1 && (stack.last() is Screen.Player || stack.last() is Screen.Sources)) stack.removeAt(stack.lastIndex)
+        while (stack.size > 1 && (stack.last() is Screen.Player || stack.last() is Screen.Sources)) {
+            focusMemory.remove(stack.removeAt(stack.lastIndex).toString())
+        }
+        claimedFocusScreen = null
     }
     fun replaceWithPlayer() {
         val last = stack.last()
@@ -136,6 +149,13 @@ fun NimbusRoot(
     val scope = rememberCoroutineScope()
     // Keeps each screen's saved state (scroll positions) while it's under another one.
     val stateHolder = rememberSaveableStateHolder()
+    // Screens that left the stack must not keep their saved state around (or restore it if opened again).
+    var knownKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val activeKeys = stack.map { it.toString() }.toSet()
+    LaunchedEffect(activeKeys) {
+        (knownKeys - activeKeys).forEach { stateHolder.removeState(it) }
+        knownKeys = activeKeys
+    }
 
     LaunchedEffect(toastSeq) {
         if (toast != null) {
@@ -258,8 +278,13 @@ private fun TopLevel(current: Screen, nav: Nav, activeProfile: ProfileView?, onS
             }
             if (activeProfile != null) {
                 Spacer(Modifier.height(18.dp))
-                RailButton(selected = false, onClick = onSwitchProfile) {
-                    ProfileAvatar(activeProfile, 24.dp)
+                RailButton(selected = false, onClick = onSwitchProfile) { focused ->
+                    // Outline on focus: the avatar's amber would otherwise vanish into the focused amber fill.
+                    ProfileAvatar(
+                        activeProfile,
+                        24.dp,
+                        Modifier.border(1.5.dp, if (focused) c.onAccent else Color.Transparent, CircleShape),
+                    )
                 }
             }
         }

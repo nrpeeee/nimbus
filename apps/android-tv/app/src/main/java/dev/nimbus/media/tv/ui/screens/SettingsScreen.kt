@@ -323,12 +323,16 @@ private fun ReportPanel(core: Core) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Setting("Diagnostic report", "System, player, add-on health and recent logs, with tokens and private addresses removed. Saved on this TV, never sent.") {
             NeonButton(if (busy) "Working…" else "Create report", {
+                if (busy) return@NeonButton
                 busy = true
                 scope.launch {
-                    runCatching { core.diagnosticReport() }
-                        .onSuccess { saved = it; nav.toast("Report saved") }
-                        .onFailure { nav.toast(it.userMessage(), true) }
-                    busy = false
+                    try {
+                        runCatching { core.diagnosticReport() }
+                            .onSuccess { saved = it; nav.toast("Report saved") }
+                            .onFailure { nav.toast(it.userMessage(), true) }
+                    } finally {
+                        busy = false
+                    }
                 }
             }, enabled = !busy)
         }
@@ -348,8 +352,20 @@ private fun ReportPanel(core: Core) {
 private fun Crashes(core: Core) {
     val scope = rememberCoroutineScope()
     val list = rememberLoad(core, "crashes") { core.crashReports() }
+    var clearing by remember { mutableStateOf(false) }
     val n = (list.state as? Load.Ok)?.value?.size ?: 0
     Setting("Crash reports", if (n == 0) "None. Reports stay on this TV and are never sent anywhere." else "$n saved on this TV, with addresses and tokens removed. Get them with adb (see docs/OPERATIONS.md).") {
-        if (n > 0) NeonButton("Delete all", { scope.launch { runCatching { core.clearCrashReports() }; list.reload() } })
+        if (n > 0) NeonButton("Delete all", {
+            if (clearing) return@NeonButton
+            clearing = true
+            scope.launch {
+                try {
+                    runCatching { core.clearCrashReports() }
+                    list.reload()
+                } finally {
+                    clearing = false
+                }
+            }
+        }, enabled = !clearing)
     }
 }

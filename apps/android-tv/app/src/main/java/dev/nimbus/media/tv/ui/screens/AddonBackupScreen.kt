@@ -196,5 +196,6 @@ private fun hostOf(url: String): String = runCatching {
 }.getOrNull() ?: "Add-on"
 
 /** Compare manifest URLs the way the core stores them: trimmed, with stremio:// treated as https://. */
+// Compared without the scheme: core stores loopback `stremio://` links as http and the rest as https.
 private fun normalizeManifestUrl(url: String): String =
-    url.trim().replaceFirst(Regex("^stremio://", RegexOption.IGNORE_CASE), "https://").lowercase()
+    url.trim().replaceFirst(Regex("^(https?|stremio)://", RegexOption.IGNORE_CASE), "").lowercase()

@@ -72,7 +72,7 @@ val LightNeon = NeonPalette(
     faint = Color(0xFF7A8291),
     accent = Color(0xFFB45309),
     onAccent = Color(0xFFFFFFFF),
-    violet = Color(0xFFD97706),
+    violet = Color(0xFFC2570C), // darker than before so white text on a focused button reaches 4.5:1
     border = Color(0x1A0F1115),
     danger = Color(0xFFC42E52),
     ok = Color(0xFF0B7F5A),
@@ -121,8 +121,9 @@ private val type = Typography(
 @Composable
 fun NimbusTheme(dark: Boolean = true, content: @Composable () -> Unit) {
     val p = if (dark) DarkNeon else LightNeon
+    val colors = androidx.compose.runtime.remember(dark) { scheme(p, dark) }
     androidx.compose.runtime.CompositionLocalProvider(LocalNeon provides p) {
-        MaterialTheme(colorScheme = scheme(p, dark), typography = type, content = content)
+        MaterialTheme(colorScheme = colors, typography = type, content = content)
     }
 }
 

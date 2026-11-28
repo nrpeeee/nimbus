@@ -83,10 +83,13 @@ fun ProfilePicker(core: Core, view: ProfilesView, onChosen: (ProfilesView) -> Un
         if (busy) return
         busy = true
         scope.launch {
-            runCatching { core.selectProfile(p.id, pin) }
-                .onSuccess { onChosen(it) }
-                .onFailure { error = it.userMessage() }
-            busy = false
+            try {
+                runCatching { core.selectProfile(p.id, pin) }
+                    .onSuccess { onChosen(it) }
+                    .onFailure { error = it.userMessage() }
+            } finally {
+                busy = false
+            }
         }
     }
 
@@ -152,7 +155,7 @@ private fun PinEntry(p: ProfileView, error: String?, busy: Boolean, onSubmit: (S
             pin, { pin = it.filter(Char::isDigit).take(8) }, "PIN",
             Modifier.width(220.dp).focusRequester(focus),
             keyboardType = KeyboardType.NumberPassword,
-            onSubmit = { if (pin.length >= 4) onSubmit(pin) },
+            onSubmit = { if (pin.length >= 4 && !busy) onSubmit(pin) },
             visualTransformation = PasswordVisualTransformation(),
         )
         error?.let { Text(it, color = c.danger) }
@@ -174,6 +177,7 @@ fun ProfilesPanel(core: Core, compact: Boolean = false) {
     var name by remember { mutableStateOf("") }
     var addPin by remember { mutableStateOf("") }
     var action by remember { mutableStateOf<Pair<String, PinAction>?>(null) }
+    var busy by remember { mutableStateOf(false) }
     var newPin by remember { mutableStateOf("") }
     var currentPin by remember { mutableStateOf("") }
 
@@ -192,6 +196,7 @@ fun ProfilesPanel(core: Core, compact: Boolean = false) {
             color = Neon.c.muted, style = MaterialTheme.typography.bodyMedium,
         )
         view.profiles.forEach { p ->
+          androidx.compose.runtime.key(p.id) {
             val active = p.id == view.activeId
             val nameText = p.name + if (active) " · in use" else ""
             val detail = (if (p.isDefault) "Main profile" else "Own library and settings") +
@@ -230,18 +235,25 @@ fun ProfilesPanel(core: Core, compact: Boolean = false) {
             if (a != null && a.first == p.id) {
                 val label = when (a.second) { PinAction.Set -> "Save PIN"; PinAction.Remove -> "Remove PIN"; PinAction.Delete -> "Delete ${p.name}" }
                 val save: () -> Unit = {
-                    scope.launch {
-                        runCatching {
-                            val current = currentPin.ifEmpty { null }
-                            when (a.second) {
-                                PinAction.Set -> core.setProfilePin(p.id, newPin, current)
-                                PinAction.Remove -> core.setProfilePin(p.id, null, current)
-                                PinAction.Delete -> core.deleteProfile(p.id, current)
+                    if (!busy) {
+                        busy = true
+                        scope.launch {
+                            try {
+                                runCatching {
+                                    val current = currentPin.ifEmpty { null }
+                                    when (a.second) {
+                                        PinAction.Set -> core.setProfilePin(p.id, newPin, current)
+                                        PinAction.Remove -> core.setProfilePin(p.id, null, current)
+                                        PinAction.Delete -> core.deleteProfile(p.id, current)
+                                    }
+                                }.onSuccess { action = null; loaded.reload() }.onFailure { fail(it) }
+                            } finally {
+                                busy = false
                             }
-                        }.onSuccess { action = null; loaded.reload() }.onFailure { fail(it) }
+                        }
                     }
                 }
-                val enabled = (!p.hasPin || currentPin.length >= 4) && (a.second != PinAction.Set || newPin.length >= 4)
+                val enabled = !busy && (!p.hasPin || currentPin.length >= 4) && (a.second != PinAction.Set || newPin.length >= 4)
                 if (compact) {
                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (p.hasPin) {
@@ -278,16 +290,24 @@ fun ProfilesPanel(core: Core, compact: Boolean = false) {
                     }
                 }
             }
+          }
         }
 
         val add: () -> Unit = {
-            scope.launch {
-                runCatching { core.createProfile(name.trim(), addPin.ifEmpty { null }) }
-                    .onSuccess { name = ""; addPin = ""; nav.toast("${it.name} added"); loaded.reload() }
-                    .onFailure { fail(it) }
+            if (!busy) {
+                busy = true
+                scope.launch {
+                    try {
+                        runCatching { core.createProfile(name.trim(), addPin.ifEmpty { null }) }
+                            .onSuccess { name = ""; addPin = ""; nav.toast("${it.name} added"); loaded.reload() }
+                            .onFailure { fail(it) }
+                    } finally {
+                        busy = false
+                    }
+                }
             }
         }
-        val canAdd = name.isNotBlank() && (addPin.isEmpty() || addPin.length >= 4)
+        val canAdd = !busy && name.isNotBlank() && (addPin.isEmpty() || addPin.length >= 4)
         if (compact) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 TvTextField(name, { name = it }, "New profile name", Modifier.fillMaxWidth())

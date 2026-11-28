@@ -201,6 +201,8 @@ data class Track(
     val codec: String? = null,
     val selected: Boolean = false,
     val external: Boolean = false,
+    /** For an external track, the file or URL it was loaded from (the desktop uses it to cast subtitles). */
+    val source: String? = null,
 )
 
 @Serializable
