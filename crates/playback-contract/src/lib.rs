@@ -253,7 +253,11 @@ impl VideoTuning {
 
     /// The same choices with anything not on the fixed lists put back to its default.
     pub fn clamped(&self) -> Self {
-        let pick = |v: &str, allowed: &[&str], default: &str| if allowed.contains(&v) { v.to_owned() } else { default.to_owned() };
+        // Spelling variants (` D3D11VA `, `BT.2390`) land on the listed value; the result is always one of the list.
+        let pick = |v: &str, allowed: &[&str], default: &str| {
+            let wanted = v.trim().to_ascii_lowercase();
+            allowed.iter().find(|a| **a == wanted).copied().unwrap_or(default).to_owned()
+        };
         Self {
             decoder: pick(&self.decoder, Self::DECODERS, "auto-safe"),
             renderer: pick(&self.renderer, Self::RENDERERS, "auto"),
@@ -324,7 +328,7 @@ pub struct PlaybackStats {
     pub decoder_dropped_frames: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlayerSnapshot {
     pub state: PlaybackState,
@@ -345,6 +349,26 @@ pub struct PlayerSnapshot {
     /// Media buffered ahead of the playhead, in milliseconds.
     #[serde(default)]
     pub buffered_ms: i64,
+}
+
+impl Default for PlayerSnapshot {
+    /// A player that has not played anything yet: idle, and at full volume rather than silent.
+    fn default() -> Self {
+        Self {
+            state: PlaybackState::default(),
+            position_ms: 0,
+            duration_ms: 0,
+            volume: 100.0,
+            muted: false,
+            subtitle_delay_ms: 0,
+            audio_delay_ms: 0,
+            tracks: Vec::new(),
+            title: None,
+            error: None,
+            net_bytes_per_sec: 0,
+            buffered_ms: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -439,13 +463,13 @@ pub trait Player: Send + Sync {
 #[derive(Debug)]
 pub struct ProgressThrottle {
     interval: Duration,
-    last_saved: Option<Instant>,
-    last_saved_pos: i64,
+    /// When and where the last save happened; `None` before the first one.
+    last_saved: Option<(Instant, i64)>,
 }
 
 impl ProgressThrottle {
     pub fn new(interval: Duration) -> Self {
-        Self { interval, last_saved: None, last_saved_pos: -1 }
+        Self { interval, last_saved: None }
     }
 
     /// Returns true when this update should be saved.
@@ -453,9 +477,14 @@ impl ProgressThrottle {
         if duration_ms <= 0 || position_ms <= 0 {
             return false;
         }
-        let due = self.last_saved.is_none_or(|t| now.duration_since(t) >= self.interval);
-        // A seek of more than the interval also counts as a meaningful change.
-        let jumped = u128::from((position_ms - self.last_saved_pos).unsigned_abs()) > self.interval.as_millis() * 2;
+        let (due, jumped) = match self.last_saved {
+            None => (true, false),
+            Some((t, prev_pos)) => (
+                now.saturating_duration_since(t) >= self.interval,
+                // A seek of more than the interval also counts as a meaningful change.
+                u128::from(position_ms.abs_diff(prev_pos)) > self.interval.as_millis().saturating_mul(2),
+            ),
+        };
         if due || jumped {
             self.mark(position_ms, now);
             true
@@ -466,14 +495,26 @@ impl ProgressThrottle {
 
     /// Force a save on pause, stop, end or close.
     pub fn mark(&mut self, position_ms: i64, now: Instant) {
-        self.last_saved = Some(now);
-        self.last_saved_pos = position_ms;
+        self.last_saved = Some((now, position_ms));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_choices_ignore_spacing_and_case_and_the_throttle_survives_extreme_positions() {
+        let v = VideoTuning { decoder: " D3D11VA ".into(), tone_mapping: "BT.2390".into(), quality: "HIGH".into(), ..Default::default() };
+        let c = v.clamped();
+        assert_eq!((c.decoder.as_str(), c.tone_mapping.as_str(), c.quality.as_str()), ("d3d11va", "bt.2390", "high"));
+        assert_eq!(PlayerSnapshot::default().volume, 100.0);
+        let mut t = ProgressThrottle::new(Duration::from_secs(10));
+        let t0 = Instant::now();
+        assert!(t.on_position(i64::MAX, i64::MAX, t0));
+        assert!(!t.on_position(i64::MAX - 1, i64::MAX, t0 + Duration::from_secs(1)));
+        assert!(t.on_position(1, i64::MAX, t0 + Duration::from_secs(2)), "a jump back far enough counts");
+    }
 
     #[test]
     fn throttle_saves_on_interval_and_jumps() {

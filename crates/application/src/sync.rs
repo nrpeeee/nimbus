@@ -740,6 +740,11 @@ impl AppCore {
                     Record::Profile { profile_id, name, color, deleted, at, .. } => {
                         remote_profiles.push(crate::profiles::RemoteProfile { id: profile_id, name, color, deleted, at })
                     }
+                    // A setting that describes one machine (decoder, audio device...) never applies from elsewhere.
+                    Record::Preference { ref key, .. }
+                        if key
+                            .strip_prefix(&format!("{SETTINGS_KEY}."))
+                            .is_some_and(|field| LOCAL_ONLY_FIELDS.contains(&field)) => {}
                     other => {
                         let id = other.profile_id().unwrap_or(crate::profiles::DEFAULT_ID).to_owned();
                         by_profile.entry(id).or_default().push(other);

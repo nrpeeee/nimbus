@@ -24,14 +24,32 @@ fn language_word(code: &str) -> Option<&'static str> {
     })
 }
 
-/// A track is in a preferred language by its language tag, or, when the tag is missing or odd, by its title ("English 5.1").
-fn track_in_languages(t: &Track, prefs: &[String]) -> bool {
-    let lang = t.lang.as_deref().unwrap_or("").to_ascii_lowercase();
-    if !lang.is_empty() && prefs.iter().any(|p| lang == *p || lang.starts_with(&format!("{p}-"))) {
+/// Is `needle` a whole word of `haystack` (so `hindi` is found in "Hindi 2.0" but nothing hides inside another word)?
+fn contains_word(haystack: &str, needle: &str) -> bool {
+    haystack.split(|c: char| !c.is_alphabetic()).any(|word| word == needle)
+}
+
+/// A track is in one preferred language by its language tag, or, when the tag is missing or odd, by a whole word of
+/// its title ("English 5.1").
+fn track_matches_lang(t: &Track, pref: &str) -> bool {
+    let p = pref.trim().to_ascii_lowercase();
+    if p.is_empty() {
+        return false;
+    }
+    let lang = t.lang.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+    if !lang.is_empty() && (lang == p || lang.starts_with(&format!("{p}-"))) {
         return true;
     }
-    let title = t.title.as_deref().unwrap_or("").to_ascii_lowercase();
-    prefs.iter().filter(|p| p.len() == 2).filter_map(|p| language_word(p)).any(|w| title.contains(w))
+    if p.len() == 2
+        && let Some(word) = language_word(&p)
+    {
+        return contains_word(&t.title.as_deref().unwrap_or("").to_ascii_lowercase(), word);
+    }
+    false
+}
+
+fn track_in_languages(t: &Track, prefs: &[String]) -> bool {
+    prefs.iter().any(|p| track_matches_lang(t, p))
 }
 
 /// The audio track to switch to, if mpv's choice isn't in a preferred language but another track is.
@@ -44,7 +62,9 @@ pub fn prefer_audio_track(tracks: &[Track], prefs: &[String]) -> Option<i64> {
     if audio.len() < 2 || prefs.is_empty() || audio.iter().any(|t| t.selected && track_in_languages(t, prefs)) {
         return None;
     }
-    let better = audio.iter().find(|t| track_in_languages(t, prefs))?;
+    // The first preference that any track satisfies decides, so a more preferred language wins over a less preferred
+    // one that happens to come first in the file.
+    let better = prefs.iter().find_map(|p| audio.iter().find(|t| track_matches_lang(t, p)))?;
     tracing::info!(track = better.id, "switching audio to a preferred language");
     Some(better.id)
 }
@@ -117,6 +137,16 @@ mod tests {
         assert_eq!(prefer_audio_track(&t, &prefs), None);
         let t = vec![track(1, Some("jpn"), None, true), track(2, Some("zho"), None, false)];
         assert_eq!(prefer_audio_track(&t, &prefs), None);
+        // The first preference wins over a later one that comes earlier in the file.
+        let fr_first: Vec<String> = vec!["fr".into(), "en".into()];
+        let t = vec![track(1, Some("jpn"), None, true), track(2, Some("en"), None, false), track(3, Some("fr"), None, false)];
+        assert_eq!(prefer_audio_track(&t, &fr_first), Some(3));
+        // A title only counts when the language is a whole word in it.
+        let hi: Vec<String> = vec!["hi".into()];
+        let t = vec![track(1, Some("jpn"), None, true), track(2, None, Some("Hindustani mix"), false)];
+        assert_eq!(prefer_audio_track(&t, &hi), None);
+        let t = vec![track(1, Some("jpn"), None, true), track(2, None, Some("Hindi 2.0"), false)];
+        assert_eq!(prefer_audio_track(&t, &hi), Some(2));
     }
 
     #[test]

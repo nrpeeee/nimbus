@@ -283,6 +283,11 @@ impl MpvPlayer {
     fn start(&self, source: MediaSource, config: MpvConfig) -> Result<(), StartError> {
         let lib = self.lib().map_err(StartError::Player)?;
         force_c_numeric_locale();
+        // The volume and mute the user had: a new player starts at mpv's own 100, so they are put back below.
+        let (keep_volume, keep_muted) = {
+            let s = self.snap.lock();
+            (s.volume, s.muted)
+        };
         // SAFETY: no preconditions.
         let raw = unsafe { (lib.create)() };
         if raw.is_null() {
@@ -309,6 +314,8 @@ impl MpvPlayer {
         if rc < 0 {
             return Err(fail(format!("mpv_initialize: {}", lib.error(rc))));
         }
+        set_string(&lib, h, "volume", &format!("{:.0}", keep_volume.clamp(0.0, 130.0)));
+        set_string(&lib, h, "mute", if keep_muted { "yes" } else { "no" });
         apply_subtitle_style(&lib, h, source.tuning.subtitles.clone());
         apply_audio_tuning(&lib, h, &source.tuning.audio);
         apply_video_tuning(&lib, h, &source.tuning.video);
@@ -339,7 +346,13 @@ impl MpvPlayer {
 
         {
             let mut s = self.snap.lock();
-            *s = PlayerSnapshot { state: PlaybackState::Buffering, volume: 100.0, title: Some(source.title.clone()), ..Default::default() };
+            *s = PlayerSnapshot {
+                state: PlaybackState::Buffering,
+                volume: keep_volume,
+                muted: keep_muted,
+                title: Some(source.title.clone()),
+                ..Default::default()
+            };
         }
         // In-window video (Linux): the render context must exist before the file loads.
         let surface = if config.headless { None } else { config.surface.clone() };
@@ -453,6 +466,7 @@ impl Player for MpvPlayer {
     }
     fn audio_devices(&self) -> Vec<AudioDevice> {
         let Ok(lib) = self.lib() else { return Vec::new() };
+        force_c_numeric_locale();
         // A throwaway player with nothing loaded: just enough to ask the audio system what is plugged in.
         // SAFETY: no preconditions.
         let raw = unsafe { (lib.create)() };
@@ -506,6 +520,9 @@ impl Player for MpvPlayer {
         }
     }
     fn set_volume(&self, volume: f64) -> Result<(), PlayerError> {
+        if !volume.is_finite() {
+            return Err(PlayerError::Command("volume must be a finite number".into()));
+        }
         self.set_prop("volume", &format!("{:.0}", volume.clamp(0.0, 130.0)))
     }
     fn set_muted(&self, muted: bool) -> Result<(), PlayerError> {
@@ -514,8 +531,9 @@ impl Player for MpvPlayer {
     fn stop(&self) -> Result<(), PlayerError> {
         self.stop_session();
         {
+            // Volume and mute belong to the player, not the title that just ended.
             let mut s = self.snap.lock();
-            *s = PlayerSnapshot::default();
+            *s = PlayerSnapshot { volume: s.volume, muted: s.muted, ..Default::default() };
         }
         self.set_state(PlaybackState::Idle);
         Ok(())

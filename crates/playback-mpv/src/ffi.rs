@@ -27,6 +27,8 @@ pub const MPV_EVENT_PLAYBACK_RESTART: c_int = 21;
 pub const MPV_EVENT_PROPERTY_CHANGE: c_int = 22;
 
 pub const MPV_END_FILE_REASON_EOF: c_int = 0;
+pub const MPV_END_FILE_REASON_STOP: c_int = 2;
+pub const MPV_END_FILE_REASON_QUIT: c_int = 3;
 pub const MPV_END_FILE_REASON_ERROR: c_int = 4;
 
 #[repr(C)]
@@ -147,12 +149,22 @@ fn candidates() -> Vec<PathBuf> {
     };
     let mut out = Vec::new();
     if let Ok(p) = std::env::var("NIMBUS_LIBMPV") {
-        out.push(PathBuf::from(p));
+        let p = p.trim();
+        if !p.is_empty() {
+            out.push(PathBuf::from(p));
+        }
     }
-    // Next to the executable (how Windows builds ship it), then the system search path.
+    // Next to the executable (how Windows builds ship it), then (macOS, whose loader doesn't look there on its own)
+    // the usual Homebrew prefixes, then the system search path.
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
         for n in names {
             out.push(dir.join(n));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    for dir in ["/opt/homebrew/lib", "/usr/local/lib"] {
+        for n in names {
+            out.push(PathBuf::from(dir).join(n));
         }
     }
     out.extend(names.iter().map(PathBuf::from));

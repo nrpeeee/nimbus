@@ -135,6 +135,10 @@ impl RenderContext {
         // Acknowledge the update; mpv expects this before rendering.
         // SAFETY: valid context, called on the thread with the GL context current.
         unsafe { (api.update)(self.raw) };
+        // A minimized or not yet sized widget has nothing to draw into.
+        if width <= 0 || height <= 0 {
+            return Ok(());
+        }
         let mut target = mpv_opengl_fbo { fbo, w: width, h: height, internal_format: 0 };
         let mut flip: c_int = flip_y.into();
         let mut params = [

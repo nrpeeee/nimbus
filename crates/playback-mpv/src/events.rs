@@ -131,6 +131,12 @@ pub(super) fn event_loop(
                 }
             }
             MPV_EVENT_END_FILE => {
+                // A throttled-away last position still goes out before the state changes.
+                if let Some(pos) = pending_pos.take() {
+                    last_pos_emit = Instant::now();
+                    let dur = snap.lock().duration_ms;
+                    sink(PlayerEvent::Position { position_ms: pos, duration_ms: dur });
+                }
                 // SAFETY: END_FILE events carry an mpv_event_end_file.
                 let data = unsafe { &*(ev.data as *const mpv_event_end_file) };
                 match data.reason {
@@ -141,6 +147,9 @@ pub(super) fn event_loop(
                         sink(PlayerEvent::Error { message });
                         set_state(PlaybackState::Failed);
                     }
+                    // Stopped from outside this player's own stop (or the player quit): nothing is playing now. (Not
+                    // the redirect reason, where mpv carries on with another entry.)
+                    MPV_END_FILE_REASON_STOP | MPV_END_FILE_REASON_QUIT => set_state(PlaybackState::Idle),
                     _ => {}
                 }
                 loaded = false;
@@ -152,8 +161,9 @@ pub(super) fn event_loop(
                 let flag = || (p.format == MPV_FORMAT_FLAG && !p.data.is_null()).then(|| unsafe { *(p.data as *const c_int) } != 0);
                 match ev.reply_userdata {
                     OBS_TIME => {
-                        if let Some(t) = double() {
-                            let pos = (t * 1000.0) as i64;
+                        if let Some(t) = double().filter(|v| v.is_finite()) {
+                            // mpv can report a time before zero for some streams: a position is never negative.
+                            let pos = (t.max(0.0) * 1000.0).round() as i64;
                             let mut dur = 0;
                             update(&mut |s| {
                                 s.position_ms = pos;
@@ -169,13 +179,19 @@ pub(super) fn event_loop(
                         }
                     }
                     OBS_DURATION => {
-                        if let Some(d) = double() {
-                            update(&mut |s| s.duration_ms = (d * 1000.0) as i64);
+                        if let Some(d) = double().filter(|v| v.is_finite()) {
+                            update(&mut |s| s.duration_ms = (d.max(0.0) * 1000.0).round() as i64);
                         }
                     }
                     OBS_PAUSE => {
                         if let Some(f) = flag() {
                             paused = f;
+                            if f && let Some(pos) = pending_pos.take() {
+                                // Pausing: the last position goes out now, not up to 400 ms later.
+                                last_pos_emit = Instant::now();
+                                let dur = snap.lock().duration_ms;
+                                sink(PlayerEvent::Position { position_ms: pos, duration_ms: dur });
+                            }
                             if loaded && !buffering {
                                 set_state(if f { PlaybackState::Paused } else { PlaybackState::Playing });
                             }

@@ -120,24 +120,23 @@ impl Store {
             st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))?
                 .collect::<rusqlite::Result<_>>()?
         };
-        let mut hides: std::collections::BTreeMap<String, String> = Default::default();
+        // Compared as times, not as text: the stored spellings of one moment can differ.
+        let mut hides: std::collections::BTreeMap<String, DateTime<Utc>> = Default::default();
         for (id, video, title, pos, dur, completed, at, hidden_at) in progs {
             Self::enqueue(
                 &tx,
                 "progress",
                 &format!("{id}|{video}"),
-                serde_json::json!({"mediaId": id, "videoId": video, "videoTitle": title, "positionMs": pos, "durationMs": dur, "completed": completed, "at": at}),
+                serde_json::json!({"mediaId": id, "videoId": video, "videoTitle": title, "positionMs": pos.max(0), "durationMs": dur.max(0), "completed": completed, "at": at}),
             )?;
             n += 1;
             if let Some(h) = hidden_at {
-                let e = hides.entry(id).or_default();
-                if *e < h {
-                    *e = h;
-                }
+                let parsed = time(&h)?;
+                hides.entry(id).and_modify(|e| *e = (*e).max(parsed)).or_insert(parsed);
             }
         }
         for (id, at) in hides {
-            Self::enqueue(&tx, "progress", &id, serde_json::json!({"mediaId": id, "hidden": true, "at": at}))?;
+            Self::enqueue(&tx, "progress", &id, serde_json::json!({"mediaId": id, "hidden": true, "at": at.to_rfc3339()}))?;
             n += 1;
         }
         for (field, value) in settings_fields {
@@ -161,6 +160,16 @@ impl Store {
         let json = to_json(value);
         let ts = now();
         let tx = self.conn.transaction()?;
+        if changed.is_empty() {
+            // Nothing for sync to carry, and the blob is the same: no write, no new revision.
+            let unchanged: bool = tx
+                .query_row("SELECT value_json = ?2 FROM user_preferences WHERE key = ?1", params![key, json], |r| r.get(0))
+                .optional()?
+                .unwrap_or(false);
+            if unchanged {
+                return Ok(());
+            }
+        }
         let rev: i64 =
             tx.query_row("SELECT COALESCE(MAX(revision), 0) + 1 FROM user_preferences WHERE key = ?1", params![key], |r| r.get(0))?;
         tx.execute(
@@ -233,6 +242,9 @@ impl Store {
                 }
                 Record::Progress { media, video_id, video_title, position_ms, duration_ms, completed, at, hidden_at, .. } => {
                     let id = media.id.to_string();
+                    // Whatever a remote record claims, a stored position or length is never negative.
+                    let duration_ms = (*duration_ms).max(0);
+                    let position_ms = (*position_ms).max(0);
                     let local: Option<(String, Option<String>)> = tx
                         .query_row(
                             "SELECT updated_at, hidden_at FROM playback_progress WHERE media_id = ?1 AND video_id = ?2",
@@ -286,6 +298,9 @@ impl Store {
                 Record::Profile { .. } => {}
                 Record::Preference { key, value, at, .. } => {
                     let Some(field) = key.strip_prefix(&format!("{settings_key}.")) else { continue };
+                    if field.is_empty() || field.contains('.') {
+                        continue;
+                    }
                     let local: Option<String> =
                         tx.query_row("SELECT at FROM pref_clock WHERE key = ?1", params![key], |r| r.get(0)).optional()?;
                     if let Some(l) = local
@@ -296,8 +311,12 @@ impl Store {
                     let current: Option<String> = tx
                         .query_row("SELECT value_json FROM user_preferences WHERE key = ?1", params![settings_key], |r| r.get(0))
                         .optional()?;
+                    // A stored `null` (or anything that isn't an object) starts the settings over rather than failing the sync.
                     let mut obj: serde_json::Map<String, serde_json::Value> = match current {
-                        Some(j) => from_json(&j)?,
+                        Some(j) => match from_json::<serde_json::Value>(&j)? {
+                            serde_json::Value::Object(m) => m,
+                            _ => serde_json::Map::new(),
+                        },
                         None => serde_json::Map::new(),
                     };
                     obj.insert(field.to_owned(), value.clone());

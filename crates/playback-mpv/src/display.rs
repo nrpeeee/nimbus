@@ -46,25 +46,38 @@ pub fn display_hdr() -> Option<DisplayHdr> {
     // plain data, and `size` is set to the real struct size as the API requires.
     unsafe {
         let (mut paths_len, mut modes_len) = (0u32, 0u32);
-        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths_len, &mut modes_len) != 0 {
-            return None;
+        let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> = Vec::new();
+        let mut queried = false;
+        // The display layout can change between asking for the sizes and the query (ERROR_INSUFFICIENT_BUFFER,
+        // 122): ask again a couple of times before giving up.
+        for _ in 0..3 {
+            if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths_len, &mut modes_len) != 0 {
+                return None;
+            }
+            paths = vec![zeroed::<DISPLAYCONFIG_PATH_INFO>(); paths_len as usize];
+            let mut modes = vec![zeroed::<DISPLAYCONFIG_MODE_INFO>(); modes_len as usize];
+            let rc = QueryDisplayConfig(
+                QDC_ONLY_ACTIVE_PATHS,
+                &mut paths_len,
+                paths.as_mut_ptr(),
+                &mut modes_len,
+                modes.as_mut_ptr(),
+                std::ptr::null_mut(),
+            );
+            if rc == 0 {
+                queried = true;
+                break;
+            }
+            if rc != 122 {
+                return None;
+            }
         }
-        let mut paths = vec![zeroed::<DISPLAYCONFIG_PATH_INFO>(); paths_len as usize];
-        let mut modes = vec![zeroed::<DISPLAYCONFIG_MODE_INFO>(); modes_len as usize];
-        if QueryDisplayConfig(
-            QDC_ONLY_ACTIVE_PATHS,
-            &mut paths_len,
-            paths.as_mut_ptr(),
-            &mut modes_len,
-            modes.as_mut_ptr(),
-            std::ptr::null_mut(),
-        ) != 0
-        {
+        if !queried {
             return None;
         }
         let mut out = DisplayHdr { supported: false, enabled: false };
         let mut answered = false;
-        for path in &paths[..paths_len as usize] {
+        for path in &paths[..(paths_len as usize).min(paths.len())] {
             let mut v2: AdvancedColorInfo2 = zeroed();
             v2.header.r#type = GET_ADVANCED_COLOR_INFO_2;
             v2.header.size = size_of::<AdvancedColorInfo2>() as u32;

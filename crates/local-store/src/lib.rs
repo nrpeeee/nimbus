@@ -118,6 +118,9 @@ impl Store {
     fn migrate(&mut self) -> Result<()> {
         let current = self.schema_version()?;
         let supported = MIGRATIONS.len() as i64;
+        if current < 0 {
+            return Err(StoreError::Corrupt(format!("negative schema version {current}")));
+        }
         if current > supported {
             return Err(StoreError::TooNew { found: current, supported });
         }
@@ -208,6 +211,14 @@ impl Store {
         let tx = self.conn.transaction()?;
         Self::upsert_media_tx(&tx, summary)?;
         let id = summary.id.to_string();
+        // Nothing to record when the state is already what was asked for (no tombstone for something never a favorite).
+        let existing: Option<bool> = tx
+            .query_row("SELECT deleted_at IS NULL FROM favorites WHERE media_id = ?1", params![id], |r| r.get(0))
+            .optional()?;
+        if existing == Some(favorite) || (existing.is_none() && !favorite) {
+            tx.commit()?;
+            return Ok(());
+        }
         let ts = now();
         let rev: i64 =
             tx.query_row("SELECT COALESCE(MAX(revision), 0) + 1 FROM favorites WHERE media_id = ?1", params![id], |r| r.get(0))?;
@@ -262,12 +273,32 @@ impl Store {
         duration_ms: i64,
         watched_percent: u32,
     ) -> Result<PlaybackProgress> {
-        let position_ms = position_ms.max(0);
-        let duration_ms = duration_ms.max(0);
-        let completed = nimbus_domain::is_completed_at(position_ms, duration_ms, watched_percent);
         let tx = self.conn.transaction()?;
-        Self::upsert_media_tx(&tx, summary)?;
+        let progress = Self::save_progress_tx(&tx, summary, video_id, video_title, position_ms, duration_ms, watched_percent)?;
+        tx.commit()?;
+        Ok(progress)
+    }
+
+    /// One progress write inside a transaction the caller commits. A duration of 0 means "not known yet" and keeps
+    /// the length already stored for the episode.
+    fn save_progress_tx(
+        tx: &Transaction<'_>,
+        summary: &MediaSummary,
+        video_id: &str,
+        video_title: Option<&str>,
+        position_ms: i64,
+        duration_ms: i64,
+        watched_percent: u32,
+    ) -> Result<PlaybackProgress> {
+        Self::upsert_media_tx(tx, summary)?;
         let id = summary.id.to_string();
+        let known_duration: i64 = tx
+            .query_row("SELECT duration_ms FROM playback_progress WHERE media_id = ?1 AND video_id = ?2", params![id, video_id], |r| r.get(0))
+            .optional()?
+            .unwrap_or(0);
+        let position_ms = position_ms.max(0);
+        let duration_ms = if duration_ms > 0 { duration_ms } else { known_duration.max(0) };
+        let completed = nimbus_domain::is_completed_at(position_ms, duration_ms, watched_percent);
         let ts = now();
         let rev: i64 = tx.query_row(
             "SELECT COALESCE(MAX(revision), 0) + 1 FROM playback_progress WHERE media_id = ?1 AND video_id = ?2",
@@ -283,12 +314,11 @@ impl Store {
             params![id, video_id, video_title, position_ms, duration_ms, completed, ts, rev],
         )?;
         Self::enqueue(
-            &tx,
+            tx,
             "progress",
             &format!("{id}|{video_id}"),
             serde_json::json!({"mediaId": id, "videoId": video_id, "videoTitle": video_title, "positionMs": position_ms, "durationMs": duration_ms, "completed": completed, "revision": rev, "at": ts}),
         )?;
-        tx.commit()?;
         Ok(PlaybackProgress {
             key: ProgressKey { media_id: summary.id.clone(), video_id: video_id.to_owned() },
             position_ms,
@@ -342,8 +372,8 @@ impl Store {
     fn watch_entries(&self, filter: &str, candidates: &str, limit: usize) -> Result<Vec<WatchEntry>> {
         let sql = format!(
             "SELECT m.summary_json, p.video_title, {cols} FROM playback_progress p JOIN media_items m ON m.id = p.media_id
-             WHERE p.rowid = (SELECT p2.rowid FROM playback_progress p2 WHERE p2.media_id = p.media_id AND {candidates} ORDER BY p2.updated_at DESC LIMIT 1)
-             AND {filter} ORDER BY p.updated_at DESC LIMIT ?1",
+             WHERE p.rowid = (SELECT p2.rowid FROM playback_progress p2 WHERE p2.media_id = p.media_id AND {candidates} ORDER BY p2.updated_at DESC, p2.rowid DESC LIMIT 1)
+             AND {filter} ORDER BY p.updated_at DESC, p.rowid DESC LIMIT ?1",
             cols = Self::PROGRESS_COLS
         );
         let mut st = self.conn.prepare(&sql)?;
@@ -359,7 +389,8 @@ impl Store {
 
     /// Titles in progress, most recent first.
     pub fn continue_watching(&self, limit: usize) -> Result<Vec<WatchEntry>> {
-        self.watch_entries("p.hidden = 0 AND p.completed = 0 AND p.position_ms > 0", "1 = 1", limit)
+        // The latest row that means something: an episode reset to zero doesn't hide another one still in progress.
+        self.watch_entries("p.hidden = 0 AND p.completed = 0 AND p.position_ms > 0", "(p2.completed = 1 OR p2.position_ms > 0)", limit)
     }
 
     /// Everything watched, most recent first. A row reset to zero by hand ("remove from history") doesn't count.
@@ -380,13 +411,16 @@ impl Store {
     /// Returns how many entries changed.
     pub fn clear_history(&mut self, summary: &MediaSummary, video_id: Option<&str>) -> Result<usize> {
         let rows = self.progress_for_media(&summary.id)?;
+        // One transaction: a title is cleared whole or not at all.
+        let tx = self.conn.transaction()?;
         let mut changed = 0;
         for p in rows.into_iter().filter(|p| video_id.is_none_or(|v| p.key.video_id == v)) {
             if p.position_ms > 0 || p.completed {
-                self.save_progress(summary, &p.key.video_id, None, 0, p.duration_ms)?;
+                Self::save_progress_tx(&tx, summary, &p.key.video_id, None, 0, p.duration_ms, nimbus_domain::DEFAULT_WATCHED_PERCENT)?;
                 changed += 1;
             }
         }
+        tx.commit()?;
         Ok(changed)
     }
 
@@ -394,7 +428,7 @@ impl Store {
     pub fn hide_from_continue_watching(&mut self, id: &MediaId) -> Result<()> {
         let tx = self.conn.transaction()?;
         let ts = now();
-        let n = tx.execute("UPDATE playback_progress SET hidden = 1, hidden_at = ?2 WHERE media_id = ?1", params![id.to_string(), ts])?;
+        let n = tx.execute("UPDATE playback_progress SET hidden = 1, hidden_at = ?2 WHERE media_id = ?1 AND hidden = 0", params![id.to_string(), ts])?;
         if n > 0 {
             Self::enqueue(&tx, "progress", &id.to_string(), serde_json::json!({"mediaId": id.to_string(), "hidden": true, "at": ts}))?;
         }
@@ -704,6 +738,37 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out[1].payload["favorite"], false);
         assert_eq!(out[1].payload["revision"], 2);
+    }
+
+    #[test]
+    fn repeating_a_favorite_state_records_nothing() {
+        let mut s = Store::open_in_memory().unwrap();
+        let m = summary("tt1");
+        s.set_favorite(&m, false).unwrap(); // never a favorite: no tombstone
+        assert_eq!(s.outbox_len().unwrap(), 0);
+        s.set_favorite(&m, true).unwrap();
+        s.set_favorite(&m, true).unwrap(); // already one: nothing new
+        assert_eq!(s.outbox_len().unwrap(), 1);
+        let rows: i64 = s.conn.query_row("SELECT COUNT(*) FROM favorites", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 1);
+    }
+
+    #[test]
+    fn an_unknown_length_keeps_the_known_one_and_a_reset_episode_does_not_hide_another() {
+        let mut s = Store::open_in_memory().unwrap();
+        let m = summary("tt1");
+        s.save_progress(&m, "", None, 10_000, 100_000).unwrap();
+        let p = s.save_progress(&m, "", None, 20_000, 0).unwrap(); // the player doesn't know the length yet
+        assert_eq!(p.duration_ms, 100_000);
+
+        let mut show = summary("tt9");
+        show.media_type = MediaType::Series;
+        s.save_progress(&show, "tt9:1:1", Some("One"), 600_000, 2_400_000).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        s.save_progress(&show, "tt9:1:2", Some("Two"), 900_000, 2_400_000).unwrap();
+        s.clear_history(&show, Some("tt9:1:2")).unwrap(); // episode two goes back to zero
+        let cw = s.continue_watching(10).unwrap();
+        assert!(cw.iter().any(|e| e.progress.key.video_id == "tt9:1:1"), "episode one is still in progress");
     }
 
     #[test]

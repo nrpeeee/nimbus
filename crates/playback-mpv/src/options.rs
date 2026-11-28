@@ -81,11 +81,17 @@ pub fn base_options(config: &MpvConfig, source: &MediaSource) -> Vec<(String, St
             o.push(("gpu-api".into(), video.graphics_api.clone()));
         }
     }
-    if !source.audio_languages.is_empty() {
-        o.push(("alang".into(), source.audio_languages.join(",")));
+    // Blank entries and commas inside an entry would corrupt mpv's comma-separated list.
+    let langs = |v: &[String]| -> Vec<String> {
+        v.iter().map(|l| l.trim().replace(',', "")).filter(|l| !l.is_empty()).collect()
+    };
+    let audio_langs = langs(&source.audio_languages);
+    if !audio_langs.is_empty() {
+        o.push(("alang".into(), audio_langs.join(",")));
     }
-    if !source.subtitle_languages.is_empty() {
-        o.push(("slang".into(), source.subtitle_languages.join(",")));
+    let sub_langs = langs(&source.subtitle_languages);
+    if !sub_langs.is_empty() {
+        o.push(("slang".into(), sub_langs.join(",")));
         o.push(("sid".into(), "auto".into()));
     }
     if let Some(ms) = source.start_ms.filter(|ms| *ms > 0) {
@@ -98,11 +104,17 @@ pub fn base_options(config: &MpvConfig, source: &MediaSource) -> Vec<(String, St
     let mut extra_headers: Vec<String> = Vec::new();
     for h in &source.headers {
         // A header value must stay on one line.
-        let value = h.value.replace(['\r', '\n'], " ");
-        match h.name.as_str() {
+        let value = h.value.replace(['\r', '\n', '\0'], " ");
+        let value = value.trim().to_string();
+        // A name that isn't a plain token (or an empty one) would break the header line.
+        let name = h.name.trim();
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)) {
+            continue;
+        }
+        match name {
             "user-agent" => o.push(("user-agent".into(), value)),
             "referer" => o.push(("referrer".into(), value)),
-            _ => extra_headers.push(format!("{}: {value}", canonical_header(&h.name))),
+            _ => extra_headers.push(format!("{}: {value}", canonical_header(name))),
         }
     }
     if !extra_headers.is_empty() {
