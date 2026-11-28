@@ -107,6 +107,9 @@ impl nimbus_application::SecretStore for SecretsBridge {
 struct BridgePlayer {
     native: Arc<dyn NativePlayer>,
     snap: Mutex<PlayerSnapshot>,
+    /// Held while an event is applied and sent on, so two threads reporting at once can't deliver them out of order
+    /// relative to the snapshot.
+    event_lock: Mutex<()>,
     sink: EventSink,
 }
 
@@ -115,12 +118,25 @@ impl BridgePlayer {
         (self.sink)(e)
     }
 
+    /// An event reported by Kotlin: apply it to the snapshot and pass it on, in one step.
+    fn record(&self, e: PlayerEvent) {
+        let _order = self.event_lock.lock();
+        self.apply(&e);
+        self.emit(e);
+    }
+
+    /// A fresh snapshot in `state` that keeps the user's volume and mute, which belong to the player, not the title.
+    fn reset_snapshot(s: &PlayerSnapshot, state: PlaybackState) -> PlayerSnapshot {
+        PlayerSnapshot { state, volume: s.volume, muted: s.muted, ..Default::default() }
+    }
+
     fn apply(&self, e: &PlayerEvent) {
         let mut s = self.snap.lock();
         match e {
             PlayerEvent::StateChanged { state } => s.state = *state,
             PlayerEvent::Position { position_ms, duration_ms } => {
-                s.position_ms = *position_ms;
+                // Media3 reports an unknown position as a negative number.
+                s.position_ms = (*position_ms).max(0);
                 if *duration_ms > 0 {
                     s.duration_ms = *duration_ms;
                 }
@@ -136,8 +152,11 @@ impl BridgePlayer {
                 s.net_bytes_per_sec = *bytes_per_sec;
                 s.buffered_ms = *buffered_ms;
             }
-            PlayerEvent::Error { message } => s.error = Some(message.clone()),
-            PlayerEvent::Closed => s.state = PlaybackState::Idle,
+            PlayerEvent::Error { message } => {
+                s.error = Some(message.clone());
+                s.state = PlaybackState::Failed;
+            }
+            PlayerEvent::Closed => *s = Self::reset_snapshot(&s, PlaybackState::Idle),
         }
     }
 }
@@ -145,9 +164,10 @@ impl BridgePlayer {
 impl Player for BridgePlayer {
     fn prepare(&self, source: MediaSource) -> Result<(), PlayerError> {
         let json = serde_json::to_string(&source).map_err(|e| PlayerError::Command(e.to_string()))?;
+        let _order = self.event_lock.lock();
         {
             let mut s = self.snap.lock();
-            *s = PlayerSnapshot { state: PlaybackState::Buffering, volume: 100.0, title: Some(source.title.clone()), ..Default::default() };
+            *s = PlayerSnapshot { title: Some(source.title.clone()), ..Self::reset_snapshot(&s, PlaybackState::Buffering) };
         }
         self.emit(PlayerEvent::StateChanged { state: PlaybackState::Buffering });
         self.native.prepare(json);
@@ -174,18 +194,27 @@ impl Player for BridgePlayer {
         Ok(())
     }
     fn set_subtitle_delay(&self, delay_ms: i64) -> Result<(), PlayerError> {
+        // The snapshot follows at once; Kotlin's own report later confirms it.
+        self.snap.lock().subtitle_delay_ms = delay_ms;
         self.native.set_subtitle_delay(delay_ms);
         Ok(())
     }
     fn set_volume(&self, volume: f64) -> Result<(), PlayerError> {
-        self.native.set_volume(volume.clamp(0.0, 100.0));
+        if !volume.is_finite() {
+            return Err(PlayerError::Command("volume must be a finite number".into()));
+        }
+        let clamped = volume.clamp(0.0, 100.0);
+        self.snap.lock().volume = clamped;
+        self.native.set_volume(clamped);
         Ok(())
     }
     fn set_muted(&self, muted: bool) -> Result<(), PlayerError> {
+        self.snap.lock().muted = muted;
         self.native.set_muted(muted);
         Ok(())
     }
     fn set_audio_delay(&self, delay_ms: i64) -> Result<(), PlayerError> {
+        self.snap.lock().audio_delay_ms = delay_ms;
         self.native.set_audio_delay(delay_ms);
         Ok(())
     }
@@ -207,7 +236,13 @@ impl Player for BridgePlayer {
     }
     fn stop(&self) -> Result<(), PlayerError> {
         self.native.stop();
-        let changed = std::mem::take(&mut *self.snap.lock()).state != PlaybackState::Idle;
+        let _order = self.event_lock.lock();
+        let changed = {
+            let mut s = self.snap.lock();
+            let was = s.state;
+            *s = Self::reset_snapshot(&s, PlaybackState::Idle);
+            was != PlaybackState::Idle
+        };
         if changed {
             self.emit(PlayerEvent::StateChanged { state: PlaybackState::Idle });
         }
@@ -236,6 +271,9 @@ impl NimbusCore {
         secrets: Arc<dyn NativeSecrets>,
         device_name: String,
     ) -> Result<Arc<Self>, FfiError> {
+        if data_dir.trim().is_empty() {
+            return Err(AppError::invalid("data_dir must not be empty").into());
+        }
         nimbus_application::diagnostics::install_panic_hook(std::path::Path::new(&data_dir));
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -246,7 +284,10 @@ impl NimbusCore {
         let slot: Arc<OnceLock<Arc<BridgePlayer>>> = Arc::new(OnceLock::new());
         let slot2 = slot.clone();
         let core = rt.block_on(AppCore::start(std::path::Path::new(&data_dir), move |sink| {
-            let p = Arc::new(BridgePlayer { native: player, snap: Mutex::new(PlayerSnapshot::default()), sink });
+            let p = Arc::new(BridgePlayer { native: player, snap: Mutex::new(PlayerSnapshot { volume: 100.0, ..Default::default() }),
+                event_lock: Mutex::new(()),
+                sink,
+            });
             let _ = slot2.set(p.clone());
             p
         }))?;
@@ -273,14 +314,18 @@ impl NimbusCore {
             secrets: Arc::new(SecretsBridge(secrets)),
         }))?;
 
-        // Forward core events to Kotlin.
+        // Forward core events to Kotlin from a thread of their own, in order: the callback is foreign code that may
+        // take its time, and it must not hold up one of the two async workers.
         let mut rx = core.subscribe();
+        let (tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
         rt.spawn(async move {
             loop {
                 match rx.recv().await {
                     Ok(ev) => {
-                        if let Ok(json) = serde_json::to_string(&ev) {
-                            listener.on_event(json);
+                        if let Ok(json) = serde_json::to_string(&ev)
+                            && tx.send(json).is_err()
+                        {
+                            break;
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
@@ -288,6 +333,14 @@ impl NimbusCore {
                 }
             }
         });
+        std::thread::Builder::new()
+            .name("nimbus-events".into())
+            .spawn(move || {
+                while let Some(json) = out_rx.blocking_recv() {
+                    listener.on_event(json);
+                }
+            })
+            .map_err(|e| AppError::new(nimbus_application::ErrorCode::Player, format!("couldn't start the event thread: {e}")))?;
         Ok(Arc::new(Self { rt, core, player }))
     }
 
@@ -311,16 +364,14 @@ impl NimbusCore {
     /// Never blocks on storage: the core persists progress on its own task.
     pub fn player_event(&self, json: String) {
         match serde_json::from_str::<PlayerEvent>(&json) {
-            Ok(ev) => {
-                self.player.apply(&ev);
-                self.player.emit(ev);
-            }
+            Ok(ev) => self.player.record(ev),
             Err(e) => tracing::warn!("ignoring malformed player event: {e}"),
         }
     }
 
     /// Save progress and release the player; call from `onStop`/`onDestroy`.
     pub fn shutdown(&self) {
+        self.core.sync_cancel_sign_in();
         let _ = self.rt.block_on(self.core.stop());
     }
 }
@@ -395,6 +446,41 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!("timed out");
+    }
+
+    #[test]
+    fn volume_and_mute_survive_a_new_title_and_a_stop_and_bad_values_are_refused() {
+        let sink: EventSink = Arc::new(|_| {});
+        let bridge = BridgePlayer {
+            native: Arc::new(RecordingPlayer::default()),
+            snap: Mutex::new(PlayerSnapshot { volume: 100.0, ..Default::default() }),
+            event_lock: Mutex::new(()),
+            sink,
+        };
+        bridge.set_volume(40.0).unwrap();
+        bridge.set_muted(true).unwrap();
+        assert!(bridge.set_volume(f64::NAN).is_err());
+        assert_eq!(bridge.snapshot().volume, 40.0);
+        bridge.set_subtitle_delay(1500).unwrap();
+        assert_eq!(bridge.snapshot().subtitle_delay_ms, 1500, "the snapshot follows at once");
+
+        bridge.record(PlayerEvent::Position { position_ms: -9_223_372_036_854_775_807, duration_ms: 0 });
+        assert_eq!(bridge.snapshot().position_ms, 0, "an unknown position is not stored as negative");
+
+        let source: MediaSource = serde_json::from_value(json!({
+            "url": "http://x/a.mp4", "title": "A", "headers": [], "startMs": null, "subtitles": [],
+            "audioLanguages": [], "subtitleLanguages": []
+        }))
+        .unwrap();
+        bridge.prepare(source).unwrap();
+        let s = bridge.snapshot();
+        assert_eq!((s.volume, s.muted, s.state), (40.0, true, PlaybackState::Buffering));
+
+        bridge.record(PlayerEvent::Error { message: "boom".into() });
+        assert_eq!(bridge.snapshot().state, PlaybackState::Failed);
+        bridge.stop().unwrap();
+        let s = bridge.snapshot();
+        assert_eq!((s.volume, s.muted, s.state, s.title), (40.0, true, PlaybackState::Idle, None));
     }
 
     /// The whole Android flow through the FFI surface, with a fake Kotlin player.

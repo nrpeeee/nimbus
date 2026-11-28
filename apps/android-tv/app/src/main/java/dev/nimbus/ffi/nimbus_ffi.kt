@@ -3099,8 +3099,8 @@ public object FfiConverterTypeNimbusCore: FfiConverter<NimbusCore, Pointer> {
  * One player property to change while playing.
  */
 data class PlayerProperty (
-    var `name`: kotlin.String, 
-    var `value`: kotlin.String
+    val `name`: kotlin.String, 
+    val `value`: kotlin.String
 ) {
     
     companion object

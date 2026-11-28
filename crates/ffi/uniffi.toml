@@ -1,3 +1,6 @@
 [bindings.kotlin]
 package_name = "dev.nimbus.ffi"
+# The shared library the generated code loads: `libnimbus_ffi.so` on Android (the `[lib] name` in Cargo.toml).
 cdylib_name = "nimbus_ffi"
+# `val` instead of `var` on generated data classes (such as `PlayerProperty`): they are values passed across.
+generate_immutable_records = true
