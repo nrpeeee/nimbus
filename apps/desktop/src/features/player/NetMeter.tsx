@@ -8,7 +8,7 @@ import * as Icon from '../../components/Icons'
 export function NetMeter({ s, always = true }: { s: PlayerSnapshot; always?: boolean }) {
   if (!['playing', 'paused', 'buffering'].includes(s.state)) return null
   const bytes = s.netBytesPerSec ?? 0
-  const buffered = (s.bufferedMs ?? 0) / 1000
+  const buffered = Math.max(0, (s.bufferedMs ?? 0) / 1000)
   const mbit = (bytes * 8) / 1_000_000
   // Under a few seconds of buffer a hiccup is close; flag it.
   const low = buffered < 4

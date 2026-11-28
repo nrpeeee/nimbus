@@ -33,11 +33,12 @@ thread_local! {
 /// setting on (an RGBA visual; without it WebKitGTK paints its transparent background black).
 pub fn install(win: &tauri::WebviewWindow) -> Result<(), String> {
     let vbox = win.default_vbox().map_err(|e| format!("no window box: {e}"))?;
-    let webview = vbox
-        .children()
-        .into_iter()
-        .find(|w| w.type_().name() == "WebKitWebView")
-        .ok_or("the webview isn't where it was expected")?;
+    let webview = find_webview(vbox.upcast_ref()).ok_or("the webview isn't where it was expected")?;
+    // Usually the window's box itself, but a wrapper around the webview in some Tauri/wry versions.
+    let parent = webview
+        .parent()
+        .and_then(|p| p.dynamic_cast::<gtk::Container>().ok())
+        .unwrap_or_else(|| vbox.clone().upcast());
     make_transparent(&webview)?;
     let area = gtk::GLArea::new();
     area.set_auto_render(false);
@@ -52,17 +53,30 @@ pub fn install(win: &tauri::WebviewWindow) -> Result<(), String> {
     // The player's drawing state goes with the area.
     area.connect_unrealize(|_| teardown());
     let focused = webview.has_focus();
-    vbox.remove(&webview);
+    parent.remove(&webview);
     let overlay = gtk::Overlay::new();
     overlay.add(&area);
     overlay.add_overlay(&webview);
-    vbox.pack_start(&overlay, true, true, 0);
+    if let Some(parent_box) = parent.dynamic_cast_ref::<gtk::Box>() {
+        parent_box.pack_start(&overlay, true, true, 0);
+    } else {
+        parent.add(&overlay);
+    }
     overlay.show_all();
     if focused {
         webview.grab_focus();
     }
     AREA.with(|a| *a.borrow_mut() = Some(area));
     Ok(())
+}
+
+/// The webview, however deep in the window's widgets it sits.
+fn find_webview(root: &gtk::Widget) -> Option<gtk::Widget> {
+    if root.type_().name() == "WebKitWebView" {
+        return Some(root.clone());
+    }
+    let container = root.dynamic_cast_ref::<gtk::Container>()?;
+    container.children().iter().find_map(find_webview)
 }
 
 /// Clear WebKit's own background, so the page's transparent parts show the video area underneath.
@@ -186,15 +200,17 @@ fn draw(area: &gtk::GLArea) {
         (gl.bind_framebuffer)(GL_FRAMEBUFFER, target as u32);
         // mpv may leave errors of its own; GTK checks for errors too.
         gl.drain_errors();
-        if !drawn {
+        if drawn {
+            // The window has an alpha channel (so the webview can be see-through); the video under it must not be.
+            (gl.color_mask)(0, 0, 0, 1);
+            (gl.clear_color)(0.0, 0.0, 0.0, 1.0);
+            (gl.clear)(GL_COLOR_BUFFER_BIT);
+            (gl.color_mask)(1, 1, 1, 1);
+        } else {
+            // Nothing playing: black, fully opaque, in one pass.
             (gl.clear_color)(0.0, 0.0, 0.0, 1.0);
             (gl.clear)(GL_COLOR_BUFFER_BIT);
         }
-        // The window has an alpha channel (so the webview can be see-through); the video under it must not be.
-        (gl.color_mask)(0, 0, 0, 1);
-        (gl.clear_color)(0.0, 0.0, 0.0, 1.0);
-        (gl.clear)(GL_COLOR_BUFFER_BIT);
-        (gl.color_mask)(1, 1, 1, 1);
     }
 }
 

@@ -39,11 +39,12 @@ export function pickNext<T>(from: Box, candidates: { box: Box; item: T }[], dir:
   const nearest = Math.min(...scored.map((x) => x.primary))
   const band = scored.filter((x) => x.primary <= nearest + 48)
   band.sort((a, b) => a.ortho - b.ortho || a.primary - b.primary)
-  return band[0].item
+  return band[0]?.item ?? null
 }
 
 /** What arrow keys move between inside the page: cards, the main action buttons, episodes, chips. */
-export const NAV_TARGETS = [
+const NAV_TARGETS = [
+  '[data-nav]', // a view that wants arrow-key navigation marks its own controls
   '.poster',
   '.cw-card',
   '.hero-actions .btn',
@@ -64,10 +65,11 @@ function editable(el: Element | null) {
   return !!el?.closest('input, textarea, select, [contenteditable="true"], [role="slider"], [role="combobox"]')
 }
 
-const visible = (el: HTMLElement) => {
-  if (el.offsetParent === null) return false
-  const r = el.getBoundingClientRect()
-  return r.width > 0 && r.height > 0
+/** The element with its box, or null when it isn't on screen. Measured once; layout reads are the costly part. */
+function measureVisible(el: HTMLElement): { el: HTMLElement; box: Box } | null {
+  if (el.offsetParent === null) return null
+  const box = el.getBoundingClientRect()
+  return box.width > 0 && box.height > 0 ? { el, box } : null
 }
 
 /**
@@ -97,8 +99,10 @@ export function useSpatialNav() {
       if (!dir || e.shiftKey) return
       const content = document.getElementById('content')
       if (!content) return
-      const all = Array.from(content.querySelectorAll<HTMLElement>(NAV_TARGETS)).filter(visible)
-      if (all.length === 0) return
+      const measured = Array.from(content.querySelectorAll<HTMLElement>(NAV_TARGETS))
+        .map(measureVisible)
+        .filter((x): x is { el: HTMLElement; box: Box } => x !== null)
+      if (measured.length === 0) return
 
       const current = active instanceof HTMLElement ? active.closest<HTMLElement>(NAV_TARGETS) : null
       let target: HTMLElement | null = null
@@ -107,15 +111,14 @@ export function useSpatialNav() {
         if (active && active !== document.body && active !== content) return
         const view = content.getBoundingClientRect()
         target =
-          all
-            .map((el) => ({ el, r: el.getBoundingClientRect() }))
-            .filter(({ r }) => r.bottom > view.top && r.top < view.bottom && r.right > view.left && r.left < view.right)
-            .sort((a, b) => a.r.top - b.r.top || a.r.left - b.r.left)[0]?.el ?? null
+          measured
+            .filter(({ box: r }) => r.bottom > view.top && r.top < view.bottom && r.right > view.left && r.left < view.right)
+            .sort((a, b) => a.box.top - b.box.top || a.box.left - b.box.left)[0]?.el ?? null
       } else {
         // Tabs move with left/right themselves (onTabKeys).
         if (current.getAttribute('role') === 'tab' && (dir === 'left' || dir === 'right')) return
         const from = current.getBoundingClientRect()
-        const candidates = all.filter((el) => el !== current && !current.contains(el)).map((el) => ({ box: el.getBoundingClientRect(), item: el }))
+        const candidates = measured.filter(({ el }) => el !== current && !current.contains(el)).map(({ el, box }) => ({ box, item: el }))
         target = pickNext(from, candidates, dir)
       }
       if (!target) return

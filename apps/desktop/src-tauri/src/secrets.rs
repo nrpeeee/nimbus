@@ -12,9 +12,16 @@ use std::sync::Mutex;
 
 const SERVICE: &str = "dev.nimbus.media";
 
+struct Cache {
+    /// What the fallback file holds, read once; every write goes to the file and here.
+    file: HashMap<String, String>,
+    /// The OS credential store failed once, so it isn't asked again (and the log isn't filled with the same warning).
+    keyring_unavailable: bool,
+}
+
 pub struct DesktopSecrets {
     fallback: PathBuf,
-    lock: Mutex<()>,
+    cache: Mutex<Cache>,
 }
 
 impl DesktopSecrets {
@@ -22,11 +29,12 @@ impl DesktopSecrets {
         let fallback = data_dir.join("sync-secrets.json");
         // Older versions could leave it readable by other users.
         crate::private_file::tighten(&fallback);
-        Self { fallback, lock: Mutex::new(()) }
+        let file = Self::read_file(&fallback);
+        Self { fallback, cache: Mutex::new(Cache { file, keyring_unavailable: false }) }
     }
 
-    fn read_file(&self) -> HashMap<String, String> {
-        std::fs::read_to_string(&self.fallback).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    fn read_file(path: &std::path::Path) -> HashMap<String, String> {
+        std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
 
     fn write_file(&self, map: &HashMap<String, String>) -> Result<(), String> {
@@ -41,41 +49,47 @@ impl DesktopSecrets {
 
 impl SecretStore for DesktopSecrets {
     fn get(&self, key: &str) -> Option<String> {
-        let _g = self.lock.lock().ok()?;
-        if let Ok(v) = keyring::Entry::new(SERVICE, key).and_then(|e| e.get_password()) {
-            return Some(v);
+        let mut c = self.cache.lock().ok()?;
+        if !c.keyring_unavailable {
+            match keyring::Entry::new(SERVICE, key).and_then(|e| e.get_password()) {
+                Ok(v) => return Some(v),
+                Err(keyring::Error::NoEntry) => {}
+                Err(_) => c.keyring_unavailable = true,
+            }
         }
-        self.read_file().get(key).cloned()
+        c.file.get(key).cloned()
     }
 
     fn set(&self, key: &str, value: &str) -> Result<(), String> {
-        let _g = self.lock.lock().map_err(|e| e.to_string())?;
-        match keyring::Entry::new(SERVICE, key).and_then(|e| e.set_password(value)) {
-            Ok(()) => {
-                // Don't leave an older copy in the fallback file.
-                let mut m = self.read_file();
-                if m.remove(key).is_some() {
-                    let _ = self.write_file(&m);
+        let mut c = self.cache.lock().map_err(|e| e.to_string())?;
+        if !c.keyring_unavailable {
+            match keyring::Entry::new(SERVICE, key).and_then(|e| e.set_password(value)) {
+                Ok(()) => {
+                    // Don't leave an older copy in the fallback file.
+                    if c.file.remove(key).is_some() {
+                        let _ = self.write_file(&c.file);
+                    }
+                    return Ok(());
                 }
-                Ok(())
-            }
-            Err(e) => {
-                tracing::warn!("no OS credential store ({e}); keeping the sync sign-in in {}", self.fallback.display());
-                let mut m = self.read_file();
-                m.insert(key.to_owned(), value.to_owned());
-                self.write_file(&m)
+                Err(e) => {
+                    c.keyring_unavailable = true;
+                    tracing::warn!("no OS credential store ({e}); keeping the sync sign-in in {}", self.fallback.display());
+                }
             }
         }
+        c.file.insert(key.to_owned(), value.to_owned());
+        self.write_file(&c.file)
     }
 
     fn delete(&self, key: &str) {
-        let Ok(_g) = self.lock.lock() else { return };
-        if let Ok(e) = keyring::Entry::new(SERVICE, key) {
+        let Ok(mut c) = self.cache.lock() else { return };
+        if !c.keyring_unavailable
+            && let Ok(e) = keyring::Entry::new(SERVICE, key)
+        {
             let _ = e.delete_credential();
         }
-        let mut m = self.read_file();
-        if m.remove(key).is_some() {
-            let _ = self.write_file(&m);
+        if c.file.remove(key).is_some() {
+            let _ = self.write_file(&c.file);
         }
     }
 }

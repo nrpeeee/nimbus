@@ -1,10 +1,44 @@
+import { convertFileSrc } from '@tauri-apps/api/core'
 import { useEffect, useState } from 'react'
+import { inTauri } from './api'
+
+/** How many images and colors are remembered; the oldest go first, so a long session doesn't grow without end. */
+const CACHE_LIMIT = 500
+
+/**
+ * Where the web view should load an add-on-supplied image from. In the app, artwork goes through the core (the
+ * `nimbus-art` scheme), which applies the network policy: the web view itself never requests an address an add-on
+ * chose. In a plain browser (the dev bridge) there is no such scheme and the address is used as is.
+ */
+export function artUrl(src: string): string
+export function artUrl(src: string | null | undefined): string | undefined
+export function artUrl(src: string | null | undefined): string | undefined {
+  if (!src) return undefined
+  if (!/^https?:\/\//i.test(src) || !inTauri) return src
+  return convertFileSrc(src, 'nimbus-art')
+}
 
 /** Image URLs that have finished loading once this session: they show at once next time instead of fading in again. */
 export const loadedImages = new Set<string>()
 
+export function rememberLoaded(src: string) {
+  if (loadedImages.size >= CACHE_LIMIT && !loadedImages.has(src)) {
+    const oldest = loadedImages.values().next().value
+    if (oldest !== undefined) loadedImages.delete(oldest)
+  }
+  loadedImages.add(src)
+}
+
 /** Tints already worked out, by image URL (null: the image has no usable color, or its server forbids reading it). */
 const tints = new Map<string, string | null>()
+
+function rememberTint(src: string, tint: string | null) {
+  if (tints.size >= CACHE_LIMIT && !tints.has(src)) {
+    const oldest = tints.keys().next().value
+    if (oldest !== undefined) tints.delete(oldest)
+  }
+  tints.set(src, tint)
+}
 
 /**
  * The color an image "feels like", for tinting the page around it. Picks the strongest hue family rather than the
@@ -18,10 +52,10 @@ export function pickTint(rgba: ArrayLike<number>): string | null {
   const sum = Array.from({ length: BUCKETS }, () => [0, 0, 0])
   let total = 0
   for (let i = 0; i + 3 < rgba.length; i += 4) {
-    const r = rgba[i] / 255
-    const g = rgba[i + 1] / 255
-    const b = rgba[i + 2] / 255
-    if (rgba[i + 3] < 128) continue
+    const r = rgba[i]! / 255
+    const g = rgba[i + 1]! / 255
+    const b = rgba[i + 2]! / 255
+    if (rgba[i + 3]! < 128) continue
     const max = Math.max(r, g, b)
     const min = Math.min(r, g, b)
     const l = (max + min) / 2
@@ -37,24 +71,27 @@ export function pickTint(rgba: ArrayLike<number>): string | null {
     // Saturated mid-tones count most: they are what the eye reads as the image's color.
     const w = s * (1 - Math.abs(l - 0.5) * 1.4)
     const k = Math.floor(h / (360 / BUCKETS)) % BUCKETS
-    weight[k] += w
-    sum[k][0] += r * w
-    sum[k][1] += g * w
-    sum[k][2] += b * w
+    weight[k] = (weight[k] ?? 0) + w
+    const acc = sum[k]
+    if (acc) {
+      acc[0] = (acc[0] ?? 0) + r * w
+      acc[1] = (acc[1] ?? 0) + g * w
+      acc[2] = (acc[2] ?? 0) + b * w
+    }
     total += w
   }
   const pixels = rgba.length / 4
   if (pixels === 0 || total / pixels < 0.02) return null
   // The winning bucket plus its neighbors, so a hue on a bucket edge is not split in two.
   let best = 0
-  for (let k = 1; k < BUCKETS; k++) if (weight[k] > weight[best]) best = k
+  for (let k = 1; k < BUCKETS; k++) if ((weight[k] ?? 0) > (weight[best] ?? 0)) best = k
   let w = 0
   const acc = [0, 0, 0]
   for (const k of [best - 1, best, best + 1].map((x) => (x + BUCKETS) % BUCKETS)) {
-    w += weight[k]
-    for (let c = 0; c < 3; c++) acc[c] += sum[k][c]
+    w += weight[k] ?? 0
+    for (let c = 0; c < 3; c++) acc[c] = (acc[c] ?? 0) + (sum[k]?.[c] ?? 0)
   }
-  const [r, g, b] = acc.map((v) => v / w)
+  const [r = 0, g = 0, b = 0] = acc.map((v) => v / w)
   const max = Math.max(r, g, b)
   const min = Math.min(r, g, b)
   const d = max - min
@@ -96,7 +133,7 @@ function load(src: string, cors: boolean): Promise<HTMLImageElement> {
     img.decoding = 'async'
     img.onload = () => resolve(img)
     img.onerror = reject
-    img.src = src
+    img.src = artUrl(src)
   })
 }
 
@@ -115,8 +152,8 @@ export function useArtwork(src: string | null | undefined, withTint = false): { 
     setState({ src, ready: false, tint: null })
     let live = true
     const finish = (tint: string | null) => {
-      loadedImages.add(src)
-      if (withTint) tints.set(src, tint)
+      rememberLoaded(src)
+      if (withTint) rememberTint(src, tint)
       if (live) setState({ src, ready: true, tint })
     }
     if (withTint) {
@@ -144,8 +181,17 @@ export function preloadArtwork(src: string | null | undefined) {
   if (!src || (loadedImages.has(src) && tints.has(src))) return
   load(src, true)
     .then((img) => {
-      loadedImages.add(src)
-      tints.set(src, sample(img))
+      rememberLoaded(src)
+      rememberTint(src, sample(img))
     })
-    .catch(() => {})
+    // The server doesn't allow reading its pixels: still keep the image, without a tint (as useArtwork does).
+    .catch(() =>
+      load(src, false).then(
+        () => {
+          rememberLoaded(src)
+          rememberTint(src, null)
+        },
+        () => {},
+      ),
+    )
 }

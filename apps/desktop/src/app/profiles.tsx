@@ -1,6 +1,7 @@
 // Profiles: who is watching. The picker covers the whole window at start-up (when there is more than one
 // profile) and whenever someone chooses "Switch profile"; choosing remounts the app so every page loads that
 // person's library, history and settings.
+import { invalidateDetails } from '../services/detailsCache'
 import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, isAppError } from '../services/api'
 import type { ProfileView, ProfilesView } from '../services/types'
@@ -116,18 +117,25 @@ export function ProfileGate({ children }: { children: ReactNode }) {
   const [epoch, setEpoch] = useState(0)
   const lastActive = useRef<string | null>(null)
 
+  const seq = useRef(0)
   const load = useCallback(() => {
+    // An answer that arrives after a newer request was made is out of date.
+    const mine = ++seq.current
     api.profiles().then(
       (v) => {
+        if (mine !== seq.current) return
         setView(v)
         if (lastActive.current !== null && lastActive.current !== v.activeId) setEpoch((n) => n + 1)
         lastActive.current = v.activeId
       },
-      () => setView(null), // an older backend without profiles: carry on as one profile
+      () => mine === seq.current && setView(null), // an older backend without profiles: carry on as one profile
     )
   }, [])
   useEffect(load, [load])
-  useAppEvents((e) => e.kind === 'profileChanged' && load())
+  useAppEvents((e) => {
+    if (e.kind === 'libraryChanged' || e.kind === 'profileChanged') invalidateDetails()
+    if (e.kind === 'profileChanged') load()
+  })
 
   const value = useMemo<Ctx>(
     () => ({ view, active: view?.profiles.find((p) => p.id === view.activeId) ?? null, openPicker: () => setPicking(true), reload: load }),

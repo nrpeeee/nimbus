@@ -1,15 +1,3 @@
-; The Nimbus look for the Windows installer and uninstaller: standard light pages with the navy cloud
-;  artwork in the sidebar and header, and Nimbus wording.
-;
-; Tauri's NSIS template includes this file before it defines its pages. It is wired up in
-; tauri.windows.conf.json (bundle > windows > nsis > installerHooks) together with the images in this folder.
-; Rebuild the images with scripts/make-installer-art.py. See docs/BUILDING.md, "Installer look".
-;
-; Deliberately NOT set: MUI_BGCOLOR / MUI_TEXTCOLOR / MUI_INSTFILESPAGE_COLORS. A dark page color makes the
-; finish-page checkboxes ("Run Nimbus", "Create desktop shortcut") unreadable, because NSIS draws them in the
-; system text color and the template gives no hook to recolor them.
-
-; Replace the "Nullsoft Install System" footer text
 BrandingText "Nimbus"
 
 ; Wording
@@ -17,3 +5,18 @@ BrandingText "Nimbus"
 !define MUI_WELCOMEPAGE_TEXT "Your media library, organized in one place.$\r$\n$\r$\nSetup will install Nimbus on this computer. It only takes a moment.$\r$\n$\r$\nClick Next to continue."
 !define MUI_FINISHPAGE_TITLE "Nimbus is ready"
 !define MUI_FINISHPAGE_TEXT "Nimbus has been installed.$\r$\n$\r$\nClick Finish to close Setup."
+
+!macro NSIS_HOOK_POSTINSTALL
+  ; Allow inbound TCP on any ephemeral port for the embedded Axum media bridge
+  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Nimbus Cast Media Bridge"'
+  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Nimbus Cast Media Bridge" dir=in action=allow program="$INSTDIR\Nimbus.exe" enable=yes profile=private,public protocol=TCP'
+
+  ; Allow inbound UDP 5353 for mDNS Chromecast discovery
+  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Nimbus Cast mDNS Discovery"'
+  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Nimbus Cast mDNS Discovery" dir=in action=allow program="$INSTDIR\Nimbus.exe" enable=yes profile=private,public protocol=UDP localport=5353'
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Nimbus Cast Media Bridge"'
+  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Nimbus Cast mDNS Discovery"'
+!macroend

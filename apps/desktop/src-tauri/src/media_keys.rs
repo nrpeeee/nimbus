@@ -10,7 +10,7 @@ use nimbus_playback::PlaybackState;
 use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, PlatformConfig};
 use std::ffi::c_void;
 use std::sync::{Arc, mpsc};
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 /// What the system card should show.
 #[derive(Clone, PartialEq, Eq)]
@@ -54,7 +54,8 @@ impl MediaKeys {
                 }
             })
             .ok()?;
-        ready_rx.recv().ok().filter(|ok| *ok)?;
+        // Not forever: this runs on the UI thread, and the Windows media-controls setup is out of our hands.
+        ready_rx.recv_timeout(std::time::Duration::from_secs(5)).ok().filter(|ok| *ok)?;
         Some(Self { tx, last: None })
     }
 
@@ -98,30 +99,81 @@ fn show(controls: &mut MediaControls, shown: &Shown) {
 }
 
 fn on_event(core: &Arc<AppCore>, app: &tauri::AppHandle, event: MediaControlEvent) {
-    match event {
-        MediaControlEvent::Play => {
-            let _ = core.resume_playback();
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // What the keys last did to the TV; a Chromecast's play state isn't read back here.
+    static CAST_PLAYING: AtomicBool = AtomicBool::new(true);
+
+    let core = core.clone();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        // While casting, the keys steer the TV; the picture on this computer is paused behind it.
+        if let Some(cast) = app.try_state::<crate::casting::CastState>() {
+            let mut guard = cast.active_session.lock().await;
+            if guard.is_some() {
+                match event {
+                    MediaControlEvent::Play => {
+                        CAST_PLAYING.store(true, Ordering::SeqCst);
+                        if let Some(s) = guard.as_ref() {
+                            let _ = s.play().await;
+                        }
+                    }
+                    MediaControlEvent::Pause => {
+                        CAST_PLAYING.store(false, Ordering::SeqCst);
+                        if let Some(s) = guard.as_ref() {
+                            let _ = s.pause().await;
+                        }
+                    }
+                    MediaControlEvent::Toggle => {
+                        let was_playing = CAST_PLAYING.fetch_xor(true, Ordering::SeqCst);
+                        if let Some(s) = guard.as_ref() {
+                            let _ = if was_playing { s.pause().await } else { s.play().await };
+                        }
+                    }
+                    MediaControlEvent::Previous => {
+                        if let Some(s) = guard.as_ref() {
+                            let _ = s.seek(0.0).await;
+                        }
+                    }
+                    MediaControlEvent::Stop => {
+                        CAST_PLAYING.store(true, Ordering::SeqCst);
+                        *cast.active_remux.lock().await = None;
+                        if let Some(s) = guard.take() {
+                            let _ = s.stop().await;
+                        }
+                        cast.bridge.clear_sessions().await;
+                    }
+                    // The next episode is picked by the page, as for local playback.
+                    MediaControlEvent::Next => {
+                        let _ = app.emit("nimbus://media-key", "next");
+                    }
+                    _ => {}
+                }
+                return;
+            }
         }
-        MediaControlEvent::Pause => {
-            let _ = core.pause();
-        }
-        MediaControlEvent::Toggle => {
-            let _ = if core.player_view().snapshot.state == PlaybackState::Paused { core.resume_playback() } else { core.pause() };
-        }
-        // The next episode is picked by the page (it knows the binge group and the sources), so hand it over.
-        MediaControlEvent::Next => {
-            let _ = app.emit("nimbus://media-key", "next");
-        }
-        // Like most players, Previous goes back to the start of what is playing.
-        MediaControlEvent::Previous => {
-            let _ = core.seek(0);
-        }
-        MediaControlEvent::Stop => {
-            let core = core.clone();
-            tauri::async_runtime::spawn(async move {
+
+        match event {
+            MediaControlEvent::Play => {
+                let _ = core.resume_playback();
+            }
+            MediaControlEvent::Pause => {
+                let _ = core.pause();
+            }
+            MediaControlEvent::Toggle => {
+                let _ = if core.player_view().snapshot.state == PlaybackState::Paused { core.resume_playback() } else { core.pause() };
+            }
+            // The next episode is picked by the page (it knows the binge group and the sources), so hand it over.
+            MediaControlEvent::Next => {
+                let _ = app.emit("nimbus://media-key", "next");
+            }
+            // Like most players, Previous goes back to the start of what is playing.
+            MediaControlEvent::Previous => {
+                let _ = core.seek(0);
+            }
+            MediaControlEvent::Stop => {
                 let _ = core.stop().await;
-            });
+            }
+            _ => {}
         }
-        _ => {}
-    }
+    });
 }

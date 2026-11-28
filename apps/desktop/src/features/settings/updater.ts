@@ -7,8 +7,16 @@ import { useToast } from '../../app/state'
 export function useUpdater() {
   const toast = useToast()
   const [updateState, setUpdateState] = useState<'idle' | 'checking' | 'installing'>('idle')
-  const [pendingUpdate, setPendingUpdate] = useState<Update | null>(null)
+  const [pendingUpdate, setPendingUpdateState] = useState<Update | null>(null)
   const [updateProgress, setUpdateProgress] = useState<string | null>(null)
+
+  // An update found by `check()` holds a native resource: let go of the one being replaced or dismissed.
+  const setPendingUpdate = (next: Update | null) => {
+    setPendingUpdateState((prev) => {
+      if (prev && prev !== next) void prev.close().catch(() => {})
+      return next
+    })
+  }
 
   // Updates are signed; the app only installs one that matches the public key in its config.
   const checkForUpdates = async () => {

@@ -209,7 +209,7 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
       .slice(0, 6)
     // A command whose name starts with what was typed ("subt", "lib", "pause") is almost certainly what is wanted, so
     // it goes first and Enter runs it, unless a title matches as well (then searching stays the safe first choice).
-    const bestTitle = local.length ? matchScore(local[0].name, query) : -1
+    const bestTitle = local[0] ? matchScore(local[0].name, query) : -1
     const strong = ranked.filter((x) => x.label >= 700 && x.label > bestTitle).slice(0, 2).map((x) => ({ ...x.c, group: 'Best match' }))
     const rest = ranked.filter((x) => !strong.some((st) => st.id === x.c.id)).map((x) => x.c)
     return [
@@ -229,6 +229,8 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
   }, [current])
 
   const onKey = (e: KeyboardEvent) => {
+    // Keys that confirm or cancel an IME candidate (Enter, Escape, arrows) are not commands.
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault()
       const n = items.length

@@ -24,18 +24,22 @@ export function ReportDialog({ onClose, onSaved }: { onClose: () => void; onSave
   const dialog = useRef<HTMLDivElement>(null)
   useFocusTrap(dialog)
 
+  const seq = useRef(0)
   const load = useCallback(async (text: string) => {
+    // Only the newest request may fill the preview in; a slower, older one is dropped.
+    const mine = ++seq.current
+    const current = () => alive.current && mine === seq.current
     setLoading(true)
     setProblem(null)
     try {
       const t = await api.diagnosticsPreview(text)
-      if (!alive.current) return
+      if (!current()) return
       setPreview(t)
       setStale(false)
     } catch (e) {
-      if (alive.current) setProblem(isAppError(e) ? e.message : 'Could not build the preview')
+      if (current()) setProblem(isAppError(e) ? e.message : 'Could not build the preview')
     } finally {
-      if (alive.current) setLoading(false)
+      if (current()) setLoading(false)
     }
   }, [])
 
@@ -74,7 +78,8 @@ export function ReportDialog({ onClose, onSaved }: { onClose: () => void; onSave
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
           e.stopPropagation()
-          if (e.key === 'Escape') onClose()
+          // Escape that closes an IME candidate window is not a request to close the dialog.
+          if (e.key === 'Escape' && !e.nativeEvent.isComposing) onClose()
         }}
       >
         <h2 id="report-title">Report a problem</h2>

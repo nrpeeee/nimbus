@@ -8,6 +8,7 @@ import type { DetailsView, MediaType } from './types'
  * component that has seen a title before draw on its first frame, and joins concurrent requests for the same title.
  */
 const TTL_MS = 15 * 60_000
+const MAX_DETAILS = 200
 const done = new Map<string, { at: number; value: DetailsView }>()
 const pending = new Map<string, Promise<DetailsView>>()
 
@@ -21,6 +22,17 @@ export function peekDetails(t: Ref): DetailsView | undefined {
   return hit && Date.now() - hit.at < TTL_MS ? hit.value : undefined
 }
 
+/** Forget cached details for one title, or for every title (after the library or profile changes). */
+export function invalidateDetails(t?: Ref) {
+  if (!t) {
+    done.clear()
+    return
+  }
+  const key = detailsKey(t)
+  done.delete(key)
+  pending.delete(key)
+}
+
 export function getDetails(t: Ref): Promise<DetailsView> {
   const key = detailsKey(t)
   const cached = peekDetails(t)
@@ -30,7 +42,9 @@ export function getDetails(t: Ref): Promise<DetailsView> {
   const p = api
     .details(t.mediaType, t.id, t.providerId)
     .then((value) => {
+      done.delete(key) // re-insert so the oldest entry is the first key
       done.set(key, { at: Date.now(), value })
+      while (done.size > MAX_DETAILS) done.delete(done.keys().next().value!)
       return value
     })
     .finally(() => pending.delete(key))

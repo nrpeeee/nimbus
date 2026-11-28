@@ -18,24 +18,45 @@ export function fileToBase64(file: File): Promise<string> {
   })
 }
 
+/**
+ * An `.idx` and `.sub` pair as one binary body for the `player_subtitle_vobsub` command: four big-endian u32 lengths
+ * (idx name, sub name, idx, sub), then those four byte runs in that order.
+ */
+export async function packVobSub(idx: File, sub: File): Promise<Uint8Array> {
+  const enc = new TextEncoder()
+  const idxName = enc.encode(idx.name)
+  const subName = enc.encode(sub.name)
+  const head = new Uint8Array(16)
+  const view = new DataView(head.buffer)
+  view.setUint32(0, idxName.length)
+  view.setUint32(4, subName.length)
+  view.setUint32(8, idx.size)
+  view.setUint32(12, sub.size)
+  return new Uint8Array(await new Blob([head, idxName, subName, idx, sub]).arrayBuffer())
+}
+
 const lower = (n: string) => n.toLowerCase()
 const stem = (n: string) => lower(n).replace(/\.[^.]*$/, '')
 
 export function planSubtitleFiles(files: { name: string; size: number }[]): SubtitlePlan {
   if (files.length === 0) return { kind: 'error', message: 'No file was chosen.' }
 
+  if (files.length > 2) return { kind: 'error', message: 'Choose one subtitle file, or an .idx and .sub pair together.' }
+
   const idx = files.findIndex((f) => lower(f.name).endsWith('.idx'))
-  if (idx >= 0) {
-    const sub = files.findIndex((f) => lower(f.name).endsWith('.sub') && stem(f.name) === stem(files[idx].name))
-    if (sub < 0) {
+  const idxFile = files[idx]
+  if (idxFile) {
+    const sub = files.findIndex((f) => lower(f.name).endsWith('.sub') && stem(f.name) === stem(idxFile.name))
+    const subFile = files[sub]
+    if (!subFile) {
       return { kind: 'error', message: 'A VobSub subtitle is two files with the same name, an .idx and a .sub. Select both at once (hold Ctrl while clicking).' }
     }
-    if (files[idx].size > VOBSUB_IDX_MAX) return { kind: 'error', message: 'That .idx file is too large.' }
-    if (files[sub].size > VOBSUB_SUB_MAX) return { kind: 'error', message: 'That .sub file is too large (the limit is 32 MB).' }
+    if (idxFile.size > VOBSUB_IDX_MAX) return { kind: 'error', message: 'That .idx file is too large.' }
+    if (subFile.size > VOBSUB_SUB_MAX) return { kind: 'error', message: 'That .sub file is too large (the limit is 32 MB).' }
     return { kind: 'vobsub', idx, sub }
   }
 
   if (files.length > 1) return { kind: 'error', message: 'Choose one subtitle file, or an .idx and .sub pair together.' }
-  if (files[0].size > TEXT_SUBTITLE_MAX) return { kind: 'error', message: 'That subtitle file is too large (the limit is 5 MB).' }
+  if ((files[0]?.size ?? 0) > TEXT_SUBTITLE_MAX) return { kind: 'error', message: 'That subtitle file is too large (the limit is 5 MB).' }
   return { kind: 'single', index: 0 }
 }

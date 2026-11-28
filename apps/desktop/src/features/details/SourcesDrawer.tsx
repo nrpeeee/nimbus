@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { api } from '../../services/api'
 import { fmtSize, fmtTime, langName, resolutionLabel } from '../../services/format'
 import type { PlayableRef, PlaybackProgress, RankedStream } from '../../services/types'
-import { useAsync, usePlayer } from '../../app/state'
+import { useAsync, usePlayerActions } from '../../app/state'
 import { ErrorNotice, Spinner } from '../../components/ui'
 import * as Icon from '../../components/Icons'
 import { useFocusTrap } from '../../components/a11y'
@@ -84,8 +84,8 @@ export function SourcesDrawer({ target, title, subtitle, progress, onClose }: {
   progress?: PlaybackProgress | null
   onClose: () => void
 }) {
-  const data = useAsync(() => api.streams(target), [target.id, target.videoId])
-  const player = usePlayer()
+  const data = useAsync(() => api.streams(target), [target.mediaType, target.id, target.videoId])
+  const player = usePlayerActions()
   const nav = useNavigate()
   const canResume = !!progress && !progress.completed && progress.positionMs > 30_000
   const [fromStart, setFromStart] = useState(false)
@@ -95,7 +95,11 @@ export function SourcesDrawer({ target, title, subtitle, progress, onClose }: {
   useFocusTrap(drawer)
 
   useEffect(() => {
-    const h = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
+    const h = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.stopPropagation()
+      onClose()
+    }
     window.addEventListener('keydown', h)
     return () => window.removeEventListener('keydown', h)
   }, [onClose])

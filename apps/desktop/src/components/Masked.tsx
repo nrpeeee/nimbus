@@ -7,6 +7,8 @@ import { useEffect, useState } from 'react'
  */
 export function Masked({ value, mask = '••••••••••••', className = 'mono' }: { value: string; mask?: string; className?: string }) {
   const [shown, setShown] = useState(false)
+  // A different value (a replaced add-on link) starts hidden again, not on what is left of the old timer.
+  useEffect(() => setShown(false), [value])
   useEffect(() => {
     if (!shown) return
     const t = window.setTimeout(() => setShown(false), 15_000)

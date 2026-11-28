@@ -1,5 +1,6 @@
 // One typed entry point per Rust command. Inside Tauri these go over IPC; in a
 // plain browser (dev only) they go to the dev bridge at /api.
+import { invoke } from '@tauri-apps/api/core'
 import type * as T from './types'
 
 export const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
@@ -17,7 +18,6 @@ function toAppError(e: unknown): T.AppError {
 
 async function call<R>(cmd: string, args: Record<string, unknown> = {}): Promise<R> {
   if (inTauri) {
-    const { invoke } = await import('@tauri-apps/api/core')
     try {
       return await invoke<R>(cmd, args)
     } catch (e) {
@@ -35,7 +35,8 @@ async function call<R>(cmd: string, args: Record<string, unknown> = {}): Promise
     throw toAppError(e)
   }
   const body = await res.json().catch(() => null)
-  if (!res.ok) throw toAppError(body)
+  // Not JSON (a proxy's plain-text or HTML error page): say what the server did answer.
+  if (!res.ok) throw body ? toAppError(body) : { code: 'network', message: `HTTP ${res.status}` }
   return body as R
 }
 
@@ -44,14 +45,18 @@ export function onMediaKey(cb: (key: 'next') => void): () => void {
   if (!inTauri) return () => {}
   let un: (() => void) | undefined
   let canceled = false
-  import('@tauri-apps/api/event').then(({ listen }) =>
-    listen<string>('nimbus://media-key', (e) => {
-      if (e.payload === 'next') cb('next')
-    }).then((u) => {
-      if (canceled) u()
-      else un = u
-    }),
-  )
+  import('@tauri-apps/api/event')
+    .then(({ listen }) => {
+      // Unsubscribed before the event module arrived: don't register a listener only to drop it.
+      if (canceled) return
+      return listen<string>('nimbus://media-key', (e) => {
+        if (e.payload === 'next') cb('next')
+      }).then((u) => {
+        if (canceled) u()
+        else un = u
+      })
+    })
+    .catch(() => {})
   return () => {
     canceled = true
     un?.()
@@ -63,17 +68,21 @@ export function onAppEvent(cb: (e: T.AppEvent) => void): () => void {
   if (inTauri) {
     let un: (() => void) | undefined
     let canceled = false
-    import('@tauri-apps/api/event').then(({ listen }) =>
-      listen<T.AppEvent>('nimbus://event', (e) => cb(e.payload)).then((u) => {
-        if (canceled) u()
-        else un = u
-      }),
-    )
+    import('@tauri-apps/api/event')
+      .then(({ listen }) => {
+        if (canceled) return
+        return listen<T.AppEvent>('nimbus://event', (e) => cb(e.payload)).then((u) => {
+          if (canceled) u()
+          else un = u
+        })
+      })
+      .catch(() => {})
     return () => {
       canceled = true
       un?.()
     }
   }
+  if (typeof EventSource === 'undefined') return () => {}
   const es = new EventSource('/api/events')
   es.onmessage = (m) => {
     try {
@@ -139,8 +148,11 @@ export const api = {
     call<T.DetailsView>('details', { mediaType, id, providerHint: providerHint ?? null }),
   streams: (target: T.PlayableRef) => call<T.StreamsView>('streams', { target }),
 
-  play: (streamId: string, fromStart: boolean) => call<T.PlayerView>('play', { streamId, fromStart }),
+  /** `startMs` replaces the saved resume point (switching source mid-title). */
+  play: (streamId: string, fromStart: boolean, startMs?: number) => call<T.PlayerView>('play', { streamId, fromStart, startMs: startMs ?? null }),
   playerState: () => call<T.PlayerView>('player_state'),
+  /** Where the video that is playing now comes from, for casting. */
+  castTarget: () => call<T.CastTarget>('player_cast_target'),
   pause: () => call<void>('player_pause'),
   resume: () => call<void>('player_resume'),
   seek: (positionMs: number) => call<void>('player_seek', { positionMs: Math.max(0, Math.round(positionMs)) }),
@@ -151,8 +163,17 @@ export const api = {
   playerStats: () => call<T.PlaybackStats | null>('player_stats'),
   /** Load a subtitle file from disk (its bytes, base64) and select it. */
   addSubtitleFile: (fileName: string, data: string) => call<void>('player_subtitle_file', { fileName, data }),
+  /** Browser dev bridge only (base64 over JSON). The app uses [addVobSubPacked]. */
   addVobSub: (idxName: string, idxData: string, subName: string, subData: string) =>
     call<void>('player_subtitle_vobsub', { idxName, idxData, subName, subData }),
+  /** A VobSub pair as one raw binary body (see `packVobSub`): the pictures can be 32 MB, so no base64 and no JSON. */
+  addVobSubPacked: async (packed: Uint8Array): Promise<void> => {
+    try {
+      await invoke<void>('player_subtitle_vobsub', packed)
+    } catch (e) {
+      throw toAppError(e)
+    }
+  },
   /** Shift the sound against the picture, in milliseconds (positive is later). */
   setAudioDelay: (delayMs: number) => call<void>('player_audio_delay', { delayMs }),
   /** The audio outputs this computer offers. */
@@ -161,6 +182,10 @@ export const api = {
   compat: () => call<T.CompatEntry[]>('compat_list'),
   /** Forget what was learned about a codec; resolves to what is left. */
   forgetCompat: (codec: string) => call<T.CompatEntry[]>('compat_forget', { codec }),
+  /** The installed add-ons as backup text to keep. The links can contain private tokens. */
+  addonsBackup: () => call<string>('addons_backup'),
+  /** Read backup text back into add-on links; rejects with a message that says what is wrong with it. */
+  parseAddonsBackup: (text: string) => call<T.BackupEntry[]>('addons_backup_parse', { text }),
   profiles: () => call<T.ProfilesView>('profiles_list'),
   selectProfile: (id: string, pin?: string | null) => call<T.ProfilesView>('profile_select', { id, pin: pin ?? null }),
   createProfile: (name: string, color: string | null, pin: string | null) => call<T.ProfileView>('profile_create', { name, color, pin }),

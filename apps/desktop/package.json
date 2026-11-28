@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "dev:browser": "vite --mode browser",
-    "build": "node ../../scripts/version.mjs bump && tsc -b && vite build",
+    "build": "tsc -b && node ../../scripts/version.mjs bump && vite build",
     "typecheck": "tsc -b --noEmit",
     "test": "vitest run",
     "preview": "vite preview",

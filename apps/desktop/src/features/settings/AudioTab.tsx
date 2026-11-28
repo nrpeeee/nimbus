@@ -13,7 +13,7 @@ export function AudioTab({ settings, update }: { settings: Settings; update: (pa
         <div className="set-row">
           <div>
             <div className="label">Output device</div>
-            <div className="help">Where sound goes. “System default” follows whatever Windows is using. These audio settings stay on this device and apply to the next video (most also to what's playing).</div>
+            <div className="help">Where sound goes. “System default” follows your system default. These audio settings stay on this device and apply to the next video (most also to what's playing).</div>
           </div>
           <div className="ctl">
             <select className="input" value={settings.audioDevice} onChange={(e) => update({ audioDevice: e.target.value })} aria-label="Audio output device">

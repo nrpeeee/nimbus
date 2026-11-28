@@ -1,7 +1,7 @@
 import { Component, Suspense, lazy, memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import { HashRouter, NavLink, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { SkipLink } from '../components/a11y'
-import { AppProviders, useAsync, usePlayer } from './state'
+import { AppProviders, useAsync, usePlaybackSession } from './state'
 import { Avatar, ProfileGate, useProfiles } from './profiles'
 import { api } from '../services/api'
 import { NimbusLogo } from '../components/NimbusLogo'
@@ -17,6 +17,14 @@ import { DetailsPage } from '../features/details/DetailsPage'
 import { PlayerPage } from '../features/player/PlayerPage'
 import { VideoOverlay } from '../features/player/VideoOverlay'
 import { Loading } from '../components/ui'
+
+// The sidebar and the shell both want the engine info; ask the backend once.
+let engineCall: ReturnType<typeof api.engine> | null = null
+const loadEngine = () =>
+  (engineCall ??= api.engine().catch((e) => {
+    engineCall = null
+    throw e
+  }))
 
 // Home, titles, search and the player are in the main bundle: they are what opens first and what playback needs.
 // The other pages load as separate chunks, fetched in the background once the app is idle (see prefetchPages), so
@@ -72,12 +80,12 @@ const NAV = [
 ]
 
 const Sidebar = memo(function Sidebar() {
-  const engine = useAsync(() => api.engine(), [])
+  const engine = useAsync(loadEngine, [])
   const { view, active, openPicker } = useProfiles()
   return (
     <aside className="sidebar">
       <div className="brand">
-        <NimbusLogo size={28} className="brand-mark" />
+        <NimbusLogo size={28} className="brand-mark" decorative />
         <div className="brand-text">
           <span>Nimbus</span>
         </div>
@@ -173,36 +181,46 @@ const RoutesView = memo(function RoutesView() {
 
 function Shell() {
   const loc = useLocation()
-  const engine = useAsync(() => api.engine(), [])
-  const { view } = usePlayer()
+  const engine = useAsync(loadEngine, [])
+  const { loaded, nowPlaying: np } = usePlaybackSession()
   // Embedded video (Windows): the player takes over the whole window and the
   // page goes transparent so the video underneath shows through.
-  const videoMode = loc.pathname === '/player' && !!engine.data?.embedded && !!view?.nowPlaying
+  const videoMode = loc.pathname === '/player' && !!engine.data?.embedded && !!np
   useEffect(() => {
     document.documentElement.classList.toggle('video-mode', videoMode)
+    // Not left behind if the shell is torn down (a profile switch remounts it) while video mode is on.
+    return () => document.documentElement.classList.remove('video-mode')
   }, [videoMode])
 
   // When playback ends (or the player window is closed) while the Player page
   // is open, return to the title that was playing.
   const nav = useNavigate()
   const lastTitle = useRef<string | null>(null)
-  const np = view?.nowPlaying
   if (np) lastTitle.current = titleHref(np.summary.mediaType, np.summary.id, np.summary.providerId)
   useEffect(() => {
-    if (view && !np && loc.pathname === '/player' && lastTitle.current) {
+    if (loaded && !np && loc.pathname === '/player' && lastTitle.current) {
       const to = lastTitle.current
       lastTitle.current = null
       if (engine.data?.embedded) api.fullscreen(false).catch(() => {})
       nav(to, { replace: true })
     }
-  }, [view, np, loc.pathname, engine.data, nav])
+  }, [loaded, np, loc.pathname, engine.data, nav])
   const content = useRef<HTMLDivElement>(null)
   useEffect(() => {
     content.current?.scrollTo({ top: 0 })
   }, [loc.pathname])
   useSpatialNav()
   const flush = loc.pathname.startsWith('/title/')
-  if (videoMode) return <VideoOverlay />
+  if (videoMode) {
+    // The media keys and Ctrl+K keep working over the video.
+    return (
+      <>
+        <VideoOverlay />
+        <MediaKeyBridge />
+        <CommandPalette />
+      </>
+    )
+  }
   return (
     <div className="shell">
       <SkipLink target="content" />

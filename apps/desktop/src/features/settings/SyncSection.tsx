@@ -18,7 +18,7 @@ function ago(iso?: string | null): string {
 }
 
 /** QR code from the core's module rows, with a 4-module quiet zone. */
-export function QrCode({ rows, size = 168 }: { rows: string[]; size?: number }) {
+function QrCode({ rows, size = 168 }: { rows: string[]; size?: number }) {
   if (!rows.length) return null
   const n = rows.length + 8
   const path = rows
@@ -65,10 +65,11 @@ function LoginPanel({ login, onCancel }: { login: LoginView; onCancel: () => voi
 
 function Devices({ signedIn }: { signedIn: boolean }) {
   const toast = useToast()
+  // Before the early return below: a hook that is sometimes skipped breaks React when signedIn changes.
+  const [confirm, setConfirm] = useState<string | null>(null)
   const devices = useAsync(() => (signedIn ? api.syncDevices() : Promise.resolve([] as SyncDevice[])), [signedIn])
   useAppEvents((e) => e.kind === 'syncChanged' && signedIn && devices.reload())
   if (!signedIn) return null
-  const [confirm, setConfirm] = useState<string | null>(null)
   const revoke = async (d: SyncDevice) => {
     // Two clicks: the first arms the button.
     if (confirm !== d.id) return setConfirm(d.id)
@@ -119,8 +120,8 @@ export function SyncSection() {
   useAppEvents((e) => e.kind === 'syncChanged' && st.reload())
   const s: SyncStatus | null = st.data
   useEffect(() => {
-    if (s?.serverUrl && !server) setServer(s.serverUrl)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // The address of the server in use, also when it is changed or cleared elsewhere (another window, a sync event).
+    setServer(s?.serverUrl ?? '')
   }, [s?.serverUrl])
 
   const run = async (f: () => Promise<unknown>, okText?: string) => {

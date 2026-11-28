@@ -3,7 +3,7 @@
 // controls. Controls hide after a few idle seconds while playing.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { api } from '../../services/api'
+import { api, inTauri } from '../../services/api'
 import { fmtTime, titleHref } from '../../services/format'
 import { usePlayer, useToast } from '../../app/state'
 import { Spinner } from '../../components/ui'
@@ -11,10 +11,14 @@ import * as Icon from '../../components/Icons'
 import { SeekBar, trackName } from './PlayerPage'
 import { UpNext } from './UpNext'
 import { NetMeter } from './NetMeter'
+import { QualityPicker } from './QualityPicker'
+import { CastPicker } from './CastPicker'
+import { castAvailable, stopCasting, useCast } from './cast'
+import { SubtitleDelay, VolumeControl } from './PlayerControls'
 import { StatsPanel } from './StatsPanel'
 import { useNextEpisode } from './useNextEpisode'
 import { skip, stateLabel, togglePause } from './controls'
-import { fileToBase64, planSubtitleFiles } from './subtitleFiles'
+import { fileToBase64, packVobSub, planSubtitleFiles } from './subtitleFiles'
 
 const IDLE_MS = 2800
 
@@ -25,6 +29,9 @@ export function VideoOverlay() {
   const fail = useCallback((e: unknown) => toast('error', (e as { message?: string })?.message ?? 'Player command failed'), [toast])
   const [idle, setIdle] = useState(false)
   const [panel, setPanel] = useState(false)
+  const [quality, setQuality] = useState(false)
+  const [castMenu, setCastMenu] = useState(false)
+  const casting = useCast().active
   const [stats, setStats] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
   const [fullscreen, setFullscreen] = useState(false)
@@ -69,10 +76,12 @@ export function VideoOverlay() {
   }, [menu])
 
   const playing = s?.state === 'playing'
-  const hidden = idle && playing && !panel
+  const hidden = idle && playing && !panel && !quality && !castMenu
 
   const leave = useCallback(async () => {
     if (fullscreen) await api.fullscreen(false).catch(() => {})
+    // Leaving the player ends a cast too, or the TV would carry on with nothing to control it.
+    await stopCasting(false)
     await api.stop().catch(() => {})
     nav(backHref.current ?? '/', { replace: true })
   }, [fullscreen, nav])
@@ -82,11 +91,14 @@ export function VideoOverlay() {
   }, [fail])
 
   // Same as the player page: keep one listener and read the newest values from a ref.
-  const keyState = useRef({ s, panel, menu, fullscreen, hasNext, goNext, wake, fail, toggleFullscreen, leave })
-  keyState.current = { s, panel, menu, fullscreen, hasNext, goNext, wake, fail, toggleFullscreen, leave }
+  // A pending single-click pause must not fire after the player is gone.
+  useEffect(() => () => window.clearTimeout(clickTimer.current), [])
+
+  const keyState = useRef({ s, panel, quality, castMenu, menu, fullscreen, hasNext, goNext, wake, fail, toggleFullscreen, leave })
+  keyState.current = { s, panel, quality, castMenu, menu, fullscreen, hasNext, goNext, wake, fail, toggleFullscreen, leave }
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      const { s, panel, menu, fullscreen, hasNext, goNext, wake, fail, toggleFullscreen, leave } = keyState.current
+      const { s, panel, quality, castMenu, menu, fullscreen, hasNext, goNext, wake, fail, toggleFullscreen, leave } = keyState.current
       if (!s) return
       const target = e.target as HTMLElement | null
       if (target?.closest('input,select,textarea')) return
@@ -133,6 +145,8 @@ export function VideoOverlay() {
         case 'Escape':
           if (menu) setMenu(false)
           else if (panel) setPanel(false)
+          else if (quality) setQuality(false)
+          else if (castMenu) setCastMenu(false)
           else if (fullscreen) api.fullscreen(false).then(setFullscreen).catch(fail)
           else leave()
           break
@@ -151,7 +165,14 @@ export function VideoOverlay() {
 
   // Single click toggles pause; double click toggles fullscreen.
   const onSurfaceClick = () => {
-    if (panel) return setPanel(false)
+    // A click on the picture while something is open closes that, rather than pausing the video.
+    if (menu || panel || quality || castMenu) {
+      setMenu(false)
+      setPanel(false)
+      setQuality(false)
+      setCastMenu(false)
+      return
+    }
     window.clearTimeout(clickTimer.current)
     clickTimer.current = window.setTimeout(() => togglePause(s).catch(fail), 220)
   }
@@ -163,10 +184,7 @@ export function VideoOverlay() {
   const pickSubtitleFile = async (file: File | undefined) => {
     if (!file) return
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer())
-      let bin = ''
-      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-      await api.addSubtitleFile(file.name, btoa(bin))
+      await api.addSubtitleFile(file.name, await fileToBase64(file))
       toast('ok', `Loaded ${file.name}`)
     } catch (e) {
       fail(e)
@@ -180,7 +198,9 @@ export function VideoOverlay() {
     if (plan.kind === 'single') return pickSubtitleFile(files[plan.index])
     try {
       const [idx, pics] = [files[plan.idx], files[plan.sub]]
-      await api.addVobSub(idx.name, await fileToBase64(idx), pics.name, await fileToBase64(pics))
+      if (!idx || !pics) return
+      if (inTauri) await api.addVobSubPacked(await packVobSub(idx, pics))
+      else await api.addVobSub(idx.name, await fileToBase64(idx), pics.name, await fileToBase64(pics))
       toast('ok', `Loaded ${idx.name.replace(/\.idx$/i, '')} (VobSub)`)
     } catch (e) {
       fail(e)
@@ -249,6 +269,10 @@ export function VideoOverlay() {
 
       {view && !panel && <UpNext view={view} />}
 
+      {quality && np && <QualityPicker np={np} positionMs={s.positionMs} onClose={() => setQuality(false)} fail={fail} controlsProps={controlsProps} />}
+
+      {castMenu && np && <CastPicker np={np} positionMs={s.positionMs} onClose={() => setCastMenu(false)} fail={fail} controlsProps={controlsProps} />}
+
       {panel && (
         <div className="vo-pop" {...controlsProps} role="dialog" aria-label="Audio and subtitles">
           <h2><Icon.Audio aria-hidden="true" /> Audio</h2>
@@ -290,12 +314,7 @@ export function VideoOverlay() {
               e.target.value = ''
             }}
           />
-          <div className="delay">
-            <span className="muted">Delay</span>
-            <button className="btn sm" onClick={() => api.setSubtitleDelay(s.subtitleDelayMs - 100).catch(fail)}>−0.1s<span className="sr-only"> subtitles earlier</span></button>
-            <span className="val">{(s.subtitleDelayMs / 1000).toFixed(1)}s</span>
-            <button className="btn sm" onClick={() => api.setSubtitleDelay(s.subtitleDelayMs + 100).catch(fail)}>+0.1s<span className="sr-only"> subtitles later</span></button>
-          </div>
+          <SubtitleDelay delayMs={s.subtitleDelayMs} fail={fail} />
         </div>
       )}
 
@@ -313,19 +332,20 @@ export function VideoOverlay() {
             )}
             <button className="icon-btn" onClick={() => skip(s, -10_000).catch(fail)} aria-label="Back 10 seconds"><Icon.Back10 /></button>
             <button className="icon-btn" onClick={() => skip(s, 10_000).catch(fail)} aria-label="Forward 10 seconds"><Icon.Fwd10 /></button>
-            <div className="volume">
-              <button className="icon-btn" onClick={() => api.setMuted(!s.muted).catch(fail)} aria-label={s.muted ? 'Unmute' : 'Mute'}>
-                {s.muted || s.volume === 0 ? <Icon.VolumeX /> : <Icon.Volume />}
-              </button>
-              <input className="slider" type="range" min={0} max={130} step={1} value={Math.round(s.volume)} aria-label="Volume" onChange={(e) => api.setVolume(Number(e.target.value)).catch(fail)} />
-            </div>
+            <VolumeControl volume={s.volume} muted={s.muted} fail={fail} />
             <span className="vo-time">{fmtTime(s.positionMs)} / {fmtTime(s.durationMs)}</span>
           </div>
           <div className="vo-group">
             <NetMeter s={s} always={stats} />
             <button className={`icon-btn${stats ? ' on' : ''}`} onClick={() => setStats((v) => !v)} aria-label="Playback stats" aria-pressed={stats} title="Playback stats (I)"><Icon.Info /></button>
             <span className="vo-state" aria-live="polite">{s.state !== 'playing' && stateLabel(s.state)}</span>
-            <button ref={panelBtn} className={`icon-btn${panel ? ' on' : ''}`} onClick={() => setPanel((p) => !p)} aria-label="Audio and subtitles" aria-expanded={panel}><Icon.Captions /></button>
+            {np && (
+              <button className={`icon-btn${quality ? ' on' : ''}`} onClick={() => { setPanel(false); setCastMenu(false); setQuality((q) => !q) }} aria-label="Video quality" aria-expanded={quality} title="Video quality"><Icon.Quality /></button>
+            )}
+            {np && castAvailable && (
+              <button className={`icon-btn${castMenu || casting ? ' on' : ''}`} onClick={() => { setPanel(false); setQuality(false); setCastMenu((c) => !c) }} aria-label="Cast" aria-expanded={castMenu} title={casting ? `Casting to ${casting.device.friendlyName}` : 'Cast to a device'}><Icon.Cast /></button>
+            )}
+            <button ref={panelBtn} className={`icon-btn${panel ? ' on' : ''}`} onClick={() => { setQuality(false); setCastMenu(false); setPanel((p) => !p) }} aria-label="Audio and subtitles" aria-expanded={panel}><Icon.Captions /></button>
             <button className="icon-btn" onClick={toggleFullscreen} aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}>
               {fullscreen ? <Icon.Shrink /> : <Icon.Expand />}
             </button>

@@ -80,16 +80,16 @@ export function AboutTab({ status, engine, crashes, install, updater, report }: 
           <dt>Device ID</dt><dd>{status.data ? <Masked value={status.data.deviceId} /> : '…'}</dd>
           <dt>Crash reports</dt>
           <dd style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            {crashes.data?.length ? (
+            {crashes.data?.length && crashes.data[0] ? (
               <>
                 {crashes.data.length} saved, latest {fmtDate(crashes.data[0].createdAt)}, {fmtClock(crashes.data[0].createdAt)}
                 <button
                   className="btn sm"
-                  onClick={() => navigator.clipboard.writeText(crashes.data![0].text).then(() => toast('ok', 'Copied. Tokens and addresses are already removed.'), () => toast('error', 'Could not copy'))}
+                  onClick={() => navigator.clipboard.writeText(crashes.data![0]!.text).then(() => toast('ok', 'Copied. Tokens and addresses are already removed.'), () => toast('error', 'Could not copy'))}
                 >
                   Copy latest
                 </button>
-                <button className="btn sm ghost" onClick={() => api.clearCrashReports().then(crashes.reload)}>Delete all</button>
+                <button className="btn sm ghost" onClick={() => api.clearCrashReports().then(crashes.reload).catch(() => toast('error', 'Could not delete the crash reports'))}>Delete all</button>
               </>
             ) : (
               <span className="faint">None. Reports stay on this device and are never sent anywhere.</span>

@@ -42,6 +42,8 @@ export function StatsPanel({ s }: { s: PlayerSnapshot }) {
   const [saved, setSaved] = useState(false)
   useEffect(() => {
     let live = true
+    let timer: number | undefined
+    // The next read is scheduled when this one is back, so a stalled player can't pile requests up.
     const tick = () =>
       api
         .playerStats()
@@ -51,11 +53,13 @@ export function StatsPanel({ s }: { s: PlayerSnapshot }) {
           setProblem(x ? null : 'The player reported no stats (is it still starting?)')
         })
         .catch((e) => live && setProblem(`Couldn't read stats: ${(e as { message?: string })?.message ?? String(e)}`))
+        .finally(() => {
+          if (live) timer = window.setTimeout(tick, 1000)
+        })
     tick()
-    const id = window.setInterval(tick, 1000)
     return () => {
       live = false
-      window.clearInterval(id)
+      window.clearTimeout(timer)
     }
   }, [])
   const list = rows(st, s)

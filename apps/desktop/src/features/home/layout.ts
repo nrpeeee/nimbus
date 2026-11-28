@@ -23,7 +23,11 @@ export function moveRow(keys: string[], key: string, by: -1 | 1): string[] {
   const j = i + by
   if (i < 0 || j < 0 || j >= keys.length) return keys
   const out = keys.slice()
-  ;[out[i], out[j]] = [out[j], out[i]]
+  const a = out[i]
+  const b = out[j]
+  if (a === undefined || b === undefined) return keys
+  out[i] = b
+  out[j] = a
   return out
 }
 

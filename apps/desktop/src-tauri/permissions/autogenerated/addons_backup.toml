@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-addons-backup"
+description = "Enables the addons_backup command without any pre-configured scope."
+commands.allow = ["addons_backup"]
+
+[[permission]]
+identifier = "deny-addons-backup"
+description = "Denies the addons_backup command without any pre-configured scope."
+commands.deny = ["addons_backup"]

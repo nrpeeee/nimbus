@@ -50,7 +50,7 @@ function ContinueCard({ entry, onHide }: { entry: WatchEntry; onHide: () => void
   )
 }
 
-export function Welcome({ onInstalled }: { onInstalled: () => void }) {
+function Welcome({ onInstalled }: { onInstalled: () => void }) {
   const toast = useToast()
   const [busy, setBusy] = useState(false)
   const installCinemeta = async () => {
@@ -120,6 +120,7 @@ function Customize({ rows, onDone }: { rows: CatalogRow[]; onDone: () => void })
       <ol className="home-edit-rows">
         {all.map((r, i) => {
           const k = keys[i]
+          if (k === undefined) return null
           const off = hidden.has(k)
           return (
             <li key={k} className={off ? 'off' : undefined}>
@@ -182,7 +183,7 @@ export function HomePage() {
           <Row className="cw-scroll">
             {data.continueWatching.map((e) => (
               <ContinueCard
-                key={e.summary.id}
+                key={`${e.summary.mediaType}/${e.summary.id}`}
                 entry={e}
                 onHide={() => api.hideFromContinue(e.summary.id).then(home.reload).catch(() => toast('error', 'Could not update'))}
               />

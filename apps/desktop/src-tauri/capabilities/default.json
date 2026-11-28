@@ -60,6 +60,9 @@
     "allow-profile-ask-at-launch",
     "allow-video-choices",
     "allow-player-stats",
+    "allow-player-cast-target",
+    "allow-addons-backup",
+    "allow-addons-backup-parse",
     "allow-compat-list",
     "allow-compat-forget",
     "allow-player-audio-delay",
@@ -79,6 +82,15 @@
     "allow-sync-sign-out",
     "allow-sync-devices",
     "allow-sync-revoke-device",
-    "allow-sync-delete-cloud-data"
+    "allow-sync-delete-cloud-data",
+    "allow-start-cast-discovery",
+    "allow-stop-cast-discovery",
+    "allow-get-cast-devices",
+    "allow-cast-load-media",
+    "allow-cast-play",
+    "allow-cast-pause",
+    "allow-cast-seek",
+    "allow-cast-set-volume",
+    "allow-cast-stop"
   ]
 }

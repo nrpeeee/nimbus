@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../../services/api'
+import { artUrl } from '../../services/artwork'
 import { fmtTime, langName, pct, titleHref } from '../../services/format'
 import type { PlayerSnapshot, Track } from '../../services/types'
 import { usePlayer, useToast } from '../../app/state'
@@ -11,6 +12,9 @@ import { UpNext } from './UpNext'
 import { NetMeter } from './NetMeter'
 import { useNextEpisode } from './useNextEpisode'
 import { skip, togglePause } from './controls'
+import { SubtitleDelay, VolumeControl } from './PlayerControls'
+import { CastPicker } from './CastPicker'
+import { castAvailable, useCast } from './cast'
 
 export function SeekBar({ s }: { s: PlayerSnapshot }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -62,6 +66,7 @@ export function SeekBar({ s }: { s: PlayerSnapshot }) {
         setDrag(null)
         api.seek(f * dur).catch(() => {})
       }}
+      onPointerCancel={() => setDrag(null)}
       onPointerLeave={() => setHover(null)}
     >
       <div className="seek-track">
@@ -83,11 +88,14 @@ export function trackName(t: Track) {
 export function PlayerPage() {
   const { view } = usePlayer()
   const toast = useToast()
-  const fail = (e: unknown) => toast('error', (e as { message?: string })?.message ?? 'Player command failed')
+  // Stable, because the cast menu searches for devices again whenever this changes.
+  const fail = useCallback((e: unknown) => toast('error', (e as { message?: string })?.message ?? 'Player command failed'), [toast])
   const s = view?.snapshot
   const np = view?.nowPlaying
   const { hasNext, busy: nexting, goNext } = useNextEpisode(np)
   const [stats, setStats] = useState(false)
+  const [castMenu, setCastMenu] = useState(false)
+  const { active: casting } = useCast()
 
   // The snapshot changes several times a second while playing; the listener reads it from here rather than
   // being removed and added again at that rate.
@@ -97,8 +105,14 @@ export function PlayerPage() {
     const h = (e: KeyboardEvent) => {
       const { s, np, fail } = latest.current
       if (!s || !np) return
-      if ((e.target as HTMLElement)?.closest('input,select,textarea,[role=slider]')) return
-      if (e.key === ' ') { e.preventDefault(); togglePause(s).catch(fail) }
+      const target = e.target as HTMLElement | null
+      if (target?.closest('input,select,textarea,[role=slider],[role="dialog"],.modal-scrim,.palette-scrim')) return
+      if (e.key === ' ') {
+        // Space on a focused button presses that button; pausing as well would undo it.
+        if (target?.closest('button,a,[role="tab"]')) return
+        e.preventDefault()
+        togglePause(s).catch(fail)
+      }
       if (e.key === 'ArrowLeft') skip(s, -10_000).catch(fail)
       if (e.key === 'ArrowRight') skip(s, 10_000).catch(fail)
       if (e.key.toLowerCase() === 'i') setStats((v) => !v)
@@ -117,12 +131,11 @@ export function PlayerPage() {
   const audio = s.tracks.filter((t) => t.kind === 'audio')
   const subs = s.tracks.filter((t) => t.kind === 'subtitle')
   const subsOff = !subs.some((t) => t.selected)
-  const delay = (ms: number) => api.setSubtitleDelay(ms).catch(fail)
 
   return (
     <div className="player-page">
       <div className="player-stage">
-        {np.summary.poster && <div className="bg" style={{ backgroundImage: `url("${encodeURI(np.summary.poster)}")` }} />}
+        {np.summary.poster && <div className="bg" style={{ backgroundImage: `url("${artUrl(np.summary.poster).replace(/["\\]/g, encodeURIComponent)}")` }} />}
         <div className="inner">
           <div className="poster-sm"><Art src={np.summary.poster} alt={np.summary.name} /></div>
           <div style={{ minWidth: 0 }}>
@@ -146,13 +159,7 @@ export function PlayerPage() {
         <SeekBar s={s} />
         <div className="times"><span>{fmtTime(s.positionMs)}</span><span>-{fmtTime(Math.max(0, s.durationMs - s.positionMs))}</span></div>
         <div className="transport-row">
-          <div className="volume">
-            <button className="icon-btn" onClick={() => api.setMuted(!s.muted).catch(fail)} aria-label={s.muted ? 'Unmute' : 'Mute'}>
-              {s.muted || s.volume === 0 ? <Icon.VolumeX /> : <Icon.Volume />}
-            </button>
-            <input className="slider" type="range" min={0} max={130} step={1} value={Math.round(s.volume)} aria-label="Volume" onChange={(e) => api.setVolume(Number(e.target.value)).catch(fail)} />
-            <span className="mono faint" style={{ width: 36 }}>{Math.round(s.volume)}%</span>
-          </div>
+          <VolumeControl volume={s.volume} muted={s.muted} showValue fail={fail} />
           <div className="transport-main">
             <button className="icon-btn" onClick={() => skip(s, -30_000).catch(fail)} aria-label="Back 30 seconds" title="Back 30s"><Icon.ChevronLeft /></button>
             <button className="icon-btn" onClick={() => skip(s, -10_000).catch(fail)} aria-label="Back 10 seconds"><Icon.Back10 /></button>
@@ -169,6 +176,10 @@ export function PlayerPage() {
           </div>
           <div className="transport-end">
             {stats && <div className="stats-pop"><NetMeter s={s} /></div>}
+            {castMenu && <CastPicker np={np} positionMs={s.positionMs} onClose={() => setCastMenu(false)} fail={fail} controlsProps={{}} />}
+            {castAvailable && (
+              <button className={`icon-btn${castMenu || casting ? ' on' : ''}`} onClick={() => setCastMenu((c) => !c)} aria-label="Cast" aria-expanded={castMenu} title={casting ? `Casting to ${casting.device.friendlyName}` : 'Cast to a device'}><Icon.Cast /></button>
+            )}
             <button className={`icon-btn${stats ? ' on' : ''}`} onClick={() => setStats((v) => !v)} aria-label="Stream stats" aria-pressed={stats} title="Stream stats (I)"><Icon.Info /></button>
             <button className="btn danger" onClick={() => api.stop().catch(fail)}><Icon.Stop /> Stop</button>
           </div>
@@ -199,13 +210,7 @@ export function PlayerPage() {
               {t.external && <span className="chip tag">Add-on</span>}
             </button>
           ))}
-          <div className="delay">
-            <span className="muted">Delay</span>
-            <button className="btn sm" onClick={() => delay(s.subtitleDelayMs - 100)} >−0.1s<span className="sr-only"> subtitles earlier</span></button>
-            <span className="val">{(s.subtitleDelayMs / 1000).toFixed(1)}s</span>
-            <button className="btn sm" onClick={() => delay(s.subtitleDelayMs + 100)} >+0.1s<span className="sr-only"> subtitles later</span></button>
-            {s.subtitleDelayMs !== 0 && <button className="btn ghost sm" onClick={() => delay(0)}>Reset</button>}
-          </div>
+          <SubtitleDelay delayMs={s.subtitleDelayMs} reset fail={fail} />
         </div>
       </div>
     </div>

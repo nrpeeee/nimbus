@@ -12,9 +12,16 @@ export const NIMBUS_MARK_PATH =
 /** The cloud is drawn on a 20-unit footprint; this scales it to ~75% of the badge so it holds up at 16px. */
 export const NIMBUS_MARK_TRANSFORM = 'translate(-3.2 -3.2) scale(1.2)'
 
-export function NimbusLogo({ size = 28, className }: { size?: number; className?: string }) {
+/** `decorative` for where the name is already written next to it, so a screen reader doesn't say it twice. */
+export function NimbusLogo({ size = 28, className, decorative = false }: { size?: number; className?: string; decorative?: boolean }) {
   return (
-    <svg className={className} width={size} height={size} viewBox="0 0 32 32" role="img" aria-label="Nimbus" focusable="false" shapeRendering="geometricPrecision">
+    <svg
+      className={className}
+      width={size}
+      height={size}
+      viewBox="0 0 32 32"
+      {...(decorative ? { 'aria-hidden': true } : { role: 'img', 'aria-label': 'Nimbus' })}
+      focusable="false" shapeRendering="geometricPrecision">
       <rect width="32" height="32" rx="8" fill={NIMBUS_AMBER} />
       <path d={NIMBUS_MARK_PATH} transform={NIMBUS_MARK_TRANSFORM} fill={NIMBUS_INK} fillRule="evenodd" />
     </svg>

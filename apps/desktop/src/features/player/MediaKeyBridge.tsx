@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { onMediaKey } from '../../services/api'
-import { usePlayer } from '../../app/state'
+import { usePlaybackSession } from '../../app/state'
 import { useNextEpisode } from './useNextEpisode'
 
 /**
@@ -9,8 +9,8 @@ import { useNextEpisode } from './useNextEpisode'
  * once for the whole app so it works from any page, not only the player.
  */
 export function MediaKeyBridge() {
-  const { view } = usePlayer()
-  const { hasNext, goNext } = useNextEpisode(view?.nowPlaying)
+  const { nowPlaying } = usePlaybackSession()
+  const { hasNext, goNext } = useNextEpisode(nowPlaying)
   const latest = useRef({ hasNext, goNext })
   latest.current = { hasNext, goNext }
 

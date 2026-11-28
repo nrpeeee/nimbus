@@ -9,6 +9,7 @@ unsafe extern "system" {
     fn DwmSetWindowAttribute(hwnd: *mut c_void, attribute: u32, value: *const c_void, size: u32) -> i32;
 }
 
+const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 const DWMWA_BORDER_COLOR: u32 = 34;
 const DWMWA_CAPTION_COLOR: u32 = 35;
 const DWMWA_TEXT_COLOR: u32 = 36;
@@ -26,6 +27,8 @@ fn set(hwnd: *mut c_void, attribute: u32, color: u32) {
 
 pub fn match_theme(hwnd: isize) {
     let hwnd = hwnd as *mut c_void;
+    // Without this the system menu (right-click on the title bar, Alt+Space) stays light.
+    set(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
     set(hwnd, DWMWA_CAPTION_COLOR, rgb(0x09, 0x0B, 0x10));
     set(hwnd, DWMWA_BORDER_COLOR, rgb(0x0D, 0x10, 0x17));
     set(hwnd, DWMWA_TEXT_COLOR, rgb(0xCB, 0xD5, 0xE1));

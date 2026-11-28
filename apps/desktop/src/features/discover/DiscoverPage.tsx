@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api, isAppError } from '../../services/api'
 import type { AppError, MediaSummary } from '../../services/types'
@@ -27,22 +27,29 @@ export function DiscoverPage() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<AppError | null>(null)
 
+  // Only the newest request may change the list: a slow answer for an earlier catalog or genre is dropped.
+  const reqSeq = useRef(0)
   const load = async (skip: number) => {
     if (!selected) return
+    const seq = ++reqSeq.current
     setLoading(true)
     setError(null)
     try {
       const page = await api.catalogPage({ providerId: selected.providerId, catalogId: selected.catalog.id, mediaType: selected.catalog.mediaType, genre, skip })
+      if (seq !== reqSeq.current) return
       setItems((prev) => {
         const merged = skip === 0 ? page.items : [...prev, ...page.items]
         const seen = new Set<string>()
-        return merged.filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true)))
+        return merged.filter((m) => {
+          const k = `${m.mediaType}/${m.id}`
+          return seen.has(k) ? false : (seen.add(k), true)
+        })
       })
       setHasMore(page.hasMore)
     } catch (e) {
-      setError(isAppError(e) ? e : { code: 'invalid', message: String(e) })
+      if (seq === reqSeq.current) setError(isAppError(e) ? e : { code: 'invalid', message: String(e) })
     } finally {
-      setLoading(false)
+      if (seq === reqSeq.current) setLoading(false)
     }
   }
 
@@ -89,7 +96,7 @@ export function DiscoverPage() {
           value={selectedKey ?? ''}
           onChange={(e) => {
             const [p, c, t] = e.target.value.split('|')
-            update({ provider: p, catalog: c, type: t, genre: null })
+            update({ provider: p ?? null, catalog: c ?? null, type: t ?? null, genre: null })
           }}
         >
           {list.map((x) => (

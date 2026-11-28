@@ -1,9 +1,9 @@
 import { useCallback, useState } from 'react'
 import { api, isAppError } from '../../services/api'
 import type { NowPlayingInfo, StreamsView } from '../../services/types'
-import { usePlayer, useToast } from '../../app/state'
+import { usePlayerActions, useToast } from '../../app/state'
 
-export type NextResult = 'started' | 'failed' | 'none'
+type NextResult = 'started' | 'failed' | 'none'
 
 // Sources for the next episode are fetched shortly before the current one ends,
 // so "Play now" and auto-next don't wait on the add-ons. The promise is kept for
@@ -48,7 +48,7 @@ export async function startNextEpisode(
 
 /** The "Next episode" button's behavior, shared by the overlay and the player page. */
 export function useNextEpisode(np?: NowPlayingInfo | null) {
-  const player = usePlayer()
+  const player = usePlayerActions()
   const toast = useToast()
   const [busy, setBusy] = useState(false)
   const goNext = useCallback(async () => {

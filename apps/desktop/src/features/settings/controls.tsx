@@ -1,5 +1,5 @@
 // The small editors the settings tabs share.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { langName } from '../../services/format'
 import type { Settings } from '../../services/types'
 import * as Icon from '../../components/Icons'
@@ -16,8 +16,18 @@ export function RangeField({ value, min, max, step = 1, format, onCommit, label 
   label: string
 }) {
   const [draft, setDraft] = useState(value)
-  useEffect(() => setDraft(value), [value])
-  const commit = () => draft !== value && onCommit(draft)
+  // What was last sent. `value` only catches up after the save finishes, so letting go of the slider and then
+  // leaving it would otherwise save the same number twice.
+  const committed = useRef(value)
+  useEffect(() => {
+    setDraft(value)
+    committed.current = value
+  }, [value])
+  const commit = () => {
+    if (draft === committed.current) return
+    committed.current = draft
+    onCommit(draft)
+  }
   return (
     <div className="range-field">
       <input
@@ -102,7 +112,7 @@ export function LangEditor({ value, onChange, label }: { value: string[]; onChan
           <button onClick={() => onChange(value.filter((x) => x !== l))} aria-label={`Remove ${l}`} style={{ display: 'grid' }}><Icon.X width={12} /></button>
         </span>
       ))}
-      <input className="input" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && add()} placeholder="en" maxLength={8} aria-label={`${label} language code`} />
+      <input className="input" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && add()} placeholder="en" maxLength={8} aria-label={`${label} language code`} />
       <button className="btn sm" onClick={add} disabled={!draft.trim()} aria-label={`Add ${label} language`}><Icon.Plus /></button>
     </div>
   )

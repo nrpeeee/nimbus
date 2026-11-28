@@ -208,7 +208,6 @@ p { margin: 0; }
 .nav-item svg { width: 18px; height: 18px; flex: none; }
 .nav-item:hover { background: color-mix(in srgb, var(--surface-2) 70%, transparent); color: var(--text); }
 .nav-item.active { background: var(--accent-soft); color: var(--accent-2); box-shadow: inset 0 0 0 1px var(--accent-ring); }
-:root:not([data-theme="dark"]) .nav-item.active { color: var(--accent-2); }
 .nav-item.active svg { color: inherit; }
 .sidebar-spacer { flex: 1; }
 
@@ -780,6 +779,8 @@ input[type=range].slider:hover::-webkit-slider-thumb { transform: scale(1.15); }
 .transport-end { position: relative; display: flex; align-items: center; gap: 8px; }
 .volume { display: flex; align-items: center; gap: 8px; min-width: 180px; }
 .stats-pop { position: absolute; right: 0; bottom: calc(100% + 12px); z-index: 4; padding: 6px; border-radius: var(--radius); white-space: nowrap; background: var(--glass-strong); backdrop-filter: blur(16px) saturate(1.2); -webkit-backdrop-filter: blur(16px) saturate(1.2); box-shadow: var(--shadow-2), inset 0 0 0 1px var(--hairline); animation: seek-tip .16s var(--ease); }
+/* The cast menu opens above its button here, not at the video window's corner. */
+.transport-end .vo-pop { right: 0; bottom: calc(100% + 12px); }
 .stats-pop .netmeter { margin: 0; background: transparent; box-shadow: none; }
 
 .track-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin-top: 22px; }
@@ -871,7 +872,7 @@ input[type=range].slider:hover::-webkit-slider-thumb { transform: scale(1.15); }
 .sync-login .qr { flex: none; border-radius: var(--radius-sm); }
 .user-code { margin: 10px 0 8px; color: var(--accent); font: 700 30px var(--font-mono); letter-spacing: .12em; }
 .sync-error { display: flex; align-items: center; gap: 6px; margin: 6px 0 12px; color: var(--danger); font-size: 13px; }
-.device-list { display: flex; flex-direction: column; gap: 6px; min-width: 320px; }
+.device-list { display: flex; flex-direction: column; gap: 6px; min-width: min(320px, 100%); }
 .device { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 8px 8px 14px; border-radius: 10px; background: var(--bg); font-size: 13px; }
 .device .name { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .device .faint { font-size: 12px; }
@@ -1062,7 +1063,7 @@ html.video-mode, html.video-mode body, html.video-mode #root { background: trans
 .vo-pop .delay { margin-top: 10px; }
 .vo-pop .btn { background: rgba(255, 255, 255, .08); color: #fff; }
 
-.vo-stats { position: absolute; top: 84px; left: 32px; min-width: 260px; max-width: 360px; padding: 14px 16px; border-radius: 14px; color: var(--text-2); font: 12px var(--font-mono); font-variant-numeric: tabular-nums; }
+.vo-stats { position: absolute; top: 84px; left: 32px; z-index: 3; min-width: 260px; max-width: 360px; padding: 14px 16px; border-radius: 14px; color: var(--text-2); font: 12px var(--font-mono); font-variant-numeric: tabular-nums; }
 .vo-stats h3 { margin: 0 0 10px; color: var(--faint); font: 600 11px var(--font-ui); letter-spacing: .08em; text-transform: uppercase; }
 .vo-stats dl { display: grid; gap: 4px; margin: 0; }
 .vo-stats dl > div { display: flex; justify-content: space-between; gap: 18px; }
@@ -1118,7 +1119,17 @@ html.video-mode, html.video-mode body, html.video-mode #root { background: trans
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
 
+@media (max-width: 980px) {
+  .vo-row { flex-wrap: wrap; gap: 10px 12px; }
+  .vo .volume { min-width: 110px; }
+}
+
+@media (max-width: 900px) {
+  .hero + .home-tools { margin: -18px 0 18px; }
+}
+
 @media (forced-colors: active) {
+  select.input { appearance: auto; background-image: none; padding-right: 12px; }
   .poster:focus-visible .poster-art, .tab.active, .seg button.active, .nav-item.active { outline: 2px solid Highlight; }
   .seek-fill, .progress-fill { background: Highlight; }
 }

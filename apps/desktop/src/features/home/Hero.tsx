@@ -3,13 +3,13 @@ import { Link } from 'react-router-dom'
 import { titleHref } from '../../services/format'
 import type { MediaSummary } from '../../services/types'
 import { detailsKey, getDetails, useDetails } from '../../services/detailsCache'
-import { preloadArtwork, useArtwork } from '../../services/artwork'
+import { artUrl, preloadArtwork, useArtwork } from '../../services/artwork'
 import { useAmbient } from '../../services/ambient'
 import { Rating } from '../../components/ui'
 import * as Icon from '../../components/Icons'
 
 /** How long each featured title stays before the next one. */
-export const ROTATE_MS = 9000
+const ROTATE_MS = 9000
 
 /** Featured titles already shown this session: the hero's entrance plays once, not on every return to Home. */
 const heroSeen = new Set<string>()
@@ -36,7 +36,8 @@ export function Hero({ items }: { items: MediaSummary[] }) {
   const count = items.length
   const [index, setIndex] = useState(0)
   const at = count > 0 ? index % count : 0
-  const item = items[at]
+  // Home renders the hero only when there are featured titles, so there is always one at `at`.
+  const item = items[at] as MediaSummary
   const key = detailsKey(item)
 
   const [enter] = useState(() => !heroSeen.has(key))
@@ -54,8 +55,17 @@ export function Hero({ items }: { items: MediaSummary[] }) {
 
   // Backdrops stack: the newest fades in over the previous one, which stays until it is fully covered.
   const [layers, setLayers] = useState<string[]>([])
+  // The entrance animation belongs to the first backdrop only; once a second one has come, no layer is "first" again.
+  const firstBg = useRef<string | null>(null)
+  const moved = useRef(false)
   useEffect(() => {
-    if (art.ready && bg) setLayers((l) => (l[l.length - 1] === bg ? l : [...l.filter((x) => x !== bg), bg].slice(-2)))
+    if (!art.ready || !bg) return
+    if (firstBg.current === null) firstBg.current = bg
+    else if (bg !== firstBg.current) moved.current = true
+    setLayers((l) => (l[l.length - 1] === bg ? l : [...l.filter((x) => x !== bg), bg].slice(-2)))
+    // Once the newest has faded in (1.1 s) the one under it is hidden for good: let go of it and its decoded image.
+    const t = window.setTimeout(() => setLayers((l) => (l.length > 1 ? [bg] : l)), 1300)
+    return () => window.clearTimeout(t)
   }, [art.ready, bg])
 
   // Keep the last color while the next image loads, rather than flashing back to the plain canvas.
@@ -86,7 +96,7 @@ export function Hero({ items }: { items: MediaSummary[] }) {
   useEffect(() => {
     const el = section.current
     if (!el || !('IntersectionObserver' in window)) return
-    const io = new IntersectionObserver(([e]) => setInView(e.intersectionRatio >= 0.5), { threshold: [0, 0.5, 1] })
+    const io = new IntersectionObserver(([e]) => setInView((e?.intersectionRatio ?? 0) >= 0.5), { threshold: [0, 0.5, 1] })
     io.observe(el)
     return () => io.disconnect()
   }, [])
@@ -95,7 +105,18 @@ export function Hero({ items }: { items: MediaSummary[] }) {
     document.addEventListener('visibilitychange', h)
     return () => document.removeEventListener('visibilitychange', h)
   }, [])
-  const running = count > 1 && !userPaused && !engaged && inView && pageVisible
+  // A dialog, the sources drawer or the command palette is open over the page: nobody is looking at the hero.
+  const [overlayOpen, setOverlayOpen] = useState(false)
+  useEffect(() => {
+    const check = () => setOverlayOpen(!!document.querySelector('.palette-scrim, .modal-scrim, .drawer'))
+    document.addEventListener('focusin', check)
+    document.addEventListener('focusout', check)
+    return () => {
+      document.removeEventListener('focusin', check)
+      document.removeEventListener('focusout', check)
+    }
+  }, [])
+  const running = count > 1 && !userPaused && !engaged && inView && pageVisible && !overlayOpen
 
   // A pause keeps the time already spent on the current title, so the dot's progress and the switch stay in step.
   const remaining = useRef(ROTATE_MS)
@@ -133,8 +154,8 @@ export function Hero({ items }: { items: MediaSummary[] }) {
       {layers.map((src, i) => (
         <div
           key={src}
-          className={`hero-bg${i === 0 && layers.length === 1 ? ' first' : ' fade'}`}
-          style={{ backgroundImage: `url("${encodeURI(src)}")` }}
+          className={`hero-bg${i === 0 && layers.length === 1 && !moved.current ? ' first' : ' fade'}`}
+          style={{ backgroundImage: `url("${artUrl(src).replace(/["\\]/g, encodeURIComponent)}")` }}
         />
       ))}
       <div

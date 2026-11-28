@@ -2,21 +2,22 @@ import { MaskedUrl } from '../../components/Masked'
 import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api, isAppError } from '../../services/api'
-import type { AppError, ProviderHealth, ProviderInfo, ProviderManifest, ProviderPreview } from '../../services/types'
+import { artUrl } from '../../services/artwork'
+import type { AppError, BackupEntry, ProviderHealth, ProviderInfo, ProviderManifest, ProviderPreview } from '../../services/types'
 import { useAppEvents, useAsync, useToast } from '../../app/state'
 import { ErrorNotice, Loading, Notice, Spinner } from '../../components/ui'
 import * as Icon from '../../components/Icons'
 import { CINEMETA_URL } from '../home/HomePage'
 import { typeLabel } from '../../services/format'
-import { buildBackup, parseBackup } from './backup'
 
 const RES_LABEL: Record<string, string> = { catalog: 'Catalogs', meta: 'Details', stream: 'Streams', subtitles: 'Subtitles' }
 
 function Logo({ m, off }: { m: ProviderManifest; off?: boolean }) {
-  const [broken, setBroken] = useState(false)
+  // The address that failed, so a different logo (a refreshed manifest, another add-on previewed) gets its chance.
+  const [brokenSrc, setBrokenSrc] = useState<string | null>(null)
   return (
     <div className={`provider-logo${off ? ' off' : ''}`}>
-      {m.logo && !broken ? <img src={m.logo} alt="" referrerPolicy="no-referrer" onError={() => setBroken(true)} /> : m.name.slice(0, 1).toUpperCase()}
+      {m.logo && brokenSrc !== m.logo ? <img src={artUrl(m.logo)} alt="" referrerPolicy="no-referrer" onError={() => setBrokenSrc(m.logo ?? null)} /> : m.name.slice(0, 1).toUpperCase()}
     </div>
   )
 }
@@ -204,7 +205,7 @@ function BackupCard({ providers, onRestored }: { providers: ProviderInfo[]; onRe
 
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(buildBackup(providers))
+      await navigator.clipboard.writeText(await api.addonsBackup())
       toast('ok', 'Backup copied. Paste it somewhere safe.')
     } catch {
       toast('error', "Couldn't copy to the clipboard.")
@@ -212,9 +213,11 @@ function BackupCard({ providers, onRestored }: { providers: ProviderInfo[]; onRe
   }
 
   const restore = async () => {
-    const parsed = parseBackup(text)
-    if (!parsed.ok) {
-      toast('error', parsed.error)
+    let entries: BackupEntry[]
+    try {
+      entries = await api.parseAddonsBackup(text)
+    } catch (e) {
+      toast('error', isAppError(e) ? e.message : "That backup couldn't be read.")
       return
     }
     setBusy(true)
@@ -223,7 +226,7 @@ function BackupCard({ providers, onRestored }: { providers: ProviderInfo[]; onRe
     let added = 0
     let skipped = 0
     const bad: string[] = []
-    for (const entry of parsed.entries) {
+    for (const entry of entries) {
       if (have.has(entry.url)) {
         skipped++
         continue
@@ -235,7 +238,7 @@ function BackupCard({ providers, onRestored }: { providers: ProviderInfo[]; onRe
       } catch (e) {
         // Show the host only: the full link can contain a private token.
         let host = 'an add-on'
-        try { host = new URL(entry.url.replace(/^stremio:\/\//, 'https://')).host } catch { /* keep the generic name */ }
+        host = hostOf(entry.url) ?? host
         bad.push(`${host}: ${isAppError(e) ? e.message : 'could not be installed'}`)
       }
     }

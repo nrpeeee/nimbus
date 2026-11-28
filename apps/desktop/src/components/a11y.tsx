@@ -3,6 +3,9 @@ import { useEffect, type KeyboardEvent, type ReactNode, type RefObject } from 'r
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]):not([hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
+/** On screen and not switched off, by itself or by a parent (`fieldset disabled`, `inert`). */
+const usable = (n: HTMLElement) => n.offsetParent !== null && !n.matches(':disabled') && !n.closest('[inert]')
+
 /**
  * Keeps keyboard focus inside a dialog while it is open and hands it back to whatever had it before
  * (usually the button that opened the dialog) when it closes. The first control is focused on open
@@ -23,10 +26,11 @@ export function useFocusTrap(root: RefObject<HTMLElement | null>) {
     }
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.key !== 'Tab') return
-      const items = Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((n) => n.offsetParent !== null)
+      const items = Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(usable)
       if (items.length === 0) return e.preventDefault()
       const first = items[0]
       const last = items[items.length - 1]
+      if (!first || !last) return
       const active = document.activeElement
       if (e.shiftKey && (active === first || !el.contains(active))) {
         e.preventDefault()
@@ -48,14 +52,16 @@ export function useFocusTrap(root: RefObject<HTMLElement | null>) {
 export function onTabKeys(e: KeyboardEvent<HTMLElement>) {
   const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End']
   if (!keys.includes(e.key)) return
-  const tabs = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]'))
+  const tabs = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')).filter(
+    (t) => !t.matches(':disabled') && t.getAttribute('aria-disabled') !== 'true',
+  )
   const at = tabs.indexOf(document.activeElement as HTMLElement)
   if (at < 0) return
   e.preventDefault()
   const next =
     e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (at + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length
-  tabs[next].focus()
-  tabs[next].click()
+  tabs[next]?.focus()
+  tabs[next]?.click()
 }
 
 /** The first thing Tab reaches: jumps past the sidebar to the page itself. */

@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { isAppError } from '../../services/api'
 import { episodeLabel } from '../../services/format'
 import type { PlayerView } from '../../services/types'
-import { usePlayer, useSettings, useToast } from '../../app/state'
+import { usePlayerActions, useSettings, useToast } from '../../app/state'
 import { Spinner } from '../../components/ui'
 import * as Icon from '../../components/Icons'
 import { prefetchNextEpisode, startNextEpisode } from './useNextEpisode'
@@ -20,7 +20,7 @@ function showAt(durationMs: number): number {
 
 export function UpNext({ view }: { view: PlayerView }) {
   const { settings } = useSettings()
-  const player = usePlayer()
+  const { play } = usePlayerActions()
   const toast = useToast()
   const np = view.nowPlaying
   const s = view.snapshot
@@ -52,7 +52,7 @@ export function UpNext({ view }: { view: PlayerView }) {
     if (!np || !next || busy) return
     setBusy(true)
     try {
-      if ((await startNextEpisode(np, player.play)) === 'none') {
+      if ((await startNextEpisode(np, play)) === 'none') {
         toast('error', 'No playable source for the next episode')
         setDismissedFor(currentVideo)
       }
@@ -62,7 +62,7 @@ export function UpNext({ view }: { view: PlayerView }) {
     } finally {
       setBusy(false)
     }
-  }, [np, next, busy, player, toast, currentVideo])
+  }, [np, next, busy, play, toast, currentVideo])
 
   // Position updates re-render this several times a second, so the countdown
   // runs on its own interval and calls the latest playNext through a ref.
@@ -80,11 +80,13 @@ export function UpNext({ view }: { view: PlayerView }) {
     return () => window.clearInterval(t)
   }, [visible, busy, paused, currentVideo])
 
-  // Countdown finished, or the episode is about to end before it could.
+  // Countdown finished, or the episode is about to end before it could. Some streams stop a few seconds before their
+  // stated length, so reaching "ended" counts as well.
   const nearEnd = remainingS <= 2
+  const endedEarly = !!settings?.autoplayNext && !!next && !!currentVideo && dismissedFor !== currentVideo && s.state === 'ended'
   useEffect(() => {
-    if (visible && !busy && (left <= 0 || nearEnd)) playNextRef.current()
-  }, [visible, busy, left, nearEnd])
+    if (!busy && ((visible && (left <= 0 || nearEnd)) || endedEarly)) playNextRef.current()
+  }, [visible, busy, left, nearEnd, endedEarly])
 
 
   if (!visible || !next) return null

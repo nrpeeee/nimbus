@@ -1,4 +1,4 @@
-import { useAsync, type AsyncState } from '../../app/state'
+import { useAsync, useToast, type AsyncState } from '../../app/state'
 import { api } from '../../services/api'
 import { fmtDate } from '../../services/format'
 import type { CompatEntry, Settings } from '../../services/types'
@@ -11,6 +11,7 @@ export function AdvancedTab({ settings, update, compat }: {
   update: (patch: Partial<Settings>) => Promise<void>
   compat: AsyncState<CompatEntry[]>
 }) {
+  const toast = useToast()
   // Both are only asked for while this tab is open.
   const displayHdr = useAsync(() => api.displayHdr().catch(() => null), [])
   const videoChoices = useAsync(() => api.videoChoices().catch(() => null), [])
@@ -164,7 +165,7 @@ export function AdvancedTab({ settings, update, compat }: {
               {(compat.data ?? []).map((c) => (
                 <span key={c.codec} className="chip warn" title={`Seen ${c.times} time${c.times === 1 ? '' : 's'}, last ${fmtDate(c.at)}`}>
                   {c.codec}: {c.reason}
-                  <button onClick={() => api.forgetCompat(c.codec).then((left) => compat.setData(left))} aria-label={`Forget ${c.codec}`} style={{ display: 'grid' }}><Icon.X width={12} /></button>
+                  <button onClick={() => api.forgetCompat(c.codec).then((left) => compat.setData(left)).catch(() => toast('error', 'Could not update'))} aria-label={`Forget ${c.codec}`} style={{ display: 'grid' }}><Icon.X width={12} /></button>
                 </span>
               ))}
             </div>

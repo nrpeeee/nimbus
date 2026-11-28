@@ -42,9 +42,10 @@ export function setUiScale(scale: number) {
   listeners.forEach((l) => l(s))
 }
 
-export function stepUiScale(dir: 1 | -1) {
+function stepUiScale(dir: 1 | -1) {
   const i = UI_SCALES.indexOf(getUiScale() as (typeof UI_SCALES)[number])
-  setUiScale(UI_SCALES[Math.min(UI_SCALES.length - 1, Math.max(0, (i < 0 ? 1 : i) + dir))])
+  const next = UI_SCALES[Math.min(UI_SCALES.length - 1, Math.max(0, (i < 0 ? 1 : i) + dir))]
+  if (next !== undefined) setUiScale(next)
 }
 
 export function onUiScale(l: (s: number) => void) {
@@ -53,15 +54,24 @@ export function onUiScale(l: (s: number) => void) {
 }
 
 /** Apply the saved size and listen for Ctrl + / Ctrl − / Ctrl 0, as in a browser. */
-export function initUiScale() {
+let stopKeys: (() => void) | null = null
+
+export function initUiScale(): () => void {
+  stopKeys?.()
   const saved = getUiScale()
   if (saved !== 1) void apply(saved)
-  window.addEventListener('keydown', (e) => {
+  const onKey = (e: KeyboardEvent) => {
     if (!(e.ctrlKey || e.metaKey) || e.altKey) return
-    if (e.key === '=' || e.key === '+') stepUiScale(1)
-    else if (e.key === '-' || e.key === '_') stepUiScale(-1)
-    else if (e.key === '0') setUiScale(1)
+    if (e.key === '=' || e.key === '+' || e.code === 'NumpadAdd') stepUiScale(1)
+    else if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract') stepUiScale(-1)
+    else if (e.key === '0' || e.code === 'Numpad0') setUiScale(1)
     else return
     e.preventDefault()
-  })
+  }
+  window.addEventListener('keydown', onKey)
+  stopKeys = () => {
+    window.removeEventListener('keydown', onKey)
+    stopKeys = null
+  }
+  return stopKeys
 }

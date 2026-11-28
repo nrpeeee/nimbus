@@ -18,6 +18,26 @@ fn temp_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// `rename`, trying a few times on Windows: a virus scanner can hold the target open for a moment, and the rename then
+/// fails with "access denied" although nothing is wrong.
+fn rename_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut attempt = 0;
+        loop {
+            match std::fs::rename(from, to) {
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && attempt < 2 => {
+                    attempt += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                other => return other,
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    std::fs::rename(from, to)
+}
+
 /// Replace `path` with `bytes` in one step, readable only by this user.
 pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = temp_path(path);
@@ -38,7 +58,7 @@ pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         f.sync_all()?;
         drop(f);
         // Replaces the old file in one step (on Windows too: Rust's rename replaces an existing file).
-        std::fs::rename(&tmp, path)
+        rename_replacing(&tmp, path)
     })();
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);

@@ -3,12 +3,16 @@ export const LOCALE = 'en-US'
 
 /** "Nov 5, 2026" (or "Nov 5" with `withYear: false`). */
 export function fmtDate(value: string | number | Date, withYear = true): string {
-  return new Date(value).toLocaleDateString(LOCALE, withYear ? { year: 'numeric', month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric' })
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toLocaleDateString(LOCALE, withYear ? { year: 'numeric', month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric' })
 }
 
 /** "9:41 PM". */
 export function fmtClock(value: string | number | Date): string {
-  return new Date(value).toLocaleTimeString(LOCALE, { hour: 'numeric', minute: '2-digit', hour12: true })
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toLocaleTimeString(LOCALE, { hour: 'numeric', minute: '2-digit', hour12: true })
 }
 
 export function fmtTime(ms: number): string {
@@ -53,7 +57,8 @@ const LANGS: Record<string, string> = {
 
 export function langName(code?: string | null): string {
   if (!code) return 'Unknown'
-  return LANGS[code.toLowerCase()] ?? code.toUpperCase()
+  const lower = code.toLowerCase()
+  return LANGS[lower] ?? LANGS[lower.split(/[-_]/)[0] ?? ''] ?? code.toUpperCase()
 }
 
 export function resolutionLabel(r?: string | null): string | null {

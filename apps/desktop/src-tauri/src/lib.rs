@@ -1,6 +1,8 @@
 //! Tauri shell: owns the window, wires the libmpv player into the shared
 //! application core, and exposes a narrow set of typed commands.
 
+mod artwork;
+pub mod casting;
 mod commands;
 #[cfg(target_os = "linux")]
 mod linux_video;
@@ -56,6 +58,7 @@ pub fn run() {
         unsafe { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", dir.join("webview")) };
     }
     tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol(artwork::SCHEME, artwork::handle)
         // Remember size, position and maximized state between runs. Restoring
         // happens when the window is created; fit_to_work_area below still
         // shrinks it if the saved size no longer fits (e.g. a smaller monitor).
@@ -94,7 +97,8 @@ pub fn run() {
                             .with_ansi(false)
                             .with_writer(nimbus_application::diagnostics::RotatingLog::open(&data_dir)),
                     )
-                    .init();
+                    .try_init()
+                    .ok();
             }
             // Panics become redacted local crash reports (Settings → About).
             nimbus_application::diagnostics::install_panic_hook(&data_dir);
@@ -164,28 +168,32 @@ pub fn run() {
                 platform: std::env::consts::OS.into(),
                 secrets: Arc::new(secrets::DesktopSecrets::new(&data_dir)),
             };
-            if let Err(e) = tauri::async_runtime::block_on(core.configure_sync(platform)) {
-                tracing::warn!("sync unavailable: {}", e.message);
-            }
+            // One trip into the async runtime for what has to happen before the window is shown.
+            let (settings, cast_state) = tauri::async_runtime::block_on(async {
+                if let Err(e) = core.configure_sync(platform).await {
+                    tracing::warn!("sync unavailable: {}", e.message);
+                }
 
-            // Discord Rich Presence (Settings → Playback). The client connects in the background and keeps retrying, so
-            // Discord can be started before or after Nimbus.
-            match discord_app_id() {
-                Some(app_id) => {
-                    let rpc = tauri::async_runtime::block_on(async move {
-                        nimbus_application::discord::DiscordRpc::new(nimbus_application::discord::DiscordRpcConfig {
+                // Discord Rich Presence (Settings → Playback). The client connects in the background and keeps retrying,
+                // so Discord can be started before or after Nimbus.
+                match discord_app_id() {
+                    Some(app_id) => {
+                        let rpc = nimbus_application::discord::DiscordRpc::new(nimbus_application::discord::DiscordRpcConfig {
                             app_id,
                             app_name: "Nimbus".into(),
                             default_image_key: "logo".into(),
-                        })
-                    });
-                    core.set_discord(rpc);
+                        });
+                        core.set_discord(rpc);
+                    }
+                    None => tracing::info!("Discord Rich Presence off: no Discord application id (NIMBUS_DISCORD_APP_ID) in this build"),
                 }
-                None => tracing::info!("Discord Rich Presence off: no Discord application id (NIMBUS_DISCORD_APP_ID) in this build"),
-            }
+
+                (core.settings().await, casting::CastState::new().await)
+            });
+            let cast_state = cast_state.map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
 
             // Apply the saved hardware-decoding preference.
-            if let Ok(s) = tauri::async_runtime::block_on(core.settings()) {
+            if let Ok(s) = settings {
                 engine.set_hardware_decoding(s.hardware_decoding);
             }
 
@@ -226,6 +234,7 @@ pub fn run() {
 
             app.manage(core);
             app.manage(Engine(engine));
+            app.manage(cast_state);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -245,6 +254,17 @@ pub fn run() {
                     }
                     if tokio::time::timeout(DISCORD_CLOSE_TIMEOUT, core.shutdown_discord()).await.is_err() {
                         tracing::warn!("Discord didn't answer within {DISCORD_CLOSE_TIMEOUT:?}; closing anyway");
+                    }
+                    if let Some(cast_state) = window.try_state::<casting::CastState>() {
+                        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                            if let Some(session) = cast_state.active_session.lock().await.take() {
+                                let _ = session.stop().await;
+                            }
+                            if let Some(mut disc) = cast_state.discovery.lock().await.take() {
+                                disc.stop();
+                            }
+                        })
+                        .await;
                     }
                     let _ = window.destroy();
                 });
@@ -276,6 +296,7 @@ pub fn run() {
             commands::streams,
             commands::play,
             commands::player_state,
+            commands::player_cast_target,
             commands::player_pause,
             commands::player_resume,
             commands::player_seek,
@@ -300,6 +321,8 @@ pub fn run() {
             commands::profile_ask_at_launch,
             commands::video_choices,
             commands::player_stats,
+            commands::addons_backup,
+            commands::addons_backup_parse,
             commands::compat_list,
             commands::compat_forget,
             commands::player_audio_delay,
@@ -320,6 +343,16 @@ pub fn run() {
             commands::sync_devices,
             commands::sync_revoke_device,
             commands::sync_delete_cloud_data,
+            commands::start_cast_discovery,
+            commands::stop_cast_discovery,
+            commands::get_cast_devices,
+            commands::cast_load_media,
+            commands::cast_play,
+            commands::cast_pause,
+            commands::cast_seek,
+            commands::cast_stop,
+            commands::cast_set_volume,
+            
         ])
         .run(tauri::generate_context!())
         .expect("error while running Nimbus");

@@ -25,12 +25,12 @@ export function ProfilesSection() {
   const toast = useToast()
   const [editing, setEditing] = useState<string | null>(null)
   const [name, setName] = useState('')
-  const [color, setColor] = useState(COLORS[0])
+  const [color, setColor] = useState<string>(COLORS[0] ?? '')
   const [pinAction, setPinAction] = useState<PinAction | null>(null)
   const [curPin, setCurPin] = useState('')
   const [newPin, setNewPin] = useState('')
   const [addName, setAddName] = useState('')
-  const [addColor, setAddColor] = useState(COLORS[1])
+  const [addColor, setAddColor] = useState<string>(COLORS[1] ?? '')
   const [addPin, setAddPin] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -75,7 +75,9 @@ export function ProfilesSection() {
     if (ok) setPinAction(null)
   }
   const add = async () => {
-    const ok = await run(() => api.createProfile(addName, addColor, addPin || null), `${addName.trim()} added`)
+    const trimmed = addName.trim()
+    if (!trimmed) return
+    const ok = await run(() => api.createProfile(trimmed, addColor, addPin || null), `${trimmed} added`)
     if (ok) {
       setAddName('')
       setAddPin('')
@@ -117,7 +119,7 @@ export function ProfilesSection() {
                 )}
               </div>
               {editing === p.id && (
-                <form className="profile-edit" onSubmit={(e) => (e.preventDefault(), run(() => api.updateProfile(p.id, { name, color }), 'Saved').then((ok) => ok && setEditing(null)))}>
+                <form className="profile-edit" onSubmit={(e) => (e.preventDefault(), run(() => api.updateProfile(p.id, { name: name.trim(), color }), 'Saved').then((ok) => ok && setEditing(null)))}>
                   <input className="input" value={name} maxLength={24} onChange={(e) => setName(e.target.value)} aria-label="Profile name" style={{ width: 180 }} />
                   <Swatches value={color} onPick={setColor} />
                   <button className="btn sm primary" disabled={busy || !name.trim()}>Save</button>

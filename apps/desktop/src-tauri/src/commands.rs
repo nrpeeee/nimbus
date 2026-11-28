@@ -35,6 +35,77 @@ pub struct InstallInfo {
 }
 
 #[tauri::command]
+pub async fn start_cast_discovery(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::casting::CastState>,
+) -> Result<(), crate::casting::CastError> {
+    crate::casting::commands::start_cast_discovery(app, state).await
+}
+
+#[tauri::command]
+pub async fn stop_cast_discovery(
+    state: tauri::State<'_, crate::casting::CastState>,
+) -> Result<(), crate::casting::CastError> {
+    crate::casting::commands::stop_cast_discovery(state).await
+}
+
+#[tauri::command]
+pub async fn get_cast_devices(
+    state: tauri::State<'_, crate::casting::CastState>,
+) -> Result<Vec<crate::casting::CastDevice>, crate::casting::CastError> {
+    crate::casting::commands::get_cast_devices(state).await
+}
+
+#[tauri::command]
+pub async fn cast_load_media(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::casting::CastState>,
+    device_id: String,
+    request: crate::casting::CastMediaRequest,
+) -> Result<(), crate::casting::CastError> {
+    crate::casting::commands::cast_load_media(app, state, device_id, request).await
+}
+
+#[tauri::command]
+pub async fn cast_play(
+    state: tauri::State<'_, crate::casting::CastState>,
+) -> Result<(), crate::casting::CastError> {
+    crate::casting::commands::cast_play(state).await
+}
+
+#[tauri::command]
+pub async fn cast_pause(
+    state: tauri::State<'_, crate::casting::CastState>,
+) -> Result<(), crate::casting::CastError> {
+    crate::casting::commands::cast_pause(state).await
+}
+
+#[tauri::command]
+pub async fn cast_seek(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::casting::CastState>,
+    position_secs: f64,
+) -> Result<(), crate::casting::CastError> {
+    crate::casting::commands::cast_seek(app, state, position_secs).await
+}
+
+#[tauri::command]
+pub async fn cast_set_volume(
+    state: tauri::State<'_, crate::casting::CastState>,
+    level: f32,
+    muted: bool,
+) -> Result<(), crate::casting::CastError> {
+    crate::casting::commands::cast_set_volume(state, level, muted).await
+}
+
+#[tauri::command]
+pub async fn cast_stop(
+    state: tauri::State<'_, crate::casting::CastState>,
+) -> Result<(), crate::casting::CastError> {
+    crate::casting::commands::cast_stop(state).await
+}
+
+#[tauri::command]
 pub fn install_info() -> InstallInfo {
     detect_install()
 }
@@ -201,8 +272,13 @@ pub async fn streams(core: Core<'_>, target: PlayableRef) -> R<StreamsView> {
 }
 
 #[tauri::command]
-pub async fn play(core: Core<'_>, stream_id: String, from_start: bool) -> R<PlayerView> {
-    core.play(&stream_id, from_start).await
+pub async fn play(core: Core<'_>, stream_id: String, from_start: bool, start_ms: Option<i64>) -> R<PlayerView> {
+    core.play_from(&stream_id, from_start, start_ms).await
+}
+
+#[tauri::command]
+pub fn player_cast_target(core: Core<'_>) -> R<nimbus_application::CastTarget> {
+    core.cast_target()
 }
 
 #[tauri::command]
@@ -320,8 +396,12 @@ pub async fn sync_sign_in(core: Core<'_>, method: String) -> R<LoginView> {
     let view = core.inner().sync_sign_in(&method).await?;
     if let LoginView::Browser { url } = &view {
         // The URL comes from the identity provider's validated discovery document.
-        if let Err(e) = open::that_detached(url) {
-            tracing::warn!("couldn't open the browser: {e}");
+        // Asking the system to open a page can take a moment on Windows, so it stays off the async worker.
+        let url = url.clone();
+        match off_main_thread(move || open::that_detached(&url)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::warn!("couldn't open the browser: {e}"),
+            Err(e) => tracing::warn!("couldn't open the browser: {}", e.message),
         }
     }
     Ok(view)
@@ -404,17 +484,34 @@ pub async fn profile_ask_at_launch(core: Core<'_>, ask: bool) -> R<ProfilesView>
     core.set_ask_at_launch(ask).await
 }
 
+/// The installed add-ons as backup text.
+#[tauri::command]
+pub async fn addons_backup(core: Core<'_>) -> R<String> {
+    Ok(core.addons_backup())
+}
+
+/// Read backup text back into its add-on links (an error says what is wrong with it).
+#[tauri::command]
+pub async fn addons_backup_parse(text: String) -> R<Vec<nimbus_application::BackupEntry>> {
+    nimbus_application::parse_addons_backup(&text).map_err(AppError::invalid)
+}
+
 /// Codecs that have struggled on this device (software decoding, many dropped frames).
 #[tauri::command]
 pub async fn compat_list(core: Core<'_>) -> R<Vec<nimbus_application::CompatEntry>> {
-    Ok(core.compat_entries())
+    let core = core.inner().clone();
+    off_main_thread(move || core.compat_entries()).await
 }
 
 /// Forget what was learned about a codec; returns what is left.
 #[tauri::command]
 pub async fn compat_forget(core: Core<'_>, codec: String) -> R<Vec<nimbus_application::CompatEntry>> {
-    core.forget_compat(&codec);
-    Ok(core.compat_entries())
+    let core = core.inner().clone();
+    off_main_thread(move || {
+        core.forget_compat(&codec);
+        core.compat_entries()
+    })
+    .await
 }
 
 /// Which expert video choices make sense on this computer (decoder APIs, renderers, graphics APIs).
@@ -449,10 +546,32 @@ pub async fn player_subtitle_file(core: Core<'_>, file_name: String, data: Strin
     core.add_subtitle_file(&file_name, &data).await
 }
 
-/// A VobSub subtitle: the `.idx` index and the `.sub` pictures, sent together.
+/// A VobSub subtitle: the `.idx` index and the `.sub` pictures, sent together as one raw binary body (no base64, no
+/// JSON: the pictures can be 32 MB). Layout: four big-endian u32 lengths (idx name, sub name, idx, sub), then those four
+/// byte runs in that order.
 #[tauri::command]
-pub async fn player_subtitle_vobsub(core: Core<'_>, idx_name: String, idx_data: String, sub_name: String, sub_data: String) -> R<()> {
-    core.add_vobsub(&idx_name, &idx_data, &sub_name, &sub_data).await
+pub async fn player_subtitle_vobsub(core: Core<'_>, request: tauri::ipc::Request<'_>) -> R<()> {
+    let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
+        return Err(nimbus_application::AppError::invalid("The subtitle files weren't sent correctly"));
+    };
+    let (idx_name, sub_name, idx, sub) = split_vobsub_body(body)
+        .ok_or_else(|| nimbus_application::AppError::invalid("The subtitle files weren't sent correctly"))?;
+    core.add_vobsub_bytes(&idx_name, idx.to_vec(), &sub_name, sub.to_vec()).await
+}
+
+/// Take the body of [`player_subtitle_vobsub`] apart: `(idx name, sub name, idx bytes, sub bytes)`.
+fn split_vobsub_body(body: &[u8]) -> Option<(String, String, &[u8], &[u8])> {
+    let len = |i: usize| -> Option<usize> { Some(u32::from_be_bytes(body.get(i * 4..i * 4 + 4)?.try_into().ok()?) as usize) };
+    let (a, b, c, d) = (len(0)?, len(1)?, len(2)?, len(3)?);
+    let total = 16usize.checked_add(a)?.checked_add(b)?.checked_add(c)?.checked_add(d)?;
+    if body.len() != total {
+        return None;
+    }
+    let idx_name = std::str::from_utf8(&body[16..16 + a]).ok()?.to_owned();
+    let sub_name = std::str::from_utf8(&body[16 + a..16 + a + b]).ok()?.to_owned();
+    let idx = &body[16 + a + b..16 + a + b + c];
+    let sub = &body[16 + a + b + c..];
+    Some((idx_name, sub_name, idx, sub))
 }
 
 /// Build a redacted diagnostic report, save it, and return it.
@@ -481,11 +600,12 @@ pub async fn diagnostics_open(core: Core<'_>, folder: bool) -> R<()> {
 
 #[tauri::command]
 pub async fn diagnostics_crashes(core: Core<'_>) -> R<Vec<nimbus_application::diagnostics::CrashReport>> {
-    Ok(core.crash_reports())
+    let core = core.inner().clone();
+    off_main_thread(move || core.crash_reports()).await
 }
 
 #[tauri::command]
 pub async fn diagnostics_clear(core: Core<'_>) -> R<()> {
-    core.clear_crash_reports();
-    Ok(())
+    let core = core.inner().clone();
+    off_main_thread(move || core.clear_crash_reports()).await
 }

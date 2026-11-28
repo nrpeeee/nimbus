@@ -3,12 +3,12 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, isAppError } from '../../services/api'
 import { episodeLabel, fmtDate, fmtTime, pct, typeLabel } from '../../services/format'
 import type { MediaType, PlayableRef, Video } from '../../services/types'
-import { useAppEvents, useAsync, usePlayer, useSettings, useToast } from '../../app/state'
+import { useAppEvents, useAsync, usePlaybackSession, usePlayerActions, useSettings, useToast } from '../../app/state'
 import { Art, DetailsSkeleton, ErrorNotice, MetaLine, Rating, Spinner } from '../../components/ui'
 import { onTabKeys } from '../../components/a11y'
 import * as Icon from '../../components/Icons'
 import { SourcesDrawer } from './SourcesDrawer'
-import { useArtwork } from '../../services/artwork'
+import { artUrl, useArtwork } from '../../services/artwork'
 import { useAmbient } from '../../services/ambient'
 import { addTitles } from '../../services/titleIndex'
 
@@ -19,9 +19,10 @@ export function DetailsPage() {
   const [params, setParams] = useSearchParams()
   const provider = params.get('provider')
   const mediaType = (type ?? 'movie') as MediaType
-  const view = useAsync(() => api.details(mediaType, id!, provider), [mediaType, id])
+  const view = useAsync(() => api.details(mediaType, id!, provider), [mediaType, id, provider])
   const { settings } = useSettings()
-  const player = usePlayer()
+  const { play } = usePlayerActions()
+  const { nowPlaying } = usePlaybackSession()
   const toast = useToast()
   const nav = useNavigate()
   const [drawer, setDrawer] = useState<DrawerState | null>(null)
@@ -81,7 +82,7 @@ export function DetailsPage() {
       const res = await api.streams(s.target)
       const best = res.streams.find((x) => x.playable)
       if (!best) return setDrawer(s)
-      if (await player.play(best.id, false)) nav('/player')
+      if (await play(best.id, false)) nav('/player')
     } catch (e) {
       toast('error', isAppError(e) ? e.message : 'Could not load sources')
       setDrawer(s)
@@ -91,16 +92,22 @@ export function DetailsPage() {
     }
   }
 
-  // ?play=1 (from the home hero) starts playback once details are loaded.
+  // A different title is a new page: the play-on-open request starts over.
   useEffect(() => {
-    if (!d || autoPlayed.current || params.get('play') !== '1') return
+    autoPlayed.current = false
+  }, [mediaType, id, provider])
+
+  // ?play=1 (from the home hero) starts playback once *this* title's details are loaded (the previous title's stay on
+  // screen until they arrive).
+  useEffect(() => {
+    if (!d || d.id !== id || autoPlayed.current || params.get('play') !== '1') return
     autoPlayed.current = true
     const next = new URLSearchParams(params)
     next.delete('play')
     setParams(next, { replace: true })
     const t = mainTarget()
     if (t) quickPlay(t)
-  }, [d]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [d, id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (view.loading && !view.data) return <DetailsSkeleton />
   if (view.error) return <div style={{ padding: '20px 32px' }}><ErrorNotice error={view.error} onRetry={view.reload} /></div>
@@ -121,14 +128,14 @@ export function DetailsPage() {
 
   const resume = view.data!.resume
   const main = mainTarget()
-  const nowPlayingHere = player.view?.nowPlaying?.summary.id === d.id
+  const nowPlayingHere = nowPlaying?.summary.id === d.id
   const movieProgress = progressByVideo.get('')
   const playLabel = resume?.label ?? (isSeries ? `Play ${episodeLabel(seasons[0]?.[1][0]?.season, seasons[0]?.[1][0]?.episode) ?? ''}`.trim() : 'Play')
   const episodes = seasons.find(([n]) => n === season)?.[1] ?? []
 
   return (
     <div className="details">
-      {backdrop && art.ready && <div className="details-backdrop" style={{ backgroundImage: `url("${encodeURI(backdrop)}")` }} />}
+      {backdrop && art.ready && <div className="details-backdrop" style={{ backgroundImage: `url("${artUrl(backdrop).replace(/["\\]/g, encodeURIComponent)}")` }} />}
       <div className="details-body">
         <div className={`details-poster ${d.posterShape ?? 'poster'}`}><Art src={d.poster} alt={d.name} /></div>
         <div className="details-info">

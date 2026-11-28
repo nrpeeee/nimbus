@@ -106,7 +106,7 @@ export function LibraryPage() {
           none(d.continueWatching.length, <Empty title="Nothing in progress">Start something and it'll appear here so you can pick up where you left off.</Empty>)
         ) : (
           <div className="grid">
-            {cont.map((e) => <PosterCard key={e.summary.id} item={e.summary} progress={e.progress} />)}
+            {cont.map((e) => <PosterCard key={`${e.summary.mediaType}/${e.summary.id}`} item={e.summary} progress={e.progress} />)}
           </div>
         ))}
 
@@ -114,7 +114,7 @@ export function LibraryPage() {
         (saved.length === 0 ? (
           none(d.favorites.length, <Empty title="No saved titles">Use “Add to library” on any title to keep it here.</Empty>)
         ) : (
-          <div className="grid">{saved.map((m) => <PosterCard key={m.id} item={m} />)}</div>
+          <div className="grid">{saved.map((m) => <PosterCard key={`${m.mediaType}/${m.id}`} item={m} />)}</div>
         ))}
 
       {tab === 'history' &&
@@ -126,7 +126,7 @@ export function LibraryPage() {
               const videoId = e.progress.key.videoId || null
               const what = videoId ? 'this episode' : e.summary.name
               return (
-                <div key={e.summary.id} className="history-row">
+                <div key={`${e.summary.mediaType}/${e.summary.id}`} className="history-row">
                   <Link className="history-item" to={titleHref(e.summary.mediaType, e.summary.id, e.summary.providerId)}>
                     <div className="ph" style={{ overflow: 'hidden', position: 'relative' }}><Art src={e.summary.poster} alt="" fallback="" /></div>
                     <div style={{ minWidth: 0 }}>
@@ -202,7 +202,7 @@ export function LibraryPage() {
 function parseClock(text: string): number | null {
   const parts = text.trim().split(':')
   if (parts.length > 3 || parts.some((p) => !/^\d+$/.test(p))) return null
-  const n = parts.map(Number)
-  const seconds = n.length === 1 ? n[0] * 60 : n.length === 2 ? n[0] * 60 + n[1] : n[0] * 3600 + n[1] * 60 + n[2]
+  const [a = 0, b = 0, c = 0] = parts.map(Number)
+  const seconds = parts.length === 1 ? a * 60 : parts.length === 2 ? a * 60 + b : a * 3600 + b * 60 + c
   return seconds * 1000
 }

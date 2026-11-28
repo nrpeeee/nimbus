@@ -4,7 +4,7 @@ import type { AppError, MediaSummary } from '../services/types'
 import { pct, titleHref, typeLabel } from '../services/format'
 import * as Icon from './Icons'
 import { NimbusLogo } from './NimbusLogo'
-import { loadedImages } from '../services/artwork'
+import { artUrl, loadedImages, rememberLoaded } from '../services/artwork'
 
 export function Spinner({ small }: { small?: boolean }) {
   return <div className={small ? 'spinner sm' : 'spinner'} role="status" aria-label="Loading" />
@@ -43,7 +43,7 @@ export function ErrorNotice({ error, onRetry }: { error: AppError; onRetry?: () 
 export function Empty({ title, children, action }: { title: string; children?: ReactNode; action?: ReactNode }) {
   return (
     <div className="empty">
-      <NimbusLogo size={72} className="art" />
+      <NimbusLogo size={72} className="art" decorative />
       <h2>{title}</h2>
       {children && <p>{children}</p>}
       {action}
@@ -53,11 +53,12 @@ export function Empty({ title, children, action }: { title: string; children?: R
 
 /** Poster image with a gradient fallback when there's no art or it fails. It fades in once decoded, so a row fills in smoothly. */
 export function Art({ src, alt, fallback }: { src?: string | null; alt: string; fallback?: string }) {
-  const [broken, setBroken] = useState(false)
+  // The address that failed, rather than a flag: a new address is not broken, with no reset pass after the render.
+  const [brokenSrc, setBrokenSrc] = useState<string | null>(null)
+  const broken = !!src && brokenSrc === src
   const [loaded, setLoaded] = useState(() => !!src && loadedImages.has(src))
   const ref = useRef<HTMLImageElement>(null)
   useEffect(() => {
-    setBroken(false)
     // An image the browser already has can be complete before React attaches onLoad.
     setLoaded(!!src && (loadedImages.has(src) || !!(ref.current?.complete && ref.current.naturalWidth > 0)))
   }, [src])
@@ -67,16 +68,16 @@ export function Art({ src, alt, fallback }: { src?: string | null; alt: string; 
     <img
       ref={ref}
       className={`art-img${loaded ? ' loaded' : ''}`}
-      src={src}
+      src={artUrl(src)}
       alt={alt}
       loading="lazy"
       decoding="async"
       referrerPolicy="no-referrer"
       onLoad={() => {
-        loadedImages.add(src)
+        rememberLoaded(src)
         setLoaded(true)
       }}
-      onError={() => setBroken(true)}
+      onError={() => setBrokenSrc(src)}
     />
   )
 }
@@ -173,8 +174,8 @@ export function PosterCard({ item, progress }: { item: MediaSummary; progress?: 
         <div className="poster-title">{item.name}</div>
         <div className="poster-sub">
           {item.releaseInfo && <span>{item.releaseInfo}</span>}
-          {item.rating != null && <span><span className="star">★</span> {item.rating.toFixed(1)}</span>}
-          {!item.releaseInfo && item.rating == null && <span>{typeLabel(item.mediaType)}</span>}
+          {hasRating(item.rating) && <span><span className="star">★</span> {item.rating.toFixed(1)}</span>}
+          {!item.releaseInfo && !hasRating(item.rating) && <span>{typeLabel(item.mediaType)}</span>}
         </div>
       </div>
     </Link>
@@ -198,15 +199,21 @@ export function Row({ children, className = '' }: { children: ReactNode; classNa
     // Runs on every scroll event: only re-render when an arrow actually appears or disappears.
     setEdges((e) => (e.left === left && e.right === right ? e : { left, right }))
   }
-  // One observer for the row's lifetime (it also fires when the row's width changes); new items only need a re-check.
+  // One pair of observers for the row's lifetime: the row's width changing, and items being added or removed. This
+  // replaces re-measuring on every render of the parent, which forced a layout read each time.
   useEffect(() => {
     const el = ref.current
     if (!el) return
+    update()
     const ro = new ResizeObserver(update)
     ro.observe(el)
-    return () => ro.disconnect()
+    const mo = new MutationObserver(update)
+    mo.observe(el, { childList: true })
+    return () => {
+      ro.disconnect()
+      mo.disconnect()
+    }
   }, [])
-  useEffect(update, [children])
   const by = (dir: number) => ref.current?.scrollBy({ left: dir * (ref.current.clientWidth * 0.85), behavior: 'smooth' })
   return (
     <div className="row">
@@ -217,8 +224,11 @@ export function Row({ children, className = '' }: { children: ReactNode; classNa
   )
 }
 
+/** An add-on that has no rating may send 0 or NaN for it; that isn't a rating to show. */
+const hasRating = (r: number | null | undefined): r is number => typeof r === 'number' && Number.isFinite(r) && r > 0
+
 export function Rating({ value }: { value?: number | null }) {
-  if (value == null) return null
+  if (!hasRating(value)) return null
   return <span className="rating"><Icon.Star />{value.toFixed(1)}</span>
 }
 

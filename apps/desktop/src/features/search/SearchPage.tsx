@@ -7,8 +7,23 @@ import * as Icon from '../../components/Icons'
 
 export function SearchPage() {
   const [params] = useSearchParams()
-  const q = params.get('q') ?? ''
-  const res = useAsync(() => api.search(q), [q])
+  const q = (params.get('q') ?? '').trim()
+  // Nothing typed: nothing to ask the add-ons.
+  const res = useAsync(() => (q ? api.search(q) : Promise.resolve([] as Awaited<ReturnType<typeof api.search>>)), [q])
+
+  if (!q) {
+    return (
+      <>
+        <div className="page-head">
+          <div>
+            <h1>Search</h1>
+            <p>Press Ctrl+K or use the search bar above to search across your add-ons.</p>
+          </div>
+        </div>
+        <Empty title="Type a title to search">Search movies and series across every installed catalog.</Empty>
+      </>
+    )
+  }
 
   return (
     <>
@@ -36,7 +51,7 @@ export function SearchPage() {
           {g.error ? (
             <div className="notice warn"><Icon.Alert /><div className="grow">{g.error}</div></div>
           ) : (
-            <Row className={isWide(g.items) ? 'wide' : ''}>{g.items.map((m) => <PosterCard key={m.id} item={m} />)}</Row>
+            <Row className={isWide(g.items) ? 'wide' : ''}>{g.items.map((m) => <PosterCard key={`${m.mediaType}/${m.id}`} item={m} />)}</Row>
           )}
         </section>
       ))}

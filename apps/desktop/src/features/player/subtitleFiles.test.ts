@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { planSubtitleFiles } from './subtitleFiles'
+import { packVobSub, planSubtitleFiles } from './subtitleFiles'
 
 const f = (name: string, size = 1000) => ({ name, size })
 
@@ -27,5 +27,20 @@ describe('planSubtitleFiles', () => {
     expect(planSubtitleFiles([f('m.idx'), f('m.sub', 30 * 1024 * 1024)])).toMatchObject({ kind: 'vobsub' })
     expect(planSubtitleFiles([f('m.idx'), f('m.sub', 40 * 1024 * 1024)])).toMatchObject({ kind: 'error' })
     expect(planSubtitleFiles([f('m.idx', 2 * 1024 * 1024), f('m.sub')])).toMatchObject({ kind: 'error' })
+  })
+})
+
+describe('packVobSub', () => {
+  it('lays out four lengths, the two names, then the two files', async () => {
+    const idx = new File(['IDX'], 'a.idx')
+    const sub = new File([new Uint8Array([0, 0, 1, 0xba, 7])], 'a.sub')
+    const out = await packVobSub(idx, sub)
+    const v = new DataView(out.buffer, out.byteOffset, out.byteLength)
+    expect([v.getUint32(0), v.getUint32(4), v.getUint32(8), v.getUint32(12)]).toEqual([5, 5, 3, 5])
+    expect(out.length).toBe(16 + 5 + 5 + 3 + 5)
+    expect(new TextDecoder().decode(out.slice(16, 21))).toBe('a.idx')
+    expect(new TextDecoder().decode(out.slice(21, 26))).toBe('a.sub')
+    expect(new TextDecoder().decode(out.slice(26, 29))).toBe('IDX')
+    expect(Array.from(out.slice(29))).toEqual([0, 0, 1, 0xba, 7])
   })
 })

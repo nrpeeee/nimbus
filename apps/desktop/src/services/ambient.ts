@@ -7,6 +7,7 @@ import { useEffect, useRef } from 'react'
 let owner: symbol | null = null
 
 function apply(color: string | null) {
+  if (typeof document === 'undefined') return
   const root = document.documentElement
   if (color) root.style.setProperty('--ambient', color)
   else root.style.removeProperty('--ambient')

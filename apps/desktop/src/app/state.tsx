@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, isAppError, onAppEvent } from '../services/api'
-import type { AppError, AppEvent, PlayerView, Settings } from '../services/types'
+import type { AppError, AppEvent, NowPlayingInfo, PlayerView, Settings } from '../services/types'
 import * as Icon from '../components/Icons'
 
 // ───────── async data hook ─────────
@@ -39,6 +39,11 @@ export function useAppEvents(cb: Listener) {
     if (!unsub) unsub = onAppEvent((e) => listeners.forEach((x) => x(e)))
     return () => {
       listeners.delete(l)
+      // The last listener is gone: stop listening to the backend too (a full remount or a hot reload would stack them).
+      if (listeners.size === 0 && unsub) {
+        unsub()
+        unsub = null
+      }
     }
   }, [])
 }
@@ -132,7 +137,21 @@ interface PlayerCtx {
   refresh: () => void
 }
 const PlayerContext = createContext<PlayerCtx>({ view: null, play: async () => false, refresh: () => {} })
+/** The full player view. It changes about twice a second while playing, and so does everything that reads it. */
 export const usePlayer = () => useContext(PlayerContext)
+
+// Most components only need to start playback, or to know what is playing. These two change rarely, so reading them
+// doesn't re-render a component with every position update.
+const PlayerActionsContext = createContext<Pick<PlayerCtx, 'play' | 'refresh'>>({ play: async () => false, refresh: () => {} })
+export const usePlayerActions = () => useContext(PlayerActionsContext)
+
+interface PlaybackSession {
+  /** The first answer from the player has arrived. */
+  loaded: boolean
+  nowPlaying: NowPlayingInfo | null
+}
+const PlaybackSessionContext = createContext<PlaybackSession>({ loaded: false, nowPlaying: null })
+export const usePlaybackSession = () => useContext(PlaybackSessionContext)
 
 function PlayerProvider({ children }: { children: ReactNode }) {
   const [view, setView] = useState<PlayerView | null>(null)
@@ -197,7 +216,18 @@ function PlayerProvider({ children }: { children: ReactNode }) {
   }, [toast])
 
   const value = useMemo(() => ({ view, play, refresh }), [view, play, refresh])
-  return <PlayerContext.Provider value={value}>{children}</PlayerContext.Provider>
+  const actions = useMemo(() => ({ play, refresh }), [play, refresh])
+  // Position updates replace `view` but keep this object, so the memo below holds until the session itself changes.
+  const nowPlaying = view?.nowPlaying ?? null
+  const loaded = view !== null
+  const session = useMemo(() => ({ loaded, nowPlaying }), [loaded, nowPlaying])
+  return (
+    <PlayerActionsContext.Provider value={actions}>
+      <PlaybackSessionContext.Provider value={session}>
+        <PlayerContext.Provider value={value}>{children}</PlayerContext.Provider>
+      </PlaybackSessionContext.Provider>
+    </PlayerActionsContext.Provider>
+  )
 }
 
 export function AppProviders({ children }: { children: ReactNode }) {

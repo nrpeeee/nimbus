@@ -5,6 +5,16 @@ import { Masked } from '../../components/Masked'
 import * as Icon from '../../components/Icons'
 import { SyncSection } from './SyncSection'
 
+/** `host:port` of what was typed or pasted (a whole link works too), the form the list keeps. */
+function normalizeHost(raw: string): string {
+  const trimmed = raw.trim()
+  try {
+    return new URL(trimmed.includes('://') ? trimmed.replace(/^stremio:\/\//i, 'https://') : `https://${trimmed}`).host || trimmed
+  } catch {
+    return trimmed
+  }
+}
+
 export function NetworkTab({ network, host, setHost }: {
   network: AsyncState<NetworkSettings>
   /** What's typed in the add-a-host box (kept by the page, so it survives looking at another tab). */
@@ -21,6 +31,19 @@ export function NetworkTab({ network, host, setHost }: {
     }
   }
 
+  const addHost = () => {
+    // Without the saved list in hand, saving would replace it with just this one.
+    if (!network.data) return
+    const next = normalizeHost(host)
+    if (!next) return
+    const existing = network.data.approvedHosts
+    if (existing.some((h) => h.toLowerCase() === next.toLowerCase())) {
+      setHost('')
+      return
+    }
+    void setHosts([...existing, next])
+  }
+
   return (
     <>
       <SyncSection />
@@ -32,9 +55,9 @@ export function NetworkTab({ network, host, setHost }: {
             <div className="label">Allowed local hosts</div>
             <div className="help">Add-ons and sources on loopback or private addresses are blocked unless listed here. Cloud metadata addresses are always blocked.</div>
           </div>
-          <form className="ctl" onSubmit={(e) => (e.preventDefault(), host.trim() && setHosts([...(network.data?.approvedHosts ?? []), host.trim()]))}>
-            <input className="input" value={host} onChange={(e) => setHost(e.target.value)} placeholder="192.168.1.20:8096" style={{ width: 200 }} aria-label="Host to allow" />
-            <button className="btn" disabled={!host.trim()}><Icon.Plus /> Allow</button>
+          <form className="ctl" onSubmit={(e) => (e.preventDefault(), addHost())}>
+            <input className="input" value={host} onChange={(e) => setHost(e.target.value)} placeholder="192.168.1.20:8096" style={{ width: 200 }} aria-label="Host to allow" disabled={!network.data} />
+            <button className="btn" disabled={!network.data || !host.trim()}><Icon.Plus /> Allow</button>
           </form>
         </div>
         <div className="hosts">

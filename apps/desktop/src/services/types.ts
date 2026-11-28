@@ -89,6 +89,12 @@ export interface ProviderHealth {
   lastAt?: string | null
 }
 
+/** One add-on in a backup. */
+export interface BackupEntry {
+  url: string
+  enabled: boolean
+}
+
 export interface ProviderInfo {
   manifest: ProviderManifest
   manifestUrl: string
@@ -246,6 +252,8 @@ export interface Track {
   codec?: string | null
   selected: boolean
   external: boolean
+  /** Where an external track was loaded from (URL or file path). */
+  source?: string | null
 }
 
 export interface PlayerSnapshot {
@@ -370,7 +378,7 @@ export interface Settings {
   videoToneMapping: string
   videoDeinterlace: boolean
   videoHdrOutput: boolean
-  videoQuality: 'fast' | 'balanced' | 'high' | string
+  videoQuality: 'fast' | 'balanced' | 'high' | (string & {})
   // Per profile, this device: Home layout. Row keys are `providerId/mediaType/catalogId`.
   homeRowOrder: string[]
   homeRowsHidden: string[]
@@ -521,4 +529,14 @@ export interface CrashReport {
   createdAt: string
   /** Already redacted: no URLs with secrets, tokens or home paths. */
   text: string
+}
+
+/** Where the playing video comes from, for casting it to another device. */
+export interface CastTarget {
+  url: string
+  headers: Record<string, string>
+  /** The address is the local torrent engine's. */
+  torrent: boolean
+  /** The provider's name for the file, when it gave one. */
+  fileName?: string | null
 }

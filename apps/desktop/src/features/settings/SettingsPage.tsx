@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api, isAppError } from '../../services/api'
 import type { Settings } from '../../services/types'
@@ -52,10 +52,16 @@ export function SettingsPage() {
     }
   }, [])
 
+  // The newest settings, so a change made while an earlier one is still saving builds on it instead of undoing it.
+  const latestSettings = useRef(settings)
+  latestSettings.current = settings
+
   if (!settings) return <Loading />
   const update = async (patch: Partial<Settings>) => {
+    const base = latestSettings.current
+    if (!base) return
     try {
-      await save({ ...settings, ...patch })
+      await save({ ...base, ...patch })
     } catch (e) {
       toast('error', isAppError(e) ? e.message : 'Could not save')
     }
@@ -87,7 +93,7 @@ export function SettingsPage() {
             <div className="ctl">
               <div className="seg">
                 {(['dark', 'light', 'system'] as const).map((t) => (
-                  <button key={t} className={settings.theme === t ? 'active' : ''} aria-pressed={settings.theme === t} onClick={() => update({ theme: t })}>{t[0].toUpperCase() + t.slice(1)}</button>
+                  <button key={t} className={settings.theme === t ? 'active' : ''} aria-pressed={settings.theme === t} onClick={() => update({ theme: t })}>{t.charAt(0).toUpperCase() + t.slice(1)}</button>
                 ))}
               </div>
             </div>
