@@ -4011,6 +4011,7 @@ dependencies = [
  "futures",
  "nimbus-application",
  "nimbus-playback-mpv",
+ "serde",
  "serde_json",
  "tokio",
  "tracing",

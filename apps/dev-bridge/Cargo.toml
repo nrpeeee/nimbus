@@ -11,6 +11,7 @@ nimbus-application.workspace = true
 nimbus-playback-mpv.workspace = true
 axum.workspace = true
 tokio = { workspace = true, features = ["signal"] }
+serde.workspace = true
 serde_json.workspace = true
 futures.workspace = true
 tracing.workspace = true
