@@ -399,7 +399,7 @@ pub fn rank_streams(streams: Vec<StreamDescriptor>, prefs: &RankingPreferences) 
             reasons.push("Multiple audio tracks".into());
         } else if !quality.languages.is_empty() && !prefs.audio_languages.is_empty() {
             score -= 35;
-            reasons.push(format!("Labelled for another language ({}), with none of yours", quality.languages.join(", ")));
+            reasons.push(format!("Labeled for another language ({}), with none of yours", quality.languages.join(", ")));
         }
 
         if !prefs.subtitle_languages.is_empty()
@@ -432,7 +432,7 @@ pub fn rank_streams(streams: Vec<StreamDescriptor>, prefs: &RankingPreferences) 
             }
             HdrPreference::Hdr => {
                 score -= 8;
-                reasons.push("Not labelled HDR".into());
+                reasons.push("Not labeled HDR".into());
             }
             HdrPreference::Sdr if is_hdr => {
                 score -= 25;

@@ -28,7 +28,7 @@ describe('arrangeRows', () => {
 })
 
 describe('moveRow', () => {
-  it('swaps with a neighbour', () => {
+  it('swaps with a neighbor', () => {
     expect(moveRow(['a', 'b', 'c'], 'b', -1)).toEqual(['b', 'a', 'c'])
     expect(moveRow(['a', 'b', 'c'], 'b', 1)).toEqual(['a', 'c', 'b'])
   })

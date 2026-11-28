@@ -71,7 +71,7 @@ pub struct MediaSource {
     /// Per-device buffering and subtitle appearance.
     #[serde(default)]
     pub tuning: PlayerTuning,
-    /// The source is labelled Dolby Vision. Profile 5 only looks right through the newer renderer, which can
+    /// The source is labeled Dolby Vision. Profile 5 only looks right through the newer renderer, which can
     /// apply Dolby Vision's own color conversion; the classic one shows it green and purple.
     #[serde(default)]
     pub dolby_vision: bool,

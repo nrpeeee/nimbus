@@ -270,7 +270,7 @@ fun MpvOverlay(
     }
 }
 
-/** The labelled rows of the stats overlay; what mpv hasn't reported yet shows as a dash. */
+/** The labeled rows of the stats overlay; what mpv hasn't reported yet shows as a dash. */
 private fun statLines(s: TvStats?): List<Pair<String, String>> {
     fun v(x: Any?) = x?.toString() ?: "–"
     if (s == null) return listOf("" to "Waiting for the player…")

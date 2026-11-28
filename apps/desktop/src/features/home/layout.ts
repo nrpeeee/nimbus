@@ -17,7 +17,7 @@ export function arrangeRows<T extends Pick<CatalogRow, 'providerId' | 'mediaType
   return { shown: ordered.filter((r) => !gone.has(rowKey(r))), hidden: ordered.filter((r) => gone.has(rowKey(r))), all: ordered }
 }
 
-/** Swap the row at `from` (in the full ordered list) with its neighbour; returns the new full order of keys. */
+/** Swap the row at `from` (in the full ordered list) with its neighbor; returns the new full order of keys. */
 export function moveRow(keys: string[], key: string, by: -1 | 1): string[] {
   const i = keys.indexOf(key)
   const j = i + by

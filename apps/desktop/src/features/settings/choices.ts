@@ -26,7 +26,7 @@ export const CODECS: { v: CodecPreference | null; label: string }[] = [
 
 export const HDR_CHOICES: { v: HdrPreference; label: string; help: string }[] = [
   { v: 'any', label: 'Any', help: 'HDR or SDR doesn\'t affect the order.' },
-  { v: 'hdr', label: 'HDR', help: 'Sources labelled HDR or Dolby Vision rank higher. Needs a screen that can show HDR.' },
+  { v: 'hdr', label: 'HDR', help: 'Sources labeled HDR or Dolby Vision rank higher. Needs a screen that can show HDR.' },
   { v: 'sdr', label: 'SDR', help: 'HDR and Dolby Vision sources rank lower. HDR on a screen that can\'t show it looks washed out.' },
 ]
 

@@ -211,7 +211,7 @@ impl AppCore {
                     && e.ranked.playable
                     && matches!(e.ranked.stream.source, StreamSource::Url { .. })
                     && !tried.contains(&e.ranked.id)
-                    // not a release labelled for another language, with none of yours
+                    // not a release labeled for another language, with none of yours
                     && !(!e.ranked.quality.languages.is_empty()
                         && !e.ranked.quality.multi_audio
                         && !audio_languages.is_empty()

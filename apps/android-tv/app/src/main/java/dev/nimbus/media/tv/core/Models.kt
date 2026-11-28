@@ -450,7 +450,7 @@ data class MediaSourceJson(
     val audioLanguages: List<String> = emptyList(),
     val subtitleLanguages: List<String> = emptyList(),
     val tuning: PlayerTuning = PlayerTuning(),
-    /** Labelled Dolby Vision: profile 5 needs a renderer that applies its own color conversion. */
+    /** Labeled Dolby Vision: profile 5 needs a renderer that applies its own color conversion. */
     val dolbyVision: Boolean = false,
 )
 
