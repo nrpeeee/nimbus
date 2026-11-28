@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+default = []
 # Discord Rich Presence through Discord's local IPC socket (desktop builds turn this on).
 discord = ["dep:discord-rich-presence"]
 
@@ -42,7 +43,6 @@ nimbus-test-fixtures.workspace = true
 nimbus-sync-server = { workspace = true, features = ["testing"] }
 reqwest.workspace = true
 rusqlite.workspace = true
-nimbus-security.workspace = true
 
 [lints]
 workspace = true
