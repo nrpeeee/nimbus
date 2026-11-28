@@ -1,78 +1,91 @@
 # Nimbus
 
-A local-first media discovery and playback app with a shared Rust core. You can browse catalogs from Stremio-compatible add-ons or Nimbus providers, compare ranked sources, and play them in an embedded native player. Your library and progress stay on the device.
+Nimbus is a media app that keeps everything on your own devices. Point it at the Stremio add-ons you already use (or a Nimbus provider), browse what they offer, pick from a ranked and explained list of sources, and watch in a built-in player. Your library, history and settings stay on your machine unless you choose to sync them to a server you run yourself.
+
+It's one Rust core shared by a Windows and Linux desktop app and an Android TV and phone app.
 
 ![Nimbus home screen](docs/screenshots/home.webp)
 
-## Install
+## Get it
 
-Grab the latest build from [**Releases**](https://github.com/nrpeeee/nimbus/releases/latest):
+Download the latest build from [**Releases**](https://github.com/nrpeeee/nimbus/releases/latest):
 
-- **Windows 10/11:** run the `x64-setup.exe` installer, or unzip the `portable` zip anywhere and run `Nimbus.exe`. The installer isn't code-signed yet, so SmartScreen may say "Windows protected your PC": choose **More info → Run anyway**.
-- **Linux:** `.deb` (Ubuntu 23.04+, Debian 12+), `.rpm` or `.AppImage`; Arch users can build from `packaging/arch/PKGBUILD`.
+- **Windows 10/11:** run the `x64-setup.exe` installer, or unzip the `portable` zip anywhere and start `Nimbus.exe`. The installer isn't code-signed yet, so SmartScreen may warn you. Choose **More info → Run anyway**.
+- **Linux:** a `.deb` (Ubuntu 23.04+, Debian 12+), an `.rpm`, or an `.AppImage`. On Arch, build it from `packaging/arch/PKGBUILD`.
+- **Android TV and phone:** not on Releases yet. See [Android](#android) below.
 
-Nimbus ships with no content. Open **Add-ons** and paste a Stremio add-on or Nimbus provider URL. To look around first, run the built-in test provider (a fictional catalog and a 90 s test video):
+Nimbus doesn't come with any content. Open **Add-ons** and paste the URL of a Stremio add-on or Nimbus provider. If you just want to look around first, run the built-in test provider, which serves a made-up catalog and a 90-second test video:
 
 ```bash
 cargo run -p nimbus-test-fixtures     # serves http://127.0.0.1:7878
 ```
 
-then add `http://127.0.0.1:7878/stremio/manifest.json` in **Add-ons**. Running from source is covered under [Try it](#try-it); the Android TV app is not on Releases yet.
+Then add `http://127.0.0.1:7878/stremio/manifest.json` under **Add-ons**.
 
-## Status
+## What it does
 
-**✅ Verified** means it has been run on real hardware or a real server. **🛠️ Built** means it compiles and has automated tests or CI, but hasn't been exercised outside a sandbox. [docs/READINESS.md](docs/READINESS.md) has the details and [docs/ROADMAP.md](docs/ROADMAP.md) what is missing.
+- **Browse and discover:** Home, Discover with genre filters, search, and a Library with your saved titles, history and Continue Watching. Customize Home lets you reorder or hide rows.
+- **Sources you can understand:** every title lists its sources ranked by quality and language, and by how well the file size fits your connection. The reasons are shown under "Why this order". If a source fails, Nimbus can fall back to the next one.
+- **A real player:** libmpv inside the app window with hardware decoding, Up next, a stats overlay (press **I**), subtitle and audio options, and subtitle delay you can remember per language.
+- **Profiles:** each person gets their own library, history and settings, with an optional PIN.
+- **Casting and Discord:** cast to a Chromecast, and show a "Watching Nimbus" status in Discord if you want it (off any time in Settings → Playback).
+- **Optional sync:** keep favorites, progress and settings in step across your devices through a server you host. See [Account sync](docs/SYNC.md).
+- **Private by default:** add-ons can't reach devices on your network unless you approve them, and bug reports are redacted before you share them.
+
+## How far along is it?
+
+Nimbus is an early release. **Verified** below means it has run on real hardware or a real server. **Built** means it compiles and has automated tests or CI, but hasn't been tried beyond a sandbox yet. [docs/READINESS.md](docs/READINESS.md) has the details and [docs/ROADMAP.md](docs/ROADMAP.md) covers what's missing.
 
 | | | |
 |---|---|---|
 | Rust core | ✅ Verified | Shared models, provider contract, SSRF-safe HTTP, stream ranking, SQLite store. |
-| Providers | ✅ Verified | Stremio add-ons and the Nimbus provider API, producing identical models. |
-| Windows app | ✅ Verified | Tauri 2 + React; libmpv playback inside the window with an overlay, Up next, source fallback and a stats overlay (**I**). |
-| Windows packaging | ✅ Verified | NSIS installer and portable zip, both checked on a real PC. |
-| Everyday features | ✅ Verified | Profiles with PIN, Customize Home, Library filters, subtitle and audio options, redacted bug-report export. |
-| Discord Rich Presence | ✅ Verified | Optional "Watching Nimbus" status with poster and progress; on by default, off in Settings → Playback. |
-| Account sync | ✅ Verified | Optional, self-hosted (Axum, PostgreSQL, your own OIDC provider); tested against Docker and Keycloak. |
-| Android TV | ✅ Verified | Kotlin + Compose over the same core; checked on a TCL Android 12 TV and the emulator, no on-device automated tests. |
-| Linux desktop | 🛠️ Built | Packages built in CI; plays on Ubuntu (WSL2). In-window video is only tested with software GL in a sandbox. |
-| Windows on ARM64 | 🛠️ Built | Builds in CI; never run on an ARM PC. |
-| Android phone | 🛠️ Built | Touch screens from the TV app; emulator only. |
+| Providers | ✅ Verified | Stremio add-ons and the Nimbus provider API, both producing the same models. |
+| Windows app | ✅ Verified | Tauri 2 and React, with libmpv playback in the window, Up next, source fallback and a stats overlay. |
+| Windows packaging | ✅ Verified | NSIS installer and portable zip, both tried on a real PC. |
+| Everyday features | ✅ Verified | Profiles with PIN, Customize Home, Library filters, subtitle and audio options, redacted bug reports. |
+| Discord Rich Presence | ✅ Verified | Optional status with poster and progress. |
+| Account sync | ✅ Verified | Self-hosted (Axum, PostgreSQL, your own OIDC provider), tested against Docker and Keycloak. |
+| Android TV | ✅ Verified | Kotlin and Compose over the same core. Tried on a TCL Android 12 TV and the emulator; no automated on-device tests. |
+| Linux desktop | 🛠️ Built | Packages are built in CI and playback works on Ubuntu under WSL2. In-window video has only been tested with software GL in a sandbox. |
+| Windows on ARM64 | 🛠️ Built | Builds in CI, never run on an ARM PC. |
+| Android phone | 🛠️ Built | Touch screens on top of the TV app, tried on the emulator only. |
 
 ## Screenshots
 
 | | |
 |---|---|
 | ![Home](docs/screenshots/home.webp) | ![Details](docs/screenshots/details.webp) |
-| **Home:** continue watching and catalogs from your add-ons | **Details:** title page with sources ranked and explained |
+| **Home:** Continue Watching and catalogs from your add-ons | **Details:** a title's page, with sources ranked and explained |
 | ![Discover](docs/screenshots/discover.webp) | ![Library](docs/screenshots/library.webp) |
-| **Discover:** every catalog your add-ons provide, with genre filters | **Library:** continue watching, saved titles and history, stored on the device |
+| **Discover:** every catalog your add-ons offer, with genre filters | **Library:** Continue Watching, saved titles and history, all stored on the device |
 | ![Add-ons](docs/screenshots/addons.webp) | ![Local network approval](docs/screenshots/local-network-prompt.webp) |
-| **Add-ons:** health, priority order, backup and restore; URLs hidden by default | **Local addresses need approval:** add-ons can't reach devices on your network unless you allow them |
+| **Add-ons:** health, priority order, backup and restore; URLs hidden by default | **Local addresses need your OK:** add-ons can't reach your network unless you allow it |
 | ![Profiles](docs/screenshots/profiles.webp) | ![Playback settings](docs/screenshots/settings-playback.webp) |
-| **Profiles:** each person gets their own library, history and settings | **Playback settings:** including the Discord Rich Presence switch |
+| **Profiles:** your own library, history and settings for each person | **Playback settings:** including the Discord switch |
 | ![Player with playback stats](docs/screenshots/player.webp) | |
-| **Player:** libmpv inside the app window, hardware decoding, stats overlay | |
+| **Player:** libmpv in the app window, hardware decoding and the stats overlay | |
 
-<sub>Screenshots use the built-in test provider's fictional catalog. Android TV screenshots are not in the gallery yet.</sub>
+<sub>The screenshots use the test provider's made-up catalog. There are no Android screenshots yet.</sub>
 
 ## Platforms
 
-64-bit only on desktop: there are no 32-bit Windows or Linux builds.
+Desktop builds are 64-bit only.
 
 | Platform | CPUs | Packages | State |
 |---|---|---|---|
-| Windows 10/11 | x64, ARM64 | installer (NSIS), portable zip | x64 installer and portable zip tested on real hardware. ARM64 builds in CI, not yet run on hardware |
-| Linux (glibc) | x64, ARM64 | `.deb`, `.rpm`, `.AppImage`; Arch PKGBUILD; Flatpak planned | x64 tested on Ubuntu (WSL2): installs, plays, hardware decoding. Video renders inside the window (software GL in a sandbox only; not yet checked on a real GPU or Wayland desktop). ARM64 builds in CI, not yet run |
-| Android TV | arm64-v8a, armeabi-v7a (32-bit TVs are still common) | APK | builds, passes JVM tests and runs on the Android Studio TV emulator. Build 24 was reinstalled on a TCL Android 12 TV on Nov 3, 2026 and checked there for Discover with live AIOMetadata catalogs, the Home editor, Library tab/filter controls, the backup screen, the add-on D-pad escape and MediaCodec playback. Home hide/save, Library filtering and backup parsing were checked on NimbusTV64/JVM. No automated on-device tests |
-| Android phone | arm64-v8a, armeabi-v7a | APK (same app as TV) | first version: touch screens for Home, Search, Library, Details, Sources, Add-ons, Settings and a touch player; checked on the emulator only |
+| Windows 10/11 | x64, ARM64 | installer (NSIS), portable zip | The x64 installer and portable zip have been tried on real hardware. ARM64 builds in CI but hasn't run on a device. |
+| Linux (glibc) | x64, ARM64 | `.deb`, `.rpm`, `.AppImage`, Arch PKGBUILD; Flatpak planned | x64 works on Ubuntu (WSL2): it installs, plays and uses hardware decoding. Video renders inside the window, but that has only been tested with software GL in a sandbox, not on a real GPU or Wayland desktop yet. ARM64 builds in CI and hasn't been run. |
+| Android TV | arm64-v8a, armeabi-v7a (many TVs are still 32-bit) | APK | Builds, passes the JVM tests and runs on the Android Studio TV emulator. Build 24 was reinstalled on a TCL Android 12 TV on Nov 3, 2026 and checked for Discover with live AIOMetadata catalogs, the Home editor, Library tabs and filters, the backup screen, D-pad navigation in Add-ons, and MediaCodec playback. |
+| Android phone | arm64-v8a, armeabi-v7a | APK (same app as TV) | A first version with touch screens for Home, Search, Library, Details, Sources, Add-ons and Settings, plus a touch player. Emulator only. |
 
-Details and open items: [docs/READINESS.md](docs/READINESS.md).
+More detail and open items: [docs/READINESS.md](docs/READINESS.md).
 
-## Try it
+## Run it from source
 
-From source (Rust, Node and pnpm needed):
+You'll need Rust, Node and pnpm.
 
 ```bash
-# 1. a deterministic test provider (fictional catalog + a 90 s test video)
+# 1. the test provider (fictional catalog plus a 90 s test video)
 cargo run -p nimbus-test-fixtures            # serves http://127.0.0.1:7878
 
 # 2. the desktop app
@@ -81,26 +94,26 @@ pnpm install
 pnpm tauri dev
 ```
 
-In the app, open **Add-ons** and paste `http://127.0.0.1:7878/stremio/manifest.json`. It's on loopback, so Nimbus asks you to allow `127.0.0.1:7878` before it connects. Then play anything from Home.
+In the app, open **Add-ons** and paste `http://127.0.0.1:7878/stremio/manifest.json`. That address is on your own machine, so Nimbus asks you to allow `127.0.0.1:7878` before it connects. After that, play anything from Home.
 
-Playback needs libmpv (`libmpv-2.dll` next to the app on Windows, `libmpv2` on Linux). See [docs/BUILDING.md](docs/BUILDING.md).
+Playback needs libmpv: `libmpv-2.dll` next to the app on Windows, `libmpv2` on Linux. [docs/BUILDING.md](docs/BUILDING.md) has the details.
 
-### Android TV
+### Android
 
-Install `nimbus-tv-*.apk` with `adb install` (see [docs/BUILDING.md](docs/BUILDING.md#android-tv)). To try it with the test provider, run it in LAN mode so the TV can reach your PC:
+Install `nimbus-tv-*.apk` with `adb install` (see [docs/BUILDING.md](docs/BUILDING.md#android-tv)). To try it with the test provider, start the provider in LAN mode so the TV can reach your PC:
 
 ```bash
 cargo run -p nimbus-test-fixtures -- --lan    # prints http://<your-pc-ip>:7878/stremio/manifest.json
 ```
 
-### UI in a normal browser (development)
+### The UI in a normal browser (for development)
 
 ```bash
 cargo run -p nimbus-dev-bridge -- --headless   # same core over loopback HTTP, mpv without a window
 cd apps/desktop && pnpm dev:browser            # http://localhost:5173
 ```
 
-## Layout
+## Project layout
 
 ```
 crates/
@@ -109,21 +122,21 @@ crates/
   security            network policy, safe HTTP client, header checks, log redaction
   stremio-adapter     Stremio add-on protocol
   custom-provider     Nimbus provider API v1
-  stream-resolver     compatibility + deterministic, explained ranking
+  stream-resolver     compatibility checks and deterministic, explained ranking
   playback-contract   Player trait, events, progress throttle
   playback-mpv        libmpv adapter (desktop)
   local-store         SQLite schema, repositories, outbox
-  application         AppCore: the use cases every client calls (+ the JSON command table, sync engine)
+  application         AppCore: the use cases every client calls, plus the command table and sync engine
   sync-protocol       sync wire types and the conflict rules both sides apply
   sync-client         OIDC sign-in (PKCE loopback, device flow) and the sync API client
   ffi                 UniFFI facade for Android (NimbusCore, NativePlayer, EventListener)
-  test-fixtures       mock provider (both protocols) + test video
+  test-fixtures       mock provider (both protocols) and a test video
 apps/
-  desktop             Tauri 2 shell (src-tauri) + React/TypeScript UI (src)
+  desktop             Tauri 2 shell (src-tauri) and React/TypeScript UI (src)
   android-tv          Kotlin, Compose for TV, Media3 (Gradle project)
-  sync-server         the sync service (Axum + PostgreSQL)
+  sync-server         the sync service (Axum and PostgreSQL)
   dev-bridge          dev-only HTTP bridge for browser testing
-deploy/sync/          Dockerfile + compose file for the sync server
+deploy/sync/          Dockerfile and compose file for the sync server
 docs/                 architecture, protocol, security, playback, building
 schemas/              custom provider JSON schema
 migrations/local/     SQLite migrations
@@ -134,12 +147,12 @@ migrations/sync/      PostgreSQL migrations (sync server)
 
 ```bash
 cargo test --workspace      # SSRF cases, adapters, ranking, store, end-to-end flows, FFI, real libmpv (skipped if absent)
-eval "$(scripts/test-postgres.sh)" && cargo test -p nimbus-sync-server -p nimbus-application   # + sync against real PostgreSQL
+eval "$(scripts/test-postgres.sh)" && cargo test -p nimbus-sync-server -p nimbus-application   # plus sync against real PostgreSQL
 cd apps/desktop && pnpm typecheck && pnpm test
-cd apps/android-tv && ./gradlew testDebugUnitTest   # Kotlin bindings + TV screenshots (needs a host build of the core)
+cd apps/android-tv && ./gradlew testDebugUnitTest   # Kotlin bindings and TV screenshots (needs a host build of the core)
 ```
 
-## Docs
+## More documentation
 
 - [Architecture](docs/ARCHITECTURE.md)
 - [Provider protocol](docs/PROVIDER_PROTOCOL.md)
@@ -147,11 +160,12 @@ cd apps/android-tv && ./gradlew testDebugUnitTest   # Kotlin bindings + TV scree
 - [Playback](docs/PLAYBACK.md)
 - [Database](docs/DATABASE.md)
 - [Building](docs/BUILDING.md)
-- [Operations](docs/OPERATIONS.md): install, upgrade, backup, restore, deletion, uninstall, release checklist
+- [Operations](docs/OPERATIONS.md): installing, upgrading, backup, restore, deleting your data, uninstalling, and the release checklist
 - [Account sync](docs/SYNC.md) (running your own server) and its [API](docs/sync-api.yaml)
+- [Contributing](CONTRIBUTING.md) and the [changelog](CHANGELOG.md)
 
 ## License
 
 Nimbus is free software under the [GNU General Public License, version 3 or later](LICENSE). Copyright (c) 2026 nrpe.
 
-Nimbus loads libmpv at runtime and does not include it in this repository. The Windows installer and portable zip ship a copy of libmpv (a GPL build, which is compatible with Nimbus's GPLv3 license); see [docs/BUILDING.md](docs/BUILDING.md). [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists what Nimbus ships or loads and where its source is; each release also carries the full license texts of every Rust crate and JavaScript package in the desktop app.
+Nimbus loads libmpv at runtime and doesn't include it in this repository. The Windows installer and portable zip ship a copy of libmpv (a GPL build, which is compatible with Nimbus's GPLv3 license); see [docs/BUILDING.md](docs/BUILDING.md). [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists everything Nimbus ships or loads and where to find its source, and each release includes the full license texts of every Rust crate and JavaScript package in the desktop app.

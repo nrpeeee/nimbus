@@ -22,10 +22,10 @@ React UI (apps/desktop/src)            Android TV (Kotlin/Compose, apps/android-
 
 - **The UI never handles URLs it could hand to the player.** `streams()` returns ranked sources with stable ids. `play(stream_id)` looks the source up in the core's cache, so a compromised webview can't make the player open an arbitrary address.
 - **Adapters validate at the boundary.** Every provider response is size-capped, parsed leniently (one bad item is skipped) and converted into domain types with bounded strings and lists. Image URLs that aren't http(s) are dropped. Provider headers go through an allowlist.
-- **Platforms own UI and playback, the core owns logic.** `AppCore::start` takes a closure that builds the platform `Player` with the core's event sink. Desktop passes libmpv. Android will pass a Media3 bridge.
+- **Platforms own UI and playback, the core owns logic.** `AppCore::start` takes a closure that builds the platform `Player` with the core's event sink. Desktop passes libmpv; Android passes a Media3 bridge.
 - **Playback never waits on storage.** Player events go through an unbounded channel to a pump task. The pump throttles saves (every 10 s, on seeks, on pause/stop/end) and writes on the blocking pool.
 - **Local-first.** Catalog pages (30 min) and details (6 h) are cached. When a provider fails, a stale copy is served and marked `stale` or `offline`. Library titles open from their stored snapshot even with no provider.
-- **Every user-visible write enqueues a sync operation in the same transaction** (favorites with tombstones, progress with revisions, preferences, provider installs). The sync service will drain `sync_outbox`.
+- **Every user-visible write enqueues a sync operation in the same transaction** (favorites with tombstones, progress with revisions, preferences, provider installs). The sync engine sends the queued operations in `sync_outbox` to your server.
 
 ## Request flow: pressing Play
 

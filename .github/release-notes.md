@@ -1,4 +1,4 @@
-Early release: Windows is the most tested. The Linux packages are built and smoke-tested automatically; the Android TV app comes later.
+This is an early release. Windows is the most tested platform. The Linux packages are built and smoke-tested automatically in CI, and the Android TV app isn't on Releases yet.
 
 ### Which file do I download?
 
@@ -12,12 +12,12 @@ Early release: Windows is the most tested. The Linux packages are built and smok
 | Other Linux | the **`.AppImage`**: install libmpv first (`libmpv2`, `mpv-libs` or `mpv`) |
 | Arch, Manjaro | build it with `packaging/arch/PKGBUILD` |
 
-You can ignore the `.sig` files and `latest.json`: they're for the built-in updater.
+You can ignore the `.sig` files and `latest.json`. They're only used by the built-in updater.
 
 ### First run
 
-- **Windows says "Windows protected your PC"?** The installer isn't code-signed yet. Click **More info → Run anyway**.
-- **Add an add-on** under **Add-ons**: paste a Stremio add-on or Nimbus provider manifest URL. Cinemeta (metadata only) is offered there as a starting point. Nimbus itself doesn't include any content.
+- **Windows says "Windows protected your PC"?** The installer isn't code-signed yet, so click **More info → Run anyway**.
+- **Add an add-on** under **Add-ons**: paste a Stremio add-on or Nimbus provider manifest URL. Cinemeta (metadata only) is offered there as a starting point. Nimbus doesn't come with any content of its own.
 - **Updates:** Settings → About → Check for updates. Updates are signed, and Nimbus only installs ones signed with the project's key.
 - **Ubuntu 22.04 / Mint 21:** their libmpv is too old for Nimbus, so the `.deb` won't install there. A Flatpak is planned.
 

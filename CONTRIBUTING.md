@@ -1,18 +1,18 @@
 # Contributing to Nimbus
 
-Thanks for looking. Nimbus is a small project, so a short issue before a large change saves everyone time.
+Thanks for taking a look. Nimbus is a small project, so if you're planning a big change, please open a short issue first. It saves everyone time.
 
 ## Reporting a bug
 
-Use the **Bug report** issue form. The most useful thing you can attach is the in-app diagnostic report:
+Please use the **Bug report** issue form. The most helpful thing you can add is the in-app diagnostic report:
 
 1. In Nimbus open **Settings → About → Diagnostics → Report a problem…** (during playback you can also press **I** for the stats panel and use it from there).
 2. Describe what happened, read the preview, then choose **Copy and save** or **Save only**.
 3. Paste the report into the issue.
 
-The report is redacted by the app (add-on paths, tokens and similar are removed) and is never sent anywhere automatically. Still read it before you post it publicly. Don't attach your database, and never post an add-on URL that contains a personal key.
+The app redacts the report (add-on paths, tokens and similar are removed) and never sends it anywhere on its own. Still, read it before you post it publicly. Please don't attach your database, and never post an add-on URL that contains a personal key.
 
-Security problems: please don't open a public issue. Use [private vulnerability reporting](https://github.com/nrpeeee/nimbus/security/advisories/new). How Nimbus handles security is described in [docs/SECURITY.md](docs/SECURITY.md).
+If you've found a security problem, please don't open a public issue. Report it privately through [private vulnerability reporting](https://github.com/nrpeeee/nimbus/security/advisories/new). How Nimbus handles security is described in [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Building and testing
 
@@ -25,7 +25,7 @@ cargo fmt --all --check
 cd apps/desktop && pnpm install && pnpm typecheck && pnpm test
 ```
 
-To try the app without any real add-on, run `cargo run -p nimbus-test-fixtures` and add `http://127.0.0.1:7878/stremio/manifest.json` under Add-ons. For UI work in a normal browser, see "UI in a normal browser" in the [README](README.md#try-it).
+To try the app without any real add-on, run `cargo run -p nimbus-test-fixtures` and add `http://127.0.0.1:7878/stremio/manifest.json` under Add-ons. For UI work in a normal browser, see "UI in a normal browser" in the [README](README.md#the-ui-in-a-normal-browser-for-development).
 
 ## Pull requests
 
