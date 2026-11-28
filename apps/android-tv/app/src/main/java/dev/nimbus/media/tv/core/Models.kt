@@ -306,6 +306,7 @@ data class Settings(
     // Account-wide (synced) choices the TV does not show yet; carried so saving here never resets them.
     val watchedPercent: Int = 92,
     val addonSubtitles: Boolean = true,
+    val discordRichPresence: Boolean = true,
     // Desktop-only (local) choice; carried so saving on the TV never changes the field's default.
     val videoHdrOutput: Boolean = false,
 )
@@ -316,7 +317,7 @@ data class ProfileView(
     val id: String,
     val name: String,
     /** `#RRGGBB` */
-    val color: String = "#53D9FF",
+    val color: String = "#F59E0B",
     val hasPin: Boolean = false,
     val isDefault: Boolean = false,
 )

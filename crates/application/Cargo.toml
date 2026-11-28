@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Discord Rich Presence through Discord's local IPC socket (desktop builds turn this on).
+discord = ["dep:discord-rich-presence"]
+
 [dependencies]
 parking_lot.workspace = true
 nimbus-domain.workspace = true
@@ -31,6 +35,7 @@ url.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 sha2.workspace = true
+discord-rich-presence = { workspace = true, optional = true }
 
 [dev-dependencies]
 nimbus-test-fixtures.workspace = true

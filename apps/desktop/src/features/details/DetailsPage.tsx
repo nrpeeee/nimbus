@@ -4,10 +4,13 @@ import { api, isAppError } from '../../services/api'
 import { episodeLabel, fmtDate, fmtTime, pct, typeLabel } from '../../services/format'
 import type { MediaType, PlayableRef, Video } from '../../services/types'
 import { useAppEvents, useAsync, usePlayer, useSettings, useToast } from '../../app/state'
-import { Art, ErrorNotice, Loading, MetaLine, Rating, Spinner } from '../../components/ui'
+import { Art, DetailsSkeleton, ErrorNotice, MetaLine, Rating, Spinner } from '../../components/ui'
 import { onTabKeys } from '../../components/a11y'
 import * as Icon from '../../components/Icons'
 import { SourcesDrawer } from './SourcesDrawer'
+import { useArtwork } from '../../services/artwork'
+import { useAmbient } from '../../services/ambient'
+import { addTitles } from '../../services/titleIndex'
 
 interface DrawerState { target: PlayableRef; title: string; subtitle?: string | null }
 
@@ -31,6 +34,13 @@ export function DetailsPage() {
   })
 
   const d = view.data?.details
+  // Tint the page with the backdrop's color, and show the backdrop once it has loaded (it fades in whole).
+  const backdrop = d?.background ?? d?.poster ?? null
+  const art = useArtwork(backdrop, true)
+  useAmbient(art.ready ? art.tint : null)
+  useEffect(() => {
+    if (d) addTitles([d])
+  }, [d])
   const progressByVideo = useMemo(() => new Map((view.data?.progress ?? []).map((p) => [p.key.videoId, p])), [view.data])
   const seasons = useMemo(() => {
     const s = new Map<number, Video[]>()
@@ -92,7 +102,7 @@ export function DetailsPage() {
     if (t) quickPlay(t)
   }, [d]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (view.loading && !view.data) return <Loading />
+  if (view.loading && !view.data) return <DetailsSkeleton />
   if (view.error) return <div style={{ padding: '20px 32px' }}><ErrorNotice error={view.error} onRetry={view.reload} /></div>
   if (!d) return null
 
@@ -118,7 +128,7 @@ export function DetailsPage() {
 
   return (
     <div className="details">
-      {(d.background ?? d.poster) && <div className="details-backdrop" style={{ backgroundImage: `url("${encodeURI(d.background ?? d.poster!)}")` }} />}
+      {backdrop && art.ready && <div className="details-backdrop" style={{ backgroundImage: `url("${encodeURI(backdrop)}")` }} />}
       <div className="details-body">
         <div className={`details-poster ${d.posterShape ?? 'poster'}`}><Art src={d.poster} alt={d.name} /></div>
         <div className="details-info">

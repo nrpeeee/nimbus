@@ -10,7 +10,7 @@ fn player() -> Option<(MpvPlayer, Arc<Mutex<Vec<PlayerEvent>>>)> {
     let events = Arc::new(Mutex::new(Vec::new()));
     let e2 = events.clone();
     let p = MpvPlayer::new(
-        MpvConfig { headless: true, hardware_decoding: false, embed_window: None },
+        MpvConfig { headless: true, hardware_decoding: false, embed_window: None, surface: None },
         Arc::new(move |e| e2.lock().unwrap().push(e)),
     );
     match p.probe() {

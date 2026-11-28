@@ -193,11 +193,11 @@ fun MpvOverlay(
             val shown = if (pendingSeek >= 0) pendingSeek else position
             Column(
                 Modifier.fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .8f))))
+                    .background(Brush.verticalGradient(0f to Color.Transparent, .45f to Color.Black.copy(alpha = .5f), 1f to Color.Black.copy(alpha = .92f)))
                     .padding(start = 48.dp, end = 48.dp, top = 48.dp, bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                ProgressLine(if (duration > 0) shown.toFloat() / duration else 0f)
+                ProgressLine(if (duration > 0) shown.toFloat() / duration else 0f, thickness = 6.dp)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(formatTime(shown), style = MaterialTheme.typography.bodyMedium, color = Color.White)
                     Text(

@@ -282,6 +282,8 @@ impl Store {
                         out.applied += 1;
                     }
                 }
+                // The profile list lives in the app's profile blob, not in a library: the app applies it.
+                Record::Profile { .. } => {}
                 Record::Preference { key, value, at, .. } => {
                     let Some(field) = key.strip_prefix(&format!("{settings_key}.")) else { continue };
                     let local: Option<String> =
@@ -355,7 +357,7 @@ mod tests {
         let out = s
             .apply_sync_records(
                 &[
-                    Record::Favorite { media: media("nmock:101"), favorite: false, at: old(0), revision: 1 },
+                    Record::Favorite { media: media("nmock:101"), favorite: false, at: old(0), revision: 1, profile: None },
                     Record::Progress {
                         media: media("nmock:101"),
                         video_id: "e1".into(),
@@ -366,6 +368,7 @@ mod tests {
                         at: old(0),
                         hidden_at: None,
                         revision: 1,
+                        profile: None,
                     },
                 ],
                 "settings",
@@ -378,8 +381,8 @@ mod tests {
         let out = s
             .apply_sync_records(
                 &[
-                    Record::Favorite { media: media("nmock:101"), favorite: false, at: far(0), revision: 2 },
-                    Record::Favorite { media: media("nmock:5"), favorite: true, at: far(0), revision: 1 },
+                    Record::Favorite { media: media("nmock:101"), favorite: false, at: far(0), revision: 2, profile: None },
+                    Record::Favorite { media: media("nmock:5"), favorite: true, at: far(0), revision: 1, profile: None },
                     Record::Progress {
                         media: media("nmock:101"),
                         video_id: "e2".into(),
@@ -390,9 +393,10 @@ mod tests {
                         at: far(1),
                         hidden_at: None,
                         revision: 1,
+                        profile: None,
                     },
-                    Record::Preference { key: "settings.theme".into(), value: serde_json::json!("light"), at: far(0), revision: 1 },
-                    Record::Preference { key: "network.approvedHosts".into(), value: serde_json::json!(["x"]), at: far(0), revision: 1 },
+                    Record::Preference { key: "settings.theme".into(), value: serde_json::json!("light"), at: far(0), revision: 1, profile: None },
+                    Record::Preference { key: "network.approvedHosts".into(), value: serde_json::json!(["x"]), at: far(0), revision: 1, profile: None },
                 ],
                 "settings",
             )
@@ -418,6 +422,7 @@ mod tests {
                 at: far(1),
                 hidden_at: Some(far(2)),
                 revision: 2,
+                profile: None,
             }],
             "settings",
         )

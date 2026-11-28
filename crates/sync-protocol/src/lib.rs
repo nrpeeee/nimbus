@@ -27,6 +27,21 @@ pub const MAX_CLOCK_SKEW: Duration = Duration::minutes(5);
 /// Header carrying the device id on every authenticated request.
 pub const DEVICE_HEADER: &str = "x-nimbus-device";
 
+/// The profile every install has; its data is what older apps and servers sync. Operations and records without a
+/// profile belong to it.
+pub const DEFAULT_PROFILE: &str = "default";
+/// [`ClientConfig::features`] entry of a server that keeps every profile separately (operations may carry `profile`,
+/// and `?profiles=1` on the changes endpoints returns extra profiles' records and the profile list).
+pub const FEATURE_PROFILES: &str = "profiles";
+/// Most profiles one account can hold on the server (apps allow 8 per device; this leaves room for a few devices
+/// that each created their own before syncing).
+pub const MAX_ACCOUNT_PROFILES: i64 = 32;
+
+/// A profile id: `default`, or the random lowercase hex ids the apps create (letters, digits, `-` and `_`).
+pub fn valid_profile_id(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
 // ───────────────────────────── media ─────────────────────────────
 
 /// The few fields another device needs to show a synced title before it has
@@ -121,6 +136,11 @@ pub enum Operation {
     /// One settings field, e.g. `settings.theme`.
     #[serde(rename_all = "camelCase")]
     Preference { key: String, value: serde_json::Value, at: DateTime<Utc> },
+    /// A profile's name and color, or its removal (`deleted`), which also removes everything stored for it. PINs are
+    /// never synced: a short numeric PIN's hash is easy to brute-force, so each device keeps its own.
+    /// Only sent to servers that list [`FEATURE_PROFILES`].
+    #[serde(rename_all = "camelCase")]
+    Profile { profile_id: String, name: String, color: String, deleted: bool, at: DateTime<Utc> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -135,18 +155,28 @@ pub enum InvalidOperation {
     BadKey(String),
     #[error("poster must be an http(s) URL")]
     BadPoster,
+    #[error("profile id {0:?} is not valid")]
+    BadProfile(String),
 }
 
 impl Operation {
     pub fn at(&self) -> DateTime<Utc> {
         match self {
-            Self::Favorite { at, .. } | Self::Progress { at, .. } | Self::HideProgress { at, .. } | Self::Preference { at, .. } => *at,
+            Self::Favorite { at, .. }
+            | Self::Progress { at, .. }
+            | Self::HideProgress { at, .. }
+            | Self::Preference { at, .. }
+            | Self::Profile { at, .. } => *at,
         }
     }
 
     pub fn at_mut(&mut self) -> &mut DateTime<Utc> {
         match self {
-            Self::Favorite { at, .. } | Self::Progress { at, .. } | Self::HideProgress { at, .. } | Self::Preference { at, .. } => at,
+            Self::Favorite { at, .. }
+            | Self::Progress { at, .. }
+            | Self::HideProgress { at, .. }
+            | Self::Preference { at, .. }
+            | Self::Profile { at, .. } => at,
         }
     }
 
@@ -192,6 +222,20 @@ impl Operation {
                 Ok(())
             }
             Self::HideProgress { .. } => Ok(()),
+            Self::Profile { profile_id, name, color, .. } => {
+                // The default profile always exists and can't be renamed or removed through sync.
+                if !valid_profile_id(profile_id) || profile_id == DEFAULT_PROFILE {
+                    return Err(InvalidOperation::BadProfile(profile_id.clone()));
+                }
+                let n = name.trim();
+                if n.is_empty() || n.chars().count() > 24 || n.chars().any(char::is_control) {
+                    return Err(InvalidOperation::TooLong("name"));
+                }
+                if !(color.len() == 7 && color.starts_with('#') && color[1..].chars().all(|c| c.is_ascii_hexdigit())) {
+                    return Err(InvalidOperation::OutOfRange("color"));
+                }
+                Ok(())
+            }
             Self::Preference { key, value, .. } => {
                 if !valid_pref_key(key) {
                     return Err(InvalidOperation::BadKey(key.clone()));
@@ -249,6 +293,17 @@ pub struct PushOp {
     /// Idempotency key: sending the same operation twice applies it once.
     pub operation_id: Uuid,
     pub op: Operation,
+    /// Which profile the change belongs to; absent means [`DEFAULT_PROFILE`] (all an older app ever sends).
+    /// Ignored for [`Operation::Profile`], which names its profile itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+impl PushOp {
+    /// The profile this operation's data belongs to.
+    pub fn profile_id(&self) -> &str {
+        self.profile.as_deref().unwrap_or(DEFAULT_PROFILE)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -339,6 +394,15 @@ pub struct ClientConfig {
     /// Sent as `audience` on token requests for providers that need it.
     #[serde(default)]
     pub audience: Option<String>,
+    /// Optional capabilities this server has, such as [`FEATURE_PROFILES`]. Older servers send none.
+    #[serde(default)]
+    pub features: Vec<String>,
+}
+
+impl ClientConfig {
+    pub fn supports(&self, feature: &str) -> bool {
+        self.features.iter().any(|f| f == feature)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -369,7 +433,15 @@ pub enum ErrorCode {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Record {
     #[serde(rename_all = "camelCase")]
-    Favorite { media: SyncMedia, favorite: bool, at: DateTime<Utc>, revision: i64 },
+    Favorite {
+        media: SyncMedia,
+        favorite: bool,
+        at: DateTime<Utc>,
+        revision: i64,
+        /// Set only for extra profiles, and only to apps that asked for them (`?profiles=1`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+    },
     #[serde(rename_all = "camelCase")]
     Progress {
         media: SyncMedia,
@@ -383,9 +455,33 @@ pub enum Record {
         #[serde(default)]
         hidden_at: Option<DateTime<Utc>>,
         revision: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
-    Preference { key: String, value: serde_json::Value, at: DateTime<Utc>, revision: i64 },
+    Preference {
+        key: String,
+        value: serde_json::Value,
+        at: DateTime<Utc>,
+        revision: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+    },
+    /// A profile in the account's list (only to apps that asked for profiles).
+    #[serde(rename_all = "camelCase")]
+    Profile { profile_id: String, name: String, color: String, deleted: bool, at: DateTime<Utc>, revision: i64 },
+}
+
+impl Record {
+    /// Which profile a data record belongs to ([`DEFAULT_PROFILE`] when unset); `None` for the profile list itself.
+    pub fn profile_id(&self) -> Option<&str> {
+        match self {
+            Self::Favorite { profile, .. } | Self::Progress { profile, .. } | Self::Preference { profile, .. } => {
+                Some(profile.as_deref().unwrap_or(DEFAULT_PROFILE))
+            }
+            Self::Profile { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -482,12 +578,12 @@ mod tests {
     #[test]
     fn wire_format_is_stable() {
         let op =
-            PushOp { operation_id: Uuid::from_u128(7), op: Operation::HideProgress { media_id: "nmock:1".parse().unwrap(), at: t(0) } };
+            PushOp { operation_id: Uuid::from_u128(7), op: Operation::HideProgress { media_id: "nmock:1".parse().unwrap(), at: t(0) }, profile: None };
         let v = serde_json::to_value(&op).unwrap();
         assert_eq!(v["op"]["kind"], "hideProgress");
         assert_eq!(v["op"]["mediaId"], "nmock:1");
         assert_eq!(serde_json::from_value::<PushOp>(v).unwrap(), op);
-        let r = Record::Favorite { media: media(), favorite: false, at: t(0), revision: 3 };
+        let r = Record::Favorite { media: media(), favorite: false, at: t(0), revision: 3, profile: None };
         let v = serde_json::to_value(&r).unwrap();
         assert_eq!(v["kind"], "favorite");
         assert_eq!(v["media"]["mediaType"], "movie");
@@ -520,5 +616,36 @@ mod tests {
         assert_eq!(m.poster, None, "a poster the policy rejects stays on the device");
         s.poster = Some("https://img/p.jpg".into());
         assert_eq!(SyncMedia::from_summary(&s, |_| true).poster.as_deref(), Some("https://img/p.jpg"));
+    }
+
+    #[test]
+    fn profiles_are_optional_on_the_wire() {
+        // An older app's operation (no profile) still parses and means the main profile.
+        let old = r#"{"operationId":"00000000-0000-0000-0000-000000000007","op":{"kind":"hideProgress","mediaId":"nmock:1","at":"2026-01-01T00:00:00Z"}}"#;
+        let op: PushOp = serde_json::from_str(old).unwrap();
+        assert_eq!(op.profile_id(), DEFAULT_PROFILE);
+        // Main-profile data looks exactly as before, so older apps and servers see nothing new.
+        let r = Record::Favorite { media: media(), favorite: true, at: t(0), revision: 1, profile: None };
+        assert!(!serde_json::to_string(&r).unwrap().contains("profile"));
+        assert_eq!(r.profile_id(), Some(DEFAULT_PROFILE));
+        let r = Record::Preference { key: "settings.theme".into(), value: serde_json::json!("dark"), at: t(0), revision: 1, profile: Some("ab12".into()) };
+        let back: Record = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        assert_eq!(back.profile_id(), Some("ab12"));
+        // A config without features (an older server) supports none.
+        let cfg: ClientConfig = serde_json::from_str(r#"{"protocol":"nimbus-sync/1","issuer":"i","clientId":"c","scopes":[]}"#).unwrap();
+        assert!(!cfg.supports(FEATURE_PROFILES));
+    }
+
+    #[test]
+    fn profile_operations_are_checked() {
+        let p = |id: &str, name: &str, color: &str| Operation::Profile { profile_id: id.into(), name: name.into(), color: color.into(), deleted: false, at: t(0) };
+        assert!(p("3f9a0c", "Kids", "#F59E0B").validate().is_ok());
+        assert!(p("default", "Main", "#F59E0B").validate().is_err(), "the main profile can't be renamed or removed by sync");
+        assert!(p("../x", "Kids", "#F59E0B").validate().is_err());
+        assert!(p("3f9a0c", "  ", "#F59E0B").validate().is_err());
+        assert!(p("3f9a0c", "A name that is far too long", "#F59E0B").validate().is_err());
+        assert!(p("3f9a0c", "Kids", "red").validate().is_err());
+        assert!(valid_profile_id("default") && valid_profile_id("a1b2c3") && !valid_profile_id("") && !valid_profile_id("UPPER"));
+        assert!(!valid_profile_id(&"a".repeat(65)));
     }
 }

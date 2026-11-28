@@ -37,7 +37,9 @@ On Windows the shell hands mpv the main window's `HWND` (`--wid`) and makes the 
 - Meter: the pill in the bottom bar shows download speed and seconds buffered ahead; it turns amber under 4 s of buffer, and shows "idle" when mpv has enough buffered that nothing is being fetched.
 - Escape hatch: start the app with `NIMBUS_SEPARATE_PLAYER_WINDOW=1` to use mpv's own window instead.
 
-Linux and macOS still use mpv's own window (`wid` has no Wayland equivalent; a render-API integration would be needed there).
+Linux draws video inside the app window with mpv's render API. libmpv is told `vo=libmpv`; the main window's webview is moved into a `GtkOverlay` above a `GtkGLArea`, the webview and window are made transparent, and mpv renders each frame into the area's framebuffer (`apps/desktop/src-tauri/src/linux_video.rs`, `crates/playback-mpv/src/render.rs`). The GL function loader is GLX on X11 and EGL on Wayland. A native display handle is only passed to mpv when a `/dev/dri/renderD*` node exists, because libva crashes without one. If the surface can't be attached, playback falls back to mpv's own window. Set `NIMBUS_SEPARATE_PLAYER_WINDOW=1` to force the separate window. The window needs an RGBA visual (any compositing desktop has one).
+
+macOS still uses mpv's own window.
 
 ### Stats, buffering and subtitles
 

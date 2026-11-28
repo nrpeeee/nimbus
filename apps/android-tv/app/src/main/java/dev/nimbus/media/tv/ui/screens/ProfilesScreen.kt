@@ -55,12 +55,12 @@ import kotlinx.coroutines.launch
 @Composable
 fun ProfileAvatar(profile: ProfileView, size: Dp, modifier: Modifier = Modifier) {
     val color = remember(profile.color) {
-        runCatching { Color(("FF" + profile.color.removePrefix("#")).toLong(16)) }.getOrDefault(Color(0xFF53D9FF))
+        runCatching { Color(("FF" + profile.color.removePrefix("#")).toLong(16)) }.getOrDefault(Color(0xFFF59E0B))
     }
     Box(modifier.size(size).clip(CircleShape).background(color), contentAlignment = Alignment.Center) {
         Text(
             profile.name.trim().take(1).uppercase().ifEmpty { "?" },
-            color = Color(0xFF0A1020),
+            color = Color(0xFF090B10),
             fontSize = (size.value * 0.46f).sp,
             fontWeight = FontWeight.ExtraBold,
         )
@@ -188,13 +188,13 @@ fun ProfilesPanel(core: Core, compact: Boolean = false) {
     val device = if (compact) "this device" else "this TV"
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text(
-            "Each profile has its own saved titles, history and settings. Add-ons are shared. The main profile keeps syncing; the others stay on $device. A PIN stops someone opening a profile by accident; it isn't strong security.",
+            "Each profile has its own saved titles, history and settings. Add-ons are shared. When you sign in to sync, every profile and its library follow your account; PINs stay on $device. A PIN stops someone opening a profile by accident; it isn't strong security.",
             color = Neon.c.muted, style = MaterialTheme.typography.bodyMedium,
         )
         view.profiles.forEach { p ->
             val active = p.id == view.activeId
             val nameText = p.name + if (active) " · in use" else ""
-            val detail = (if (p.isDefault) "Main profile · syncs with your account" else if (compact) "This device only" else "This TV only") +
+            val detail = (if (p.isDefault) "Main profile" else "Own library and settings") +
                 if (p.hasPin) " · PIN" else ""
             val startSet: () -> Unit = { action = p.id to PinAction.Set; newPin = ""; currentPin = "" }
             val startRemove: () -> Unit = { action = p.id to PinAction.Remove; newPin = ""; currentPin = "" }

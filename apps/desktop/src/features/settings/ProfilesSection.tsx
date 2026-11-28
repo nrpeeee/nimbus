@@ -5,7 +5,7 @@ import { useToast } from '../../app/state'
 import { Avatar, useProfiles } from '../../app/profiles'
 import * as Icon from '../../components/Icons'
 
-const COLORS = ['#53D9FF', '#B58CFF', '#FF8FA3', '#FFC857', '#7EE081', '#FF9F5A', '#6EA8FF', '#E07EE0']
+const COLORS = ['#F59E0B', '#FB7185', '#34D399', '#60A5FA', '#FDBA74', '#2DD4BF', '#F472B6', '#A3E635']
 
 function Swatches({ value, onPick }: { value: string; onPick: (c: string) => void }) {
   return (
@@ -89,7 +89,7 @@ export function ProfilesSection() {
         <div>
           <div className="label">Who's watching</div>
           <div className="help">
-            Each profile has its own saved titles, watch history and settings, so everyone gets their own Continue Watching. Add-ons are shared. The main profile keeps syncing with your account; other profiles stay on this device. A PIN keeps someone from opening a profile by accident; it isn't strong security.
+            Each profile has its own saved titles, watch history and settings, so everyone gets their own Continue Watching. Add-ons are shared. When you sign in to sync, every profile and its library follow your account to your other devices. PINs stay on the device where you set them. A PIN keeps someone from opening a profile by accident; it isn't strong security.
           </div>
         </div>
       </div>
@@ -104,7 +104,7 @@ export function ProfilesSection() {
                 <span className="nm">
                   {p.name} {active && <span className="chip accent">In use</span>} {p.hasPin && <span className="chip"><Icon.Shield /> PIN</span>}
                 </span>
-                <span className="faint" style={{ fontSize: 12.5 }}>{p.isDefault ? 'Main profile · syncs with your account' : 'This device only'}</span>
+                <span className="faint" style={{ fontSize: 12.5 }}>{p.isDefault ? 'Main profile' : 'Own library and settings'}</span>
               </div>
               <div className="acts">
                 <button className="btn sm" onClick={() => (editing === p.id ? setEditing(null) : beginEdit(p))}>Edit</button>
@@ -125,7 +125,7 @@ export function ProfilesSection() {
               )}
               {pinOpen && pinAction && (
                 <form className="profile-edit" onSubmit={(e) => (e.preventDefault(), submitPin(p))}>
-                  {pinAction.mode === 'delete' && <span className="muted" style={{ fontSize: 13 }}>Delete {p.name} and everything in it?</span>}
+                  {pinAction.mode === 'delete' && <span className="muted" style={{ fontSize: 13 }}>Delete {p.name} and everything in it, on every synced device too?</span>}
                   {p.hasPin && (
                     <input className="input" type="password" inputMode="numeric" autoComplete="off" placeholder="Current PIN" value={curPin} onChange={(e) => setCurPin(digits(e.target.value))} aria-label="Current PIN" style={{ width: 140 }} />
                   )}

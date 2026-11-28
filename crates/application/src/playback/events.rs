@@ -90,6 +90,13 @@ pub(crate) fn spawn_event_pump(core: Arc<AppCore>, mut rx: mpsc::UnboundedReceiv
                 }
                 _ => {}
             }
+            // Discord Rich Presence: shown while playing (and through buffering), cleared on pause, stop and end. Position
+            // ticks only reach Discord after a seek, a new title or a periodic refresh.
+            match &ev {
+                PlayerEvent::StateChanged { state } => core.presence_sync(Some(*state), true).await,
+                PlayerEvent::Position { .. } => core.presence_sync(None, false).await,
+                _ => {}
+            }
             core.emit(AppEvent::Player { event: ev });
             if let Some(reason) = trouble {
                 // A drop part-way through gets one quiet retry; everything else (or a second failure) moves on.

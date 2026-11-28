@@ -20,7 +20,15 @@ Android TV ──┘          (Axum)         └─ PostgreSQL
 
 ## Profiles and sync
 
-Only the **main profile** syncs. Extra profiles (Settings → Profiles) are local to the device: their saved titles, history and settings live in their own database files under `profiles/` in the data folder, nothing from them is queued for the sync server, and they are not part of "Delete cloud data". Add-ons, network approvals and the sync account belong to the device, not to a profile. Syncing every profile would mean carrying a profile id in every sync operation and in the server's tables; that is not built.
+Every profile syncs. Each extra profile (Settings → Profiles) keeps its saved titles, history and settings in its own database file under `profiles/` in the data folder and its own queue of changes; the sync engine sends each queue tagged with the profile's id, so the server keeps each profile's library apart. The profile list itself (id, name, color, and deletions) syncs too, so a profile made on one device appears on the others.
+
+- **PINs never leave the device.** A profile that arrives from another device has no PIN until you set one here.
+- **Deleting a profile deletes it everywhere**, including its library on the server. A device that was offline and still sends changes for it has them refused (`superseded`); a device that was using it moves to the main profile.
+- **Renames and colors** merge like everything else: the newest change wins.
+- **Limits:** 32 profiles per account on the server, and the app's own limit per device; a profile beyond this device's limit stays on the server and isn't shown here.
+- Add-ons, network approvals and the sync account belong to the device, not to a profile. "Delete cloud data" removes every profile's data.
+
+**Compatibility.** A server advertises profile support with `"features": ["profiles"]` in `/v1/client-config`, and the app re-reads that once per run. Against an older server, only the main profile syncs and other profiles' changes wait in their queues. Old apps keep working against a new server: without `?profiles=1` the server sends only the main profile's records, exactly as before. The first time a device syncs with profile support, it queues every profile's whole library and reads the account from the start once.
 
 ## How changes merge
 
@@ -188,8 +196,8 @@ Then use `http://127.0.0.1:8787` as the sync server. Notes from running it under
 
 ```bash
 eval "$(scripts/test-postgres.sh)"
-cargo test -p nimbus-sync-server     # API: auth, merging, cursors under concurrent pushes, revocation, deletion
-cargo test -p nimbus-application --test sync_e2e   # two app instances syncing end to end
+cargo test -p nimbus-sync-server     # API: auth, merging, cursors under concurrent pushes, revocation, deletion, profiles
+cargo test -p nimbus-application --test sync_e2e   # two app instances syncing end to end, extra profiles included
 ```
 
 Without `NIMBUS_TEST_DATABASE_URL` these tests skip themselves.
@@ -200,12 +208,12 @@ Without `NIMBUS_TEST_DATABASE_URL` these tests skip themselves.
 
 | | |
 |---|---|
-| `GET /v1/client-config` | Issuer, client id, scopes |
+| `GET /v1/client-config` | Issuer, client id, scopes, features (`profiles`) |
 | `POST /v1/devices/register` | Register or rename this device |
 | `GET /v1/devices` | This account's devices |
 | `DELETE /v1/devices/{id}` | Revoke a device |
-| `POST /v1/sync/changes` | Push up to 500 operations |
-| `GET /v1/sync/changes?cursor=` | Records changed after the cursor (pages of up to 500) |
+| `POST /v1/sync/changes` | Push up to 500 operations (each may name a `profile`) |
+| `GET /v1/sync/changes?cursor=` | Records changed after the cursor (pages of up to 500); add `&profiles=1` for every profile and the profile list |
 | `GET /v1/sync/snapshot` | Same, from the beginning |
 | `GET /v1/account` | Display name and counts (needs a signed-in device) |
 | `DELETE /v1/account/data` | Delete everything for this account (needs a signed-in device) |

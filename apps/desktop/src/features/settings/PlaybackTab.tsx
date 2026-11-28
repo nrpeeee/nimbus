@@ -1,7 +1,7 @@
 import type { AsyncState } from '../../app/state'
 import type { AppStatus, Settings } from '../../services/types'
 import { LangEditor, RangeField } from './controls'
-import { BITRATE_LIMITS, CODECS, HDR_CHOICES, RESOLUTIONS, TORRENT_PROFILES } from './choices'
+import { BITRATE_LIMITS, CODECS, HDR_CHOICES, ON_OFF, RESOLUTIONS, TORRENT_PROFILES } from './choices'
 
 export function PlaybackTab({ settings, update, status }: {
   settings: Settings
@@ -20,7 +20,7 @@ export function PlaybackTab({ settings, update, status }: {
           <div className="ctl">
             <div className="seg">
               {RESOLUTIONS.map((r) => (
-                <button key={r.label} className={settings.preferredResolution === r.v ? 'active' : ''} onClick={() => update({ preferredResolution: r.v })}>{r.label}</button>
+                <button key={r.label} className={settings.preferredResolution === r.v ? 'active' : ''} aria-pressed={settings.preferredResolution === r.v} onClick={() => update({ preferredResolution: r.v })}>{r.label}</button>
               ))}
             </div>
           </div>
@@ -33,7 +33,7 @@ export function PlaybackTab({ settings, update, status }: {
           <div className="ctl">
             <div className="seg">
               {CODECS.map((c) => (
-                <button key={c.label} className={settings.preferredCodec === c.v ? 'active' : ''} onClick={() => update({ preferredCodec: c.v })}>{c.label}</button>
+                <button key={c.label} className={settings.preferredCodec === c.v ? 'active' : ''} aria-pressed={settings.preferredCodec === c.v} onClick={() => update({ preferredCodec: c.v })}>{c.label}</button>
               ))}
             </div>
           </div>
@@ -46,7 +46,7 @@ export function PlaybackTab({ settings, update, status }: {
           <div className="ctl">
             <div className="seg">
               {HDR_CHOICES.map((h) => (
-                <button key={h.v} className={settings.hdrPreference === h.v ? 'active' : ''} onClick={() => update({ hdrPreference: h.v })}>{h.label}</button>
+                <button key={h.v} className={settings.hdrPreference === h.v ? 'active' : ''} aria-pressed={settings.hdrPreference === h.v} onClick={() => update({ hdrPreference: h.v })}>{h.label}</button>
               ))}
             </div>
           </div>
@@ -59,7 +59,7 @@ export function PlaybackTab({ settings, update, status }: {
           <div className="ctl">
             <div className="seg">
               {BITRATE_LIMITS.map((b) => (
-                <button key={b.label} className={settings.maxBitrateMbps === b.v ? 'active' : ''} onClick={() => update({ maxBitrateMbps: b.v })}>{b.label}</button>
+                <button key={b.label} className={settings.maxBitrateMbps === b.v ? 'active' : ''} aria-pressed={settings.maxBitrateMbps === b.v} onClick={() => update({ maxBitrateMbps: b.v })}>{b.label}</button>
               ))}
             </div>
           </div>
@@ -113,6 +113,19 @@ export function PlaybackTab({ settings, update, status }: {
           </div>
           <div className="ctl"><input className="switch" type="checkbox" checked={settings.hardwareDecoding} onChange={(e) => update({ hardwareDecoding: e.target.checked })} aria-label="Hardware decoding" /></div>
         </div>
+        <div className="set-row">
+          <div>
+            <div className="label">Discord Rich Presence</div>
+            <div className="help">Show what you're watching on your Discord profile.</div>
+          </div>
+          <div className="ctl">
+            <div className="seg" role="group" aria-label="Discord Rich Presence">
+              {ON_OFF.map((o) => (
+                <button key={o.label} className={settings.discordRichPresence === o.v ? 'active' : ''} aria-pressed={settings.discordRichPresence === o.v} onClick={() => update({ discordRichPresence: o.v })}>{o.label}</button>
+              ))}
+            </div>
+          </div>
+        </div>
       </div>
 
       <div className="card set-group">
@@ -142,7 +155,7 @@ export function PlaybackTab({ settings, update, status }: {
                 <div className="ctl">
                   <div className="seg">
                     {TORRENT_PROFILES.map((p) => (
-                      <button key={p.v} className={settings.torrentProfile === p.v ? 'active' : ''} onClick={() => update({ torrentProfile: p.v })}>{p.label}</button>
+                      <button key={p.v} className={settings.torrentProfile === p.v ? 'active' : ''} aria-pressed={settings.torrentProfile === p.v} onClick={() => update({ torrentProfile: p.v })}>{p.label}</button>
                     ))}
                   </div>
                 </div>

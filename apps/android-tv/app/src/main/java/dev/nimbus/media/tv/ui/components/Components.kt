@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.ImeAction
@@ -101,24 +102,36 @@ fun MessageBox(title: String, body: String? = null, modifier: Modifier = Modifie
     }
 }
 
-/** The cloud-and-play mark, drawn with the brand gradient. */
+/**
+ * The Nimbus logo: an amber rounded square holding a cloud with a play triangle cut out of it. Same geometry and colors
+ * as the desktop app's NimbusLogo (apps/desktop/src/components/NimbusLogo.tsx); keep the two in step.
+ */
 @Composable
 fun BrandMark(size: Dp = 32.dp) {
-    val c = Neon.c
-    val paths = remember {
-        val p = androidx.compose.ui.graphics.vector.PathParser()
-        p.parsePathString("M9.2 26.5h14.1a6.7 6.7 0 0 0 1.6-13.2 9 9 0 0 0-17.3 1.6A5.9 5.9 0 0 0 9.2 26.5Z").toPath() to
-            androidx.compose.ui.graphics.vector.PathParser()
-                .parsePathString("M14 15.3v7.4c0 .6.7 1 1.2.7l6-3.7c.5-.3.5-1 0-1.3l-6-3.7c-.5-.3-1.2 0-1.2.6Z").toPath()
+    val mark = remember {
+        androidx.compose.ui.graphics.vector.PathParser()
+            .parsePathString(
+                "M10.4 24H21.6A4.4 4.4 0 1 0 22.56 15.31A6.6 6.6 0 1 0 9.44 15.31A4.4 4.4 0 1 0 10.4 24Z" +
+                    "M15.15 13.46Q14.20 12.90 14.20 14.00L14.20 19.40Q14.20 20.50 15.15 19.94L19.65 17.26Q20.60 16.70 19.65 16.14Z",
+            )
+            .toPath()
+            .apply { fillType = androidx.compose.ui.graphics.PathFillType.EvenOdd }
     }
     Canvas(Modifier.size(size)) {
         val s = this.size.width / 32f
         scale(s, s, pivot = androidx.compose.ui.geometry.Offset.Zero) {
-            drawPath(paths.first, Brush.linearGradient(listOf(c.accent, c.violet), end = androidx.compose.ui.geometry.Offset(32f, 32f)))
-            drawPath(paths.second, c.bg)
+            drawRoundRect(BrandAmber, cornerRadius = androidx.compose.ui.geometry.CornerRadius(8f, 8f), size = androidx.compose.ui.geometry.Size(32f, 32f))
+            // the desktop logo's transform: translate(-3.2 -3.2) scale(1.2)
+            translate(-3.2f, -3.2f) {
+                scale(1.2f, 1.2f, pivot = androidx.compose.ui.geometry.Offset.Zero) { drawPath(mark, BrandInk) }
+            }
         }
     }
 }
+
+/** The logo's own colors: fixed, not themed, so the mark looks the same everywhere (like the app icon). */
+private val BrandAmber = Color(0xFFF59E0B)
+private val BrandInk = Color(0xFF090B10)
 
 /** Primary/secondary buttons in the neon style. Focusable clickable rows work on Fire TV where the TV Material button did not. */
 @Composable
@@ -134,17 +147,24 @@ fun NeonButton(
     var focused by remember { mutableStateOf(false) }
     val fg = when {
         !enabled -> c.faint
-        focused -> c.onAccent
-        primary -> c.accent
-        else -> c.text2
+        focused || primary -> c.onAccent
+        else -> c.text
     }
+    val bg = when {
+        !enabled -> c.surface
+        focused -> c.violet // the lighter amber: focus reads clearly on top of a solid amber primary too
+        primary -> c.accent
+        else -> c.surface2
+    }
+    val shape = RoundedCornerShape(50)
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (!enabled) c.surface else if (focused) c.accent else if (primary) c.accent.copy(alpha = .18f) else c.surface2)
+            .clip(shape)
+            .background(bg)
+            .then(if (focused) Modifier.border(2.dp, c.text.copy(alpha = .9f), shape) else Modifier)
             .onFocusChanged { focused = it.isFocused }
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 10.dp),
+            .padding(horizontal = 22.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -169,7 +189,7 @@ fun Art(url: String?, name: String, modifier: Modifier = Modifier, contentScale:
     val c = Neon.c
     val fallback = @Composable {
         Box(
-            Modifier.fillMaxSize().background(Brush.linearGradient(listOf(c.surface2, c.accent.copy(alpha = .22f), c.violet.copy(alpha = .28f)))),
+            Modifier.fillMaxSize().background(Brush.linearGradient(listOf(c.accent.copy(alpha = .16f), c.surface2, c.surface))),
             contentAlignment = Alignment.Center,
         ) { Text(name, modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.titleSmall, color = c.text, maxLines = 3) }
     }
@@ -188,10 +208,11 @@ fun Art(url: String?, name: String, modifier: Modifier = Modifier, contentScale:
 }
 
 @Composable
-fun ProgressLine(fraction: Float, modifier: Modifier = Modifier) {
+fun ProgressLine(fraction: Float, modifier: Modifier = Modifier, thickness: Dp = 3.dp) {
     val c = Neon.c
-    Box(modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(c.text.copy(alpha = .18f))) {
-        Box(Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(4.dp).background(c.grad))
+    val shape = RoundedCornerShape(if (thickness > 3.dp) 50 else 0)
+    Box(modifier.fillMaxWidth().height(thickness).clip(shape).background(Color.White.copy(alpha = .16f))) {
+        Box(Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(thickness).clip(shape).background(c.accent))
     }
 }
 
@@ -220,16 +241,17 @@ fun PosterCard(
             modifier = Modifier.width(w).height(h).rememberedFocus(focusId, initialFocus).onFocusChanged { focused = it.isFocused },
             shape = CardDefaults.shape(RoundedCornerShape(12.dp)),
             colors = CardDefaults.colors(containerColor = c.surface2),
-            scale = CardDefaults.scale(focusedScale = 1.06f),
+            scale = CardDefaults.scale(focusedScale = 1.05f),
             border = CardDefaults.border(
-                focusedBorder = Border(BorderStroke(3.dp, Brush.linearGradient(listOf(c.accent, c.violet))), shape = RoundedCornerShape(12.dp)),
+                focusedBorder = Border(BorderStroke(2.dp, c.accent), shape = RoundedCornerShape(12.dp)),
             ),
-            glow = CardDefaults.glow(focusedGlow = androidx.tv.material3.Glow(c.accent.copy(alpha = .45f), 18.dp)),
+            glow = CardDefaults.glow(focusedGlow = androidx.tv.material3.Glow(c.accent.copy(alpha = .35f), 20.dp)),
         ) {
             Box(Modifier.fillMaxSize()) {
                 Art(item.poster, item.name, Modifier.fillMaxSize())
                 if (progress != null && progress > 0f) {
-                    Box(Modifier.align(Alignment.BottomCenter).padding(8.dp)) { ProgressLine(progress) }
+                    // pinned to the bottom edge, like the desktop's Continue Watching cards
+                    Box(Modifier.align(Alignment.BottomCenter)) { ProgressLine(progress) }
                 }
             }
         }

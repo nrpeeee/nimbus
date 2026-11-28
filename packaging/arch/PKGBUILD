@@ -48,8 +48,14 @@ build() {
 package() {
   cd "$srcdir/nimbus"
   install -Dm755 target/release/nimbus-desktop "$pkgdir/usr/bin/nimbus"
-  install -Dm644 apps/desktop/src-tauri/icons/128x128.png "$pkgdir/usr/share/icons/hicolor/128x128/apps/nimbus.png"
-  install -Dm644 apps/desktop/src-tauri/icons/128x128@2x.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/nimbus.png"
+  local icons=apps/desktop/src-tauri/icons
+  install -Dm644 $icons/32x32.png "$pkgdir/usr/share/icons/hicolor/32x32/apps/nimbus.png"
+  install -Dm644 $icons/64x64.png "$pkgdir/usr/share/icons/hicolor/64x64/apps/nimbus.png"
+  install -Dm644 $icons/128x128.png "$pkgdir/usr/share/icons/hicolor/128x128/apps/nimbus.png"
+  install -Dm644 $icons/128x128@2x.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/nimbus.png"
+  install -Dm644 $icons/icon.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/nimbus.png"
+  # the vector logo, so launchers and docks stay sharp at any size and scale factor
+  install -Dm644 $icons/logo.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/nimbus.svg"
 
   install -d "$pkgdir/usr/share/applications"
   cat > "$pkgdir/usr/share/applications/nimbus.desktop" <<'EOF'

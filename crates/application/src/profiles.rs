@@ -3,8 +3,12 @@
 //! Each profile has its own saved titles, watch history, Continue Watching and settings. The **default**
 //! profile is the original one: its data lives in the main database, so everything that already worked
 //! (sync, add-ons, existing data) is unchanged and nothing had to be migrated. Every extra profile gets a
-//! small database file of its own under `profiles/`, with the same layout, and never talks to the sync server.
+//! small database file of its own under `profiles/`, with the same layout and its own sync queue.
 //! Add-ons, network approvals and the sync account are shared by the whole device.
+//!
+//! With a sync server that keeps profiles apart (`FEATURE_PROFILES`), every profile syncs: the list itself (name and
+//! color, never the PIN) and each profile's library and settings, tagged with its id. Against an older server only
+//! the default profile syncs, as before, and the others' changes wait in their queues.
 //!
 //! A PIN is a convenience lock that keeps someone from opening a profile by accident (a child on the grown-ups'
 //! profile), not protection against anyone who can read the files on the device.
@@ -23,7 +27,7 @@ pub const DEFAULT_ID: &str = "default";
 const KEY: &str = "profiles";
 const DIR: &str = "profiles";
 pub const MAX_PROFILES: usize = 8;
-const PALETTE: &[&str] = &["#53D9FF", "#B58CFF", "#FF8FA3", "#FFC857", "#7EE081", "#FF9F5A", "#6EA8FF", "#E07EE0"];
+const PALETTE: &[&str] = &["#F59E0B", "#FB7185", "#34D399", "#60A5FA", "#FDBA74", "#2DD4BF", "#F472B6", "#A3E635"];
 const PIN_ROUNDS: u32 = 20_000;
 const MAX_PIN_TRIES: u32 = 5;
 const LOCKOUT: Duration = Duration::from_secs(30);
@@ -39,6 +43,25 @@ struct Record {
     #[serde(default)]
     pin_hash: Option<String>,
     created_at: String,
+    /// When the name or color last changed (or the profile was created), for merging with other devices: the newest
+    /// change wins. Unset on profiles from before sync covered them; `created_at` stands in.
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+impl Record {
+    fn changed_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        chrono::DateTime::parse_from_rfc3339(self.updated_at.as_deref().unwrap_or(&self.created_at)).ok().map(|t| t.to_utc())
+    }
+}
+
+/// A profile as the sync server describes it.
+pub(crate) struct RemoteProfile {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub deleted: bool,
+    pub at: chrono::DateTime<chrono::Utc>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -150,10 +173,6 @@ impl AppCore {
         self.profile.read().store.clone().unwrap_or_else(|| self.store.clone())
     }
 
-    pub(crate) fn active_profile_is_default(&self) -> bool {
-        self.profile.read().id == DEFAULT_ID
-    }
-
     pub(crate) fn active_profile_id(&self) -> String {
         self.profile.read().id.clone()
     }
@@ -170,6 +189,7 @@ impl AppCore {
                     pin_salt: None,
                     pin_hash: None,
                     created_at: chrono::Utc::now().to_rfc3339(),
+                    updated_at: None,
                 },
             );
         }
@@ -195,6 +215,135 @@ impl AppCore {
                 .map_err(|e| AppError::new(ErrorCode::Storage, format!("can't create the profiles folder: {e}")))?;
         }
         Ok(Arc::new(Mutex::new(Store::open_profile(&path)?)))
+    }
+
+    /// The extra profiles on this device (everything but the default one).
+    pub(crate) fn extra_profile_ids(&self) -> Vec<String> {
+        self.load_blob().profiles.into_iter().filter(|p| p.id != DEFAULT_ID).map(|p| p.id).collect()
+    }
+
+    /// The database of an extra profile: the open one if it is in use, otherwise a new connection to its file.
+    pub(crate) fn store_for_profile(&self, id: &str) -> AppResult<Arc<Mutex<Store>>> {
+        {
+            let p = self.profile.read();
+            if p.id == id
+                && let Some(s) = &p.store
+            {
+                return Ok(s.clone());
+            }
+        }
+        self.open_profile_store(id)
+    }
+
+    /// Queue a change to the profile list for sync (servers that keep profiles apart), and record its time.
+    fn queue_profile_sync(&self, rec: &mut Record, deleted: bool) {
+        let at = chrono::Utc::now().to_rfc3339();
+        rec.updated_at = Some(at.clone());
+        let (id, name, color) = (rec.id.clone(), rec.name.clone(), rec.color.clone());
+        let queued = self.store.lock().queue_profile_change(&id, &name, &color, deleted, &at);
+        if let Err(e) = queued {
+            tracing::warn!("couldn't queue a profile change for sync: {e}");
+        }
+        self.sync_poke();
+    }
+
+    /// Every extra profile's name and color, queued as if just changed but with the time they really changed, so the
+    /// server (last writer wins) keeps whichever device changed them last. Used when profile sync starts.
+    pub(crate) fn queue_all_profiles_for_sync(&self) -> AppResult<()> {
+        let blob = self.load_blob();
+        let mut s = self.store.lock();
+        for rec in blob.profiles.iter().filter(|p| p.id != DEFAULT_ID) {
+            let at = rec.updated_at.clone().unwrap_or_else(|| rec.created_at.clone());
+            s.queue_profile_change(&rec.id, &rec.name, &rec.color, false, &at)?;
+        }
+        Ok(())
+    }
+
+    /// Merge the profile list from the sync server: newer names and colors win, new profiles appear (without a PIN:
+    /// PINs never leave a device), removed ones are deleted here too. A profile removed while it is in use here
+    /// hands over to the default profile first. Returns whether anything changed.
+    pub(crate) async fn apply_remote_profiles(&self, remote: Vec<RemoteProfile>) -> AppResult<bool> {
+        let mut blob = self.load_blob();
+        let mut changed = false;
+        let mut removed = Vec::new();
+        for r in remote {
+            // Ids name files under profiles/: only ids this app could have made are accepted.
+            if !safe_id(&r.id) || r.id == DEFAULT_ID {
+                continue;
+            }
+            let local = blob.profiles.iter_mut().find(|p| p.id == r.id);
+            if let Some(l) = &local
+                && l.changed_at().is_some_and(|t| t >= r.at)
+            {
+                continue;
+            }
+            match (local, r.deleted) {
+                (Some(_), true) => {
+                    blob.profiles.retain(|p| p.id != r.id);
+                    removed.push(r.id);
+                    changed = true;
+                }
+                (None, true) => {}
+                (Some(l), false) => {
+                    if let Ok(name) = clean_name(&r.name) {
+                        l.name = name;
+                    }
+                    if let Some(c) = clean_color(&r.color) {
+                        l.color = c;
+                    }
+                    l.updated_at = Some(r.at.to_rfc3339());
+                    changed = true;
+                }
+                (None, false) => {
+                    if blob.profiles.len() >= MAX_PROFILES {
+                        tracing::warn!("a synced profile was not added: this device already has {MAX_PROFILES}");
+                        continue;
+                    }
+                    let Ok(name) = clean_name(&r.name) else { continue };
+                    let color = clean_color(&r.color).unwrap_or_else(|| PALETTE[blob.profiles.len() % PALETTE.len()].to_owned());
+                    let at = r.at.to_rfc3339();
+                    blob.profiles.push(Record {
+                        id: r.id,
+                        name,
+                        color,
+                        pin_salt: None,
+                        pin_hash: None,
+                        created_at: at.clone(),
+                        updated_at: Some(at),
+                    });
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return Ok(false);
+        }
+        if removed.iter().any(|id| *id == self.profile.read().id) {
+            // The profile in use was removed on another device: carry on in the main profile.
+            let _ = self.stop().await;
+            *self.profile.write() = ActiveProfile::default();
+            self.forget_settings();
+            self.emit(AppEvent::LibraryChanged);
+            self.emit(AppEvent::SettingsChanged);
+        }
+        if removed.contains(&blob.last_used) {
+            blob.last_used = DEFAULT_ID.into();
+        }
+        self.save_blob(&blob)?;
+        for id in removed {
+            self.remove_profile_files(&id);
+        }
+        self.emit(AppEvent::ProfileChanged);
+        Ok(true)
+    }
+
+    fn remove_profile_files(&self, id: &str) {
+        let Ok(path) = self.profile_path(id) else { return };
+        for suffix in ["", "-wal", "-shm"] {
+            let mut p = path.clone().into_os_string();
+            p.push(suffix);
+            let _ = std::fs::remove_file(PathBuf::from(p));
+        }
     }
 
     /// At start-up: make sure the default profile exists, and decide whether to ask who is watching.
@@ -327,7 +476,8 @@ impl AppCore {
             }
             None => (None, None),
         };
-        let rec = Record { id, name, color, pin_salt, pin_hash, created_at: chrono::Utc::now().to_rfc3339() };
+        let mut rec = Record { id, name, color, pin_salt, pin_hash, created_at: chrono::Utc::now().to_rfc3339(), updated_at: None };
+        self.queue_profile_sync(&mut rec, false);
         let view = Self::view_of(&rec);
         blob.profiles.push(rec);
         self.save_blob(&blob)?;
@@ -349,6 +499,10 @@ impl AppCore {
         }
         if let Some(c) = color.as_deref().and_then(clean_color) {
             rec.color = c;
+        }
+        // The main profile's name and color stay on this device: every install has its own "default" profile.
+        if id != DEFAULT_ID {
+            self.queue_profile_sync(rec, false);
         }
         let view = Self::view_of(rec);
         self.save_blob(&blob)?;
@@ -391,19 +545,17 @@ impl AppCore {
             return Err(AppError::invalid("Switch to another profile before deleting this one"));
         }
         let mut blob = self.load_blob();
-        let rec = blob.profiles.iter().find(|p| p.id == id).cloned().ok_or_else(|| AppError::not_found("That profile doesn't exist"))?;
+        let mut rec = blob.profiles.iter().find(|p| p.id == id).cloned().ok_or_else(|| AppError::not_found("That profile doesn't exist"))?;
         self.verify_pin(&rec, pin.as_deref())?;
+        // Removing it removes it on the account's other devices too (with a server that keeps profiles apart).
+        self.queue_profile_sync(&mut rec, true);
         blob.profiles.retain(|p| p.id != id);
         if blob.last_used == id {
             blob.last_used = DEFAULT_ID.into();
         }
         self.save_blob(&blob)?;
-        let path = self.profile_path(id)?;
-        for suffix in ["", "-wal", "-shm"] {
-            let mut p = path.clone().into_os_string();
-            p.push(suffix);
-            let _ = std::fs::remove_file(PathBuf::from(p));
-        }
+        self.profile_path(id)?;
+        self.remove_profile_files(id);
         self.emit(AppEvent::ProfileChanged);
         Ok(self.profiles_view())
     }
@@ -498,7 +650,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn each_profile_has_its_own_library_and_only_the_main_one_syncs() {
+    async fn each_profile_has_its_own_library_and_its_own_sync_queue() {
         let core = core().await;
         let view = core.profiles_view();
         assert_eq!((view.profiles.len(), view.needs_choice, view.active_id.as_str()), (1, false, DEFAULT_ID));
@@ -513,7 +665,14 @@ pub(crate) mod tests {
         core.pdb(|s| s.save_progress(&summary("tt2"), "", None, 30_000, 100_000).map(|_| ())).await.unwrap();
         assert_eq!(favorite_names(&core).await, vec!["Title tt2"]);
         assert_eq!(core.library().await.unwrap().continue_watching.len(), 1);
-        assert_eq!(core.status().await.unwrap().outbox_pending, outbox_before, "nothing from another profile goes to the sync server");
+        assert_eq!(
+            core.status().await.unwrap().outbox_pending,
+            outbox_before + 1,
+            "only the new profile's entry in the profile list joins the main queue"
+        );
+        let kid_queue = AppCore::run_on(core.store_for_profile(&kid.id).unwrap(), |s| s.pending_outbox(50)).await.unwrap();
+        assert!(kid_queue.iter().any(|e| e.payload["mediaId"] == "imdb:tt2"), "the profile's changes wait in its own queue");
+        assert!(kid_queue.iter().all(|e| e.payload["mediaId"] != "imdb:tt1"));
 
         core.select_profile(DEFAULT_ID, None).await.unwrap();
         assert_eq!(favorite_names(&core).await, vec!["Title tt1"], "the main profile never saw the other one's titles");
@@ -536,7 +695,9 @@ pub(crate) mod tests {
         assert!(g.audio_downmix && g.theme == crate::Theme::Light, "copied from the main profile when created");
         g.theme = crate::Theme::System;
         core.set_settings(g).await.unwrap();
-        assert_eq!(core.status().await.unwrap().outbox_pending, outbox, "another profile's settings never sync");
+        assert_eq!(core.status().await.unwrap().outbox_pending, outbox + 1, "the profile's settings don't join the main queue");
+        let queued = AppCore::run_on(core.store_for_profile(&p.id).unwrap(), |s| s.pending_outbox(50)).await.unwrap();
+        assert!(queued.iter().any(|e| e.entity_type == "preference"), "they wait in the profile's own queue");
 
         core.select_profile(DEFAULT_ID, None).await.unwrap();
         assert_eq!(core.settings().await.unwrap().theme, crate::Theme::Light, "the main profile's settings were left alone");

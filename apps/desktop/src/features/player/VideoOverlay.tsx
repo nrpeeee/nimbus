@@ -194,7 +194,8 @@ export function VideoOverlay() {
   }
 
   return (
-    <div className={`vo${hidden ? ' idle' : ''}`} onMouseMove={wake} onClick={onSurfaceClick} onDoubleClick={onSurfaceDouble}>
+    // The app shell (with its <main>) isn't drawn in video mode, so the player is the page's main landmark itself.
+    <main className={`vo${hidden ? ' idle' : ''}`} aria-label="Video player" onMouseMove={wake} onClick={onSurfaceClick} onDoubleClick={onSurfaceDouble}>
       <div className="vo-top" {...controlsProps}>
         <button className="icon-btn" onClick={leave} aria-label="Back"><Icon.ChevronLeft /></button>
         {!fullscreen && (
@@ -250,7 +251,7 @@ export function VideoOverlay() {
 
       {panel && (
         <div className="vo-pop" {...controlsProps} role="dialog" aria-label="Audio and subtitles">
-          <h3><Icon.Audio /> Audio</h3>
+          <h2><Icon.Audio aria-hidden="true" /> Audio</h2>
           {audio.length === 0 && <p className="muted">No audio tracks yet.</p>}
           {audio.map((t) => (
             <button key={t.id} className={`track-opt${t.selected ? ' on' : ''}`} onClick={() => api.selectAudio(t.id).catch(fail)} aria-pressed={t.selected}>
@@ -260,12 +261,12 @@ export function VideoOverlay() {
           ))}
           <div className="delay">
             <span className="muted">Audio delay</span>
-            <button className="btn sm" onClick={() => api.setAudioDelay((s.audioDelayMs ?? 0) - 50).catch(fail)} aria-label="Audio earlier">−50ms</button>
+            <button className="btn sm" onClick={() => api.setAudioDelay((s.audioDelayMs ?? 0) - 50).catch(fail)}>−50ms<span className="sr-only"> audio earlier</span></button>
             <span className="val">{Math.round(s.audioDelayMs ?? 0)} ms</span>
-            <button className="btn sm" onClick={() => api.setAudioDelay((s.audioDelayMs ?? 0) + 50).catch(fail)} aria-label="Audio later">+50ms</button>
+            <button className="btn sm" onClick={() => api.setAudioDelay((s.audioDelayMs ?? 0) + 50).catch(fail)}>+50ms<span className="sr-only"> audio later</span></button>
             {(s.audioDelayMs ?? 0) !== 0 && <button className="btn ghost sm" onClick={() => api.setAudioDelay(0).catch(fail)}>Reset</button>}
           </div>
-          <h3><Icon.Captions /> Subtitles</h3>
+          <h2><Icon.Captions aria-hidden="true" /> Subtitles</h2>
           <button className={`track-opt${subsOff ? ' on' : ''}`} onClick={() => api.selectSubtitle(null).catch(fail)} aria-pressed={subsOff}>
             <span className="radio" /> Off
           </button>
@@ -291,9 +292,9 @@ export function VideoOverlay() {
           />
           <div className="delay">
             <span className="muted">Delay</span>
-            <button className="btn sm" onClick={() => api.setSubtitleDelay(s.subtitleDelayMs - 100).catch(fail)} aria-label="Subtitles earlier">−0.1s</button>
+            <button className="btn sm" onClick={() => api.setSubtitleDelay(s.subtitleDelayMs - 100).catch(fail)}>−0.1s<span className="sr-only"> subtitles earlier</span></button>
             <span className="val">{(s.subtitleDelayMs / 1000).toFixed(1)}s</span>
-            <button className="btn sm" onClick={() => api.setSubtitleDelay(s.subtitleDelayMs + 100).catch(fail)} aria-label="Subtitles later">+0.1s</button>
+            <button className="btn sm" onClick={() => api.setSubtitleDelay(s.subtitleDelayMs + 100).catch(fail)}>+0.1s<span className="sr-only"> subtitles later</span></button>
           </div>
         </div>
       )}
@@ -321,7 +322,7 @@ export function VideoOverlay() {
             <span className="vo-time">{fmtTime(s.positionMs)} / {fmtTime(s.durationMs)}</span>
           </div>
           <div className="vo-group">
-            <NetMeter s={s} />
+            <NetMeter s={s} always={stats} />
             <button className={`icon-btn${stats ? ' on' : ''}`} onClick={() => setStats((v) => !v)} aria-label="Playback stats" aria-pressed={stats} title="Playback stats (I)"><Icon.Info /></button>
             <span className="vo-state" aria-live="polite">{s.state !== 'playing' && stateLabel(s.state)}</span>
             <button ref={panelBtn} className={`icon-btn${panel ? ' on' : ''}`} onClick={() => setPanel((p) => !p)} aria-label="Audio and subtitles" aria-expanded={panel}><Icon.Captions /></button>
@@ -332,6 +333,6 @@ export function VideoOverlay() {
           </div>
         </div>
       </div>
-    </div>
+    </main>
   )
 }

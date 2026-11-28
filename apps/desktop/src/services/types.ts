@@ -380,6 +380,8 @@ export interface Settings {
   watchedPercent: number
   /** Offer the subtitles that add-ons supply (those inside the video file always stay). */
   addonSubtitles: boolean
+  /** Show what's playing on the user's Discord profile. */
+  discordRichPresence: boolean
 }
 
 export interface Choice {

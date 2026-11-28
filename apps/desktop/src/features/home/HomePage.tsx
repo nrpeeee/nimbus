@@ -1,45 +1,31 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, isAppError } from '../../services/api'
-import { fmtTime, pct, titleHref, typeLabel } from '../../services/format'
-import type { CatalogRow, MediaSummary, WatchEntry } from '../../services/types'
+import { episodeLine, fmtTime, pct, titleHref, typeLabel } from '../../services/format'
+import type { CatalogRow, WatchEntry } from '../../services/types'
 import { useAppEvents, useAsync, useSettings, useToast } from '../../app/state'
-import { arrangeRows, moveRow, rowKey } from './layout'
-import { Art, BrandMark, ErrorNotice, Loading, MetaLine, PosterCard, Rating, Row, isWide } from '../../components/ui'
+import { arrangeRows, moveRow, pickFeatured, rowKey } from './layout'
+import { Hero } from './Hero'
+import { useDetails } from '../../services/detailsCache'
+import { addTitles } from '../../services/titleIndex'
+import { NimbusLogo } from '../../components/NimbusLogo'
+import { Art, ErrorNotice, HomeSkeleton, PosterCard, Row, isWide } from '../../components/ui'
 import * as Icon from '../../components/Icons'
 
 export const CINEMETA_URL = 'https://v3-cinemeta.strem.io/manifest.json'
 
-function Hero({ item }: { item: MediaSummary }) {
-  const details = useAsync(() => api.details(item.mediaType, item.id, item.providerId), [item.id])
-  const d = details.data?.details
-  const bg = d?.background ?? item.poster
-  return (
-    <section className="hero">
-      {bg && <div className="hero-bg" style={{ backgroundImage: `url("${encodeURI(bg)}")` }} />}
-      <div className="hero-body">
-        <div className="hero-kicker"><Icon.Sparkle width={14} /> Featured</div>
-        <h1>{item.name}</h1>
-        <MetaLine items={[item.releaseInfo, d?.runtime, <Rating key="r" value={item.rating} />, item.genres.slice(0, 3).join(' · ')]} />
-        {(d?.description ?? item.description) && <p>{d?.description ?? item.description}</p>}
-        <div className="hero-actions">
-          <Link className="btn primary lg" to={`${titleHref(item.mediaType, item.id, item.providerId)}${item.providerId ? '&' : '?'}play=1`}>
-            <Icon.Play /> Play
-          </Link>
-          <Link className="btn lg" to={titleHref(item.mediaType, item.id, item.providerId)}>
-            <Icon.Info /> Details
-          </Link>
-        </div>
-      </div>
-    </section>
-  )
-}
-
 function ContinueCard({ entry, onHide }: { entry: WatchEntry; onHide: () => void }) {
   const { summary: s, progress: p } = entry
+  // The card is wide: use the episode's own still for a series, the wide backdrop for a movie, and the poster only
+  // when neither exists. Wait for the details first so the poster never shows and then swaps.
+  const details = useDetails(s)
+  const d = details.data?.details
+  const video = s.mediaType === 'series' ? d?.videos.find((v) => v.id === p.key.videoId) : undefined
+  const image = details.settled ? (video?.thumbnail ?? d?.background ?? s.poster) : undefined
+  const sub = episodeLine(video) ?? entry.videoTitle
   return (
     <Link className="cw-card" to={titleHref(s.mediaType, s.id, s.providerId)} title={`Continue ${s.name}`}>
-      <Art src={s.poster} alt={s.name} />
+      {details.settled ? <Art src={image} alt="" fallback="" /> : <div className="skel cw-skel" aria-hidden="true" />}
       <div className="cw-play"><Icon.Play /></div>
       <button
         className="cw-remove"
@@ -53,8 +39,11 @@ function ContinueCard({ entry, onHide }: { entry: WatchEntry; onHide: () => void
         <Icon.X />
       </button>
       <div className="cw-info">
-        <div className="t">{s.name}</div>
-        <div className="s">{entry.videoTitle ? `${entry.videoTitle} · ` : ''}{fmtTime(p.durationMs - p.positionMs)} left</div>
+        <div className="cw-text">
+          <div className="t">{s.name}</div>
+          {sub && <div className="s">{sub}</div>}
+        </div>
+        {p.durationMs > 0 && <span className="cw-left">{fmtTime(Math.max(0, p.durationMs - p.positionMs))} left</span>}
       </div>
       <div className="progress-track"><div className="progress-fill" style={{ width: `${pct(p.positionMs, p.durationMs)}%` }} /></div>
     </Link>
@@ -78,7 +67,7 @@ export function Welcome({ onInstalled }: { onInstalled: () => void }) {
   }
   return (
     <div className="welcome">
-      <BrandMark className="hero-mark" />
+      <NimbusLogo size={84} className="hero-mark" />
       <h1>Welcome to <span className="grad-text">Nimbus</span></h1>
       <p>Nimbus doesn't come with content. Add catalogs and sources from add-ons you trust. Your library and progress stay on this device.</p>
       <div className="welcome-cards">
@@ -166,16 +155,23 @@ export function HomePage() {
     }
   })
 
-  if (home.loading && !home.data) return <Loading />
+  // Everything Home shows goes into the title index, so the command palette finds it instantly.
+  useEffect(() => {
+    if (!home.data) return
+    addTitles(home.data.continueWatching.map((e) => e.summary))
+    home.data.rows.forEach((r) => addTitles(r.items))
+  }, [home.data])
+
+  if (home.loading && !home.data) return <HomeSkeleton />
   if (home.error) return <ErrorNotice error={home.error} onRetry={home.reload} />
   if (providers.data && providers.data.length === 0) return <Welcome onInstalled={() => { providers.reload(); home.reload() }} />
   const data = home.data!
   const layout = arrangeRows(data.rows, settings?.homeRowOrder ?? [], settings?.homeRowsHidden ?? [])
-  const heroItem = settings?.homeShowFeatured === false ? undefined : layout.shown.find((r) => r.items.length > 0)?.items[0]
+  const featured = settings?.homeShowFeatured === false ? [] : pickFeatured(layout.shown)
 
   return (
     <>
-      {heroItem && <Hero item={heroItem} />}
+      {featured.length > 0 && <Hero items={featured} />}
       <div className="home-tools">
         <button className="btn ghost sm" onClick={() => setEditing((v) => !v)} aria-expanded={editing}>{editing ? 'Close' : 'Customize Home'}</button>
       </div>

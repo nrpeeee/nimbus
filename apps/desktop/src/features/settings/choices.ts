@@ -58,3 +58,8 @@ export const AUDIO_PROCESSING: { v: AudioProcessing; label: string; help: string
 export const CACHE_SIZES = [50, 150, 300, 600, 1200]
 export const RESUME_WAITS = [2, 4, 8, 15]
 export const TIMEOUTS = [15, 30, 60, 90]
+
+export const ON_OFF: { v: boolean; label: string }[] = [
+  { v: false, label: 'Off' },
+  { v: true, label: 'On' },
+]

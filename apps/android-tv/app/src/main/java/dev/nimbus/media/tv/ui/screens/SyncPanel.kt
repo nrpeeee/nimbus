@@ -75,7 +75,7 @@ fun QrCode(rows: List<String>, size: Dp = 200.dp) {
         val m = this.size.width / n
         rows.forEachIndexed { y, row ->
             row.forEachIndexed { x, c ->
-                if (c == '1') drawRect(Color(0xFF070B16), Offset((x + 4) * m, (y + 4) * m), Size(m + 0.5f, m + 0.5f))
+                if (c == '1') drawRect(Color(0xFF090B10), Offset((x + 4) * m, (y + 4) * m), Size(m + 0.5f, m + 0.5f))
             }
         }
     }

@@ -293,7 +293,7 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
                         if (next != null) PButton("Next ⏭", { playNext() })
                     }
                     Column(
-                        Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .8f))))
+                        Modifier.fillMaxWidth().background(Brush.verticalGradient(0f to Color.Transparent, .45f to Color.Black.copy(alpha = .5f), 1f to Color.Black.copy(alpha = .92f)))
                             .padding(horizontal = 20.dp, vertical = 12.dp),
                     ) {
                         SeekBar(position, duration, dragging, { dragging = it }, { f -> dragging = null; seekTo((f * duration).toLong()) })

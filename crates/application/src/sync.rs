@@ -14,7 +14,7 @@ use crate::{AppCore, AppError, AppEvent, AppResult, ErrorCode};
 use chrono::{DateTime, Utc};
 use nimbus_local_store::{OutboxEntry, Store};
 use nimbus_sync_client::{ServerInfo, SyncClient, SyncError, TokenSet, qr_rows};
-use nimbus_sync_protocol::{DeviceInfo, OpStatus, Operation, PushOp, PushRequest, RegisterDevice, SyncMedia};
+use nimbus_sync_protocol::{DeviceInfo, FEATURE_PROFILES, OpStatus, Operation, PushOp, PushRequest, Record, RegisterDevice, SyncMedia};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -24,6 +24,9 @@ use uuid::Uuid;
 
 /// Local-only preference holding the sync configuration (never synced).
 const SYNC_KEY: &str = "sync";
+/// Local-only flag: every profile's library has been queued for upload and the account re-read since this device
+/// started syncing profiles (set once per sign-in; see `start_profile_sync`).
+const PROFILE_SYNC_KEY: &str = "sync.profiles";
 const REFRESH_SECRET: &str = "sync.refresh_token";
 const BATCH: usize = 200;
 const POLL: Duration = Duration::from_secs(60);
@@ -133,6 +136,9 @@ pub(crate) struct SyncRuntime {
     /// The last sign-in was refused because it continued a session that was signed out from another device: the next
     /// browser sign-in asks the identity provider for the password instead of reusing the browser's session.
     ask_password: bool,
+    /// The server's configuration was read again this run, so a server upgraded since sign-in (new features such as
+    /// profiles) is noticed without signing in again.
+    config_refreshed: bool,
 }
 
 impl Default for SyncRuntime {
@@ -146,6 +152,7 @@ impl Default for SyncRuntime {
             login: None,
             engine: false,
             ask_password: false,
+            config_refreshed: false,
         }
     }
 }
@@ -209,7 +216,15 @@ impl AppCore {
 
     pub async fn sync_status(&self) -> AppResult<SyncStatusView> {
         let prefs = self.sync_prefs().await?;
-        let (snap, pending) = self.db(|s| Ok((s.sync_snapshot()?, s.outbox_len()?))).await?;
+        let (snap, mut pending) = self.db(|s| Ok((s.sync_snapshot()?, s.outbox_len()?))).await?;
+        // Other profiles' changes count once this server syncs them (until then they wait without being "pending").
+        if prefs.signed_in && prefs.info.as_ref().is_some_and(|i| i.config.supports(FEATURE_PROFILES)) {
+            for id in self.extra_profile_ids() {
+                if let Ok(store) = self.store_for_profile(&id) {
+                    pending += Self::run_on(store, |s| s.outbox_len()).await.unwrap_or(0);
+                }
+            }
+        }
         let rt = self.rt();
         Ok(SyncStatusView {
             available: rt.platform.is_some(),
@@ -367,9 +382,10 @@ impl AppCore {
         secrets.set(REFRESH_SECRET, &refresh).map_err(|e| AppError::new(ErrorCode::Storage, format!("can't save the sign-in: {e}")))?;
         self.rt().tokens = Some(tokens);
         // Merge this device's whole library into the account.
-        let fields = sync_fields(&self.settings().await?);
+        let fields = sync_fields(&self.main_settings().await?);
         self.db(move |s| {
             s.set_sync_cursor(None)?;
+            s.set_pref(PROFILE_SYNC_KEY, &false, false)?;
             s.enqueue_full_upload(&fields)
         })
         .await?;
@@ -398,6 +414,7 @@ impl AppCore {
         if rotate_device {
             self.db(|s| s.rotate_device_id()).await?;
         }
+        self.db(|s| s.set_pref(PROFILE_SYNC_KEY, &false, false)).await?;
         {
             let mut rt = self.rt();
             rt.tokens = None;
@@ -572,18 +589,61 @@ impl AppCore {
         }
     }
 
-    async fn sync_cycle_inner(&self) -> Result<(), SyncFailure> {
-        // Push.
+    /// The main profile's settings (the main database's), whichever profile is in use.
+    async fn main_settings(&self) -> AppResult<crate::Settings> {
+        Ok(self.db(|s| s.get_pref::<crate::Settings>(SETTINGS_KEY)).await?.unwrap_or_default())
+    }
+
+    /// Whether the server keeps profiles apart. Its configuration is read again once per run, so a server upgraded
+    /// after this device signed in is noticed; if that read fails, the saved configuration answers.
+    async fn profiles_supported(&self) -> bool {
+        let Ok(mut prefs) = self.sync_prefs().await else { return false };
+        let refresh = { !std::mem::replace(&mut self.rt().config_refreshed, true) };
+        if refresh && let Some(base) = prefs.server_url.clone() {
+            let client = self.rt().client.clone();
+            if let Ok(info) = client.discover(&base).await {
+                prefs.info = Some(info);
+                let _ = self.save_sync_prefs(prefs.clone()).await;
+            }
+        }
+        prefs.info.as_ref().is_some_and(|i| i.config.supports(FEATURE_PROFILES))
+    }
+
+    /// The first time this device syncs profiles (after signing in, or after the server gained the feature): queue
+    /// every extra profile's whole library and the profile list for upload, and read the account from the start,
+    /// because this device's cursor may already be past other profiles' records it was never sent.
+    async fn start_profile_sync(&self) -> AppResult<()> {
+        if self.db(|s| s.get_pref::<bool>(PROFILE_SYNC_KEY)).await? == Some(true) {
+            return Ok(());
+        }
+        for id in self.extra_profile_ids() {
+            let store = self.store_for_profile(&id)?;
+            Self::run_on(store, |s| {
+                let fields = s.get_pref::<crate::Settings>(SETTINGS_KEY)?.map(|st| sync_fields(&st)).unwrap_or_default();
+                s.enqueue_full_upload(&fields)
+            })
+            .await?;
+        }
+        self.queue_all_profiles_for_sync()?;
+        self.db(|s| {
+            s.set_sync_cursor(None)?;
+            s.set_pref(PROFILE_SYNC_KEY, &true, false)
+        })
+        .await
+    }
+
+    /// Push one database's queued changes, tagged with `profile` (`None`: the main profile).
+    async fn push_store(&self, store: Arc<Mutex<Store>>, profile: Option<String>, profiles_ok: bool) -> Result<(), SyncFailure> {
         loop {
-            let (ops, answered_locally, sent_ids) = self
-                .db(|s| {
-                    s.compact_outbox()?;
-                    let entries = s.pending_outbox(BATCH)?;
-                    Ok(build_ops(s, &entries))
-                })
-                .await?;
+            let p = profile.clone();
+            let (ops, answered_locally, sent_ids) = Self::run_on(store.clone(), move |s| {
+                s.compact_outbox()?;
+                let entries = s.pending_outbox(BATCH)?;
+                Ok(build_ops(s, &entries, p.as_deref(), profiles_ok))
+            })
+            .await?;
             if !answered_locally.is_empty() {
-                self.db(move |s| s.delete_outbox(&answered_locally)).await?;
+                Self::run_on(store.clone(), move |s| s.delete_outbox(&answered_locally)).await?;
             }
             if ops.is_empty() {
                 break;
@@ -601,9 +661,26 @@ impl AppCore {
                 tracing::warn!(rejected, "sync server rejected some changes; dropping them");
             }
             // Every outbox entry that produced these operations is now answered.
-            self.db(move |s| s.delete_outbox(&sent_ids)).await?;
+            Self::run_on(store.clone(), move |s| s.delete_outbox(&sent_ids)).await?;
             if !full {
                 break;
+            }
+        }
+        Ok(())
+    }
+
+    async fn sync_cycle_inner(&self) -> Result<(), SyncFailure> {
+        let profiles_ok = self.profiles_supported().await;
+        if profiles_ok {
+            self.start_profile_sync().await?;
+        }
+        // Push: the main database first, so a new profile's record reaches the server before its library does; then
+        // each extra profile's. Against a server without profiles, their changes simply wait in their queues.
+        self.push_store(self.store.clone(), None, profiles_ok).await?;
+        if profiles_ok {
+            for id in self.extra_profile_ids() {
+                let store = self.store_for_profile(&id).map_err(SyncFailure::App)?;
+                self.push_store(store, Some(id), profiles_ok).await?;
             }
         }
         // Pull.
@@ -615,20 +692,47 @@ impl AppCore {
             let page = self
                 .api(|cl, i, t, d| {
                     let c = c.clone();
-                    async move { cl.changes(&i, &t, d, &c).await }
+                    async move { cl.changes(&i, &t, d, &c, profiles_ok).await }
                 })
                 .await?;
-            let records = page.records;
             let next = page.cursor.clone();
-            let out = self
-                .db(move |s| {
-                    let out = s.apply_sync_records(&records, SETTINGS_KEY)?;
-                    s.set_sync_cursor(Some(&next))?;
-                    Ok(out)
-                })
-                .await?;
-            library |= out.library_changed;
-            settings |= out.settings_changed;
+            // The profile list first, so records for a profile created elsewhere have somewhere to go.
+            let mut by_profile: HashMap<String, Vec<Record>> = HashMap::new();
+            let mut remote_profiles = Vec::new();
+            for rec in page.records {
+                match rec {
+                    Record::Profile { profile_id, name, color, deleted, at, .. } => {
+                        remote_profiles.push(crate::profiles::RemoteProfile { id: profile_id, name, color, deleted, at })
+                    }
+                    other => {
+                        let id = other.profile_id().unwrap_or(crate::profiles::DEFAULT_ID).to_owned();
+                        by_profile.entry(id).or_default().push(other);
+                    }
+                }
+            }
+            if !remote_profiles.is_empty() {
+                self.apply_remote_profiles(remote_profiles).await?;
+            }
+            let active = self.active_profile_id();
+            let known: std::collections::HashSet<String> = self.extra_profile_ids().into_iter().collect();
+            for (id, records) in by_profile {
+                let store = if id == crate::profiles::DEFAULT_ID {
+                    self.store.clone()
+                } else if known.contains(&id) {
+                    self.store_for_profile(&id).map_err(SyncFailure::App)?
+                } else {
+                    // A profile this device doesn't have (removed here, or one past the per-device limit).
+                    continue;
+                };
+                let out = Self::run_on(store, move |s| s.apply_sync_records(&records, SETTINGS_KEY)).await?;
+                if id == active {
+                    library |= out.library_changed;
+                    settings |= out.settings_changed;
+                }
+            }
+            // The cursor moves only once the whole page is applied: a crash before this re-reads the page, and
+            // applying a record twice changes nothing (the newest change wins either way).
+            self.db(move |s| s.set_sync_cursor(Some(&next))).await?;
             cursor = page.cursor;
             if !page.has_more {
                 break;
@@ -723,7 +827,9 @@ impl From<AppError> for SyncFailure {
 
 /// Turn outbox entries into operations. Returns the operations, entries that
 /// can't be sent (dropped), and the ids of entries the operations came from.
-fn build_ops(s: &Store, entries: &[OutboxEntry]) -> (Vec<PushOp>, Vec<String>, Vec<String>) {
+/// `profile` tags data operations with an extra profile's id. Profile-list entries are only turned into operations for
+/// a server that keeps profiles apart (`profiles_ok`); otherwise they are left queued, neither sent nor dropped.
+fn build_ops(s: &Store, entries: &[OutboxEntry], profile: Option<&str>, profiles_ok: bool) -> (Vec<PushOp>, Vec<String>, Vec<String>) {
     let mut ops = vec![];
     let mut drop = vec![];
     let mut sent = vec![];
@@ -750,12 +856,12 @@ fn build_ops(s: &Store, entries: &[OutboxEntry]) -> (Vec<PushOp>, Vec<String>, V
         match e.entity_type.as_str() {
             "favorite" => {
                 if let (Some(m), Some(f)) = (media("mediaId"), p.get("favorite").and_then(|v| v.as_bool())) {
-                    produced.push(PushOp { operation_id: op_id, op: Operation::Favorite { media: m, favorite: f, at } });
+                    produced.push(PushOp { operation_id: op_id, op: Operation::Favorite { media: m, favorite: f, at }, profile: None });
                 }
             }
             "progress" if p.get("hidden").is_some() => {
                 if let Some(id) = p.get("mediaId").and_then(|v| v.as_str()).and_then(|v| v.parse().ok()) {
-                    produced.push(PushOp { operation_id: op_id, op: Operation::HideProgress { media_id: id, at } });
+                    produced.push(PushOp { operation_id: op_id, op: Operation::HideProgress { media_id: id, at }, profile: None });
                 }
             }
             "progress" => {
@@ -778,6 +884,7 @@ fn build_ops(s: &Store, entries: &[OutboxEntry]) -> (Vec<PushOp>, Vec<String>, V
                             completed: p.get("completed").and_then(|v| v.as_bool()).unwrap_or(false),
                             at,
                         },
+                        profile: None,
                     });
                 }
             }
@@ -794,16 +901,40 @@ fn build_ops(s: &Store, entries: &[OutboxEntry]) -> (Vec<PushOp>, Vec<String>, V
                             produced.push(PushOp {
                                 operation_id: Uuid::new_v5(&op_id, field.as_bytes()),
                                 op: Operation::Preference { key: format!("{SETTINGS_KEY}.{field}"), value: v, at },
+                                profile: None,
                             });
                         }
                     }
                 } else if let Some(field) = key.strip_prefix("settings.")
                     && !LOCAL_ONLY_FIELDS.contains(&field)
                 {
-                    produced.push(PushOp { operation_id: op_id, op: Operation::Preference { key: key.to_owned(), value, at } });
+                    produced.push(PushOp { operation_id: op_id, op: Operation::Preference { key: key.to_owned(), value, at }, profile: None });
                 }
             }
+            "profile" if !profiles_ok => continue, // kept for a server that keeps profiles apart
+            "profile" => {
+                let text = |k: &str| p.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+                produced.push(PushOp {
+                    operation_id: op_id,
+                    op: Operation::Profile {
+                        profile_id: text("profileId"),
+                        name: text("name"),
+                        color: text("color"),
+                        deleted: p.get("deleted").and_then(|v| v.as_bool()).unwrap_or(false),
+                        at,
+                    },
+                    profile: None,
+                });
+            }
             _ => {}
+        }
+        // Data operations from an extra profile's database carry its id.
+        if let Some(id) = profile {
+            for op in &mut produced {
+                if !matches!(op.op, Operation::Profile { .. }) {
+                    op.profile = Some(id.to_owned());
+                }
+            }
         }
         if produced.is_empty() {
             drop.push(e.operation_id.clone());

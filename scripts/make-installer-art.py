@@ -1,46 +1,37 @@
 #!/usr/bin/env python3
-"""Draws the Windows installer's images (apps/desktop/src-tauri/installer/*.bmp) in Nimbus's colours.
+"""Draws the Windows installer's images (apps/desktop/src-tauri/installer/*.bmp) in Nimbus's colors, with the app logo.
 
-    python3 scripts/make-installer-art.py            # needs Pillow: pip install pillow
+    python3 scripts/make-installer-art.py            # needs: pip install pillow cairosvg
 
 sidebar.bmp is the welcome/finish page picture (nominal 164x314); header.bmp and uninstall-header.bmp are the strip
 at the top of the other pages (nominal 150x57). They are saved at 3x so high-DPI screens don't pixelate them. NSIS only takes plain 24-bit BMP files.
 """
-import os
+import io, os, re
+import cairosvg
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 S = 4  # draw at 4x and shrink, for smooth edges
 OUT_SCALE = 3  # saved at 3x the nominal size: Windows stretches these to fit, and shrinking stays sharp on high-DPI screens
-BG, SURF = (7, 11, 22), (15, 23, 41)
-CYAN, VIO = (83, 217, 255), (181, 123, 255)
-TEXT, MUTED = (232, 241, 255), (132, 149, 179)
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'apps', 'desktop', 'src-tauri', 'installer')
+BG, SURF = (9, 11, 16), (13, 16, 23)           # canvas #090B10, chrome #0D1017
+AMBER = (245, 158, 11)                          # #F59E0B
+TEXT, MUTED = (248, 250, 252), (148, 163, 184)  # #F8FAFC, #94A3B8
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, '..', 'apps', 'desktop', 'src-tauri', 'installer')
+LOGO_SRC = open(os.path.join(HERE, '..', 'apps', 'desktop', 'src', 'components', 'NimbusLogo.tsx')).read()
 
 
 def lerp(a, b, t):
     return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
 
 
-def cloud(size):
+def logo(size):
+    """The app logo, rendered from the same constants as the NimbusLogo React component."""
+    get = lambda name: re.search(name + r" =\s*'([^']+)'", LOGO_SRC).group(1)
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+           f'<rect width="32" height="32" rx="8" fill="{get("NIMBUS_AMBER")}"/>'
+           f'<path transform="{get("NIMBUS_MARK_TRANSFORM")}" d="{get("NIMBUS_MARK_PATH")}" fill="{get("NIMBUS_INK")}" fill-rule="evenodd"/></svg>')
     w = size * S
-    k = w / 32
-    mask = Image.new('L', (w, w), 0)
-    d = ImageDraw.Draw(mask)
-    for cx, cy, r in [(8.4, 20.7, 5.9), (16.25, 14.1, 9), (23.3, 19.8, 6.7)]:
-        d.ellipse([(cx - r) * k, (cy - r) * k, (cx + r) * k, (cy + r) * k], fill=255)
-    d.rectangle([8.4 * k, 19 * k, 23.3 * k, 26.5 * k], fill=255)
-    d.rectangle([0, 26.5 * k, w, w], fill=0)
-    grad = Image.new('RGB', (w, w))
-    gp = grad.load()
-    for y in range(w):
-        for x in range(w):
-            gp[x, y] = lerp(CYAN, VIO, min(1, (x + y) / (2 * w)))
-    out = Image.new('RGBA', (w, w), (0, 0, 0, 0))
-    out.paste(grad, (0, 0), mask)
-    cut = Image.new('L', (w, w), 0)
-    ImageDraw.Draw(cut).polygon([(14 * k, 15.3 * k), (14 * k, 22.7 * k), (21.2 * k, 19 * k)], fill=255)
-    out.paste(Image.new('RGBA', (w, w), BG + (255,)), (0, 0), cut)
-    return out
+    return Image.open(io.BytesIO(cairosvg.svg2png(bytestring=svg.encode(), output_width=w, output_height=w))).convert('RGBA')
 
 
 def font(size, bold=True):
@@ -59,7 +50,7 @@ def background(w, h, glows):
     ld = ImageDraw.Draw(layer)
     for cx, cy, r, col in glows:
         ld.ellipse([(cx - r) * S, (cy - r) * S, (cx + r) * S, (cy + r) * S], fill=col)
-    return ImageChops.add(im, layer.filter(ImageFilter.GaussianBlur(7 * S)))
+    return ImageChops.add(im, layer.filter(ImageFilter.GaussianBlur(18 * S)))
 
 
 def save(im, w, h, name):
@@ -71,18 +62,18 @@ def save(im, w, h, name):
 os.makedirs(OUT, exist_ok=True)
 
 w, h = 164, 314
-im = background(w, h, [(150, 40, 60, (20, 40, 70)), (20, 300, 70, (35, 20, 70))])
-mark = cloud(96)
-im.paste(mark, (((w - 96) // 2) * S, 70 * S), mark)
+im = background(w, h, [(82, 118, 80, (46, 30, 6)), (150, 10, 60, (16, 18, 26))])
+mark = logo(76)
+im.paste(mark, (((w - 76) // 2) * S, 82 * S), mark)
 d = ImageDraw.Draw(im)
-d.text((w * S / 2, 196 * S), 'NIMBUS', font=font(22 * S), fill=TEXT, anchor='mm')
-d.text((w * S / 2, 222 * S), 'media, organized', font=font(10 * S, False), fill=MUTED, anchor='mm')
-d.rectangle([(w / 2 - 18) * S, 238 * S, (w / 2 + 18) * S, 239.5 * S], fill=CYAN)
+d.text((w * S / 2, 196 * S), 'Nimbus', font=font(22 * S), fill=TEXT, anchor='mm')
+d.text((w * S / 2, 220 * S), 'media, organized', font=font(10 * S, False), fill=MUTED, anchor='mm')
+d.rounded_rectangle([(w / 2 - 14) * S, 236 * S, (w / 2 + 14) * S, 238 * S], radius=S, fill=AMBER)
 save(im, w, h, 'sidebar.bmp')
 
 w, h = 150, 57
-im = background(w, h, [(130, 10, 40, (20, 40, 70))])
-mark = cloud(40)
-im.paste(mark, ((w - 40 - 10) * S, 8 * S), mark)
+im = background(w, h, [(128, 28, 34, (40, 26, 5))])
+mark = logo(34)
+im.paste(mark, ((w - 34 - 12) * S, ((h - 34) // 2) * S), mark)
 save(im, w, h, 'header.bmp')
 save(im, w, h, 'uninstall-header.bmp')

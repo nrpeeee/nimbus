@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { arrangeRows, moveRow, rowKey } from './layout'
+import { arrangeRows, moveRow, pickFeatured, rowKey } from './layout'
 
 const row = (catalogId: string) => ({ providerId: 'p', mediaType: 'movie' as const, catalogId })
 const keys = (rows: { catalogId: string }[]) => rows.map((r) => r.catalogId)
@@ -42,5 +42,21 @@ describe('moveRow', () => {
     const k = ['a', 'b']
     moveRow(k, 'a', 1)
     expect(k).toEqual(['a', 'b'])
+  })
+})
+
+describe('pickFeatured', () => {
+  const t = (id: string) => ({ id, mediaType: 'movie' })
+  it('takes the top of each row, then fills from the first row', () => {
+    const rows = [{ items: [t('a'), t('b'), t('c')] }, { items: [t('x'), t('y')] }]
+    expect(pickFeatured(rows, 4).map((x) => x.id)).toEqual(['a', 'x', 'b', 'c'])
+  })
+  it('never repeats a title and skips empty rows', () => {
+    const rows = [{ items: [] }, { items: [t('a'), t('b')] }, { items: [t('a')] }]
+    expect(pickFeatured(rows).map((x) => x.id)).toEqual(['a', 'b'])
+  })
+  it('stops at the limit', () => {
+    const rows = [{ items: ['1', '2', '3', '4', '5', '6', '7'].map(t) }]
+    expect(pickFeatured(rows, 5)).toHaveLength(5)
   })
 })

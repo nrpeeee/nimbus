@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react'
+import { Suspense, lazy, useEffect, useState } from 'react'
 import { api, inTauri } from '../../services/api'
 import type { PlaybackStats, PlayerSnapshot } from '../../services/types'
-import { ReportDialog } from '../../app/ReportDialog'
+
+// The report dialog is only opened when something went wrong; keep it out of the player's bundle.
+const ReportDialog = lazy(() => import('../../app/ReportDialog').then((m) => ({ default: m.ReportDialog })))
 
 const mbit = (bps: number) => (bps >= 1_000_000 ? `${(bps / 1_000_000).toFixed(1)} Mbit/s` : `${Math.round(bps / 1000)} kbit/s`)
 
@@ -82,7 +84,7 @@ export function StatsPanel({ s }: { s: PlayerSnapshot }) {
           </>
         )}
       </div>
-      {reportOpen && <ReportDialog onClose={() => setReportOpen(false)} onSaved={() => setSaved(true)} />}
+      {reportOpen && <Suspense fallback={null}><ReportDialog onClose={() => setReportOpen(false)} onSaved={() => setSaved(true)} /></Suspense>}
     </div>
   )
 }

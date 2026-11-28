@@ -133,7 +133,7 @@ async fn main() {
     nimbus_application::diagnostics::install_panic_hook(&data);
     let mut engine = None;
     let core = AppCore::start(&data, |sink| {
-        let p = Arc::new(MpvPlayer::new(MpvConfig { headless, hardware_decoding: true, embed_window: None }, sink));
+        let p = Arc::new(MpvPlayer::new(MpvConfig { headless, hardware_decoding: true, embed_window: None, surface: None }, sink));
         engine = Some(p.clone());
         p
     })

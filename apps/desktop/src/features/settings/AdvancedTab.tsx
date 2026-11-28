@@ -64,7 +64,7 @@ export function AdvancedTab({ settings, update, compat }: {
           <div className="ctl">
             <div className="seg">
               {([['fast', 'Fast'], ['balanced', 'Balanced'], ['high', 'High']] as const).map(([v, l]) => (
-                <button key={v} className={settings.videoQuality === v ? 'active' : ''} onClick={() => update({ videoQuality: v })}>{l}</button>
+                <button key={v} className={settings.videoQuality === v ? 'active' : ''} aria-pressed={settings.videoQuality === v} onClick={() => update({ videoQuality: v })}>{l}</button>
               ))}
             </div>
           </div>
@@ -123,7 +123,7 @@ export function AdvancedTab({ settings, update, compat }: {
           <div className="ctl">
             <div className="seg">
               {CACHE_SIZES.map((n) => (
-                <button key={n} className={settings.bufferCacheMib === n ? 'active' : ''} onClick={() => update({ bufferCacheMib: n })}>{n}</button>
+                <button key={n} className={settings.bufferCacheMib === n ? 'active' : ''} aria-pressed={settings.bufferCacheMib === n} onClick={() => update({ bufferCacheMib: n })}>{n}</button>
               ))}
             </div>
           </div>
@@ -136,7 +136,7 @@ export function AdvancedTab({ settings, update, compat }: {
           <div className="ctl">
             <div className="seg">
               {RESUME_WAITS.map((n) => (
-                <button key={n} className={settings.bufferResumeSecs === n ? 'active' : ''} onClick={() => update({ bufferResumeSecs: n })}>{n} s</button>
+                <button key={n} className={settings.bufferResumeSecs === n ? 'active' : ''} aria-pressed={settings.bufferResumeSecs === n} onClick={() => update({ bufferResumeSecs: n })}>{n} s</button>
               ))}
             </div>
           </div>
@@ -149,7 +149,7 @@ export function AdvancedTab({ settings, update, compat }: {
           <div className="ctl">
             <div className="seg">
               {TIMEOUTS.map((n) => (
-                <button key={n} className={settings.networkTimeoutSecs === n ? 'active' : ''} onClick={() => update({ networkTimeoutSecs: n })}>{n} s</button>
+                <button key={n} className={settings.networkTimeoutSecs === n ? 'active' : ''} aria-pressed={settings.networkTimeoutSecs === n} onClick={() => update({ networkTimeoutSecs: n })}>{n} s</button>
               ))}
             </div>
           </div>

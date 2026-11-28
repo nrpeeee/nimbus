@@ -24,7 +24,7 @@ tauri = { version = "2", features = [] }
 tauri-plugin-window-state = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
-nimbus-application.workspace = true
+nimbus-application = { workspace = true, features = ["discord"] }
 nimbus-domain.workspace = true
 nimbus-playback.workspace = true
 nimbus-playback-mpv.workspace = true
@@ -47,6 +47,9 @@ souvlaki = "0.8"
 keyring = { version = "3.6.3", features = ["apple-native"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust"] }
+# In-window video: the webview goes over a GTK GL area that mpv draws into (same versions Tauri already uses).
+gtk = "0.18"
+libc = "0.2"
 
 [lints]
 workspace = true

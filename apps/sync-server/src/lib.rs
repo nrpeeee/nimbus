@@ -137,6 +137,7 @@ impl AppState {
                 client_id: config.client_id.clone(),
                 scopes: config.scopes.clone(),
                 audience: config.token_audience.clone(),
+                features: vec![nimbus_sync_protocol::FEATURE_PROFILES.into()],
             }),
             users: Arc::default(),
         })
@@ -351,12 +352,16 @@ struct PageQuery {
     cursor: Option<String>,
     #[serde(default)]
     limit: Option<usize>,
+    /// `?profiles=1`: the app keeps profiles apart, so send every profile's records and the profile list.
+    #[serde(default)]
+    profiles: Option<String>,
 }
 
 async fn page(s: &AppState, d: &OnDevice, q: PageQuery) -> ApiResult<Json<ChangesPage>> {
     let cursor = decode_cursor(q.cursor.as_deref().unwrap_or("")).ok_or_else(|| ApiFailure::bad("bad cursor"))?;
     let limit = q.limit.unwrap_or(MAX_PAGE).clamp(1, MAX_PAGE);
-    Ok(Json(db::changes(&s.db, d.user, d.device, cursor, limit).await?))
+    let profiles = matches!(q.profiles.as_deref(), Some("1" | "true"));
+    Ok(Json(db::changes(&s.db, d.user, d.device, cursor, limit, profiles).await?))
 }
 
 /// Everything, from the beginning (paged like `changes`).

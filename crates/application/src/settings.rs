@@ -122,6 +122,8 @@ pub struct Settings {
     pub watched_percent: u32,
     /// Offer the subtitles that add-ons supply. Subtitles inside the video file are always available.
     pub addon_subtitles: bool,
+    /// Show what is playing on the user's Discord profile (desktop builds with Discord running).
+    pub discord_rich_presence: bool,
 }
 
 impl Default for Settings {
@@ -168,6 +170,7 @@ impl Default for Settings {
             home_show_continue: true,
             watched_percent: nimbus_domain::DEFAULT_WATCHED_PERCENT,
             addon_subtitles: true,
+            discord_rich_presence: true,
         }
     }
 }
@@ -405,15 +408,12 @@ impl AppCore {
                 .filter(|(k, v)| before.iter().find(|(bk, _)| bk == k).is_none_or(|(_, bv)| bv != v))
                 .collect()
         };
+        let presence_changed = old.discord_rich_presence != settings.discord_rich_presence;
         let s2 = settings.clone();
         // One sync operation per changed field, so two devices changing
-        // different settings at the same time both keep their change.
-        if self.active_profile_is_default() {
-            self.pdb(move |s| s.set_pref_fields(SETTINGS_KEY, &s2, &changed)).await?;
-        } else {
-            // An extra profile's settings stay on this device.
-            self.pdb(move |s| s.set_pref(SETTINGS_KEY, &s2, false)).await?;
-        }
+        // different settings at the same time both keep their change. Each profile queues in its own database; the
+        // sync engine tags an extra profile's changes with its id.
+        self.pdb(move |s| s.set_pref_fields(SETTINGS_KEY, &s2, &changed)).await?;
         {
             let mut c = self.settings_cache.write();
             *c = Some((self.active_profile_id(), settings.clone()));
@@ -424,6 +424,10 @@ impl AppCore {
         let _ = self.player.set_audio_tuning(settings.audio_tuning());
         let _ = self.player.set_video_tuning(settings.video_tuning());
         self.remember_sub_delay.store(settings.remember_subtitle_delay, std::sync::atomic::Ordering::Relaxed);
+        if presence_changed {
+            // Off clears the profile at once; On shows what is playing right now (if anything is).
+            self.presence_sync(None, true).await;
+        }
         self.sync_poke();
         Ok(settings)
     }
@@ -474,6 +478,16 @@ mod tests {
         assert_eq!(s.watched_percent, 100);
         // Both are account-wide, so they must sync (not be listed as local-only).
         assert!(!LOCAL_ONLY_FIELDS.contains(&"watchedPercent") && !LOCAL_ONLY_FIELDS.contains(&"addonSubtitles"));
+    }
+
+    #[test]
+    fn discord_presence_is_on_by_default_and_follows_the_account() {
+        assert!(Settings::default().discord_rich_presence);
+        let keys: Vec<String> = sync_fields(&Settings::default()).into_iter().map(|(k, _)| k).collect();
+        assert!(keys.iter().any(|k| k == "discordRichPresence"));
+        // Older saved settings without the field read as on.
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(old.discord_rich_presence);
     }
 
     #[test]

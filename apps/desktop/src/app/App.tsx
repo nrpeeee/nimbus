@@ -1,24 +1,40 @@
-import { Component, memo, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Component, Suspense, lazy, memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import { HashRouter, NavLink, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { SkipLink } from '../components/a11y'
 import { AppProviders, useAsync, usePlayer } from './state'
 import { Avatar, ProfileGate, useProfiles } from './profiles'
 import { api } from '../services/api'
-import { MADE_BY } from './credit'
-import { BrandMark } from '../components/ui'
+import { NimbusLogo } from '../components/NimbusLogo'
+import { CommandPalette, openPalette } from '../components/CommandPalette'
+import { useSpatialNav } from './spatialNav'
 import { titleHref } from '../services/format'
 import * as Icon from '../components/Icons'
 import { NowPlayingBar } from '../features/player/NowPlayingBar'
 import { MediaKeyBridge } from '../features/player/MediaKeyBridge'
 import { HomePage } from '../features/home/HomePage'
-import { DiscoverPage } from '../features/discover/DiscoverPage'
 import { SearchPage } from '../features/search/SearchPage'
 import { DetailsPage } from '../features/details/DetailsPage'
-import { LibraryPage } from '../features/library/LibraryPage'
-import { AddonsPage } from '../features/providers/AddonsPage'
 import { PlayerPage } from '../features/player/PlayerPage'
 import { VideoOverlay } from '../features/player/VideoOverlay'
-import { SettingsPage } from '../features/settings/SettingsPage'
+import { Loading } from '../components/ui'
+
+// Home, titles, search and the player are in the main bundle: they are what opens first and what playback needs.
+// The other pages load as separate chunks, fetched in the background once the app is idle (see prefetchPages), so
+// startup parses less code and the first visit to them is still instant.
+const loadDiscover = () => import('../features/discover/DiscoverPage')
+const loadLibrary = () => import('../features/library/LibraryPage')
+const loadAddons = () => import('../features/providers/AddonsPage')
+const loadSettings = () => import('../features/settings/SettingsPage')
+const DiscoverPage = lazy(() => loadDiscover().then((m) => ({ default: m.DiscoverPage })))
+const LibraryPage = lazy(() => loadLibrary().then((m) => ({ default: m.LibraryPage })))
+const AddonsPage = lazy(() => loadAddons().then((m) => ({ default: m.AddonsPage })))
+const SettingsPage = lazy(() => loadSettings().then((m) => ({ default: m.SettingsPage })))
+
+function prefetchPages() {
+  const run = () => [loadDiscover, loadLibrary, loadAddons, loadSettings].forEach((load) => load().catch(() => {}))
+  if ('requestIdleCallback' in window) window.requestIdleCallback(run, { timeout: 4000 })
+  else setTimeout(run, 1500)
+}
 
 /**
  * If a page throws while rendering, React unmounts the whole tree and leaves a blank window.
@@ -61,10 +77,9 @@ const Sidebar = memo(function Sidebar() {
   return (
     <aside className="sidebar">
       <div className="brand">
-        <BrandMark />
+        <NimbusLogo size={28} className="brand-mark" />
         <div className="brand-text">
           <span>Nimbus</span>
-          <span className="by">by {MADE_BY}</span>
         </div>
       </div>
       {NAV.map((n) => (
@@ -84,9 +99,9 @@ const Sidebar = memo(function Sidebar() {
       </NavLink>
       <div className="sidebar-spacer" />
       {active && view && view.profiles.length > 1 && (
-        <button className="profile-chip" onClick={openPicker} title="Switch profile" aria-label={`${active.name}. Switch profile`}>
+        <button className="profile-chip" onClick={openPicker} title="Switch profile">
           <Avatar profile={active} size={26} />
-          <span>{active.name}</span>
+          <span>{active.name}<span className="sr-only">, switch profile</span></span>
         </button>
       )}
       <div className="sidebar-foot" title={engine.data?.detail}>
@@ -101,42 +116,36 @@ const TopBar = memo(function TopBar() {
   const nav = useNavigate()
   const loc = useLocation()
   const [params] = useSearchParams()
-  const [q, setQ] = useState(loc.pathname === '/search' ? params.get('q') ?? '' : '')
-  const input = useRef<HTMLInputElement>(null)
   // Search belongs to browsing: Home, Discover, Library, the results page and title pages. Not Add-ons, Settings or the player.
+  // (Ctrl+K opens the same palette from anywhere.)
   const showSearch = ['/', '/discover', '/library', '/search'].includes(loc.pathname) || loc.pathname.startsWith('/title/')
+  const query = loc.pathname === '/search' ? params.get('q') ?? '' : ''
+  // On Home, title pages and the player page the artwork runs edge to edge under this bar; once the page scrolls the bar
+  // frosts so it stays readable.
+  const onHome = loc.pathname === '/' || loc.pathname === '/player' || loc.pathname.startsWith('/title/')
+  const [scrolled, setScrolled] = useState(false)
   useEffect(() => {
-    if (loc.pathname !== '/search') setQ('')
-  }, [loc.pathname])
-  useEffect(() => {
-    const h = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault()
-        input.current?.focus()
-      }
-    }
-    window.addEventListener('keydown', h)
-    return () => window.removeEventListener('keydown', h)
-  }, [])
+    setScrolled(false)
+    if (!onHome) return
+    const el = document.getElementById('content')
+    if (!el) return
+    const h = () => setScrolled(el.scrollTop > 120)
+    el.addEventListener('scroll', h, { passive: true })
+    return () => el.removeEventListener('scroll', h)
+  }, [onHome, loc.pathname])
   return (
-    <div className="topbar">
+    <div className={`topbar${onHome ? ' overlay' : ''}${onHome && scrolled ? ' scrolled' : ''}`}>
       <div className="nav-arrows">
         <button className="icon-btn" onClick={() => nav(-1)} aria-label="Back"><Icon.ChevronLeft /></button>
         <button className="icon-btn" onClick={() => nav(1)} aria-label="Forward"><Icon.ChevronRight /></button>
       </div>
       {showSearch && (
-      <form
-        className="searchbox"
-        role="search"
-        onSubmit={(e) => {
-          e.preventDefault()
-          if (q.trim()) nav(`/search?q=${encodeURIComponent(q.trim())}`)
-        }}
-      >
-        <Icon.Search />
-        <input ref={input} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search movies and series" aria-label="Search" maxLength={200} />
-        <span className="kbd">Ctrl K</span>
-      </form>
+        // Looks like a search field and opens the command palette, which searches titles and everything else.
+        <button className="searchbox" onClick={openPalette} aria-haspopup="dialog" aria-keyshortcuts="Control+K">
+          <Icon.Search />
+          <span className={`searchbox-text${query ? '' : ' placeholder'}`}>{query || 'Search movies, series, settings…'}</span>
+          <span className="kbd">Ctrl K</span>
+        </button>
       )}
     </div>
   )
@@ -145,7 +154,9 @@ const TopBar = memo(function TopBar() {
 // Pages don't depend on the player: keep them out of the re-render that every position update (about twice a
 // second while playing) triggers here.
 const RoutesView = memo(function RoutesView() {
+  useEffect(prefetchPages, [])
   return (
+    <Suspense fallback={<Loading />}>
     <Routes>
       <Route path="/" element={<HomePage />} />
       <Route path="/discover" element={<DiscoverPage />} />
@@ -156,6 +167,7 @@ const RoutesView = memo(function RoutesView() {
       <Route path="/player" element={<PlayerPage />} />
       <Route path="/settings" element={<SettingsPage />} />
     </Routes>
+    </Suspense>
   )
 })
 
@@ -188,6 +200,7 @@ function Shell() {
   useEffect(() => {
     content.current?.scrollTo({ top: 0 })
   }, [loc.pathname])
+  useSpatialNav()
   const flush = loc.pathname.startsWith('/title/')
   if (videoMode) return <VideoOverlay />
   return (
@@ -196,13 +209,14 @@ function Shell() {
       <Sidebar />
       <main className="main">
         <TopBar />
-        <div ref={content} id="content" tabIndex={-1} className={`content${flush ? ' flush' : ''}`}>
+        <div ref={content} id="content" tabIndex={-1} className={`content${flush ? ' flush' : ''}${loc.pathname === '/' ? ' home' : ''}`}>
           <RouteBoundary resetKey={loc.pathname}>
             <RoutesView />
           </RouteBoundary>
         </div>
         {loc.pathname !== '/player' && <NowPlayingBar />}
         <MediaKeyBridge />
+        <CommandPalette />
       </main>
     </div>
   )

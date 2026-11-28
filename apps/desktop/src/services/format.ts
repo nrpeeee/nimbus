@@ -74,3 +74,13 @@ export function typeLabel(t: string, plural = false): string {
   const l = TYPE_LABELS[t]
   return l ? l[plural ? 1 : 0] : t
 }
+
+/** "S2 · E4 · The Lighthouse" for an episode, from the title's episode list. */
+export function episodeLine(v: { season?: number | null; episode?: number | null; title?: string | null } | undefined): string | null {
+  if (!v) return null
+  const se = [v.season != null ? `S${v.season}` : null, v.episode != null ? `E${v.episode}` : null].filter(Boolean).join(' · ')
+  const title = v.title?.trim()
+  // Skip a title that only repeats the number ("Episode 4").
+  const named = title && !/^episode\s*\d+$/i.test(title) ? title : null
+  return [se || null, named].filter(Boolean).join(' · ') || null
+}

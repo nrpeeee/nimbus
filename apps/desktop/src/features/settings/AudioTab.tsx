@@ -38,7 +38,7 @@ export function AudioTab({ settings, update }: { settings: Settings; update: (pa
           <div className="ctl">
             <div className="seg">
               {AUDIO_PROCESSING.map((a) => (
-                <button key={a.v} className={settings.audioProcessing === a.v ? 'active' : ''} onClick={() => update({ audioProcessing: a.v })}>{a.label}</button>
+                <button key={a.v} className={settings.audioProcessing === a.v ? 'active' : ''} aria-pressed={settings.audioProcessing === a.v} onClick={() => update({ audioProcessing: a.v })}>{a.label}</button>
               ))}
             </div>
           </div>

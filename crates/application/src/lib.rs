@@ -9,9 +9,12 @@ mod catalog;
 pub mod commands;
 mod compat;
 pub mod diagnostics;
+#[cfg(feature = "discord")]
+pub mod discord;
 mod error;
 pub mod health;
 mod playback;
+mod presence;
 mod profiles;
 mod providers;
 mod settings;
@@ -128,6 +131,8 @@ pub struct AppCore {
     pub(crate) sync_wake: tokio::sync::Notify,
     pub(crate) sync_token_lock: tokio::sync::Mutex<()>,
     pub(crate) sync_cycle_lock: tokio::sync::Mutex<()>,
+    /// Discord Rich Presence (Settings → Playback); does nothing until the shell installs a client.
+    pub(crate) presence: presence::Presence,
 }
 
 impl AppCore {
@@ -193,6 +198,7 @@ impl AppCore {
             sync_wake: tokio::sync::Notify::new(),
             sync_token_lock: tokio::sync::Mutex::new(()),
             sync_cycle_lock: tokio::sync::Mutex::new(()),
+            presence: presence::Presence::default(),
         });
         core.reload_providers()?;
         core.init_profiles();

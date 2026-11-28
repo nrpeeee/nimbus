@@ -68,13 +68,24 @@ components:
             key: { type: string, pattern: "^settings\\.[A-Za-z0-9_.]+$", maxLength: 64 }
             value: {}
             at: { type: string, format: date-time }
+        - type: object
+          description: An entry in the account's profile list (only to servers with the `profiles` feature; never carries a PIN).
+          required: [kind, profileId, name, color, deleted, at]
+          properties:
+            kind: { const: profile }
+            profileId: { type: string, pattern: "^[a-z0-9_-]{1,64}$", not: { const: default } }
+            name: { type: string, minLength: 1, maxLength: 24 }
+            color: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
+            deleted: { type: boolean, description: Deleting also removes the profile's data }
+            at: { type: string, format: date-time }
     Record:
       description: Current state of one record (same shapes as Operation plus revision; progress adds hiddenAt).
       type: object
       required: [kind, revision]
       properties:
-        kind: { enum: [favorite, progress, preference] }
+        kind: { enum: [favorite, progress, preference, profile] }
         revision: { type: integer }
+        profile: { type: string, description: "The extra profile a favorite/progress/preference belongs to; absent for the main profile. Only with ?profiles=1." }
         hiddenAt: { type: [string, "null"], format: date-time }
       additionalProperties: true
     ChangesPage:
@@ -115,6 +126,7 @@ paths:
                   clientId: { type: string }
                   scopes: { type: array, items: { type: string } }
                   audience: { type: [string, "null"] }
+                  features: { type: array, items: { enum: [profiles] }, description: Optional abilities; absent on older servers }
   /v1/devices/register:
     post:
       requestBody:
@@ -150,6 +162,7 @@ paths:
       parameters:
         - { $ref: "#/components/parameters/Device" }
         - { name: cursor, in: query, schema: { type: string } }
+        - { name: profiles, in: query, schema: { enum: ["1", "true"] }, description: Include extra profiles' records and the profile list }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/ChangesPage" } } } }
@@ -171,6 +184,7 @@ paths:
                     properties:
                       operationId: { type: string, format: uuid, description: Idempotency key }
                       op: { $ref: "#/components/schemas/Operation" }
+                      profile: { type: string, description: "Apply a favorite/progress/preference to this extra profile (absent: the main profile)" }
       responses:
         "200":
           description: One result per operation, in order
@@ -191,7 +205,7 @@ paths:
                   cursor: { type: string }
   /v1/sync/snapshot:
     get:
-      parameters: [{ $ref: "#/components/parameters/Device" }, { name: cursor, in: query, schema: { type: string } }]
+      parameters: [{ $ref: "#/components/parameters/Device" }, { name: cursor, in: query, schema: { type: string } }, { name: profiles, in: query, schema: { enum: ["1", "true"] } }]
       responses:
         "200": { description: Everything, paged, content: { application/json: { schema: { $ref: "#/components/schemas/ChangesPage" } } } }
   /v1/account:

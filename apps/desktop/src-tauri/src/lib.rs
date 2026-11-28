@@ -2,10 +2,14 @@
 //! application core, and exposes a narrow set of typed commands.
 
 mod commands;
+#[cfg(target_os = "linux")]
+mod linux_video;
 #[cfg(windows)]
 mod media_keys;
 mod private_file;
 mod secrets;
+#[cfg(windows)]
+mod titlebar;
 
 use nimbus_application::AppCore;
 use nimbus_playback_mpv::{MpvConfig, MpvPlayer};
@@ -19,6 +23,23 @@ static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// How long closing waits for playback to stop and progress to be saved. Deleting a torrent's data can be slow; if it
 /// doesn't finish, the torrent engine clears its cache the next time it starts anyway.
 const CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long closing waits for Discord to be told the presence is gone. Discord clears it on its own once the
+/// connection closes, so this never needs long.
+const DISCORD_CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The Discord application whose name and art the Rich Presence card uses (Discord Developer Portal → the "Nimbus"
+/// application). The ID is public, so it ships in every build. Its Rich Presence art assets should include an image
+/// named `logo`. Set `NIMBUS_DISCORD_APP_ID` at build time to bake in another one, or at run time to override it.
+const DISCORD_APP_ID: &str = match option_env!("NIMBUS_DISCORD_APP_ID") {
+    Some(id) => id,
+    None => "1576064305365917846",
+};
+
+fn discord_app_id() -> Option<String> {
+    let id = std::env::var("NIMBUS_DISCORD_APP_ID").ok().unwrap_or_else(|| DISCORD_APP_ID.to_owned());
+    let id = id.trim();
+    (!id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_digit())).then(|| id.to_owned())
+}
 
 /// Portable mode: a file named `portable.txt` next to the executable keeps everything (database, logs,
 /// reports, web view storage) in a `data` folder beside it instead of the user profile.
@@ -50,6 +71,10 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            #[cfg(windows)]
+            if let Some(hwnd) = app.get_webview_window("main").and_then(|w| w.hwnd().ok()) {
+                titlebar::match_theme(hwnd.0 as isize);
+            }
             let data_dir = match portable_data_dir() {
                 Some(dir) => {
                     std::fs::create_dir_all(&dir)?;
@@ -106,9 +131,10 @@ pub fn run() {
                 tracing::warn!("could not fit window to screen: {e}");
             }
 
-            // Windows: draw video inside the main window, under a transparent
-            // webview, the way Stremio's shell does. Elsewhere mpv keeps its
-            // own window.
+            // Windows and Linux: draw video inside the main window, under a
+            // transparent webview, the way Stremio's shell does (Windows: mpv's
+            // own child window; Linux: a GL area mpv renders into). macOS: mpv
+            // keeps its own window.
             // Set NIMBUS_SEPARATE_PLAYER_WINDOW=1 to keep mpv in its own window.
             #[cfg(windows)]
             if std::env::var_os("NIMBUS_SEPARATE_PLAYER_WINDOW").is_none()
@@ -122,6 +148,15 @@ pub fn run() {
                     engine.set_embed_window(Some(hwnd.0 as isize as i64));
                 }
             }
+            #[cfg(target_os = "linux")]
+            if std::env::var_os("NIMBUS_SEPARATE_PLAYER_WINDOW").is_none()
+                && let Some(win) = app.get_webview_window("main")
+            {
+                match win.set_background_color(Some(tauri::window::Color(7, 11, 22, 0))).map_err(|e| e.to_string()).and_then(|()| linux_video::install(&win)) {
+                    Ok(()) => engine.set_video_surface(Some(Arc::new(linux_video::GlSurface))),
+                    Err(e) => tracing::warn!("in-window video unavailable, using a separate player window: {e}"),
+                }
+            }
 
             // Account sync (optional; does nothing until the user signs in).
             let platform = nimbus_application::SyncPlatform {
@@ -131,6 +166,22 @@ pub fn run() {
             };
             if let Err(e) = tauri::async_runtime::block_on(core.configure_sync(platform)) {
                 tracing::warn!("sync unavailable: {}", e.message);
+            }
+
+            // Discord Rich Presence (Settings → Playback). The client connects in the background and keeps retrying, so
+            // Discord can be started before or after Nimbus.
+            match discord_app_id() {
+                Some(app_id) => {
+                    let rpc = tauri::async_runtime::block_on(async move {
+                        nimbus_application::discord::DiscordRpc::new(nimbus_application::discord::DiscordRpcConfig {
+                            app_id,
+                            app_name: "Nimbus".into(),
+                            default_image_key: "logo".into(),
+                        })
+                    });
+                    core.set_discord(rpc);
+                }
+                None => tracing::info!("Discord Rich Presence off: no Discord application id (NIMBUS_DISCORD_APP_ID) in this build"),
             }
 
             // Apply the saved hardware-decoding preference.
@@ -191,6 +242,9 @@ pub fn run() {
                 tauri::async_runtime::spawn(async move {
                     if tokio::time::timeout(CLOSE_TIMEOUT, core.stop()).await.is_err() {
                         tracing::warn!("stopping playback took longer than {CLOSE_TIMEOUT:?}; closing anyway");
+                    }
+                    if tokio::time::timeout(DISCORD_CLOSE_TIMEOUT, core.shutdown_discord()).await.is_err() {
+                        tracing::warn!("Discord didn't answer within {DISCORD_CLOSE_TIMEOUT:?}; closing anyway");
                     }
                     let _ = window.destroy();
                 });

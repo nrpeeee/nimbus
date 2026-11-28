@@ -38,18 +38,23 @@ pub fn base_options(config: &MpvConfig, source: &MediaSource) -> Vec<(String, St
         o.push(("vo".into(), "null".into()));
         o.push(("ao".into(), "null".into()));
         o.push(("force-window".into(), "no".into()));
-    } else if let Some(wid) = config.embed_window {
+    } else if config.embed_window.is_some() || config.surface.is_some() {
         // Embedded: the app draws every control, so mpv shows only video and
         // takes no input (the webview above it receives mouse and keyboard).
-        o.push(("wid".into(), wid.to_string()));
-        o.push(("force-window".into(), "yes".into()));
+        if config.surface.is_some() {
+            // Drawn by the app into its own GL surface through the render API.
+            o.push(("vo".into(), "libmpv".into()));
+        } else if let Some(wid) = config.embed_window {
+            o.push(("wid".into(), wid.to_string()));
+            o.push(("force-window".into(), "yes".into()));
+        }
         o.push(("osc".into(), "no".into()));
         o.push(("osd-level".into(), "0".into()));
         o.push(("input-default-bindings".into(), "no".into()));
         o.push(("input-vo-keyboard".into(), "no".into()));
         o.push(("input-cursor".into(), "no".into()));
         o.push(("cursor-autohide".into(), "no".into()));
-        o.push(("background-color".into(), "#000000".into()));
+        // (A black background is set after start, where an older libmpv without `background-color` can ignore it.)
     } else {
         o.push(("force-window".into(), "yes".into()));
         o.push(("osc".into(), "yes".into()));
@@ -62,7 +67,8 @@ pub fn base_options(config: &MpvConfig, source: &MediaSource) -> Vec<(String, St
     // from the defaults, so a normal install behaves exactly as before they existed.
     let video = source.tuning.video.clamped();
     o.push(("hwdec".into(), if config.hardware_decoding { video.decoder.clone() } else { "no".to_owned() }));
-    if !config.headless {
+    if !config.headless && config.surface.is_none() {
+        // (With the app's own surface the render API decides: it always uses the `gpu` renderer over OpenGL.)
         // HDR output and Dolby Vision both need the newer renderer; an explicit choice in Settings still wins.
         let renderer =
             if (video.hdr_output || source.dolby_vision) && video.renderer == "auto" { "gpu-next" } else { video.renderer.as_str() };
@@ -326,6 +332,27 @@ mod tests {
         assert!(get(&AudioTuning { processing: AudioProcessing::Normalize, ..Default::default() }, "af").contains("dynaudnorm"));
         // A device name with a line break never reaches mpv.
         assert_eq!(get(&AudioTuning { device: "a\nb".into(), ..Default::default() }, "audio-device"), "auto");
+    }
+
+    #[test]
+    fn surface_mode_uses_the_render_api_and_ignores_the_renderer_choice() {
+        struct Nop;
+        impl crate::render::VideoSurface for Nop {
+            fn attach(&self, _: crate::render::RenderTarget) -> Result<(), String> {
+                Ok(())
+            }
+            fn detach(&self) {}
+        }
+        let cfg = MpvConfig { surface: Some(crate::render::SurfaceHandle(std::sync::Arc::new(Nop))), ..Default::default() };
+        let mut src = source();
+        src.dolby_vision = true;
+        src.tuning.video.graphics_api = "vulkan".into();
+        let o = base_options(&cfg, &src);
+        let get = |o: &[(String, String)], k: &str| o.iter().filter(|(a, _)| a == k).map(|(_, b)| b.clone()).collect::<Vec<_>>();
+        assert_eq!(get(&o, "vo"), vec!["libmpv"]);
+        assert!(get(&o, "wid").is_empty() && get(&o, "gpu-api").is_empty() && get(&o, "force-window").is_empty());
+        assert_eq!(get(&o, "osc"), vec!["no"]);
+        assert_eq!(get(&o, "input-default-bindings"), vec!["no"]);
     }
 
     #[test]

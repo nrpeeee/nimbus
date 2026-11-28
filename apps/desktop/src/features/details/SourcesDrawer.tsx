@@ -131,8 +131,8 @@ export function SourcesDrawer({ target, title, subtitle, progress, onClose }: {
                 {fromStart ? 'Starting from the beginning' : <>Resuming from <strong>{fmtTime(progress!.positionMs)}</strong></>}
               </div>
               <div className="seg">
-                <button className={!fromStart ? 'active' : ''} onClick={() => setFromStart(false)}>Resume</button>
-                <button className={fromStart ? 'active' : ''} onClick={() => setFromStart(true)}>Start over</button>
+                <button className={!fromStart ? 'active' : ''} aria-pressed={!fromStart} onClick={() => setFromStart(false)}>Resume</button>
+                <button className={fromStart ? 'active' : ''} aria-pressed={fromStart} onClick={() => setFromStart(true)}>Start over</button>
               </div>
             </div>
           )}

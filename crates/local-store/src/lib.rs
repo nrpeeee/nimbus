@@ -81,9 +81,6 @@ pub struct OutboxEntry {
 
 pub struct Store {
     conn: Connection,
-    /// Whether changes are queued for the sync server. Off for a profile's own database: only the main
-    /// database (the default profile) is synced.
-    queue_sync: bool,
 }
 
 impl Store {
@@ -93,11 +90,11 @@ impl Store {
         Self::init(conn)
     }
 
-    /// A database for one extra profile: the same schema, but nothing is queued for sync.
+    /// A database for one extra profile: the same schema and the same sync outbox as the main database. The sync
+    /// engine sends its changes tagged with the profile's id (servers that keep profiles apart), and leaves them
+    /// queued for a server that doesn't.
     pub fn open_profile(path: &Path) -> Result<Self> {
-        let mut s = Self::open(path)?;
-        s.queue_sync = false;
-        Ok(s)
+        Self::open(path)
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -108,7 +105,7 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        let mut s = Self { conn, queue_sync: true };
+        let mut s = Self { conn };
         s.migrate()?;
         s.ensure_device()?;
         Ok(s)
@@ -149,6 +146,15 @@ impl Store {
             "INSERT INTO sync_outbox (operation_id, entity_type, entity_id, payload, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![uuid::Uuid::new_v4().to_string(), entity_type, entity_id, payload.to_string(), now()],
         )?;
+        Ok(())
+    }
+
+    /// Queue a change to the profile list (kept in the main database): a profile's name and color, or its removal.
+    /// `at` is when it happened, so the newest change wins on every device.
+    pub fn queue_profile_change(&mut self, id: &str, name: &str, color: &str, deleted: bool, at: &str) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        Self::enqueue(&tx, "profile", id, serde_json::json!({"profileId": id, "name": name, "color": color, "deleted": deleted, "at": at}))?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -211,9 +217,7 @@ impl Store {
                created_at = CASE WHEN favorites.deleted_at IS NOT NULL THEN excluded.created_at ELSE favorites.created_at END",
             params![id, ts, rev, (!favorite).then(|| ts.clone())],
         )?;
-        if self.queue_sync {
-            Self::enqueue(&tx, "favorite", &id, serde_json::json!({"mediaId": id, "favorite": favorite, "revision": rev, "at": ts}))?;
-        }
+        Self::enqueue(&tx, "favorite", &id, serde_json::json!({"mediaId": id, "favorite": favorite, "revision": rev, "at": ts}))?;
         tx.commit()?;
         Ok(())
     }
@@ -278,14 +282,12 @@ impl Store {
                updated_at = excluded.updated_at, revision = excluded.revision, hidden = 0",
             params![id, video_id, video_title, position_ms, duration_ms, completed, ts, rev],
         )?;
-        if self.queue_sync {
-            Self::enqueue(
-                &tx,
-                "progress",
-                &format!("{id}|{video_id}"),
-                serde_json::json!({"mediaId": id, "videoId": video_id, "videoTitle": video_title, "positionMs": position_ms, "durationMs": duration_ms, "completed": completed, "revision": rev, "at": ts}),
-            )?;
-        }
+        Self::enqueue(
+            &tx,
+            "progress",
+            &format!("{id}|{video_id}"),
+            serde_json::json!({"mediaId": id, "videoId": video_id, "videoTitle": video_title, "positionMs": position_ms, "durationMs": duration_ms, "completed": completed, "revision": rev, "at": ts}),
+        )?;
         tx.commit()?;
         Ok(PlaybackProgress {
             key: ProgressKey { media_id: summary.id.clone(), video_id: video_id.to_owned() },
@@ -393,7 +395,7 @@ impl Store {
         let tx = self.conn.transaction()?;
         let ts = now();
         let n = tx.execute("UPDATE playback_progress SET hidden = 1, hidden_at = ?2 WHERE media_id = ?1", params![id.to_string(), ts])?;
-        if n > 0 && self.queue_sync {
+        if n > 0 {
             Self::enqueue(&tx, "progress", &id.to_string(), serde_json::json!({"mediaId": id.to_string(), "hidden": true, "at": ts}))?;
         }
         tx.commit()?;
@@ -425,7 +427,7 @@ impl Store {
              ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, revision = excluded.revision, updated_at = excluded.updated_at",
             params![key, json, rev, now()],
         )?;
-        if sync && self.queue_sync {
+        if sync {
             Self::enqueue(
                 &tx,
                 "preference",
@@ -662,7 +664,7 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_database_keeps_its_own_library_and_queues_nothing_for_sync() {
+    fn a_profile_database_keeps_its_own_library_and_its_own_sync_queue() {
         let dir = std::env::temp_dir().join(format!("nimbus-profile-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut main = Store::open(&dir.join("main.db")).unwrap();
@@ -679,9 +681,11 @@ mod tests {
         assert_eq!(kid.favorites().unwrap().len(), 1);
         assert_eq!(kid.favorites().unwrap()[0].name, "Title tt2");
         assert!(main.get_progress(&ProgressKey { media_id: summary("tt2").id, video_id: String::new() }).unwrap().is_none());
-        // Only the main database talks to the sync server.
-        assert_eq!(kid.outbox_len().unwrap(), 0);
-        assert!(main.outbox_len().unwrap() >= 2);
+        // Each database queues its own changes; the sync engine tags the profile database's with the profile id.
+        let kid_queue = kid.pending_outbox(10).unwrap();
+        assert!(kid_queue.iter().all(|e| e.payload["mediaId"] == "imdb:tt2" || e.entity_type == "preference"), "nothing of the main library leaks in");
+        assert!(kid_queue.len() >= 3);
+        assert!(main.pending_outbox(10).unwrap().iter().all(|e| e.payload["mediaId"] != "imdb:tt2"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

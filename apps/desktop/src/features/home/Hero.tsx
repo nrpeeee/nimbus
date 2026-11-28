@@ -1,0 +1,192 @@
+import { useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { titleHref } from '../../services/format'
+import type { MediaSummary } from '../../services/types'
+import { detailsKey, getDetails, useDetails } from '../../services/detailsCache'
+import { preloadArtwork, useArtwork } from '../../services/artwork'
+import { useAmbient } from '../../services/ambient'
+import { Rating } from '../../components/ui'
+import * as Icon from '../../components/Icons'
+
+/** How long each featured title stays before the next one. */
+export const ROTATE_MS = 9000
+
+/** Featured titles already shown this session: the hero's entrance plays once, not on every return to Home. */
+const heroSeen = new Set<string>()
+
+function usePrefersReducedMotion() {
+  const [reduced, setReduced] = useState(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false)
+  useEffect(() => {
+    const mq = window.matchMedia?.('(prefers-reduced-motion: reduce)')
+    if (!mq) return
+    const h = () => setReduced(mq.matches)
+    mq.addEventListener('change', h)
+    return () => mq.removeEventListener('change', h)
+  }, [])
+  return reduced
+}
+
+/**
+ * The Home hero: rotates through a few featured titles, crossfading their backdrops and tinting the page with each
+ * one's color. Rotation pauses while the pointer or keyboard focus is on it, while it is mostly scrolled out of view,
+ * while the window is hidden, and by default when the system asks for reduced motion; the pause button and the dots
+ * give manual control.
+ */
+export function Hero({ items }: { items: MediaSummary[] }) {
+  const count = items.length
+  const [index, setIndex] = useState(0)
+  const at = count > 0 ? index % count : 0
+  const item = items[at]
+  const key = detailsKey(item)
+
+  const [enter] = useState(() => !heroSeen.has(key))
+  // The text fades across only when the title changes, not when Home is opened again.
+  const firstKey = useRef(key)
+  useEffect(() => {
+    heroSeen.add(key)
+  }, [key])
+
+  // ── what to show: wait for the details before choosing the image, so the poster never flashes before the backdrop
+  const details = useDetails(item)
+  const d = details.data?.details
+  const bg = details.settled ? (d?.background ?? item.poster ?? null) : null
+  const art = useArtwork(bg, true)
+
+  // Backdrops stack: the newest fades in over the previous one, which stays until it is fully covered.
+  const [layers, setLayers] = useState<string[]>([])
+  useEffect(() => {
+    if (art.ready && bg) setLayers((l) => (l[l.length - 1] === bg ? l : [...l.filter((x) => x !== bg), bg].slice(-2)))
+  }, [art.ready, bg])
+
+  // Keep the last color while the next image loads, rather than flashing back to the plain canvas.
+  const [tint, setTint] = useState<string | null>(null)
+  useEffect(() => {
+    if (art.ready) setTint(art.tint)
+  }, [art.ready, art.tint])
+  useAmbient(tint)
+
+  // Fetch the next title's details and backdrop ahead of time, so the switch is instant.
+  const next = count > 1 ? items[(at + 1) % count] : null
+  useEffect(() => {
+    if (!next) return
+    getDetails(next)
+      .then((v) => preloadArtwork(v.details.background ?? next.poster))
+      .catch(() => {})
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [next && detailsKey(next)])
+
+  // ── rotation
+  const reduced = usePrefersReducedMotion()
+  const [userPaused, setUserPaused] = useState(reduced)
+  useEffect(() => setUserPaused(reduced), [reduced])
+  const [engaged, setEngaged] = useState(false) // pointer over it or focus inside it
+  const [inView, setInView] = useState(true)
+  const [pageVisible, setPageVisible] = useState(() => document.visibilityState !== 'hidden')
+  const section = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const el = section.current
+    if (!el || !('IntersectionObserver' in window)) return
+    const io = new IntersectionObserver(([e]) => setInView(e.intersectionRatio >= 0.5), { threshold: [0, 0.5, 1] })
+    io.observe(el)
+    return () => io.disconnect()
+  }, [])
+  useEffect(() => {
+    const h = () => setPageVisible(document.visibilityState !== 'hidden')
+    document.addEventListener('visibilitychange', h)
+    return () => document.removeEventListener('visibilitychange', h)
+  }, [])
+  const running = count > 1 && !userPaused && !engaged && inView && pageVisible
+
+  // A pause keeps the time already spent on the current title, so the dot's progress and the switch stay in step.
+  const remaining = useRef(ROTATE_MS)
+  useEffect(() => {
+    remaining.current = ROTATE_MS
+  }, [at])
+  useEffect(() => {
+    if (!running) return
+    const started = performance.now()
+    const t = window.setTimeout(() => setIndex((i) => (i + 1) % count), remaining.current)
+    return () => {
+      window.clearTimeout(t)
+      remaining.current = Math.max(0, remaining.current - (performance.now() - started))
+    }
+  }, [running, at, count])
+
+  if (!item) return null
+  const pills = [item.releaseInfo, d?.runtime, ...item.genres.slice(0, 3)].filter((x): x is string => typeof x === 'string' && x.trim() !== '')
+  const description = d?.description ?? item.description
+  const href = titleHref(item.mediaType, item.id, item.providerId)
+
+  return (
+    <section
+      ref={section}
+      className={`hero${enter ? ' enter' : ''}`}
+      aria-roledescription="carousel"
+      aria-label="Featured"
+      onMouseEnter={() => setEngaged(true)}
+      onMouseLeave={() => setEngaged(false)}
+      onFocus={() => setEngaged(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setEngaged(false)
+      }}
+    >
+      {layers.map((src, i) => (
+        <div
+          key={src}
+          className={`hero-bg${i === 0 && layers.length === 1 ? ' first' : ' fade'}`}
+          style={{ backgroundImage: `url("${encodeURI(src)}")` }}
+        />
+      ))}
+      <div
+        key={key}
+        className={`hero-body${key !== firstKey.current ? ' swap' : ''}`}
+        role="group"
+        aria-roledescription="slide"
+        aria-label={count > 1 ? `${at + 1} of ${count}: ${item.name}` : item.name}
+      >
+        <div className="hero-kicker"><Icon.Sparkle width={14} /> Featured</div>
+        <h1>{item.name}</h1>
+        {(pills.length > 0 || item.rating != null) && (
+          <div className="hero-meta">
+            <Rating value={item.rating} />
+            {pills.map((p) => <span className="hero-tag" key={p}>{p}</span>)}
+          </div>
+        )}
+        {description && <p>{description}</p>}
+        <div className="hero-actions">
+          <Link className="btn primary lg" to={`${href}${item.providerId ? '&' : '?'}play=1`}>
+            <Icon.Play className="play-glyph" /> Play
+          </Link>
+          <Link className="btn lg" to={href}>
+            <Icon.Info /> Details
+          </Link>
+        </div>
+      </div>
+      {count > 1 && (
+        <div className="hero-dots" role="group" aria-label="Featured titles">
+          {items.map((it, i) => (
+            <button
+              key={detailsKey(it)}
+              className={i === at ? 'on' : undefined}
+              aria-label={`${i + 1} of ${count}: ${it.name}`}
+              aria-current={i === at ? 'true' : undefined}
+              onClick={() => setIndex(i)}
+            >
+              <span className="dot" aria-hidden="true">
+                {i === at && <span key={at} className="fill" style={{ animationDuration: `${ROTATE_MS}ms`, animationPlayState: running ? 'running' : 'paused' }} />}
+              </span>
+            </button>
+          ))}
+          <button
+            className="hero-pause"
+            aria-label={userPaused ? 'Resume rotating featured titles' : 'Pause rotating featured titles'}
+            aria-pressed={userPaused}
+            onClick={() => setUserPaused((p) => !p)}
+          >
+            {userPaused ? <Icon.Play /> : <Icon.Pause />}
+          </button>
+        </div>
+      )}
+    </section>
+  )
+}

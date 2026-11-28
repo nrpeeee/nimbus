@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { api } from '../../services/api'
 import { fmtDate, fmtTime, titleHref } from '../../services/format'
 import { useAppEvents, useAsync, useToast } from '../../app/state'
-import { Art, Empty, ErrorNotice, Loading, PosterCard } from '../../components/ui'
+import { Art, Empty, ErrorNotice, PosterCard, SkeletonGrid } from '../../components/ui'
 import { onTabKeys } from '../../components/a11y'
 import * as Icon from '../../components/Icons'
 
@@ -35,7 +35,13 @@ export function LibraryPage() {
   const [fixing, setFixing] = useState<string | null>(null)
   const [fixText, setFixText] = useState('')
 
-  if (lib.loading && !lib.data) return <Loading />
+  if (lib.loading && !lib.data)
+    return (
+      <>
+        <div className="page-head"><div><h1>Library</h1><p>Stored on this device. Works offline.</p></div></div>
+        <SkeletonGrid count={12} />
+      </>
+    )
   if (lib.error) return <ErrorNotice error={lib.error} onRetry={lib.reload} />
   const d = lib.data!
   const tabs: { id: Tab; label: string; count: number }[] = [

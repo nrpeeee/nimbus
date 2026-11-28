@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
@@ -14,7 +15,11 @@ import androidx.tv.material3.Typography
 import androidx.tv.material3.darkColorScheme
 import androidx.tv.material3.lightColorScheme
 
-/** The Nimbus neon palette (shared with ollui and the desktop app's CSS tokens). */
+/**
+ * The Nimbus cinema palette, the same tokens as the desktop app's CSS (apps/desktop/src/styles/app.css):
+ * layered dark surfaces and one warm amber accent. The type keeps its old name so call sites stay put;
+ * `violet` is now the lighter amber used for secondary highlights.
+ */
 @Immutable
 data class NeonPalette(
     val bg: Color,
@@ -33,44 +38,45 @@ data class NeonPalette(
     val ok: Color,
     val warn: Color,
 ) {
-    val grad: Brush get() = Brush.linearGradient(listOf(accent, violet))
-    val accentSoft: Color get() = accent.copy(alpha = 0.14f)
+    /** Solid amber: the cinema look has no two-tone gradients. */
+    val grad: Brush get() = SolidColor(accent)
+    val accentSoft: Color get() = accent.copy(alpha = 0.12f)
 }
 
 val DarkNeon = NeonPalette(
-    bg = Color(0xFF070B16),
-    sidebar = Color(0xFF0A1020),
-    surface = Color(0xFF0F1729),
-    surface2 = Color(0xFF142038),
-    text = Color(0xFFE8F1FF),
-    text2 = Color(0xFFC3D0E6),
-    muted = Color(0xFF8495B3),
-    faint = Color(0xFF5B6A86),
-    accent = Color(0xFF53D9FF),
-    onAccent = Color(0xFF041019),
-    violet = Color(0xFFB57BFF),
-    border = Color(0x2682A5D7),
-    danger = Color(0xFFFF6D91),
-    ok = Color(0xFF5EE6B0),
-    warn = Color(0xFFFFC861),
+    bg = Color(0xFF090B10),       // canvas
+    sidebar = Color(0xFF0D1017),  // chrome
+    surface = Color(0xFF141824),  // cards, inputs
+    surface2 = Color(0xFF1C2232), // hover, focus, active
+    text = Color(0xFFF8FAFC),
+    text2 = Color(0xFFCBD5E1),
+    muted = Color(0xFF94A3B8),
+    faint = Color(0xFF64748B),
+    accent = Color(0xFFF59E0B),
+    onAccent = Color(0xFF090B10),
+    violet = Color(0xFFFBBF24),
+    border = Color(0x0FFFFFFF),
+    danger = Color(0xFFFB7185),
+    ok = Color(0xFF34D399),
+    warn = Color(0xFFFBBF24),
 )
 
 val LightNeon = NeonPalette(
-    bg = Color(0xFFF4F7FD),
-    sidebar = Color(0xFFEAF0FA),
+    bg = Color(0xFFF7F6F3),
+    sidebar = Color(0xFFEFEDE8),
     surface = Color(0xFFFFFFFF),
-    surface2 = Color(0xFFEEF3FB),
-    text = Color(0xFF0A1224),
-    text2 = Color(0xFF26324A),
-    muted = Color(0xFF5E6B85),
-    faint = Color(0xFF8F9AB2),
-    accent = Color(0xFF0792C0),
+    surface2 = Color(0xFFF1EFEA),
+    text = Color(0xFF0F1115),
+    text2 = Color(0xFF2E3440),
+    muted = Color(0xFF5B6474),
+    faint = Color(0xFF7A8291),
+    accent = Color(0xFFB45309),
     onAccent = Color(0xFFFFFFFF),
-    violet = Color(0xFF7A4DF0),
-    border = Color(0x1F14285A),
-    danger = Color(0xFFD63A5E),
-    ok = Color(0xFF13A374),
-    warn = Color(0xFFC98A06),
+    violet = Color(0xFFD97706),
+    border = Color(0x1A0F1115),
+    danger = Color(0xFFC42E52),
+    ok = Color(0xFF0B7F5A),
+    warn = Color(0xFF8F6200),
 )
 
 val LocalNeon = staticCompositionLocalOf { DarkNeon }
@@ -100,9 +106,9 @@ private fun scheme(p: NeonPalette, dark: Boolean): ColorScheme = if (dark) {
 }
 
 private val type = Typography(
-    displaySmall = TextStyle(fontSize = 40.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.8).sp),
-    headlineMedium = TextStyle(fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp),
-    titleLarge = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.SemiBold),
+    displaySmall = TextStyle(fontSize = 42.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-1.0).sp, lineHeight = 46.sp),
+    headlineMedium = TextStyle(fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp),
+    titleLarge = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp),
     titleMedium = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
     titleSmall = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
     bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 23.sp),

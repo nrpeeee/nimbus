@@ -4,7 +4,7 @@ import { api, isAppError } from '../../services/api'
 import type { AppError, MediaSummary } from '../../services/types'
 import { useAsync } from '../../app/state'
 import { typeLabel } from '../../services/format'
-import { Empty, ErrorNotice, Loading, PosterCard, Spinner, isWide } from '../../components/ui'
+import { Empty, ErrorNotice, isWide, PosterCard, SkeletonGrid, Spinner } from '../../components/ui'
 import { Link } from 'react-router-dom'
 
 export function DiscoverPage() {
@@ -58,10 +58,21 @@ export function DiscoverPage() {
     setParams(next, { replace: true })
   }
 
-  if (catalogs.loading) return <Loading />
+  if (catalogs.loading)
+    return (
+      <>
+        <div className="page-head"><div><h1>Discover</h1><p>Browse every catalog your add-ons provide.</p></div></div>
+        <SkeletonGrid />
+      </>
+    )
   if (catalogs.error) return <ErrorNotice error={catalogs.error} onRetry={catalogs.reload} />
   if (list.length === 0)
-    return <Empty title="No catalogs yet" action={<Link className="btn primary" to="/addons">Add an add-on</Link>}>Install an add-on that provides catalogs to browse here.</Empty>
+    return (
+      <>
+        <div className="page-head"><div><h1>Discover</h1><p>Browse every catalog your add-ons provide.</p></div></div>
+        <Empty title="No catalogs yet" action={<Link className="btn primary" to="/addons">Add an add-on</Link>}>Install an add-on that provides catalogs to browse here.</Empty>
+      </>
+    )
 
   return (
     <>
@@ -100,11 +111,15 @@ export function DiscoverPage() {
       )}
       {error && <ErrorNotice error={error} onRetry={() => load(0)} />}
       {!error && items.length === 0 && !loading && <Empty title="Nothing in this catalog">Try another genre or catalog.</Empty>}
-      <div className={`grid${isWide(items) ? ' wide' : ''}`}>
-        {items.map((m) => <PosterCard key={m.id} item={m} />)}
-      </div>
+      {loading && items.length === 0 ? (
+        <SkeletonGrid />
+      ) : (
+        <div className={`grid${isWide(items) ? ' wide' : ''}`}>
+          {items.map((m) => <PosterCard key={m.id} item={m} />)}
+        </div>
+      )}
       <div className="load-more">
-        {loading ? <Spinner /> : hasMore && <button className="btn" onClick={() => load(items.length)}>Load more</button>}
+        {loading ? items.length > 0 && <Spinner /> : hasMore && <button className="btn" onClick={() => load(items.length)}>Load more</button>}
       </div>
     </>
   )

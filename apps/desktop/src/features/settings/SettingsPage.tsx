@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api, isAppError } from '../../services/api'
 import type { Settings } from '../../services/types'
@@ -13,6 +13,7 @@ import { NetworkTab } from './NetworkTab'
 import { PlaybackTab } from './PlaybackTab'
 import { SubtitlesTab } from './SubtitlesTab'
 import { useUpdater } from './updater'
+import { UI_SCALES, getUiScale, onUiScale, setUiScale } from '../../services/uiScale'
 
 const TABS = [
   { id: 'general', label: 'General' },
@@ -43,6 +44,13 @@ export function SettingsPage() {
   const updater = useUpdater()
   const [reportOpen, setReportOpen] = useState(false)
   const [reportFile, setReportFile] = useState<string | null>(null)
+  const [uiScale, setScaleState] = useState(getUiScale)
+  useEffect(() => {
+    const off = onUiScale(setScaleState)
+    return () => {
+      off()
+    }
+  }, [])
 
   if (!settings) return <Loading />
   const update = async (patch: Partial<Settings>) => {
@@ -79,7 +87,22 @@ export function SettingsPage() {
             <div className="ctl">
               <div className="seg">
                 {(['dark', 'light', 'system'] as const).map((t) => (
-                  <button key={t} className={settings.theme === t ? 'active' : ''} onClick={() => update({ theme: t })}>{t[0].toUpperCase() + t.slice(1)}</button>
+                  <button key={t} className={settings.theme === t ? 'active' : ''} aria-pressed={settings.theme === t} onClick={() => update({ theme: t })}>{t[0].toUpperCase() + t.slice(1)}</button>
+                ))}
+              </div>
+            </div>
+          </div>
+          <div className="set-row">
+            <div>
+              <div className="label" id="ui-scale-label">Interface size</div>
+              <div className="help">Makes text, controls and artwork bigger or smaller on this device. Ctrl + and Ctrl − do the same; Ctrl 0 resets.</div>
+            </div>
+            <div className="ctl">
+              <div className="seg" role="group" aria-labelledby="ui-scale-label">
+                {UI_SCALES.map((x) => (
+                  <button key={x} className={uiScale === x ? 'active' : ''} aria-pressed={uiScale === x} onClick={() => setUiScale(x)}>
+                    {Math.round(x * 100)}%
+                  </button>
                 ))}
               </div>
             </div>

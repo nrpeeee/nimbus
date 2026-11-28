@@ -1,11 +1,14 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The main window may call Nimbus commands and listen for core events. Nothing else (no filesystem, shell or HTTP plugins).",
-  "windows": ["main"],
+  "description": "The main window may call Nimbus commands and listen for core events. Nothing else (no filesystem, shell or HTTP plugins). The webview may set its own zoom (Settings \u2192 Interface size).",
+  "windows": [
+    "main"
+  ],
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
+    "core:webview:allow-set-webview-zoom",
     "updater:default",
     "process:allow-restart",
     "allow-app-status",

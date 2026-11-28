@@ -3,8 +3,10 @@
 //! Each `prepare` creates a fresh mpv instance and each `stop` destroys it, so
 //! a session never inherits state from the previous one. mpv draws in its own
 //! native window with its on-screen controller; the Nimbus window mirrors the
-//! state and drives it through the [`Player`] contract. (Embedding the video
-//! surface inside the Tauri window is the next step; see docs/PLAYBACK.md.)
+//! state and drives it through the [`Player`] contract. The app shell can instead
+//! have video drawn inside its own window: on Windows through a native child
+//! window (`embed_window`), on Linux through the render API into the shell's GL
+//! surface (`surface`, see [`render`]).
 //!
 //! Hardening applied to every instance:
 //! * user config, scripts and youtube-dl/yt-dlp hooks are disabled;
@@ -17,6 +19,7 @@ mod embed;
 mod events;
 mod ffi;
 mod options;
+pub mod render;
 mod tracks;
 
 use ffi::*;
@@ -43,11 +46,14 @@ pub struct MpvConfig {
     /// Native window handle (HWND on Windows) to draw video into, instead of
     /// mpv's own window. The app's UI is layered above it.
     pub embed_window: Option<i64>,
+    /// The shell's own GL surface to draw video into with the render API (Linux). Takes precedence over
+    /// `embed_window`.
+    pub surface: Option<render::SurfaceHandle>,
 }
 
 impl Default for MpvConfig {
     fn default() -> Self {
-        Self { headless: false, hardware_decoding: true, embed_window: None }
+        Self { headless: false, hardware_decoding: true, embed_window: None, surface: None }
     }
 }
 
@@ -61,6 +67,8 @@ unsafe impl Sync for Handle {}
 
 struct Session {
     handle: Handle,
+    /// Holds this player's render context until the player is destroyed.
+    surface: Option<render::SurfaceHandle>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -99,11 +107,16 @@ impl MpvPlayer {
         }
     }
 
+    /// Draw video into the shell's GL surface from the next `prepare` on (`None`: mpv's own window again).
+    pub fn set_video_surface(&self, surface: Option<std::sync::Arc<dyn render::VideoSurface>>) {
+        self.config.lock().surface = surface.map(render::SurfaceHandle);
+    }
+
     /// Whether video is drawn inside the app window rather than a separate one.
     pub fn is_embedded(&self) -> bool {
         {
             let c = self.config.lock();
-            c.embed_window.is_some() && !c.headless
+            (c.embed_window.is_some() || c.surface.is_some()) && !c.headless
         }
     }
 
@@ -157,6 +170,10 @@ impl MpvPlayer {
             unsafe { (lib.wakeup)(s.handle.0) };
             if let Some(t) = s.thread.take() {
                 let _ = t.join();
+            }
+            // The render context goes first: mpv can't be destroyed while one is attached.
+            if let Some(surface) = s.surface.take() {
+                surface.0.detach();
             }
             // SAFETY: the event thread has exited, nothing else uses the handle.
             unsafe { (lib.terminate_destroy)(s.handle.0) };
@@ -261,25 +278,23 @@ fn force_c_numeric_locale() {
     }
 }
 
-impl Player for MpvPlayer {
-    fn prepare(&self, source: MediaSource) -> Result<(), PlayerError> {
-        self.stop_session();
-        let lib = self.lib()?;
-        let config = self.config.lock().clone();
-
+impl MpvPlayer {
+    /// Create and start a player for `source` with `config`.
+    fn start(&self, source: MediaSource, config: MpvConfig) -> Result<(), StartError> {
+        let lib = self.lib().map_err(StartError::Player)?;
         force_c_numeric_locale();
         // SAFETY: no preconditions.
         let raw = unsafe { (lib.create)() };
         if raw.is_null() {
-            return Err(PlayerError::Unavailable(
+            return Err(StartError::Player(PlayerError::Unavailable(
                 "mpv_create failed (libmpv needs the numeric locale to be \"C\"; see the log for mpv's own message)".into(),
-            ));
+            )));
         }
         let h = Handle(raw);
         let fail = |msg: String| {
             // SAFETY: handle created above and not shared yet.
             unsafe { (lib.terminate_destroy)(h.0) };
-            PlayerError::Command(msg)
+            StartError::Player(PlayerError::Command(msg))
         };
         for (k, v) in base_options(&config, &source) {
             let (kc, vc) = (cstr(&k), cstr(&v));
@@ -302,6 +317,10 @@ impl Player for MpvPlayer {
         // picture, so the hint stays off unless "HDR output" was turned on in Settings. Not fatal: an older libmpv
         // without the option just ignores it.
         set_string(&lib, h, "target-colorspace-hint", colorspace_hint(&source.tuning.video));
+        if config.embed_window.is_some() || config.surface.is_some() {
+            // Black around the picture under the app's controls. Named `background` before mpv 0.38; neither is fatal.
+            set_string(&lib, h, "background-color", "#000000");
+        }
         for (id, name, fmt) in [
             (OBS_TIME, "time-pos", MPV_FORMAT_DOUBLE),
             (OBS_DURATION, "duration", MPV_FORMAT_DOUBLE),
@@ -322,6 +341,22 @@ impl Player for MpvPlayer {
             let mut s = self.snap.lock();
             *s = PlayerSnapshot { state: PlaybackState::Buffering, volume: 100.0, title: Some(source.title.clone()), ..Default::default() };
         }
+        // In-window video (Linux): the render context must exist before the file loads.
+        let surface = if config.headless { None } else { config.surface.clone() };
+        if let Some(sf) = &surface
+            && let Err(e) = sf.0.attach(render::RenderTarget::new(lib.clone(), h))
+        {
+            // SAFETY: nothing else uses the handle yet (the surface didn't keep a context).
+            unsafe { (lib.terminate_destroy)(h.0) };
+            return Err(StartError::Surface(e));
+        }
+        let fail = |msg: String| {
+            if let Some(sf) = &surface {
+                sf.0.detach();
+            }
+            fail(msg)
+        };
+
         (self.sink)(PlayerEvent::StateChanged { state: PlaybackState::Buffering });
 
         if let Err(e) = run_command(&lib, h, &["loadfile", &source.url, "replace"]) {
@@ -329,7 +364,7 @@ impl Player for MpvPlayer {
         }
 
         let stop = Arc::new(AtomicBool::new(false));
-        let embed = if config.headless { None } else { config.embed_window };
+        let embed = if config.headless || surface.is_some() { None } else { config.embed_window };
         let thread = {
             let (lib, snap, sink, stop) = (lib.clone(), self.snap.clone(), self.sink.clone(), stop.clone());
             std::thread::Builder::new()
@@ -337,7 +372,7 @@ impl Player for MpvPlayer {
                 .spawn(move || event_loop(lib, h, snap, sink, stop, source, embed))
                 .map_err(|e| fail(e.to_string()))?
         };
-        let session = Session { handle: h, stop, thread: Some(thread) };
+        let session = Session { handle: h, surface, stop, thread: Some(thread) };
         let replaced = self.session.lock().replace(session);
         // Another `prepare` finished while this one ran (the app core runs one at a time, so this shouldn't happen):
         // shut that player down rather than leave it playing with nothing that can stop it.
@@ -346,6 +381,38 @@ impl Player for MpvPlayer {
             self.end_session(old);
         }
         Ok(())
+    }
+}
+
+enum StartError {
+    Player(PlayerError),
+    /// The shell's video surface refused the player; worth retrying without it.
+    Surface(String),
+}
+
+impl StartError {
+    fn into_player(self) -> PlayerError {
+        match self {
+            Self::Player(e) => e,
+            Self::Surface(e) => PlayerError::Unavailable(e),
+        }
+    }
+}
+
+impl Player for MpvPlayer {
+    fn prepare(&self, source: MediaSource) -> Result<(), PlayerError> {
+        self.stop_session();
+        let config = self.config.lock().clone();
+        match self.start(source.clone(), config.clone()) {
+            Err(StartError::Surface(e)) => {
+                // The shell's surface couldn't take the video (no OpenGL, say): show it in mpv's own window instead,
+                // now and from now on, so the app stops expecting video under its controls.
+                tracing::warn!("in-window video unavailable, using a separate player window: {e}");
+                self.config.lock().surface = None;
+                self.start(source, MpvConfig { surface: None, ..config }).map_err(StartError::into_player)
+            }
+            other => other.map_err(StartError::into_player),
+        }
     }
 
     fn play(&self) -> Result<(), PlayerError> {

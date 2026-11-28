@@ -69,7 +69,7 @@ impl Dev {
         self.req(reqwest::Method::POST, path).json(&body).send().await.unwrap()
     }
     async fn push(&self, ops: Vec<(Uuid, Operation)>) -> PushResponse {
-        let body = PushRequest { operations: ops.into_iter().map(|(operation_id, op)| PushOp { operation_id, op }).collect() };
+        let body = PushRequest { operations: ops.into_iter().map(|(operation_id, op)| PushOp { operation_id, op, profile: None }).collect() };
         let r = self.req(reqwest::Method::POST, "/v1/sync/changes").json(&body).send().await.unwrap();
         assert_eq!(r.status(), StatusCode::OK);
         r.json().await.unwrap()
@@ -78,6 +78,37 @@ impl Dev {
         let r = self.req(reqwest::Method::GET, &format!("/v1/sync/changes?cursor={cursor}&limit={limit}")).send().await.unwrap();
         assert_eq!(r.status(), StatusCode::OK);
         r.json().await.unwrap()
+    }
+    /// Push operations as `profile`'s (`None`: the main profile).
+    async fn push_as(&self, profile: Option<&str>, ops: Vec<(Uuid, Operation)>) -> PushResponse {
+        let body = PushRequest {
+            operations: ops
+                .into_iter()
+                .map(|(operation_id, op)| PushOp { operation_id, op, profile: profile.map(str::to_owned) })
+                .collect(),
+        };
+        let r = self.req(reqwest::Method::POST, "/v1/sync/changes").json(&body).send().await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json().await.unwrap()
+    }
+    /// Everything, as a client that keeps profiles apart sees it.
+    async fn pull_all_profiles(&self) -> Vec<Record> {
+        let mut out = vec![];
+        let mut cursor = String::new();
+        loop {
+            let r = self
+                .req(reqwest::Method::GET, &format!("/v1/sync/changes?cursor={cursor}&limit=3&profiles=1"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::OK);
+            let p: ChangesPage = r.json().await.unwrap();
+            out.extend(p.records);
+            cursor = p.cursor;
+            if !p.has_more {
+                return out;
+            }
+        }
     }
     async fn pull_all(&self) -> Vec<Record> {
         let mut out = vec![];
@@ -433,7 +464,7 @@ async fn hostile_tokens_and_requests_are_refused() {
     let r = a.req(reqwest::Method::POST, "/v1/sync/changes").header("content-type", "application/json").body(big).send().await.unwrap();
     assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE);
     let ops: Vec<_> = (0..501).map(|i| fav(&format!("nmock:{i}"), true, i)).collect();
-    let body = PushRequest { operations: ops.into_iter().map(|(operation_id, op)| PushOp { operation_id, op }).collect() };
+    let body = PushRequest { operations: ops.into_iter().map(|(operation_id, op)| PushOp { operation_id, op, profile: None }).collect() };
     let r = a.req(reqwest::Method::POST, "/v1/sync/changes").json(&body).send().await.unwrap();
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
     // SQL-looking input is just data.
@@ -617,4 +648,83 @@ async fn a_full_batch_goes_through() {
     assert!(r.results.iter().all(|o| o.status == OpStatus::Applied));
     assert_eq!(d.pull_all().await.len(), 500);
     s.cleanup().await;
+}
+
+fn profile_op(id: &str, name: &str, deleted: bool, at: i64) -> (Uuid, Operation) {
+    (Uuid::new_v4(), Operation::Profile { profile_id: id.into(), name: name.into(), color: "#3B82F6".into(), deleted, at: t(at) })
+}
+
+#[tokio::test]
+async fn profiles_keep_their_own_library_and_old_clients_see_only_the_main_one() {
+    let s = server!();
+    let http = reqwest::Client::new();
+    let cfg: Value = http.get(format!("{}/v1/client-config", s.url)).send().await.unwrap().json().await.unwrap();
+    assert!(cfg["features"].as_array().unwrap().iter().any(|f| f == "profiles"), "{cfg}");
+
+    let a = Dev::new(&s, "user-p", "A").await;
+    let r = a.push_as(None, vec![profile_op("kid1", "Kids", false, 1), fav("imdb:tt0000001", true, 2)]).await;
+    assert!(r.results.iter().all(|x| x.status == OpStatus::Applied), "{:?}", r.results);
+    let r = a.push_as(Some("kid1"), vec![fav("imdb:tt0000002", true, 3), fav("imdb:tt0000001", false, 4)]).await;
+    assert!(r.results.iter().all(|x| x.status == OpStatus::Applied), "{:?}", r.results);
+
+    // Same media in two profiles: two separate rows, the main one's still a favorite.
+    let all = a.pull_all_profiles().await;
+    let favs: Vec<_> = all
+        .iter()
+        .filter_map(|r| match r {
+            Record::Favorite { media, favorite, profile, .. } => Some((media.id.to_string(), *favorite, profile.clone())),
+            _ => None,
+        })
+        .collect();
+    assert!(favs.contains(&("imdb:tt0000001".into(), true, None)), "{favs:?}");
+    assert!(favs.contains(&("imdb:tt0000001".into(), false, Some("kid1".into()))), "{favs:?}");
+    assert!(favs.contains(&("imdb:tt0000002".into(), true, Some("kid1".into()))), "{favs:?}");
+    assert!(all.iter().any(|r| matches!(r, Record::Profile { profile_id, name, .. } if profile_id == "kid1" && name == "Kids")));
+
+    // A client from before profiles sees exactly the main profile, as it always did.
+    let old = a.pull_all().await;
+    assert!(old.iter().all(|r| r.profile_id() == Some("default")), "{old:?}");
+    assert_eq!(old.iter().filter(|r| matches!(r, Record::Favorite { .. })).count(), 1);
+
+    // Other accounts never see it.
+    let b = Dev::new(&s, "user-q", "B").await;
+    assert!(b.pull_all_profiles().await.is_empty());
+
+    // An unknown or malformed profile id is refused, and "default" can't be redefined.
+    let r = a.push_as(Some("Bad Id!"), vec![fav("imdb:tt0000003", true, 5)]).await;
+    assert_eq!(r.results[0].status, OpStatus::Rejected);
+    let r = a.push_as(None, vec![profile_op("default", "Main", false, 5)]).await;
+    assert_eq!(r.results[0].status, OpStatus::Rejected);
+
+    // An older rename loses to the newer one.
+    let r = a.push_as(None, vec![profile_op("kid1", "Old name", false, 0)]).await;
+    assert_eq!(r.results[0].status, OpStatus::Superseded);
+
+    // Deleting a profile removes its library and supersedes late changes from a device that hadn't heard yet.
+    a.push_as(None, vec![profile_op("kid1", "Kids", true, 10)]).await;
+    let all = a.pull_all_profiles().await;
+    assert!(all.iter().all(|r| r.profile_id() != Some("kid1")), "{all:?}");
+    assert!(all.iter().any(|r| matches!(r, Record::Profile { profile_id, deleted: true, .. } if profile_id == "kid1")));
+    let r = a.push_as(Some("kid1"), vec![fav("imdb:tt0000004", true, 11)]).await;
+    assert_eq!(r.results[0].status, OpStatus::Superseded);
+    // A newer re-creation brings it back (empty).
+    let r = a.push_as(None, vec![profile_op("kid1", "Kids again", false, 12)]).await;
+    assert_eq!(r.results[0].status, OpStatus::Applied);
+    let r = a.push_as(Some("kid1"), vec![fav("imdb:tt0000005", true, 13)]).await;
+    assert_eq!(r.results[0].status, OpStatus::Applied);
+}
+
+#[tokio::test]
+async fn an_account_can_hold_only_so_many_profiles() {
+    let s = server!();
+    let a = Dev::new(&s, "user-cap", "A").await;
+    let max = nimbus_sync_protocol::MAX_ACCOUNT_PROFILES;
+    let ops: Vec<_> = (0..max).map(|i| profile_op(&format!("p{i}"), "P", false, 1)).collect();
+    let r = a.push_as(None, ops).await;
+    assert!(r.results.iter().all(|x| x.status == OpStatus::Applied));
+    let r = a.push_as(None, vec![profile_op("one-more", "P", false, 2)]).await;
+    assert_eq!(r.results[0].status, OpStatus::Rejected);
+    // Updating one that exists is still fine.
+    let r = a.push_as(None, vec![profile_op("p0", "Renamed", false, 3)]).await;
+    assert_eq!(r.results[0].status, OpStatus::Applied);
 }

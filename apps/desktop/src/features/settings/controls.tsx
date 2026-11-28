@@ -98,7 +98,7 @@ export function LangEditor({ value, onChange, label }: { value: string[]; onChan
       {value.length === 0 && <span className="faint" style={{ fontSize: 13 }}>None</span>}
       {value.map((l) => (
         <span key={l} className="chip accent">
-          {langName(l)} <span className="mono" style={{ opacity: .7 }}>{l}</span>
+          {langName(l)} <span className="mono chip-code">{l}</span>
           <button onClick={() => onChange(value.filter((x) => x !== l))} aria-label={`Remove ${l}`} style={{ display: 'grid' }}><Icon.X width={12} /></button>
         </span>
       ))}

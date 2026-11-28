@@ -20,7 +20,7 @@
         "height": 860,
         "minWidth": 960,
         "minHeight": 620,
-        "backgroundColor": "#070B16"
+        "backgroundColor": "#090B10"
       }
     ],
     "security": {
@@ -40,7 +40,7 @@
       "deb": { "depends": ["libmpv2"] },
       "rpm": { "depends": ["libmpv.so.2()(64bit)"] }
     },
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"]
+    "icon": ["icons/32x32.png", "icons/64x64.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.png", "icons/icon.icns", "icons/icon.ico"]
   },
   "plugins": {
     "updater": {

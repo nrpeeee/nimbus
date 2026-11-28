@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { episodeLabel, fmtSize, fmtTime, langName, pct, resolutionLabel, titleHref, typeLabel } from './format'
+import { episodeLabel, episodeLine, fmtSize, fmtTime, langName, pct, resolutionLabel, titleHref, typeLabel } from './format'
 
 describe('fmtTime', () => {
   it('formats minutes and seconds', () => {
@@ -78,5 +78,15 @@ describe('resolutionLabel / typeLabel', () => {
     expect(typeLabel('movie', true)).toBe('Movies')
     expect(typeLabel('tv')).toBe('Live TV')
     expect(typeLabel('weird')).toBe('weird')
+  })
+})
+
+describe('episodeLine', () => {
+  it('joins season, episode and a real title', () => expect(episodeLine({ season: 2, episode: 4, title: 'The Lighthouse' })).toBe('S2 · E4 · The Lighthouse'))
+  it('drops a title that only repeats the number', () => expect(episodeLine({ season: 1, episode: 3, title: 'Episode 3' })).toBe('S1 · E3'))
+  it('works with only a title, or nothing', () => {
+    expect(episodeLine({ title: 'Pilot' })).toBe('Pilot')
+    expect(episodeLine(undefined)).toBeNull()
+    expect(episodeLine({})).toBeNull()
   })
 })

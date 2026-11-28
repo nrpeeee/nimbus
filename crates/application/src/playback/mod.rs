@@ -363,6 +363,7 @@ impl AppCore {
             let mut np = self.now_playing.lock();
             *np = None;
         }
+        self.presence_sync(Some(PlaybackState::Idle), true).await;
         self.close_torrent().await;
         Ok(())
     }

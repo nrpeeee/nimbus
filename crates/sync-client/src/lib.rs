@@ -403,8 +403,13 @@ impl SyncClient {
         Self::send(self.api(reqwest::Method::POST, info, "/v1/sync/changes", token, device).json(req)).await
     }
 
-    pub async fn changes(&self, info: &ServerInfo, token: &str, device: Uuid, cursor: &str) -> Result<ChangesPage> {
-        let rb = self.api(reqwest::Method::GET, info, "/v1/sync/changes", token, device).query(&[("cursor", cursor)]);
+    /// Changes after `cursor`. With `profiles`, every profile's records and the profile list (only ask a server that
+    /// lists `FEATURE_PROFILES`); without, the main profile's records only.
+    pub async fn changes(&self, info: &ServerInfo, token: &str, device: Uuid, cursor: &str, profiles: bool) -> Result<ChangesPage> {
+        let mut rb = self.api(reqwest::Method::GET, info, "/v1/sync/changes", token, device).query(&[("cursor", cursor)]);
+        if profiles {
+            rb = rb.query(&[("profiles", "1")]);
+        }
         Self::send(rb).await
     }
 
@@ -459,8 +464,8 @@ pub struct BrowserLogin {
 }
 
 const DONE_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Nimbus</title>\
-<body style=\"font:16px system-ui;background:#070B16;color:#E8F1FF;display:grid;place-items:center;height:90vh\">\
-<div><h2 style=\"color:#53D9FF\">Signed in</h2><p>You can close this tab and go back to Nimbus.</p></div>";
+<body style=\"font:16px system-ui;background:#090B10;color:#F8FAFC;display:grid;place-items:center;height:90vh\">\
+<div><h2 style=\"color:#F59E0B\">Signed in</h2><p>You can close this tab and go back to Nimbus.</p></div>";
 
 impl BrowserLogin {
     /// Serve the loopback redirect until the authorization response arrives.
@@ -586,6 +591,7 @@ mod tests {
             client_id: TEST_CLIENT_ID.into(),
             scopes: vec!["openid".into(), "offline_access".into()],
             audience: Some(TEST_AUDIENCE.into()),
+            features: vec![], // a server from before profiles
         };
         let app = axum_like_server(cfg).await;
         let client = SyncClient::new();

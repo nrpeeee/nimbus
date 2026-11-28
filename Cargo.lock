@@ -767,7 +767,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a347dcabdae9c31b0825fd6a8bed285ec9c2acb89c47827126d52fa4f59cece3"
 dependencies = [
  "fnv",
- "uuid",
+ "uuid 1.29.3",
  "web-time",
 ]
 
@@ -1389,6 +1389,19 @@ dependencies = [
  "option-ext",
  "redox_users",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "discord-rich-presence"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a75db747ecd252c01bfecaf709b07fcb4c634adf0edb5fed47bc9c3052e7076b"
+dependencies = [
+ "serde",
+ "serde_derive",
+ "serde_json",
+ "serde_repr",
+ "uuid 0.8.2",
 ]
 
 [[package]]
@@ -3217,7 +3230,7 @@ dependencies = [
  "tracing",
  "url",
  "urlencoding",
- "uuid",
+ "uuid 1.29.3",
  "walkdir",
  "windows 0.62.2",
 ]
@@ -3753,6 +3766,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
+ "discord-rich-presence",
  "futures",
  "getrandom 0.2.17",
  "nimbus-custom-provider",
@@ -3778,7 +3792,7 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
- "uuid",
+ "uuid 1.29.3",
 ]
 
 [[package]]
@@ -3798,7 +3812,9 @@ dependencies = [
 name = "nimbus-desktop"
 version = "0.3.2"
 dependencies = [
+ "gtk",
  "keyring",
+ "libc",
  "nimbus-application",
  "nimbus-domain",
  "nimbus-playback",
@@ -3844,7 +3860,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "uuid",
+ "uuid 1.29.3",
 ]
 
 [[package]]
@@ -3874,7 +3890,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "uuid",
+ "uuid 1.29.3",
 ]
 
 [[package]]
@@ -3974,7 +3990,7 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
- "uuid",
+ "uuid 1.29.3",
 ]
 
 [[package]]
@@ -3986,7 +4002,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "uuid",
+ "uuid 1.29.3",
 ]
 
 [[package]]
@@ -4014,7 +4030,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
- "uuid",
+ "uuid 1.29.3",
 ]
 
 [[package]]
@@ -4041,7 +4057,7 @@ dependencies = [
  "nimbus-application",
  "tokio",
  "tracing",
- "uuid",
+ "uuid 1.29.3",
 ]
 
 [[package]]
@@ -5546,7 +5562,7 @@ dependencies = [
  "serde",
  "serde_json",
  "url",
- "uuid",
+ "uuid 1.29.3",
 ]
 
 [[package]]
@@ -6225,7 +6241,7 @@ dependencies = [
  "tokio-stream",
  "tracing",
  "url",
- "uuid",
+ "uuid 1.29.3",
 ]
 
 [[package]]
@@ -6306,7 +6322,7 @@ dependencies = [
  "stringprep",
  "thiserror 2.0.21",
  "tracing",
- "uuid",
+ "uuid 1.29.3",
  "whoami",
 ]
 
@@ -6345,7 +6361,7 @@ dependencies = [
  "stringprep",
  "thiserror 2.0.21",
  "tracing",
- "uuid",
+ "uuid 1.29.3",
  "whoami",
 ]
 
@@ -6710,7 +6726,7 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "url",
- "uuid",
+ "uuid 1.29.3",
  "walkdir",
 ]
 
@@ -6887,7 +6903,7 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "url",
  "urlpattern",
- "uuid",
+ "uuid 1.29.3",
  "walkdir",
 ]
 
@@ -7612,6 +7628,15 @@ name = "utf_types"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
+
+[[package]]
+name = "uuid"
+version = "0.8.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc5cf98d8186244414c848017f0e2676b3fcb46807f6668a97dfe67359a3c4b7"
+dependencies = [
+ "getrandom 0.2.17",
+]
 
 [[package]]
 name = "uuid"

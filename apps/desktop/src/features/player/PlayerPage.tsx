@@ -22,6 +22,8 @@ export function SeekBar({ s }: { s: PlayerSnapshot }) {
   }
   const dur = s.durationMs
   const shown = drag ?? pct(s.positionMs, dur) / 100
+  // How far ahead the player has already downloaded, drawn as a lighter band behind the progress.
+  const buffered = dur > 0 ? Math.min(1, (s.positionMs + (s.bufferedMs ?? 0)) / dur) : 0
   return (
     <div
       ref={ref}
@@ -62,7 +64,10 @@ export function SeekBar({ s }: { s: PlayerSnapshot }) {
       }}
       onPointerLeave={() => setHover(null)}
     >
-      <div className="seek-track"><div className="seek-fill" style={{ width: `${shown * 100}%` }} /></div>
+      <div className="seek-track">
+        <div className="seek-buffer" style={{ width: `${buffered * 100}%` }} />
+        <div className="seek-fill" style={{ width: `${shown * 100}%` }} />
+      </div>
       <div className="seek-thumb" style={{ left: `${shown * 100}%` }} />
       {hover != null && <div className="seek-hover" style={{ left: `${hover * 100}%` }}>{fmtTime(hover * dur)}</div>}
     </div>
@@ -82,6 +87,7 @@ export function PlayerPage() {
   const s = view?.snapshot
   const np = view?.nowPlaying
   const { hasNext, busy: nexting, goNext } = useNextEpisode(np)
+  const [stats, setStats] = useState(false)
 
   // The snapshot changes several times a second while playing; the listener reads it from here rather than
   // being removed and added again at that rate.
@@ -95,6 +101,7 @@ export function PlayerPage() {
       if (e.key === ' ') { e.preventDefault(); togglePause(s).catch(fail) }
       if (e.key === 'ArrowLeft') skip(s, -10_000).catch(fail)
       if (e.key === 'ArrowRight') skip(s, 10_000).catch(fail)
+      if (e.key.toLowerCase() === 'i') setStats((v) => !v)
     }
     window.addEventListener('keydown', h)
     return () => window.removeEventListener('keydown', h)
@@ -125,7 +132,7 @@ export function PlayerPage() {
               {np.videoTitle && <span>{np.videoTitle}</span>}
               <span className="chip accent">{np.streamLabel}</span>
               <span>{np.providerName}</span>
-              <NetMeter s={s} />
+              <NetMeter s={s} always={false} />
             </div>
             <div className="window-note"><Icon.Window /> Video plays in the player window. Space pauses, ← → skip 10s.</div>
           </div>
@@ -160,13 +167,17 @@ export function PlayerPage() {
             <button className="icon-btn" onClick={() => skip(s, 10_000).catch(fail)} aria-label="Forward 10 seconds"><Icon.Fwd10 /></button>
             <button className="icon-btn" onClick={() => skip(s, 30_000).catch(fail)} aria-label="Forward 30 seconds" title="Forward 30s"><Icon.ChevronRight /></button>
           </div>
-          <button className="btn danger" onClick={() => api.stop().catch(fail)}><Icon.Stop /> Stop</button>
+          <div className="transport-end">
+            {stats && <div className="stats-pop"><NetMeter s={s} /></div>}
+            <button className={`icon-btn${stats ? ' on' : ''}`} onClick={() => setStats((v) => !v)} aria-label="Stream stats" aria-pressed={stats} title="Stream stats (I)"><Icon.Info /></button>
+            <button className="btn danger" onClick={() => api.stop().catch(fail)}><Icon.Stop /> Stop</button>
+          </div>
         </div>
       </div>
 
       <div className="track-panels">
         <div className="card track-panel">
-          <h3><Icon.Audio /> Audio</h3>
+          <h2><Icon.Audio aria-hidden="true" /> Audio</h2>
           {audio.length === 0 && <p className="muted">No audio tracks reported yet.</p>}
           {audio.map((t) => (
             <button key={t.id} className={`track-opt${t.selected ? ' on' : ''}`} onClick={() => api.selectAudio(t.id).catch(fail)} aria-pressed={t.selected}>
@@ -177,7 +188,7 @@ export function PlayerPage() {
           ))}
         </div>
         <div className="card track-panel">
-          <h3><Icon.Captions /> Subtitles</h3>
+          <h2><Icon.Captions aria-hidden="true" /> Subtitles</h2>
           <button className={`track-opt${subsOff ? ' on' : ''}`} onClick={() => api.selectSubtitle(null).catch(fail)} aria-pressed={subsOff}>
             <span className="radio" /> Off
           </button>
@@ -190,9 +201,9 @@ export function PlayerPage() {
           ))}
           <div className="delay">
             <span className="muted">Delay</span>
-            <button className="btn sm" onClick={() => delay(s.subtitleDelayMs - 100)} aria-label="Subtitles earlier">−0.1s</button>
+            <button className="btn sm" onClick={() => delay(s.subtitleDelayMs - 100)} >−0.1s<span className="sr-only"> subtitles earlier</span></button>
             <span className="val">{(s.subtitleDelayMs / 1000).toFixed(1)}s</span>
-            <button className="btn sm" onClick={() => delay(s.subtitleDelayMs + 100)} aria-label="Subtitles later">+0.1s</button>
+            <button className="btn sm" onClick={() => delay(s.subtitleDelayMs + 100)} >+0.1s<span className="sr-only"> subtitles later</span></button>
             {s.subtitleDelayMs !== 0 && <button className="btn ghost sm" onClick={() => delay(0)}>Reset</button>}
           </div>
         </div>

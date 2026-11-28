@@ -58,7 +58,8 @@ function Toasts({ children }: { children: ReactNode }) {
   return (
     <ToastCtx.Provider value={push}>
       {children}
-      <div className="toasts">
+      {/* Present from the start: a live region added together with its content is often not announced. */}
+      <div className="toasts" aria-live="polite">
         {list.map((t) => (
           <div key={t.id} className={`toast ${t.kind}`} role={t.kind === 'error' ? 'alert' : 'status'}>
             <span aria-hidden="true" style={{ display: 'contents' }}>{t.kind === 'error' ? <Icon.Alert /> : t.kind === 'ok' ? <Icon.Check /> : <Icon.Info />}</span>

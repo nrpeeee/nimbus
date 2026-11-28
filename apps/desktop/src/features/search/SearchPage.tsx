@@ -2,7 +2,7 @@ import { useSearchParams } from 'react-router-dom'
 import { api } from '../../services/api'
 import { useAsync } from '../../app/state'
 import { typeLabel } from '../../services/format'
-import { Empty, ErrorNotice, Loading, PosterCard, Row, isWide } from '../../components/ui'
+import { Empty, ErrorNotice, isWide, PosterCard, Row, SkeletonRow } from '../../components/ui'
 import * as Icon from '../../components/Icons'
 
 export function SearchPage() {
@@ -18,7 +18,13 @@ export function SearchPage() {
           <p>Searched every add-on catalog that supports search.</p>
         </div>
       </div>
-      {res.loading && <Loading />}
+      {res.loading && (
+        <>
+          <span className="sr-only" role="status">Searching</span>
+          <SkeletonRow />
+          <SkeletonRow />
+        </>
+      )}
       {res.error && <ErrorNotice error={res.error} onRetry={res.reload} />}
       {res.data && res.data.length === 0 && <Empty title="No matches">Try a different title, or install an add-on with a searchable catalog.</Empty>}
       {res.data?.map((g) => (

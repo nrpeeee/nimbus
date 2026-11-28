@@ -317,3 +317,76 @@ async fn a_signed_out_computer_signs_back_in_only_with_the_password() {
     laptop.sync_cancel_sign_in();
     server.cleanup().await;
 }
+
+async fn profile_id(core: &Arc<AppCore>, name: &str) -> Option<String> {
+    core.profiles_view().profiles.into_iter().find(|p| p.name == name).map(|p| p.id)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn extra_profiles_and_their_libraries_follow_the_account() {
+    let server = server!();
+    let addon = mock().await;
+    let (desktop, fake_d) = device(&server, addon, "Desktop").await;
+    let (tv, _fake_t) = device(&server, addon, "Living room TV").await;
+
+    // Made offline, before signing in, with a PIN: the profile and its library upload once signed in.
+    let kids = desktop.create_profile("Kids", Some("#22AA55".into()), Some("1234".into())).await.unwrap();
+    desktop.select_profile(&kids.id, Some("1234".into())).await.unwrap();
+    desktop.set_favorite(MediaType::Movie, &id("nmock:2"), true).await.unwrap();
+    watch(&desktop, &fake_d, "nmock:1", 30_000).await;
+    let mut s = desktop.settings().await.unwrap();
+    s.theme = Theme::Light;
+    desktop.set_settings(s).await.unwrap();
+    desktop.select_profile("default", None).await.unwrap();
+    desktop.set_favorite(MediaType::Series, &id("nmock:101"), true).await.unwrap();
+
+    sign_in_browser(&desktop).await;
+    desktop.sync_now().await.unwrap();
+    sign_in_device(&tv, &server, "user-1").await;
+    tv.sync_now().await.unwrap();
+
+    let on_tv = tv.profiles_view().profiles.into_iter().find(|p| p.id == kids.id).expect("the profile reached the TV");
+    assert_eq!((on_tv.name.as_str(), on_tv.color.as_str()), ("Kids", "#22AA55"));
+    assert!(!on_tv.has_pin, "PINs stay on the device that set them");
+    // The main profile has only its own title, and the kids' profile has its own.
+    assert!(is_fav(&tv, "nmock:101").await && !is_fav(&tv, "nmock:2").await);
+    assert!(tv.library().await.unwrap().continue_watching.is_empty());
+    tv.select_profile(&kids.id, None).await.unwrap();
+    assert!(is_fav(&tv, "nmock:2").await && !is_fav(&tv, "nmock:101").await);
+    let cw = tv.library().await.unwrap().continue_watching;
+    assert_eq!(cw.len(), 1);
+    assert_eq!(cw[0].progress.position_ms, 30_000);
+    assert_eq!(tv.settings().await.unwrap().theme, Theme::Light, "the profile's settings came along");
+
+    // Changes made in the profile on the TV go back to the desktop's copy of it, not its main profile.
+    tv.set_favorite(MediaType::Movie, &id("nmock:3"), true).await.unwrap();
+    // And a profile made on the TV appears on the desktop.
+    let guest = tv.create_profile("Guest", None, None).await.unwrap();
+    tv.select_profile(&guest.id, None).await.unwrap();
+    tv.set_favorite(MediaType::Movie, &id("nmock:1"), true).await.unwrap();
+    tv.sync_now().await.unwrap();
+    desktop.sync_now().await.unwrap();
+    assert!(!is_fav(&desktop, "nmock:3").await, "not in the desktop's main profile");
+    assert_eq!(profile_id(&desktop, "Guest").await.as_deref(), Some(guest.id.as_str()));
+    desktop.select_profile(&kids.id, Some("1234".into())).await.unwrap();
+    assert!(is_fav(&desktop, "nmock:3").await && is_fav(&desktop, "nmock:2").await);
+    assert!(desktop.profiles_view().profiles.iter().any(|p| p.id == kids.id && p.has_pin), "the desktop keeps its PIN");
+
+    // Renames follow; deleting a profile removes it (and its library) everywhere.
+    desktop.select_profile("default", None).await.unwrap();
+    desktop.update_profile(&kids.id, Some("Little ones".into()), None).await.unwrap();
+    desktop.delete_profile(&guest.id, None).await.unwrap();
+    desktop.sync_now().await.unwrap();
+    tv.sync_now().await.unwrap();
+    assert_eq!(profile_id(&tv, "Little ones").await.as_deref(), Some(kids.id.as_str()));
+    assert!(profile_id(&tv, "Guest").await.is_none(), "deleted everywhere");
+    assert_eq!(tv.profiles_view().active_id, "default", "the TV left the deleted profile it was using");
+    assert!(is_fav(&tv, "nmock:101").await);
+
+    // Nothing is left waiting on either side.
+    tv.sync_now().await.unwrap();
+    desktop.sync_now().await.unwrap();
+    assert_eq!(desktop.sync_status().await.unwrap().pending, 0);
+    assert_eq!(tv.sync_status().await.unwrap().pending, 0);
+    server.cleanup().await;
+}

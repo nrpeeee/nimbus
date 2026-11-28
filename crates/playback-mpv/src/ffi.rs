@@ -53,6 +53,68 @@ pub struct mpv_event_end_file {
     pub playlist_insert_num_entries: c_int,
 }
 
+macro_rules! sym {
+    ($lib:expr, $name:literal) => {
+        // SAFETY: the signature matches libmpv's client.h for this symbol, and the
+        // Library outlives the copied function pointer (it is stored in `Mpv`).
+        *unsafe { $lib.get(concat!($name, "\0").as_bytes()) }.map_err(|e| format!("{}: {e}", $name))?
+    };
+}
+
+pub type mpv_render_context = c_void;
+
+pub const MPV_RENDER_PARAM_INVALID: c_int = 0;
+pub const MPV_RENDER_PARAM_API_TYPE: c_int = 1;
+pub const MPV_RENDER_PARAM_OPENGL_INIT_PARAMS: c_int = 2;
+pub const MPV_RENDER_PARAM_OPENGL_FBO: c_int = 3;
+pub const MPV_RENDER_PARAM_FLIP_Y: c_int = 4;
+pub const MPV_RENDER_PARAM_X11_DISPLAY: c_int = 8;
+pub const MPV_RENDER_PARAM_WL_DISPLAY: c_int = 9;
+
+#[repr(C)]
+pub struct mpv_render_param {
+    pub kind: c_int,
+    pub data: *mut c_void,
+}
+
+#[repr(C)]
+pub struct mpv_opengl_init_params {
+    pub get_proc_address: Option<unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void>,
+    pub get_proc_address_ctx: *mut c_void,
+}
+
+#[repr(C)]
+pub struct mpv_opengl_fbo {
+    pub fbo: c_int,
+    pub w: c_int,
+    pub h: c_int,
+    pub internal_format: c_int,
+}
+
+/// libmpv's render API (render.h), for drawing video into the app's own OpenGL surface. Every libmpv 2.x has it;
+/// it is still looked up separately so a build without it only loses in-window video.
+pub struct RenderApi {
+    pub create: unsafe extern "C" fn(*mut *mut mpv_render_context, *mut mpv_handle, *mut mpv_render_param) -> c_int,
+    pub set_update_callback: unsafe extern "C" fn(*mut mpv_render_context, Option<unsafe extern "C" fn(*mut c_void)>, *mut c_void),
+    pub update: unsafe extern "C" fn(*mut mpv_render_context) -> u64,
+    pub render: unsafe extern "C" fn(*mut mpv_render_context, *mut mpv_render_param) -> c_int,
+    pub report_swap: unsafe extern "C" fn(*mut mpv_render_context),
+    pub free: unsafe extern "C" fn(*mut mpv_render_context),
+}
+
+impl RenderApi {
+    fn bind(lib: &Library) -> Result<Self, String> {
+        Ok(Self {
+            create: sym!(lib, "mpv_render_context_create"),
+            set_update_callback: sym!(lib, "mpv_render_context_set_update_callback"),
+            update: sym!(lib, "mpv_render_context_update"),
+            render: sym!(lib, "mpv_render_context_render"),
+            report_swap: sym!(lib, "mpv_render_context_report_swap"),
+            free: sym!(lib, "mpv_render_context_free"),
+        })
+    }
+}
+
 /// Resolved entry points. The `Library` is kept alive alongside them.
 pub struct Mpv {
     _lib: Library,
@@ -70,6 +132,8 @@ pub struct Mpv {
     pub wakeup: unsafe extern "C" fn(*mut mpv_handle),
     pub free: unsafe extern "C" fn(*mut c_void),
     pub error_string: unsafe extern "C" fn(c_int) -> *const c_char,
+    /// `None` if this libmpv lacks the render API.
+    pub render: Option<RenderApi>,
 }
 
 /// Library names to try, most specific first.
@@ -93,14 +157,6 @@ fn candidates() -> Vec<PathBuf> {
     }
     out.extend(names.iter().map(PathBuf::from));
     out
-}
-
-macro_rules! sym {
-    ($lib:expr, $name:literal) => {
-        // SAFETY: the signature matches libmpv's client.h for this symbol, and the
-        // Library outlives the copied function pointer (it is stored in `Mpv`).
-        *unsafe { $lib.get(concat!($name, "\0").as_bytes()) }.map_err(|e| format!("{}: {e}", $name))?
-    };
 }
 
 impl Mpv {
@@ -140,6 +196,7 @@ impl Mpv {
             wakeup: sym!(lib, "mpv_wakeup"),
             free: sym!(lib, "mpv_free"),
             error_string: sym!(lib, "mpv_error_string"),
+            render: RenderApi::bind(&lib).map_err(|e| tracing::warn!("libmpv render API unavailable: {e}")).ok(),
             _lib: lib,
         };
         // SAFETY: no arguments, returns a plain integer.
