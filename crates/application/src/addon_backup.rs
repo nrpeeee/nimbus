@@ -11,6 +11,8 @@ use std::collections::HashSet;
 
 /// Marks the file as a Nimbus add-on list, so a random pasted JSON isn't mistaken for one.
 pub const FORMAT: &str = "nimbus-addons";
+/// The backup layout this build writes and reads; a higher number comes from a newer Nimbus.
+const VERSION: u64 = 1;
 const MAX_ENTRIES: usize = 200;
 const MAX_URL_LENGTH: usize = 2048;
 
@@ -29,12 +31,12 @@ struct BackupFile<'a> {
 
 /// The add-ons, in priority order, as text to keep. The links can contain private tokens.
 pub fn build(addons: &[BackupEntry]) -> String {
-    serde_json::to_string_pretty(&BackupFile { format: FORMAT, version: 1, addons }).expect("a plain struct serializes")
+    serde_json::to_string_pretty(&BackupFile { format: FORMAT, version: VERSION as u32, addons }).expect("a plain struct serializes")
 }
 
 fn is_installable(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
-    ["http://", "https://", "stremio://"].iter().any(|p| lower.starts_with(p) && url.len() > p.len()) && !url.chars().any(char::is_whitespace)
+    ["http://", "https://", "stremio://"].iter().any(|p| lower.starts_with(p) && url.len() > p.len()) && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 /// Read a backup back: the object [`build`] writes, a list of links, or one link per line. Drops duplicates, keeping
@@ -51,10 +53,16 @@ pub fn parse(text: &str) -> Result<Vec<BackupEntry>, String> {
     };
     let items = match &raw {
         Value::Array(a) => a,
-        Value::Object(o) if o.get("format").and_then(Value::as_str) == Some(FORMAT) => match o.get("addons") {
-            Some(Value::Array(a)) => a,
-            _ => return Err("That isn't a Nimbus add-on backup.".into()),
-        },
+        Value::Object(o) if o.get("format").and_then(Value::as_str) == Some(FORMAT) => {
+            // No version means the first layout; a layout this build doesn't know could mean something else by its fields.
+            if o.get("version").and_then(Value::as_u64).unwrap_or(1) != VERSION {
+                return Err("That backup was made by a newer version of Nimbus. Update Nimbus to restore it.".into());
+            }
+            match o.get("addons") {
+                Some(Value::Array(a)) => a,
+                _ => return Err("That isn't a Nimbus add-on backup.".into()),
+            }
+        }
         _ => return Err("That isn't a Nimbus add-on backup.".into()),
     };
     if items.len() > MAX_ENTRIES {
@@ -130,5 +138,8 @@ mod tests {
         assert_eq!(parse(r#"["nope"]"#).unwrap_err(), "No add-on links were found in that backup.");
         let many = format!("[{}]", (0..201).map(|i| format!("\"https://h{i}/x\"")).collect::<Vec<_>>().join(","));
         assert!(parse(&many).unwrap_err().contains("the limit is 200"));
+        assert!(parse(r#"{"format":"nimbus-addons","version":2,"addons":["https://a/x"]}"#).unwrap_err().contains("newer version"));
+        // A control character inside a link is refused like whitespace.
+        assert_eq!(parse("[\"https://a/x\\u0007\"]").unwrap_err(), "No add-on links were found in that backup.");
     }
 }

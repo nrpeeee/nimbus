@@ -45,8 +45,15 @@ impl AppCore {
     /// Show playback on Discord through `rpc` (subject to the Discord Rich Presence setting).
     #[cfg(feature = "discord")]
     pub fn set_discord(&self, rpc: crate::discord::DiscordRpc) {
-        let mut c = self.presence.client.lock();
-        *c = Some(rpc);
+        {
+            let mut c = self.presence.client.lock();
+            *c = Some(rpc);
+        }
+        // The new connection knows nothing of what the old one was told, so the next update must not be skipped as
+        // "already sent". (Skipped if an update is in progress right now; that one resends anyway.)
+        if let Ok(mut last) = self.presence.last.try_lock() {
+            *last = None;
+        }
     }
 
     /// Clear the presence and close the Discord connection (on exit). Safe to call without a client.
@@ -54,6 +61,7 @@ impl AppCore {
         #[cfg(feature = "discord")]
         {
             let rpc = self.presence.client.lock().take();
+            *self.presence.last.lock().await = None;
             if let Some(rpc) = rpc {
                 rpc.clear();
                 rpc.shutdown().await;

@@ -21,6 +21,9 @@ impl AppCore {
         if !content_type.starts_with("image/") {
             return Err(AppError::new(ErrorCode::Provider, "That address didn't return an image"));
         }
+        if fetched.bytes.is_empty() {
+            return Err(AppError::new(ErrorCode::Provider, "That address returned an empty image"));
+        }
         Ok(Artwork { content_type, bytes: fetched.bytes })
     }
 }

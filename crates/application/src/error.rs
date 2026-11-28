@@ -53,7 +53,7 @@ impl From<SecurityError> for AppError {
             | SecurityError::SchemeNotAllowed(_)
             | SecurityError::CredentialsInUrl => ErrorCode::Blocked,
             SecurityError::InvalidUrl(_) | SecurityError::InvalidHeader(_) => ErrorCode::Invalid,
-            SecurityError::HttpStatus { status: 404, .. } => ErrorCode::NotFound,
+            SecurityError::HttpStatus { status: 404 | 410, .. } => ErrorCode::NotFound,
             SecurityError::Decode(_) | SecurityError::ResponseTooLarge { .. } => ErrorCode::Provider,
             _ => ErrorCode::Network,
         };
@@ -65,7 +65,8 @@ impl From<ProviderError> for AppError {
     fn from(e: ProviderError) -> Self {
         match e {
             ProviderError::Network(s) => s.into(),
-            other => Self::new(ErrorCode::Provider, other.to_string()),
+            // An add-on's own error text can quote its address, which can carry a token.
+            other => Self::new(ErrorCode::Provider, crate::diagnostics::redact(&other.to_string())),
         }
     }
 }
@@ -78,7 +79,8 @@ impl From<nimbus_local_store::StoreError> for AppError {
 
 impl From<nimbus_playback::PlayerError> for AppError {
     fn from(e: nimbus_playback::PlayerError) -> Self {
-        Self::new(ErrorCode::Player, e.to_string())
+        // A player's message can quote the address it was playing, query string and all.
+        Self::new(ErrorCode::Player, crate::diagnostics::redact(&e.to_string()))
     }
 }
 

@@ -5,18 +5,20 @@
 use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 pub(crate) struct Lru<K, V> {
     entries: HashMap<K, Slot<V>>,
     capacity: usize,
-    /// Moves on with every write, so a lower number means used longer ago.
-    tick: u64,
+    /// Moves on with every read or write, so a lower number means used longer ago.
+    tick: AtomicU64,
 }
 
 struct Slot<V> {
     value: V,
-    used: u64,
+    /// Atomic so a read through `&self` can still note the use.
+    used: AtomicU64,
     expires: Option<Instant>,
 }
 
@@ -28,28 +30,38 @@ impl<V> Slot<V> {
 
 impl<K: Eq + Hash + Clone, V> Lru<K, V> {
     pub(crate) fn new(capacity: usize) -> Self {
-        Self { entries: HashMap::new(), capacity: capacity.max(1), tick: 0 }
+        Self { entries: HashMap::new(), capacity: capacity.max(1), tick: AtomicU64::new(0) }
     }
 
-    /// The value, if it's there and hasn't expired. Reading doesn't count as a use; writing does.
+    fn next_tick(&self) -> u64 {
+        self.tick.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// The value, if it's there and hasn't expired; counts as a use.
     pub(crate) fn get<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> Option<&V>
     where
         K: Borrow<Q>,
     {
         let now = Instant::now();
-        self.entries.get(key).filter(|s| s.live(now)).map(|s| &s.value)
+        self.entries.get(key).filter(|s| s.live(now)).map(|s| {
+            s.used.store(self.next_tick(), Ordering::Relaxed);
+            &s.value
+        })
     }
 
-    /// The value to change in place; counts as a use.
+    /// The value to change in place; counts as a use, and an expired entry found here is dropped on the spot.
     pub(crate) fn get_mut<Q: Hash + Eq + ?Sized>(&mut self, key: &Q) -> Option<&mut V>
     where
         K: Borrow<Q>,
     {
         let now = Instant::now();
-        self.tick += 1;
-        let tick = self.tick;
-        self.entries.get_mut(key).filter(|s| s.live(now)).map(|s| {
-            s.used = tick;
+        let tick = self.next_tick();
+        if self.entries.get(key).is_some_and(|s| !s.live(now)) {
+            self.entries.remove(key);
+            return None;
+        }
+        self.entries.get_mut(key).map(|s| {
+            s.used.store(tick, Ordering::Relaxed);
             &mut s.value
         })
     }
@@ -67,8 +79,8 @@ impl<K: Eq + Hash + Clone, V> Lru<K, V> {
         if !self.entries.contains_key(&key) && self.entries.len() >= self.capacity {
             self.make_room();
         }
-        self.tick += 1;
-        self.entries.insert(key, Slot { value, used: self.tick, expires });
+        let used = AtomicU64::new(self.next_tick());
+        self.entries.insert(key, Slot { value, used, expires });
     }
 
     /// Everything that hasn't expired.
@@ -95,7 +107,7 @@ impl<K: Eq + Hash + Clone, V> Lru<K, V> {
             return;
         }
         let drop_count = (self.capacity / 10).max(1);
-        let mut by_age: Vec<(u64, K)> = self.entries.iter().map(|(k, s)| (s.used, k.clone())).collect();
+        let mut by_age: Vec<(u64, K)> = self.entries.iter().map(|(k, s)| (s.used.load(Ordering::Relaxed), k.clone())).collect();
         by_age.select_nth_unstable_by_key(drop_count - 1, |(used, _)| *used);
         for (_, k) in by_age.into_iter().take(drop_count) {
             self.entries.remove(&k);

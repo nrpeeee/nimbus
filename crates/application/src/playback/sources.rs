@@ -119,7 +119,10 @@ impl AppCore {
                 Err(e) => failures.push(ProviderFailure { provider_id: m.id, provider_name: m.name, message: e.message }),
             }
         }
-        let extra_subtitles: Vec<SubtitleDescriptor> = sub_results.into_iter().flatten().take(100).collect();
+        // The same subtitle file offered by several add-ons counts once, before the cap.
+        let mut seen_subtitle_urls = HashSet::new();
+        let extra_subtitles: Vec<SubtitleDescriptor> =
+            sub_results.into_iter().flatten().filter(|s| seen_subtitle_urls.insert(s.url.clone())).take(100).collect();
         let mut ranking = settings.ranking();
         ranking.avoid_codecs = self.codec_troubles_async().await;
         if settings.torrent_enabled && all.iter().any(|s| matches!(s.source, StreamSource::Torrent { .. })) {
@@ -182,7 +185,9 @@ impl AppCore {
         {
             let mut cache = self.streams.lock();
             let extras = Arc::new(view.extra_subtitles.clone());
-            for r in &view.streams {
+            // Best-ranked last, so they are the most recent in the cache and a lookup bigger than the cache loses the
+            // worst ones, not the best.
+            for r in view.streams.iter().rev() {
                 // A source id comes from the provider and the address, so an entry for the same title already describes
                 // this source: refresh what changed (subtitles, title) instead of copying the source again.
                 if let Some(e) = cache.get_mut(&r.id)

@@ -11,6 +11,8 @@ pub(crate) fn spawn_event_pump(core: Arc<AppCore>, mut rx: mpsc::UnboundedReceiv
     drop(core);
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
+        // After a slow write or a source switch, don't fire the missed ticks back to back.
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             let ev = tokio::select! {
                 ev = rx.recv() => match ev {
@@ -40,8 +42,8 @@ pub(crate) fn spawn_event_pump(core: Arc<AppCore>, mut rx: mpsc::UnboundedReceiv
     });
 }
 
-/// Keeps the order of everything that changes state, but within a run of `Position` / `NetStats` ticks (nothing else
-/// in between) keeps only the last of each kind.
+/// Keeps the order of everything that changes state, but within a run of `Position` / `NetStats` ticks and track
+/// lists (nothing else in between) keeps only the last of each kind; a track list replaces the one before it.
 fn coalesce(batch: Vec<PlayerEvent>) -> Vec<PlayerEvent> {
     let mut out: Vec<PlayerEvent> = Vec::with_capacity(batch.len());
     let mut run_start = 0;
@@ -54,6 +56,11 @@ fn coalesce(batch: Vec<PlayerEvent>) -> Vec<PlayerEvent> {
             }
             PlayerEvent::NetStats { .. } => {
                 if let Some(i) = out[run_start..].iter().position(|e| matches!(e, PlayerEvent::NetStats { .. })) {
+                    out.remove(run_start + i);
+                }
+            }
+            PlayerEvent::TracksChanged { .. } => {
+                if let Some(i) = out[run_start..].iter().position(|e| matches!(e, PlayerEvent::TracksChanged { .. })) {
                     out.remove(run_start + i);
                 }
             }
@@ -141,12 +148,18 @@ async fn handle_event(core: &Arc<AppCore>, ev: PlayerEvent) {
         PlayerEvent::Position { .. } => core.presence_sync(None, false).await,
         _ => {}
     }
+    let failed = matches!(&ev, PlayerEvent::StateChanged { state: PlaybackState::Failed });
     core.emit(AppEvent::Player { event: ev });
     if let Some(reason) = trouble {
+        // A failed retry replaces what is playing, so remember it first: the switch below still needs to know it.
+        let before = core.playing_snapshot();
         // A drop part-way through gets one quiet retry; everything else (or a second failure) moves on.
         if !(reason == "couldn't be played" && core.retry_same_source().await) {
-            core.switch_source(reason).await;
+            core.switch_source_from(reason, before).await;
         }
+    } else if failed {
+        // Torrent sources aren't watched for trouble, so nothing else would release one that failed.
+        core.close_torrent().await;
     }
 }
 
@@ -184,6 +197,14 @@ mod tests {
         ];
         // The run before `Paused` keeps its newest position and speed; the one after it keeps only the newest position.
         assert_eq!(kinds(&coalesce(batch)), ["net5", "pos2", "Paused", "pos4", "Ended"]);
+    }
+
+    #[test]
+    fn a_newer_track_list_replaces_the_older_one_in_a_run() {
+        let tracks = || PlayerEvent::TracksChanged { tracks: Vec::new() };
+        let batch = vec![tracks(), pos(1), tracks(), state(PlaybackState::Paused), tracks()];
+        // Two lists in one run collapse to one (kept in the position of the newer); the list after `Paused` stays.
+        assert_eq!(kinds(&coalesce(batch)), ["pos1", "other", "Paused", "other"]);
     }
 
     #[test]

@@ -353,6 +353,9 @@ impl AppCore {
             let _ = self.stop().await;
             *self.profile.write() = ActiveProfile::default();
             self.forget_settings();
+            // What belonged to the profile that went away must not carry into the main one (as when switching).
+            self.forget_subtitle_language();
+            self.forget_last_source_note();
             self.emit(AppEvent::LibraryChanged);
             self.emit(AppEvent::SettingsChanged);
         }
@@ -503,7 +506,6 @@ impl AppCore {
             return Err(AppError::invalid("A PIN is 4 to 8 digits"));
         }
         let id = random_hex(4);
-        let color = color.as_deref().and_then(clean_color).unwrap_or_else(|| PALETTE[blob.profiles.len() % PALETTE.len()].to_owned());
         let store = self.open_profile_store_blocking(&id).await?;
         let seed: Option<Settings> = self.db(|s| s.get_pref::<Settings>("settings")).await.ok().flatten();
         if let Some(seed) = seed {
@@ -518,6 +520,18 @@ impl AppCore {
             }
             None => (None, None),
         };
+        // The list may have changed while the store was opening and the PIN hashed (another device's sync, another
+        // edit): read it again, so none of that is overwritten, and check the limits against what is there now.
+        let mut blob = self.load_blob();
+        if blob.profiles.len() >= MAX_PROFILES || blob.profiles.iter().any(|p| p.name.eq_ignore_ascii_case(&name)) {
+            self.remove_profile_files(&id).await;
+            return Err(AppError::invalid(if blob.profiles.len() >= MAX_PROFILES {
+                format!("Up to {MAX_PROFILES} profiles")
+            } else {
+                "There's already a profile with that name".to_owned()
+            }));
+        }
+        let color = color.as_deref().and_then(clean_color).unwrap_or_else(|| PALETTE[blob.profiles.len() % PALETTE.len()].to_owned());
         let mut rec = Record { id, name, color, pin_salt, pin_hash, created_at: chrono::Utc::now().to_rfc3339(), updated_at: None };
         self.queue_profile_sync(&mut rec, false);
         let view = Self::view_of(&rec);
@@ -554,21 +568,35 @@ impl AppCore {
 
     /// Set, change or (with `new_pin: None`) remove a profile's PIN. Changing or removing one needs the current PIN.
     pub async fn set_profile_pin(&self, id: &str, new_pin: Option<String>, current_pin: Option<String>) -> AppResult<ProfileView> {
-        let mut blob = self.load_blob();
         if new_pin.as_deref().is_some_and(|p| !valid_pin(p)) {
             return Err(AppError::invalid("A PIN is 4 to 8 digits"));
         }
-        let rec = blob.profiles.iter_mut().find(|p| p.id == id).ok_or_else(|| AppError::not_found("That profile doesn't exist"))?;
-        self.verify_pin(&rec.clone(), current_pin.as_deref())?;
-        match new_pin {
+        let snapshot = self
+            .load_blob()
+            .profiles
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| AppError::not_found("That profile doesn't exist"))?;
+        self.verify_pin(&snapshot, current_pin.as_deref())?;
+        let next_pin = match new_pin {
             Some(p) => {
                 let salt = random_hex(16);
-                rec.pin_hash = Some(hash_pin_blocking(salt.clone(), p).await?);
+                let hash = hash_pin_blocking(salt.clone(), p).await?;
+                Some((salt, hash))
+            }
+            None => None,
+        };
+        // Hashing took a moment: read the list again so only this PIN changes in it.
+        let mut blob = self.load_blob();
+        let rec = blob.profiles.iter_mut().find(|p| p.id == id).ok_or_else(|| AppError::not_found("That profile doesn't exist"))?;
+        match next_pin {
+            Some((salt, hash)) => {
                 rec.pin_salt = Some(salt);
+                rec.pin_hash = Some(hash);
             }
             None => {
-                rec.pin_hash = None;
                 rec.pin_salt = None;
+                rec.pin_hash = None;
             }
         }
         let view = Self::view_of(rec);

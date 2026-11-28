@@ -137,7 +137,7 @@ impl AppCore {
         let wanted: Vec<String> = preferred.iter().flat_map(|l| expand_language(l)).collect();
         let tag = |a: &Track| a.lang.as_deref().map(str::to_ascii_lowercase).filter(|l| !l.is_empty() && l != "und" && l != "zxx");
         let all_tagged = audio.iter().all(|a| tag(a).is_some());
-        let any_wanted = audio.iter().filter_map(|a| tag(a)).any(|l| wanted.iter().any(|w| l == *w || l.starts_with(&format!("{w}-"))));
+        let any_wanted = audio.iter().filter_map(|a| tag(a)).any(|l| wanted.iter().any(|w| l == *w || l.starts_with(&format!("{w}-")) || l.starts_with(&format!("{w}_"))));
         if all_tagged && !any_wanted {
             t.fired = true;
             return Some("has no audio in your language");
@@ -174,6 +174,11 @@ impl AppCore {
         v.sort_by(f64::total_cmp);
         // A high sample, not the median: the point is what a source can deliver, not a dip.
         Some(v[(v.len() * 9 / 10).min(v.len() - 1)])
+    }
+
+    /// A new playback is a different connection and source: drop the samples taken during the last one.
+    pub(super) fn reset_speed_samples(&self) {
+        self.speed.lock().samples.clear();
     }
 
     pub(super) async fn save_speed(&self, session_median: f64) {
@@ -288,44 +293,73 @@ impl AppCore {
         }
     }
 
+    /// What is playing now: its source id, title and position, for switching away from it.
+    pub(super) fn playing_snapshot(&self) -> Option<(String, PlayableRef, i64)> {
+        self.now_playing.lock().as_ref().map(|n| (n.stream_id.clone(), n.target.clone(), n.position_ms))
+    }
+
     pub(super) async fn switch_source(&self, reason: &'static str) {
+        let current = self.playing_snapshot();
+        self.switch_source_from(reason, current).await;
+    }
+
+    /// Like `switch_source`, for a caller that already took the snapshot (a failed retry clears what is playing).
+    /// A candidate that won't even start doesn't end it: the next one is tried, up to `MAX_AUTO_SWITCHES`.
+    pub(super) async fn switch_source_from(&self, reason: &'static str, current: Option<(String, PlayableRef, i64)>) {
         let Ok(settings) = self.settings().await else { return };
         if !settings.auto_switch_source {
             return;
         }
-        let current = self.now_playing.lock().as_ref().map(|n| (n.stream_id.clone(), n.target.clone(), n.position_ms));
         let Some((current_id, target, position_ms)) = current else { return };
         self.set_last_source(&target, None).await; // this one let us down; don't prefer it next time
         let size = self.trouble.lock().size_bytes;
-        let next = {
-            let mut a = self.auto_switch.lock();
-            if a.switches >= MAX_AUTO_SWITCHES {
-                None
-            } else {
-                a.tried.insert(current_id);
-                let found = self.next_alternative(
-                    &target,
-                    &a.tried,
-                    (reason == "kept stalling").then_some(size).flatten(),
-                    &settings.audio_languages,
-                );
-                if found.is_some() {
-                    a.switches += 1;
+        self.auto_switch.lock().tried.insert(current_id);
+
+        let mut last_err: Option<AppError> = None;
+        loop {
+            let next = {
+                let mut a = self.auto_switch.lock();
+                if a.switches >= MAX_AUTO_SWITCHES {
+                    None
+                } else {
+                    let found = self.next_alternative(
+                        &target,
+                        &a.tried,
+                        (reason == "kept stalling").then_some(size).flatten(),
+                        &settings.audio_languages,
+                    );
+                    if let Some((id, _)) = &found {
+                        a.switches += 1;
+                        a.tried.insert(id.clone());
+                    }
+                    found
                 }
-                found
+            };
+            let Some((next_id, label)) = next else {
+                let message = match last_err {
+                    Some(e) => format!("That source {reason}, and switching failed: {}", e.message),
+                    None => format!("This source {reason}, and there's no other one to switch to."),
+                };
+                self.emit(AppEvent::Notice { message });
+                return;
+            };
+            tracing::info!(reason, to = %label, "switching to another source");
+            // A couple of seconds back, so nothing is missed around the switch.
+            let generation = self.play_generation.load(Ordering::SeqCst);
+            match self.play_inner(&next_id, false, Some((position_ms - 2_000).max(0))).await {
+                Ok(_) if self.play_generation.load(Ordering::SeqCst) != generation => return, // gave way to a newer request
+                Ok(_) => {
+                    self.emit(AppEvent::Notice { message: format!("That source {reason}, so Nimbus switched to another ({label}).") });
+                    return;
+                }
+                Err(e) => {
+                    if self.play_generation.load(Ordering::SeqCst) != generation {
+                        return; // stopped or replaced meanwhile: don't start anything else
+                    }
+                    tracing::info!(error = %e.message, to = %label, "alternative source failed to start; checking the next");
+                    last_err = Some(e);
+                }
             }
-        };
-        let Some((next_id, label)) = next else {
-            self.emit(AppEvent::Notice { message: format!("This source {reason}, and there's no other one to switch to.") });
-            return;
-        };
-        tracing::info!(reason, to = %label, "switching to another source");
-        // A couple of seconds back, so nothing is missed around the switch.
-        let generation = self.play_generation.load(Ordering::SeqCst);
-        match self.play_inner(&next_id, false, Some((position_ms - 2_000).max(0))).await {
-            Ok(_) if self.play_generation.load(Ordering::SeqCst) != generation => {} // gave way to a newer request
-            Ok(_) => self.emit(AppEvent::Notice { message: format!("That source {reason}, so Nimbus switched to another ({label}).") }),
-            Err(e) => self.emit(AppEvent::Notice { message: format!("That source {reason}, and switching failed: {}", e.message) }),
         }
     }
 }

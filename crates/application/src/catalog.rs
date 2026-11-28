@@ -98,9 +98,9 @@ impl AppCore {
                 });
             }
         }
-        let rows = join_all(jobs).await;
-        let continue_watching = self.pdb(|s| s.continue_watching(20)).await?;
-        Ok(HomeView { continue_watching, rows })
+        // The local list doesn't wait for the add-ons' answers.
+        let (rows, continue_watching) = tokio::join!(join_all(jobs), self.pdb(|s| s.continue_watching(20)));
+        Ok(HomeView { continue_watching: continue_watching?, rows })
     }
 
     pub fn discover_catalogs(&self) -> Vec<DiscoverCatalog> {
@@ -134,7 +134,7 @@ impl AppCore {
         if q.is_empty() {
             return Ok(vec![]);
         }
-        if q.len() > 200 {
+        if q.chars().count() > 200 {
             return Err(AppError::invalid("Search is too long"));
         }
         let mut jobs = Vec::new();
@@ -347,11 +347,15 @@ fn resume_hint(d: &MediaDetails, progress: &[nimbus_domain::PlaybackProgress]) -
         Some(ResumeHint { video_id: Some(next.id.clone()), label: format!("Play {}", ep_label(next)), position_ms: 0, duration_ms: 0 })
     } else {
         let v = &d.videos[idx];
-        Some(ResumeHint {
-            video_id: Some(v.id.clone()),
-            label: format!("Resume {}", ep_label(v)),
-            position_ms: latest.position_ms,
-            duration_ms: latest.duration_ms,
+        // Like a movie: only a real resume point (past the first seconds) is a "Resume"; otherwise start the episode.
+        Some(match latest.resume_position_ms() {
+            Some(position_ms) => ResumeHint {
+                video_id: Some(v.id.clone()),
+                label: format!("Resume {}", ep_label(v)),
+                position_ms,
+                duration_ms: latest.duration_ms,
+            },
+            None => ResumeHint { video_id: Some(v.id.clone()), label: format!("Play {}", ep_label(v)), position_ms: 0, duration_ms: 0 },
         })
     }
 }

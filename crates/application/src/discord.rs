@@ -181,26 +181,17 @@ fn run_worker(handle: Handle, config: DiscordRpcConfig, mut rx: watch::Receiver<
                     continue;
                 }
 
-                // Discord shows the registered application's name ("Nimbus") as the activity name; 0.2 can't set it.
-                let mut timestamps = activity::Timestamps::new().start(candidate.start_secs as i64);
-                if let Some(end) = candidate.end_secs {
-                    timestamps = timestamps.end(end as i64);
-                }
-                let assets = match &candidate.poster_url {
-                    Some(url) => activity::Assets::new().large_image(url).large_text(&candidate.title),
-                    None => activity::Assets::new().large_image(&config.default_image_key).large_text(&config.app_name),
-                };
-                let act = activity::Activity::new()
-                    .activity_type(ActivityType::Watching)
-                    .details(&candidate.title)
-                    .timestamps(timestamps)
-                    .assets(assets);
-
-                if client.set_activity(act).is_ok() {
+                if client.set_activity(build_activity(&candidate, &config)).is_ok() {
                     last_applied = Some(candidate);
                 } else {
-                    last_applied = None;
+                    // The connection to Discord dropped: reconnect and send it again straight away, rather than
+                    // waiting for the next update or the periodic retry.
                     connected = client.reconnect().is_ok();
+                    last_applied = if connected && client.set_activity(build_activity(&candidate, &config)).is_ok() {
+                        Some(candidate)
+                    } else {
+                        None
+                    };
                 }
             }
         }
@@ -212,8 +203,24 @@ fn run_worker(handle: Handle, config: DiscordRpcConfig, mut rx: watch::Receiver<
     }
 }
 
+/// Discord's servers fetch this address, so it has to be a plain https link with a host and no credentials in it.
 fn is_safe_image_url(url: &str) -> bool {
-    url.starts_with("https://") && url.len() <= MAX_URL_LEN
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    url.len() <= MAX_URL_LEN && !host.is_empty() && !host.contains('@') && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// Discord shows the registered application's name ("Nimbus") as the activity name; 0.2 can't set it.
+fn build_activity<'a>(candidate: &'a AppliedActivity, config: &'a DiscordRpcConfig) -> activity::Activity<'a> {
+    let mut timestamps = activity::Timestamps::new().start(candidate.start_secs.min(i64::MAX as u64) as i64);
+    if let Some(end) = candidate.end_secs {
+        timestamps = timestamps.end(end.min(i64::MAX as u64) as i64);
+    }
+    let assets = match &candidate.poster_url {
+        Some(url) => activity::Assets::new().large_image(url).large_text(&candidate.title),
+        None => activity::Assets::new().large_image(&config.default_image_key).large_text(&config.app_name),
+    };
+    activity::Activity::new().activity_type(ActivityType::Watching).details(&candidate.title).timestamps(timestamps).assets(assets)
 }
 
 fn truncate_utf8(s: &str, max_chars: usize) -> &str {
@@ -227,8 +234,14 @@ fn is_duplicate(prev: &Option<AppliedActivity>, next: &AppliedActivity) -> bool 
     let Some(prev) = prev else {
         return false;
     };
+    // The end moves when the length turns out different from what was first reported.
+    let end_matches = match (prev.end_secs, next.end_secs) {
+        (Some(a), Some(b)) => a.abs_diff(b) <= TIMESTAMP_DRIFT_TOLERANCE_SECS,
+        (None, None) => true,
+        _ => false,
+    };
     prev.title == next.title
         && prev.poster_url == next.poster_url
-        && prev.end_secs.is_some() == next.end_secs.is_some()
+        && end_matches
         && prev.start_secs.abs_diff(next.start_secs) <= TIMESTAMP_DRIFT_TOLERANCE_SECS
 }

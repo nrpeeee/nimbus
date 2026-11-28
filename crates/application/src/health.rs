@@ -50,7 +50,9 @@ pub struct RequestLog {
 impl RequestLog {
     pub fn record(&self, provider_id: &str, kind: &'static str, ms: u64, error: Option<String>) {
         let error = error.map(|e| {
-            let mut e = crate::diagnostics::redact(&e);
+            // A failure with no text still shows as one.
+            let e = e.trim();
+            let mut e = if e.is_empty() { "Unknown error".to_owned() } else { crate::diagnostics::redact(e) };
             if e.chars().count() > 200 {
                 e = e.chars().take(200).collect::<String>() + "…";
             }
@@ -66,6 +68,11 @@ impl RequestLog {
         }
     }
 
+    /// Forget an add-on's requests (it was removed): a reinstall starts with a clean record.
+    pub fn clear_provider(&self, provider_id: &str) {
+        self.records.lock().retain(|r| r.provider_id != provider_id);
+    }
+
     /// Newest first.
     pub fn recent(&self, limit: usize) -> Vec<RequestRecord> {
         self.records.lock().iter().rev().take(limit).cloned().collect()
@@ -75,7 +82,7 @@ impl RequestLog {
         let q = self.records.lock();
         let mine: Vec<&RequestRecord> = q.iter().rev().filter(|r| r.provider_id == provider_id).take(WINDOW).collect();
         let Some(last) = mine.first() else { return ProviderHealth::default() };
-        let total: u64 = mine.iter().map(|r| r.ms).sum();
+        let total: u64 = mine.iter().fold(0u64, |acc, r| acc.saturating_add(r.ms));
         ProviderHealth {
             requests: mine.len() as u32,
             failures: mine.iter().filter(|r| r.error.is_some()).count() as u32,
@@ -158,6 +165,12 @@ mod tests {
         assert_eq!(log.health("b").requests, 1);
         assert_eq!(log.recent(2).len(), 2);
         assert_eq!(log.recent(2)[0].provider_id, "b", "newest first");
+        // A failure with no text still has one; removing an add-on forgets its records.
+        log.record("c", "meta", 5, Some("  ".into()));
+        assert_eq!(log.health("c").last_error.as_deref(), Some("Unknown error"));
+        log.clear_provider("a");
+        assert_eq!(log.health("a"), ProviderHealth::default());
+        assert_eq!(log.health("b").requests, 1);
     }
 
     #[test]

@@ -11,8 +11,12 @@ pub(crate) fn normalize_input(raw: &str) -> AppResult<String> {
     if s.is_empty() {
         return Err(AppError::invalid("Enter an add-on URL"));
     }
-    if let Some(rest) = s.strip_prefix("stremio://") {
-        return Ok(format!("https://{rest}"));
+    if s.len() >= 10 && s.is_char_boundary(10) && s[..10].eq_ignore_ascii_case("stremio://") {
+        let rest = &s[10..];
+        // A link to an add-on on this machine can't be https: nothing there speaks TLS.
+        let host = rest.split(['/', '?', ':', '#']).next().unwrap_or("");
+        let local = host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || rest.starts_with("[::1]");
+        return Ok(format!("{}://{rest}", if local { "http" } else { "https" }));
     }
     if s.contains("://") {
         return Ok(s.to_owned());
@@ -126,44 +130,52 @@ impl AppCore {
 
     pub async fn install_provider(&self, url: &str) -> AppResult<ProviderInfo> {
         let (p, manifest_url) = self.load_provider(url).await?;
+        self.save_provider(&p, manifest_url, true).await
+    }
+
+    /// Write a loaded add-on to the database and make it live. `default_enabled` is what the result says if the add-on
+    /// can't be found in the list afterwards.
+    async fn save_provider(&self, p: &Arc<dyn MediaProvider>, manifest_url: String, default_enabled: bool) -> AppResult<ProviderInfo> {
         let m = p.manifest().clone();
         let (id, proto, json, mu) =
             (m.id.clone(), protocol_name(m.protocol), serde_json::to_string(&m).expect("manifest serializes"), manifest_url.clone());
         self.db(move |s| s.upsert_provider(&id, proto, &mu, &json)).await?;
         self.reload_providers()?;
         self.emit(AppEvent::ProvidersChanged);
-        let enabled = self.list_providers().iter().find(|i| i.manifest.id == m.id).map(|i| i.enabled).unwrap_or(true);
+        let enabled = self.list_providers().iter().find(|i| i.manifest.id == m.id).map(|i| i.enabled).unwrap_or(default_enabled);
         let health = self.requests.health(&m.id);
         Ok(ProviderInfo { manifest: m, manifest_url, enabled, health })
     }
 
     /// Re-fetch an installed provider's manifest.
     pub async fn refresh_provider(&self, provider_id: &str) -> AppResult<ProviderInfo> {
-        let url = self
+        let existing = self
             .list_providers()
             .into_iter()
             .find(|p| p.manifest.id == provider_id)
-            .ok_or_else(|| AppError::not_found("That add-on isn't installed"))?
-            .manifest_url;
+            .ok_or_else(|| AppError::not_found("That add-on isn't installed"))?;
         // Re-fetching the manifest doubles as a health check, so it is timed like any other request.
         let started = std::time::Instant::now();
-        let fetched = self.install_provider(&url).await;
+        let loaded = self.load_provider(&existing.manifest_url).await;
         self.requests.record(
             provider_id,
             "manifest",
             started.elapsed().as_millis() as u64,
-            fetched.as_ref().err().map(|e| e.message.clone()),
+            loaded.as_ref().err().map(|e| e.message.clone()),
         );
-        let info = fetched?;
-        if info.manifest.id != provider_id {
+        let (p, manifest_url) = loaded?;
+        // Checked before anything is saved: an add-on that now answers with another id would otherwise be added as a
+        // second add-on by the very request that is refused.
+        if p.provider_id() != provider_id {
             return Err(AppError::new(ErrorCode::Provider, "The add-on now reports a different id; remove it and install it again"));
         }
-        Ok(info)
+        self.save_provider(&p, manifest_url, existing.enabled).await
     }
 
     pub async fn remove_provider(&self, provider_id: &str) -> AppResult<()> {
         let id = provider_id.to_owned();
         self.db(move |s| s.remove_provider(&id)).await?;
+        self.requests.clear_provider(provider_id);
         self.reload_providers()?;
         self.emit(AppEvent::ProvidersChanged);
         Ok(())
@@ -195,6 +207,11 @@ mod tests {
     fn input_normalization() {
         assert_eq!(normalize_input(" stremio://a.b/manifest.json ").unwrap(), "https://a.b/manifest.json");
         assert_eq!(normalize_input("a.b/x").unwrap(), "https://a.b/x");
+        // The scheme is case-insensitive, and an add-on on this machine can't be https.
+        assert_eq!(normalize_input("Stremio://a.b/manifest.json").unwrap(), "https://a.b/manifest.json");
+        assert_eq!(normalize_input("stremio://127.0.0.1:7000/manifest.json").unwrap(), "http://127.0.0.1:7000/manifest.json");
+        assert_eq!(normalize_input("stremio://localhost/manifest.json").unwrap(), "http://localhost/manifest.json");
+        assert_eq!(normalize_input("stremio://localhost.example.com/manifest.json").unwrap(), "https://localhost.example.com/manifest.json");
         assert_eq!(normalize_input("http://127.0.0.1:7878/stremio/manifest.json").unwrap(), "http://127.0.0.1:7878/stremio/manifest.json");
         assert!(normalize_input("  ").is_err());
     }

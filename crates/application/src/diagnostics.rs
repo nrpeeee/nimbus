@@ -27,6 +27,9 @@ fn patterns() -> &'static [(Regex, &'static str)] {
         vec![
             (Regex::new(r"eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*").unwrap(), "<jwt>"),
             (Regex::new(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+").unwrap(), "$1 <redacted>"),
+            // `Authorization: Token abc…` / `ApiKey abc…`. A credential is long; the length keeps plain sentences
+            // ("token refresh failed") readable.
+            (Regex::new(r"(?i)\b(token|apikey)\s+[A-Za-z0-9._~+/=-]{16,}").unwrap(), "$1 <redacted>"),
             (Regex::new(r#"(?i)((?:refresh_|access_|id_)?token|api[_-]?key|secret|password|code_verifier|device_code)(["']?\s*[:=]\s*["']?)[^\s"'&,}]+"#).unwrap(), "$1$2<redacted>"),
             (Regex::new(r"\b[A-Za-z0-9_-]{40,}\b").unwrap(), "<long-token>"),
             // Home folders, whatever the platform and however the path was written: C:\Users\name, C:\\Users\\name
@@ -53,6 +56,11 @@ pub fn redact(text: &str) -> String {
             && home.len() > 3
         {
             out = out.replace(&home, "~");
+            // The same folder as written inside a debug-formatted log line, with its backslashes doubled.
+            let doubled = home.replace('\\', "\\\\");
+            if doubled != home {
+                out = out.replace(&doubled, "~");
+            }
         }
     }
     out
@@ -211,37 +219,67 @@ impl std::io::Write for &RotatingLog {
 pub fn log_tail(data_dir: &Path, max_lines: usize) -> String {
     use std::io::{Read, Seek, SeekFrom};
     const WINDOW: u64 = 256 * 1024;
-    let Ok(mut f) = std::fs::File::open(data_dir.join(LOG_DIR).join(LOG_FILE)) else { return String::new() };
-    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-    let _ = f.seek(SeekFrom::Start(len.saturating_sub(WINDOW)));
-    let mut bytes = Vec::new();
-    let _ = f.read_to_end(&mut bytes);
-    let text = String::from_utf8_lossy(&bytes);
-    let mut lines: Vec<&str> = text.lines().collect();
-    if len > WINDOW && !lines.is_empty() {
-        lines.remove(0); // probably cut in half
-    }
+    // The last `max_bytes` of a file, starting at a line boundary.
+    let read_tail = |path: PathBuf, max_bytes: u64| -> Option<String> {
+        let mut f = std::fs::File::open(path).ok()?;
+        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        let _ = f.seek(SeekFrom::Start(len.saturating_sub(max_bytes)));
+        let mut bytes = Vec::new();
+        let _ = f.read_to_end(&mut bytes);
+        let text = String::from_utf8_lossy(&bytes);
+        if len > max_bytes {
+            Some(text.split_once('\n').map_or_else(String::new, |(_, rest)| rest.to_owned())) // probably cut in half
+        } else {
+            Some(text.into_owned())
+        }
+    };
+    let dir = data_dir.join(LOG_DIR);
+    let current = read_tail(dir.join(LOG_FILE), WINDOW).unwrap_or_default();
+    // Right after the log rotates the current file is nearly empty: carry on from the one before it.
+    let combined = if (current.len() as u64) < WINDOW {
+        let previous = read_tail(dir.join(format!("{LOG_FILE}.1")), WINDOW - current.len() as u64).unwrap_or_default();
+        let sep = if previous.is_empty() || previous.ends_with('\n') || current.is_empty() { "" } else { "\n" };
+        format!("{previous}{sep}{current}")
+    } else {
+        current
+    };
+    let lines: Vec<&str> = combined.lines().collect();
     let from = lines.len().saturating_sub(max_lines);
     redact(&lines[from..].join("\n"))
 }
 
 // ───────────────────────────── system information ─────────────────────────────
 
-/// Run a command and return its output, giving up (and abandoning the child) after `limit`.
+/// Run a command and return its output, giving up (and killing the child) after `limit`.
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn run_with_timeout(mut cmd: std::process::Command, limit: std::time::Duration) -> Option<String> {
+    use std::io::Read as _;
+    use std::process::Stdio;
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flashing up
     }
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = cmd.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(cmd.output());
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        let _ = tx.send(buf);
     });
     match rx.recv_timeout(limit) {
-        Ok(Ok(out)) if out.status.success() || !out.stdout.is_empty() => Some(String::from_utf8_lossy(&out.stdout).trim().to_owned()),
-        _ => None,
+        Ok(buf) => {
+            let status = child.wait().ok()?;
+            (status.success() || !buf.is_empty()).then(|| String::from_utf8_lossy(&buf).trim().to_owned())
+        }
+        Err(_) => {
+            // Too slow: stop it, so it isn't left running (the reader thread then sees the pipe close and ends).
+            let _ = child.kill();
+            let _ = child.wait();
+            None
+        }
     }
 }
 

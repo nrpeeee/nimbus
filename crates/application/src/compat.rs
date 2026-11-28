@@ -56,8 +56,8 @@ pub(crate) enum Verdict {
 fn codec_label(video_format: &str) -> Option<&'static str> {
     match video_format.to_ascii_lowercase().as_str() {
         "h264" | "avc" | "avc1" => Some("H.264"),
-        "hevc" | "h265" => Some("HEVC"),
-        "av1" => Some("AV1"),
+        "hevc" | "h265" | "hev1" | "hvc1" => Some("HEVC"),
+        "av1" | "av01" => Some("AV1"),
         _ => None,
     }
 }
@@ -67,7 +67,7 @@ pub(crate) fn assess(st: &PlaybackStats, hardware_decoding_on: bool, playing_sec
     let codec = codec_label(st.video_codec.as_deref()?)?;
     let (w, h) = (u64::from(st.width.unwrap_or(0)), u64::from(st.height.unwrap_or(0)));
     let big = w >= 1900 || w * h >= 1_500_000;
-    let drops = st.dropped_frames.unwrap_or(0) + st.decoder_dropped_frames.unwrap_or(0);
+    let drops = st.dropped_frames.unwrap_or(0).saturating_add(st.decoder_dropped_frames.unwrap_or(0));
     let frames = st.fps.filter(|f| *f > 0.0).unwrap_or(24.0) * playing_secs.max(1.0);
     let many_drops = drops >= 30 && drops as f64 / frames > 0.08;
     let in_software = matches!(st.hwdec.as_deref(), Some("no"));
@@ -90,6 +90,7 @@ impl AppCore {
         self.store.lock().get_pref::<BTreeMap<String, Note>>(KEY).ok().flatten().unwrap_or_default()
     }
 
+    #[cfg(test)]
     fn save_notes(&self, notes: &BTreeMap<String, Note>) {
         {
             let mut s = self.store.lock();
@@ -129,9 +130,17 @@ impl AppCore {
 
     /// Forget a codec's note ("it was fine after all", or a new GPU driver).
     pub fn forget_compat(&self, codec: &str) {
-        let mut notes = self.load_notes();
-        if notes.remove(codec).is_some() {
-            self.save_notes(&notes);
+        // Read and write under one hold of the lock, so a note being added at the same moment isn't overwritten.
+        let removed = {
+            let mut s = self.store.lock();
+            let mut notes = s.get_pref::<BTreeMap<String, Note>>(KEY).ok().flatten().unwrap_or_default();
+            let removed = notes.remove(codec).is_some();
+            if removed {
+                let _ = s.set_pref(KEY, &notes, false);
+            }
+            removed
+        };
+        if removed {
             self.clear_streams_view();
         }
     }
@@ -168,22 +177,40 @@ impl AppCore {
         let hardware = self.settings().await.map(|s| s.hardware_decoding).unwrap_or(true);
         let Some((codec, verdict)) = assess(&stats, hardware, secs) else { return };
         tracing::info!(codec, ?verdict, hwdec = ?stats.hwdec, dropped = ?stats.dropped_frames, "compat: how this video is coping");
-        let mut notes = self.db(|s| s.get_pref::<BTreeMap<String, Note>>(KEY)).await.ok().flatten().unwrap_or_default();
-        match verdict {
-            Verdict::Trouble(reason) => {
-                let times = notes.get(codec).map_or(0, |n| n.times) + 1;
-                notes.insert(codec.to_owned(), Note { reason: reason.to_owned(), times, at: chrono::Utc::now().to_rfc3339() });
-                let _ = self.db(move |s| s.set_pref(KEY, &notes, false)).await;
-                self.clear_streams_view();
-                self.emit(AppEvent::Notice {
-                    message: format!("{codec} didn't play well here ({reason}). Nimbus will rank other sources first next time."),
-                });
-            }
-            Verdict::Fine if notes.remove(codec).is_some() => {
-                let _ = self.db(move |s| s.set_pref(KEY, &notes, false)).await;
-                self.clear_streams_view();
-            }
-            _ => {}
+        // Read, change and write in one go on the database thread, so a note forgotten in Settings meanwhile isn't
+        // written back.
+        let trouble_reason = if let Verdict::Trouble(r) = &verdict { Some(*r) } else { None };
+        let is_fine = verdict == Verdict::Fine;
+        if trouble_reason.is_none() && !is_fine {
+            return;
+        }
+        let key = codec.to_owned();
+        let changed = self
+            .db(move |s| {
+                let mut notes = s.get_pref::<BTreeMap<String, Note>>(KEY)?.unwrap_or_default();
+                let changed = match trouble_reason {
+                    Some(reason) => {
+                        let times = notes.get(&key).map_or(0, |n| n.times) + 1;
+                        notes.insert(key, Note { reason: reason.to_owned(), times, at: chrono::Utc::now().to_rfc3339() });
+                        true
+                    }
+                    None => notes.remove(&key).is_some(),
+                };
+                if changed {
+                    s.set_pref(KEY, &notes, false)?;
+                }
+                Ok(changed)
+            })
+            .await
+            .unwrap_or(false);
+        if !changed {
+            return;
+        }
+        self.clear_streams_view();
+        if let Some(reason) = trouble_reason {
+            self.emit(AppEvent::Notice {
+                message: format!("{codec} didn't play well here ({reason}). Nimbus will rank other sources first next time."),
+            });
         }
     }
 }

@@ -329,6 +329,7 @@ impl AppCore {
             );
         }
         self.forget_subtitle_language();
+        self.reset_speed_samples();
         self.compat_reset();
         let is_torrent = matches!(ranked.stream.source, StreamSource::Torrent { .. });
         let player = self.player.clone();
@@ -386,7 +387,12 @@ impl AppCore {
     /// Persist the current position. `ended` marks the item finished.
     pub(crate) async fn flush_progress(&self, ended: bool) {
         let job = self.now_playing.lock().as_mut().and_then(|n| {
-            let (pos, dur) = if ended && n.duration_ms > 0 { (n.duration_ms, n.duration_ms) } else { (n.position_ms, n.duration_ms) };
+            let (pos, dur) = if ended && n.duration_ms > 0 {
+                (n.duration_ms, n.duration_ms)
+            } else {
+                // A position past the end (a late tick after the last frame) is saved as the end.
+                (n.position_ms.min(n.duration_ms), n.duration_ms)
+            };
             if dur <= 0 || pos <= 0 {
                 return None;
             }
@@ -427,6 +433,7 @@ impl AppCore {
         Ok(self.player.play()?)
     }
     pub fn seek(&self, position_ms: i64) -> AppResult<()> {
+        let position_ms = position_ms.max(0);
         {
             let mut t = self.trouble.lock();
             t.last_seek = Some(Instant::now());
@@ -462,6 +469,11 @@ impl AppCore {
     }
 
     pub fn set_volume(&self, v: f64) -> AppResult<()> {
+        if !v.is_finite() {
+            return Err(AppError::invalid("Volume must be a number"));
+        }
+        // The same range the players accept (libmpv goes to 130%).
+        let v = v.clamp(0.0, 130.0);
         *self.session_volume.lock() = Some(v);
         Ok(self.player.set_volume(v)?)
     }

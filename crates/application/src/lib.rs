@@ -219,8 +219,8 @@ impl AppCore {
     }
 
     pub(crate) fn emit(&self, e: AppEvent) {
-        // Add-ons or settings changed: what was ranked and marked playable may differ now.
-        if matches!(e, AppEvent::ProvidersChanged | AppEvent::SettingsChanged) {
+        // Add-ons, settings or the active profile changed: what was ranked and marked playable may differ now.
+        if matches!(e, AppEvent::ProvidersChanged | AppEvent::SettingsChanged | AppEvent::ProfileChanged) {
             self.clear_streams_view();
         }
         let _ = self.events.send(e);
@@ -242,6 +242,7 @@ impl AppCore {
             let mut f = self.torrent_factory.write();
             *f = Some(factory);
         }
+        self.clear_streams_view(); // a list made before this may have marked torrent sources unplayable
     }
 
     /// Start the engine now if there is a factory and it isn't running yet. Failures are logged, and torrent
