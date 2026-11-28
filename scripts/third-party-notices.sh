@@ -10,7 +10,7 @@ out="${1:-THIRD_PARTY_LICENSES.md}"
   cat THIRD_PARTY_NOTICES.md
   echo
   # The desktop app with its default features (torrent included): what the installers contain.
-  cargo about generate -c about.toml --manifest-path apps/desktop/src-tauri/Cargo.toml about.hbs
+  cargo about generate -c scripts/about/about.toml --manifest-path apps/desktop/src-tauri/Cargo.toml scripts/about/about.hbs
   echo
   node scripts/npm-licenses.mjs
 } >"$out"

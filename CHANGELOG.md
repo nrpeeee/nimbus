@@ -1,0 +1,37 @@
+# Changelog
+
+Notable changes per release. Dates are when the tag was created. Versions follow [Semantic Versioning](https://semver.org/); while Nimbus is 0.x, any release may change behavior.
+
+## Unreleased
+
+### Added
+- Discord Rich Presence: an optional "Watching Nimbus" status with the poster, title and a progress bar while something plays. On by default; switch it off under Settings → Playback → Discord Rich Presence. The setting syncs with your account.
+- Linux: video renders inside the app window (mpv's render API into a GTK GL area) with the Nimbus controls on top. Tested only with software GL in a sandbox; set `NIMBUS_SEPARATE_PLAYER_WINDOW=1` to get the old separate mpv window back.
+
+### Changed
+- README: install section, a clearer verified-versus-built status table, refreshed screenshots.
+- The cargo-about license template and config moved to `scripts/about/`.
+
+## 0.3.2 (2026-11-26)
+
+### Changed
+- Playback: one start-up at a time (the newest request wins, and Stop cancels a start-up); the player only receives headers that survive a cross-origin redirect.
+- Sync: revoking a device ends its identity-provider session; reading or deleting an account requires a signed-in device; the server no longer holds a global lock while fetching keys, writes less per request and batches pushes.
+- Network policy: torrent trackers are filtered too; 6to4, Teredo and local-use NAT64 addresses are classified by their embedded IPv4 address.
+- Secrets fallback file is written atomically and kept private to the user; PIN lockout is counted per profile.
+- Blocking work moved off the UI thread, so the window closes without freezing; caches evict least-recently-used entries instead of everything.
+- Internal: playback, the mpv crate and the Settings page split into smaller modules; command lists across Tauri, capabilities, dispatch and the Android bridge are now checked against each other.
+- Dependencies: rusqlite 0.43; two unfixable audit advisories are explicitly ignored.
+- CI: frontend tests and `cargo audit` added; the release job no longer uses a build cache.
+
+## 0.3.1 (2026-11-05)
+
+### Fixed
+- Sync: several fixes from an end-to-end run against Docker and Keycloak.
+
+### Changed
+- US English spelling throughout; dates and times use en-US with a 12-hour clock.
+
+## 0.3.0 (2026-11-05)
+
+First tagged release: Windows installer and portable zip, Linux `.deb`, `.rpm` and `.AppImage`, built-in updater with signed updates, release notes with a download guide.

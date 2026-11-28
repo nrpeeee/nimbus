@@ -1,0 +1,56 @@
+name: Bug report
+description: Something doesn't work or looks wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. The in-app diagnostic report answers most questions up front.
+        Do not post add-on URLs that contain personal keys.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open …
+        2. Play …
+    validations:
+      required: false
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows 10/11 x64
+        - Windows on ARM64
+        - Linux x64
+        - Linux ARM64
+        - Android TV
+        - Android phone
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Nimbus version and build
+      description: Shown in Settings → About.
+      placeholder: "0.3.2 (build …)"
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostic report
+      description: |
+        In Nimbus: Settings → About → Diagnostics → Report a problem…. Describe the problem in the dialog, check the preview, then Copy and paste it here. It is redacted by the app; read it before posting.
+      render: text
+    validations:
+      required: false
