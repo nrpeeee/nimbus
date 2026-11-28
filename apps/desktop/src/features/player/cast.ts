@@ -1,0 +1,113 @@
+// One cast session at a time, shared by the whole window: the devices found on the network and the one being cast to.
+import { useSyncExternalStore } from 'react'
+import { api, inTauri } from '../../services/api'
+import { castErrorMessage, castService, type CastDevice, type CastSource, type CastStatus } from '../../services/cast'
+import type { NowPlayingInfo } from '../../services/types'
+
+export interface CastActive {
+  device: CastDevice
+  status: CastStatus | null
+}
+
+interface CastState {
+  devices: CastDevice[]
+  active: CastActive | null
+}
+
+let state: CastState = { devices: [], active: null }
+const listeners = new Set<() => void>()
+let attached = false
+
+function set(next: Partial<CastState>) {
+  state = { ...state, ...next }
+  listeners.forEach((l) => l())
+}
+
+/** The end of a cast (the video finished, the receiver gave up, or the TV's own app took over). */
+const ENDED = new Set(['FINISHED', 'ERROR', 'CANCELLED'])
+
+function attach() {
+  if (attached || !inTauri) return
+  attached = true
+  Promise.all([
+    castService.onDevices((devices) => set({ devices })),
+    castService.onStatus((status) => {
+      const a = state.active
+      if (!a || a.device.id !== status.deviceId) return
+      if (status.playerState === 'IDLE' && status.idleReason && ENDED.has(status.idleReason)) set({ active: null })
+      else set({ active: { ...a, status } })
+    }),
+  ]).catch(() => {
+    // The backend wasn't ready to take the listeners: try again at the next cast action.
+    attached = false
+  })
+}
+
+export function useCast(): CastState {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l)
+      return () => listeners.delete(l)
+    },
+    () => state,
+  )
+}
+
+export const castAvailable = inTauri
+
+/** Look for Chromecasts while the picker is open. */
+export async function startDiscovery(): Promise<void> {
+  attach()
+  await castService.startDiscovery()
+  set({ devices: await castService.getDevices() })
+}
+
+export function stopDiscovery(): void {
+  void castService.stopDiscovery().catch(() => {})
+}
+
+/** Send what is playing to `device`, carrying on from the current position, and pause it here. */
+export async function castTo(device: CastDevice, np: NowPlayingInfo, positionMs: number): Promise<void> {
+  attach()
+  const target = await api.castTarget()
+  const source: CastSource = target.torrent
+    ? { localTorrentStream: { localStreamUrl: target.url } }
+    : { directUrl: { url: target.url, headers: target.headers } }
+  const title = np.videoTitle ? `${np.summary.name} — ${np.videoTitle}` : np.summary.name
+  const poster = np.summary.poster && /^https?:/i.test(np.summary.poster) ? np.summary.poster : undefined
+  // The subtitle on screen, if it came from a file or link (those the TV can be handed; ones inside the video can't be).
+  const view = await api.playerState().catch(() => null)
+  const sub = view?.snapshot.tracks.find((t) => t.kind === 'subtitle' && t.selected && t.external && t.source)
+  const subtitle = sub?.source
+    ? { source: sub.source, language: sub.lang ?? undefined, label: sub.title ?? sub.lang ?? undefined }
+    : undefined
+  // Chromecasts reject Matroska: go through FFmpeg for those when it is there (a torrent's link has no file extension).
+  const name = target.fileName?.toLowerCase()
+  // Chromecasts reject Matroska over a plain link as well as from a torrent.
+  const preferFfmpegRemux = target.torrent ? (name ? name.endsWith('.mkv') : true) : name ? name.endsWith('.mkv') : /\.mkv(?:$|[?#])/i.test(target.url)
+  await castService.loadMedia(device.id, {
+    source,
+    title,
+    posterUrl: poster,
+    subtitle,
+    startPositionSecs: (view?.snapshot.positionMs ?? positionMs) / 1000,
+    preferFfmpegRemux,
+  })
+  set({ active: { device, status: null } })
+  // The picture is on the TV now; stop it playing here too.
+  await api.pause().catch(() => {})
+}
+
+/** End the cast. `resumeHere` carries on playing on this computer from where the TV got to. */
+export async function stopCasting(resumeHere: boolean): Promise<void> {
+  if (!state.active) return
+  const at = state.active?.status?.currentTime
+  set({ active: null })
+  await castService.stop().catch(() => {})
+  if (resumeHere) {
+    if (at != null && at > 0) await api.seek(Math.round(at * 1000)).catch(() => {})
+    await api.resume().catch(() => {})
+  }
+}
+
+export { castErrorMessage }

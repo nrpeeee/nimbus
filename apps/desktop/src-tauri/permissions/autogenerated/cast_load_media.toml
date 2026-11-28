@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cast-load-media"
+description = "Enables the cast_load_media command without any pre-configured scope."
+commands.allow = ["cast_load_media"]
+
+[[permission]]
+identifier = "deny-cast-load-media"
+description = "Denies the cast_load_media command without any pre-configured scope."
+commands.deny = ["cast_load_media"]

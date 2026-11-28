@@ -1,0 +1,755 @@
+use crate::casting::device_auth::AuthTrustAnchors;
+use crate::casting::{
+    CastDevice, CastError, PlaybackStatusEvent, DEFAULT_MEDIA_RECEIVER_APP_ID,
+    YOUTUBE_RECEIVER_APP_ID,
+};
+use bytes::{BufMut, BytesMut};
+use prost::Message;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, IpAddr as PkiIpAddr, ServerName, UnixTime};
+use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, oneshot, watch, Mutex};
+use tokio_rustls::TlsConnector;
+
+pub const EVENT_PLAYBACK_STATUS: &str = "cast://playback-status";
+
+const NS_CONNECTION: &str = "urn:x-cast:com.google.cast.tp.connection";
+const NS_HEARTBEAT: &str = "urn:x-cast:com.google.cast.tp.heartbeat";
+const NS_RECEIVER: &str = "urn:x-cast:com.google.cast.receiver";
+const NS_MEDIA: &str = "urn:x-cast:com.google.cast.media";
+const NS_YOUTUBE: &str = "urn:x-cast:com.google.youtube.mdx";
+
+const SENDER_ID: &str = "sender-0";
+const RECEIVER_ID: &str = "receiver-0";
+
+/// CASTV2 CastMessage protobuf wire definition (cast_channel.proto)
+#[derive(Clone, PartialEq, Message)]
+pub struct CastMessage {
+    #[prost(int32, required, tag = "1")]
+    pub protocol_version: i32, // 0 = CASTV2_1_0
+    #[prost(string, required, tag = "2")]
+    pub source_id: String,
+    #[prost(string, required, tag = "3")]
+    pub destination_id: String,
+    #[prost(string, required, tag = "4")]
+    pub namespace: String,
+    #[prost(int32, required, tag = "5")]
+    pub payload_type: i32, // 0 = STRING, 1 = BINARY
+    #[prost(string, optional, tag = "6")]
+    pub payload_utf8: Option<String>,
+    #[prost(bytes = "vec", optional, tag = "7")]
+    pub payload_binary: Option<Vec<u8>>,
+}
+
+#[derive(Debug)]
+struct ChromecastCertVerifier {
+    /// The device's certificate (DER) as presented in the handshake, kept for the device-auth challenge.
+    captured_peer_cert: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+}
+
+impl ChromecastCertVerifier {
+    fn new(captured_peer_cert: Arc<std::sync::Mutex<Option<Vec<u8>>>>) -> Self {
+        Self { captured_peer_cert }
+    }
+}
+
+impl ServerCertVerifier for ChromecastCertVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        if let Ok(mut guard) = self.captured_peer_cert.lock() {
+            *guard = Some(end_entity.as_ref().to_vec());
+        }
+        // Chromecast uses self-signed device certificates on LAN IPv4 addresses
+        Ok(ServerCertVerified::assertion())
+    }
+
+    // rustls's own signature checks parse the device's certificate with webpki, which refuses the old X.509 v1
+    // certificates many Chromecasts and Google Home speakers carry ("UnsupportedCertVersion"). So the handshake
+    // signature is checked here instead, against the key in the certificate the device presented. This is what proves
+    // the device holds that certificate's private key: without it anyone could replay a real device's (public)
+    // certificate and relay the device-auth challenge to the real device. The certificate itself is still not
+    // trusted by name or date; device-auth ties it to a Google-issued identity afterwards.
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_handshake_signature(message, cert, dss.scheme, dss.signature())
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_handshake_signature(message, cert, dss.scheme, dss.signature())
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        HANDSHAKE_SCHEMES.to_vec()
+    }
+}
+
+/// The signature schemes [`verify_handshake_signature`] can check.
+const HANDSHAKE_SCHEMES: [SignatureScheme; 9] = [
+    SignatureScheme::ECDSA_NISTP256_SHA256,
+    SignatureScheme::ECDSA_NISTP384_SHA384,
+    SignatureScheme::ED25519,
+    SignatureScheme::RSA_PSS_SHA256,
+    SignatureScheme::RSA_PSS_SHA384,
+    SignatureScheme::RSA_PSS_SHA512,
+    SignatureScheme::RSA_PKCS1_SHA256,
+    SignatureScheme::RSA_PKCS1_SHA384,
+    SignatureScheme::RSA_PKCS1_SHA512,
+];
+
+/// Check the server's handshake signature against the public key inside the certificate it sent, reading the
+/// certificate with x509-parser (which accepts the X.509 v1 certificates webpki refuses).
+fn verify_handshake_signature(
+    message: &[u8],
+    cert: &CertificateDer<'_>,
+    scheme: SignatureScheme,
+    signature: &[u8],
+) -> Result<HandshakeSignatureValid, rustls::Error> {
+    use ring::signature as sig;
+    use x509_parser::prelude::FromDer;
+
+    let (_, parsed) = x509_parser::certificate::X509Certificate::from_der(cert.as_ref())
+        .map_err(|_| rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding))?;
+    // The key's own bytes (an RSA public key, an EC point or a raw Ed25519 key), not the SPKI wrapper.
+    let key: &[u8] = &parsed.public_key().subject_public_key.data;
+    let alg: &'static dyn sig::VerificationAlgorithm = match scheme {
+        SignatureScheme::RSA_PKCS1_SHA256 => &sig::RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY,
+        SignatureScheme::RSA_PKCS1_SHA384 => &sig::RSA_PKCS1_2048_8192_SHA384,
+        SignatureScheme::RSA_PKCS1_SHA512 => &sig::RSA_PKCS1_2048_8192_SHA512,
+        SignatureScheme::RSA_PSS_SHA256 => &sig::RSA_PSS_2048_8192_SHA256,
+        SignatureScheme::RSA_PSS_SHA384 => &sig::RSA_PSS_2048_8192_SHA384,
+        SignatureScheme::RSA_PSS_SHA512 => &sig::RSA_PSS_2048_8192_SHA512,
+        SignatureScheme::ECDSA_NISTP256_SHA256 => &sig::ECDSA_P256_SHA256_ASN1,
+        SignatureScheme::ECDSA_NISTP384_SHA384 => &sig::ECDSA_P384_SHA384_ASN1,
+        SignatureScheme::ED25519 => &sig::ED25519,
+        _ => return Err(rustls::Error::PeerMisbehaved(rustls::PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme)),
+    };
+    sig::UnparsedPublicKey::new(alg, key)
+        .verify(message, signature)
+        .map(|_| HandshakeSignatureValid::assertion())
+        .map_err(|_| rustls::Error::InvalidCertificate(rustls::CertificateError::BadSignature))
+}
+
+#[derive(Debug, Clone, Default)]
+struct ActiveAppInfo {
+    app_id: String,
+    transport_id: String,
+}
+
+#[derive(Debug, Default)]
+struct SessionRuntime {
+    active_app: Option<ActiveAppInfo>,
+    media_session_id: Option<i64>,
+    volume_level: f32,
+    is_muted: bool,
+    /// Added to the receiver's clock. A remuxed stream starts FFmpeg at the position the cast began (or was last
+    /// seeked to), so the TV counts from 0 from there.
+    time_offset_secs: f64,
+}
+
+pub struct CastSessionHandle {
+    pub device: CastDevice,
+    outbound_tx: mpsc::UnboundedSender<CastMessage>,
+    runtime: Arc<Mutex<SessionRuntime>>,
+    app_watch_rx: watch::Receiver<Option<ActiveAppInfo>>,
+    next_req_id: AtomicI64,
+    shutdown_tx: Option<oneshot::Sender<()>>,
+}
+
+pub struct StandardLoadParams {
+    pub content_url: String,
+    pub content_type: String,
+    pub title: Option<String>,
+    pub poster_url: Option<String>,
+    pub subtitle_url: Option<String>,
+    pub subtitle_lang: String,
+    pub subtitle_label: String,
+    pub start_time: Option<f64>,
+}
+
+impl CastSessionHandle {
+    pub async fn connect(app: AppHandle, device: CastDevice, trust_anchors: Arc<AuthTrustAnchors>) -> Result<Self, CastError> {
+        tracing::info!(device = %device.friendly_name, ip = %device.ip, port = device.port, model = %device.model_name, "cast: connecting");
+        let captured_peer_cert = Arc::new(std::sync::Mutex::new(None));
+        let tls_config = ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(ChromecastCertVerifier::new(captured_peer_cert.clone())))
+            .with_no_client_auth();
+
+        let connector = TlsConnector::from(Arc::new(tls_config));
+        let tcp = tokio::time::timeout(
+            Duration::from_secs(8),
+            TcpStream::connect((device.ip, device.port)),
+        )
+        .await
+        .map_err(|_| CastError::Connection("Timed out connecting to Chromecast".into()))?
+        .map_err(|e| CastError::Connection(format!("TCP connect failed: {e}")))?;
+
+        let server_name = ServerName::IpAddress(PkiIpAddr::V4(device.ip.octets().into()));
+        let mut tls_stream = connector
+            .connect(server_name, tcp)
+            .await
+            .map_err(|e| CastError::Connection(format!("TLS handshake failed: {e}")))?;
+        tracing::info!(device = %device.friendly_name, "cast: TLS handshake ok");
+        let peer_cert_der = captured_peer_cert
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+            .ok_or_else(|| CastError::Auth("Chromecast did not present a TLS peer certificate".into()))?;
+
+        // Validate device-auth challenge before splitting stream or sending CONNECT
+        perform_device_auth(&mut tls_stream, &peer_cert_der, &trust_anchors).await.inspect_err(|e| {
+            tracing::warn!(device = %device.friendly_name, error = %e, "cast: device authentication failed");
+        })?;
+        tracing::info!(device = %device.friendly_name, "cast: device authenticated (Google-issued certificate)");
+
+        let (mut reader, mut writer) = tokio::io::split(tls_stream);
+        let (outbound_tx, mut outbound_rx) = mpsc::unbounded_channel::<CastMessage>();
+        let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
+        let (app_watch_tx, app_watch_rx) = watch::channel::<Option<ActiveAppInfo>>(None);
+
+        let runtime = Arc::new(Mutex::new(SessionRuntime {
+            volume_level: 1.0,
+            ..Default::default()
+        }));
+
+        // Writer task
+        let writer_handle = tokio::spawn(async move {
+            while let Some(msg) = outbound_rx.recv().await {
+                let encoded = msg.encode_to_vec();
+                let mut frame = BytesMut::with_capacity(4 + encoded.len());
+                frame.put_u32(encoded.len() as u32);
+                frame.extend_from_slice(&encoded);
+
+                if writer.write_all(&frame).await.is_err() {
+                    break;
+                }
+                let _ = writer.flush().await;
+            }
+        });
+
+        // Reader + Heartbeat task
+        let reader_tx = outbound_tx.clone();
+        let reader_runtime = runtime.clone();
+        let device_id = device.id.clone();
+        let device_name = device.friendly_name.clone();
+        let mut last_player_state = String::new();
+
+        tokio::spawn(async move {
+            let mut ping_interval = tokio::time::interval(Duration::from_secs(5));
+            let mut connected_transports: Vec<String> = Vec::new();
+
+            loop {
+                tokio::select! {
+                    _ = &mut shutdown_rx => {
+                        writer_handle.abort();
+                        break;
+                    }
+                    _ = ping_interval.tick() => {
+                        let _ = reader_tx.send(build_json_msg(
+                            SENDER_ID,
+                            RECEIVER_ID,
+                            NS_HEARTBEAT,
+                            json!({ "type": "PING" }),
+                        ));
+                    }
+                    frame_res = read_cast_frame(&mut reader) => {
+                        let msg = match frame_res {
+                            Ok(m) => m,
+                            Err(e) => {
+                                tracing::warn!(device = %device_name, error = %e, "cast: connection to the device closed");
+                                break;
+                            }
+                        };
+                        let Some(raw_json) = msg.payload_utf8 else { continue; };
+                        let Ok(payload) = serde_json::from_str::<Value>(&raw_json) else { continue; };
+
+                        match msg.namespace.as_str() {
+                            NS_HEARTBEAT => {
+                                if payload.get("type").and_then(Value::as_str) == Some("PING") {
+                                    let _ = reader_tx.send(build_json_msg(
+                                        SENDER_ID,
+                                        RECEIVER_ID,
+                                        NS_HEARTBEAT,
+                                        json!({ "type": "PONG" }),
+                                    ));
+                                }
+                            }
+                            NS_RECEIVER => {
+                                let kind = payload.get("type").and_then(Value::as_str).unwrap_or("");
+                                if kind == "LAUNCH_ERROR" || kind == "INVALID_REQUEST" {
+                                    tracing::warn!(device = %device_name, %payload, "cast: the device refused a receiver request");
+                                }
+                                if kind == "RECEIVER_STATUS" {
+                                    let status = &payload["status"];
+                                    if let (Some(level), Some(muted)) = (
+                                        status["volume"]["level"].as_f64(),
+                                        status["volume"]["muted"].as_bool(),
+                                    ) {
+                                        let mut rt = reader_runtime.lock().await;
+                                        rt.volume_level = level as f32;
+                                        rt.is_muted = muted;
+                                    }
+
+                                    if let Some(app_obj) = status["applications"].as_array().and_then(|a| a.first()) {
+                                        if let (Some(app_id), Some(transport_id)) = (
+                                            app_obj["appId"].as_str(),
+                                            app_obj["transportId"].as_str(),
+                                        ) {
+                                            if !connected_transports.iter().any(|t| t == transport_id) {
+                                                connected_transports.push(transport_id.to_string());
+                                                let _ = reader_tx.send(build_json_msg(
+                                                    SENDER_ID,
+                                                    transport_id,
+                                                    NS_CONNECTION,
+                                                    json!({ "type": "CONNECT" }),
+                                                ));
+                                            }
+
+                                            if reader_runtime.lock().await.active_app.as_ref().map(|a| a.app_id.as_str()) != Some(app_id) {
+                                                tracing::info!(device = %device_name, app_id, display_name = app_obj["displayName"].as_str().unwrap_or(""), "cast: receiver app running");
+                                            }
+                                            let info = ActiveAppInfo {
+                                                app_id: app_id.to_string(),
+                                                transport_id: transport_id.to_string(),
+                                            };
+                                            reader_runtime.lock().await.active_app = Some(info.clone());
+                                            let _ = app_watch_tx.send(Some(info));
+                                        }
+                                    }
+                                }
+                            }
+                            NS_MEDIA => {
+                                let kind = payload.get("type").and_then(Value::as_str).unwrap_or("");
+                                if matches!(kind, "LOAD_FAILED" | "LOAD_CANCELLED" | "INVALID_REQUEST" | "INVALID_PLAYER_STATE") {
+                                    tracing::warn!(device = %device_name, %payload, "cast: the device could not play the media");
+                                }
+                                if kind == "MEDIA_STATUS" {
+                                    if let Some(status_obj) = payload["status"].as_array().and_then(|s| s.first()) {
+                                        let mut rt = reader_runtime.lock().await;
+                                        if let Some(msid) = status_obj["mediaSessionId"].as_i64() {
+                                            rt.media_session_id = Some(msid);
+                                        }
+
+                                        let player_state = status_obj["playerState"]
+                                            .as_str()
+                                            .unwrap_or("IDLE")
+                                            .to_string();
+                                        let current_time = status_obj["currentTime"].as_f64().unwrap_or(0.0) + rt.time_offset_secs;
+                                        let duration = status_obj["media"]["duration"].as_f64();
+                                        let idle_reason = status_obj["idleReason"].as_str().map(ToOwned::to_owned);
+                                        let app_id = rt
+                                            .active_app
+                                            .as_ref()
+                                            .map(|a| a.app_id.clone())
+                                            .unwrap_or_default();
+
+                                        if player_state != last_player_state {
+                                            tracing::info!(device = %device_name, state = %player_state, position = current_time, duration = ?duration, idle_reason = ?idle_reason, "cast: playback state");
+                                            last_player_state = player_state.clone();
+                                        }
+                                        let event = PlaybackStatusEvent {
+                                            device_id: device_id.clone(),
+                                            app_id,
+                                            player_state,
+                                            current_time,
+                                            duration,
+                                            volume_level: rt.volume_level,
+                                            is_muted: rt.is_muted,
+                                            idle_reason,
+                                        };
+                                        drop(rt);
+
+                                        let _ = app.emit(EVENT_PLAYBACK_STATUS, &event);
+                                    }
+                                }
+                            }
+                            NS_CONNECTION => {
+                                if payload.get("type").and_then(Value::as_str) == Some("CLOSE") {
+                                    tracing::warn!(device = %device_name, source = %msg.source_id, "cast: the device closed a virtual connection");
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        });
+
+        let handle = Self {
+            device,
+            outbound_tx,
+            runtime,
+            app_watch_rx,
+            next_req_id: AtomicI64::new(1),
+            shutdown_tx: Some(shutdown_tx),
+        };
+
+        // Establish initial virtual connection to receiver-0
+        handle.send_json(RECEIVER_ID, NS_CONNECTION, json!({ "type": "CONNECT" }))?;
+
+        Ok(handle)
+    }
+
+    fn req_id(&self) -> i64 {
+        self.next_req_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn send_json(&self, destination_id: &str, namespace: &str, payload: Value) -> Result<(), CastError> {
+        self.outbound_tx
+            .send(build_json_msg(SENDER_ID, destination_id, namespace, payload))
+            .map_err(|_| CastError::Connection("CASTV2 outbound channel closed".into()))
+    }
+
+    async fn launch_app(&self, target_app_id: &str) -> Result<String, CastError> {
+        let req_id = self.req_id();
+        self.send_json(
+            RECEIVER_ID,
+            NS_RECEIVER,
+            json!({
+                "type": "LAUNCH",
+                "appId": target_app_id,
+                "requestId": req_id
+            }),
+        )?;
+
+        let mut watcher = self.app_watch_rx.clone();
+        let result = tokio::time::timeout(Duration::from_secs(12), async move {
+            loop {
+                if let Some(info) = watcher.borrow().clone() {
+                    if info.app_id == target_app_id {
+                        return info.transport_id;
+                    }
+                }
+                if watcher.changed().await.is_err() {
+                    return String::new();
+                }
+            }
+        })
+        .await
+        .map_err(|_| CastError::Protocol(format!("Timed out launching receiver app {target_app_id}")))?;
+
+        if result.is_empty() {
+            return Err(CastError::Protocol(
+                "Connection closed while waiting for receiver launch".into(),
+            ));
+        }
+
+        Ok(result)
+    }
+
+    pub async fn load_standard_media(&self, params: StandardLoadParams) -> Result<(), CastError> {
+        let start_pos = params.start_position_secs();
+        tracing::info!(device = %self.device.friendly_name, url = %params.content_url, content_type = %params.content_type, start = ?start_pos, subtitles = params.subtitle_url.is_some(), "cast: loading media");
+        let transport_id = self.launch_app(DEFAULT_MEDIA_RECEIVER_APP_ID).await?;
+        tracing::info!(transport_id = %transport_id, "cast: media receiver ready, sending LOAD");
+
+        let mut media_obj = json!({
+            "contentId": params.content_url,
+            "contentType": params.content_type,
+            "streamType": "BUFFERED",
+            "metadata": {
+                "metadataType": 0,
+                "title": params.title.unwrap_or_else(|| "Media Stream".to_string()),
+                "images": params.poster_url.map(|u| vec![json!({ "url": u })]).unwrap_or_default()
+            }
+        });
+
+        let mut active_track_ids: Vec<i64> = Vec::new();
+        if let Some(sub_url) = params.subtitle_url {
+            media_obj["tracks"] = json!([
+                {
+                    "trackId": 1,
+                    "type": "TEXT",
+                    "trackContentId": sub_url,
+                    "trackContentType": "text/vtt",
+                    "name": params.subtitle_label,
+                    "language": params.subtitle_lang,
+                    "subtype": "SUBTITLES"
+                }
+            ]);
+            active_track_ids.push(1);
+        }
+
+        let mut load_payload = json!({
+            "type": "LOAD",
+            "requestId": self.req_id(),
+            "autoplay": true,
+            "media": media_obj,
+        });
+
+        if let Some(pos) = start_pos {
+            load_payload["currentTime"] = json!(pos);
+        }
+        if !active_track_ids.is_empty() {
+            load_payload["activeTrackIds"] = json!(active_track_ids);
+        }
+
+        self.send_json(&transport_id, NS_MEDIA, load_payload)
+    }
+
+    pub async fn load_youtube(&self, app: &AppHandle, video_id: &str) -> Result<(), CastError> {
+        let transport_id = self.launch_app(YOUTUBE_RECEIVER_APP_ID).await?;
+
+        self.send_json(
+            &transport_id,
+            NS_YOUTUBE,
+            json!({
+                "type": "flingVideo",
+                "data": {
+                    "currentTime": 0,
+                    "videoId": video_id
+                }
+            }),
+        )?;
+
+        let rt = self.runtime.lock().await;
+        let _ = app.emit(
+            EVENT_PLAYBACK_STATUS,
+            &PlaybackStatusEvent {
+                device_id: self.device.id.clone(),
+                app_id: YOUTUBE_RECEIVER_APP_ID.to_string(),
+                player_state: "BUFFERING".to_string(),
+                current_time: 0.0,
+                duration: None,
+                volume_level: rt.volume_level,
+                is_muted: rt.is_muted,
+                idle_reason: None,
+            },
+        );
+
+        Ok(())
+    }
+
+    pub async fn play(&self) -> Result<(), CastError> {
+        let (transport_id, media_session_id) = self.require_media_session().await?;
+        self.send_json(
+            &transport_id,
+            NS_MEDIA,
+            json!({
+                "type": "PLAY",
+                "requestId": self.req_id(),
+                "mediaSessionId": media_session_id
+            }),
+        )
+    }
+
+    pub async fn pause(&self) -> Result<(), CastError> {
+        let (transport_id, media_session_id) = self.require_media_session().await?;
+        self.send_json(
+            &transport_id,
+            NS_MEDIA,
+            json!({
+                "type": "PAUSE",
+                "requestId": self.req_id(),
+                "mediaSessionId": media_session_id
+            }),
+        )
+    }
+
+    /// Where the receiver's clock starts in the video, for a remuxed stream (0 otherwise).
+    pub async fn set_time_offset(&self, secs: f64) {
+        self.runtime.lock().await.time_offset_secs = secs.max(0.0);
+    }
+
+    pub async fn seek(&self, position_secs: f64) -> Result<(), CastError> {
+        let (transport_id, media_session_id) = self.require_media_session().await?;
+        self.send_json(
+            &transport_id,
+            NS_MEDIA,
+            json!({
+                "type": "SEEK",
+                "requestId": self.req_id(),
+                "mediaSessionId": media_session_id,
+                "currentTime": position_secs
+            }),
+        )
+    }
+
+    pub async fn set_volume(&self, level: f32, muted: bool) -> Result<(), CastError> {
+        let clamped = level.clamp(0.0, 1.0);
+        self.send_json(
+            RECEIVER_ID,
+            NS_RECEIVER,
+            json!({
+                "type": "SET_VOLUME",
+                "requestId": self.req_id(),
+                "volume": {
+                    "level": clamped,
+                    "muted": muted
+                }
+            }),
+        )
+    }
+
+    pub async fn stop(&self) -> Result<(), CastError> {
+        let rt = self.runtime.lock().await;
+        if let (Some(app), Some(msid)) = (&rt.active_app, rt.media_session_id) {
+            let _ = self.send_json(
+                &app.transport_id,
+                NS_MEDIA,
+                json!({
+                    "type": "STOP",
+                    "requestId": self.req_id(),
+                    "mediaSessionId": msid
+                }),
+            );
+        }
+        self.send_json(
+            RECEIVER_ID,
+            NS_RECEIVER,
+            json!({
+                "type": "STOP",
+                "requestId": self.req_id()
+            }),
+        )
+    }
+
+    async fn require_media_session(&self) -> Result<(String, i64), CastError> {
+        let rt = self.runtime.lock().await;
+        let app = rt
+            .active_app
+            .as_ref()
+            .ok_or_else(|| CastError::Protocol("No active receiver application".into()))?;
+        let msid = rt
+            .media_session_id
+            .ok_or_else(|| CastError::Protocol("No active media session ID yet".into()))?;
+        Ok((app.transport_id.clone(), msid))
+    }
+}
+
+impl StandardLoadParams {
+    fn start_position_secs(&self) -> Option<f64> {
+        self.start_time.filter(|&t| t > 0.0)
+    }
+}
+
+impl Drop for CastSessionHandle {
+    fn drop(&mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+fn build_json_msg(source_id: &str, destination_id: &str, namespace: &str, payload: Value) -> CastMessage {
+    CastMessage {
+        protocol_version: 0,
+        source_id: source_id.to_string(),
+        destination_id: destination_id.to_string(),
+        namespace: namespace.to_string(),
+        payload_type: 0,
+        payload_utf8: Some(payload.to_string()),
+        payload_binary: None,
+    }
+}
+
+async fn read_cast_frame<R: AsyncReadExt + Unpin>(reader: &mut R) -> Result<CastMessage, CastError> {
+    let mut len_buf = [0u8; 4];
+    reader.read_exact(&mut len_buf).await?;
+    let frame_len = u32::from_be_bytes(len_buf) as usize;
+
+    if frame_len > 1024 * 1024 {
+        return Err(CastError::Protocol(format!("Oversized CASTV2 frame: {frame_len} bytes")));
+    }
+
+    let mut payload_buf = vec![0u8; frame_len];
+    reader.read_exact(&mut payload_buf).await?;
+
+    CastMessage::decode(&payload_buf[..])
+        .map_err(|e| CastError::Protocol(format!("Failed to decode CastMessage protobuf: {e}")))
+}
+
+async fn perform_device_auth<S>(
+    stream: &mut S,
+    peer_cert_der: &[u8],
+    anchors: &crate::casting::device_auth::AuthTrustAnchors,
+) -> Result<(), CastError>
+where
+    S: AsyncReadExt + AsyncWriteExt + Unpin,
+{
+    use crate::casting::device_auth::{build_challenge, verify_auth_message, NS_DEVICE_AUTH};
+
+    let (nonce, challenge_bytes) = build_challenge()?;
+
+    let challenge_msg = CastMessage {
+        protocol_version: 0,
+        source_id: SENDER_ID.to_string(),
+        destination_id: RECEIVER_ID.to_string(),
+        namespace: NS_DEVICE_AUTH.to_string(),
+        payload_type: 1, // BINARY
+        payload_utf8: None,
+        payload_binary: Some(challenge_bytes),
+    };
+
+    let encoded = challenge_msg.encode_to_vec();
+    let mut frame = BytesMut::with_capacity(4 + encoded.len());
+    frame.put_u32(encoded.len() as u32);
+    frame.extend_from_slice(&encoded);
+    stream.write_all(&frame).await?;
+    stream.flush().await?;
+
+    let auth_resp_bytes = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let msg = read_cast_frame(stream).await?;
+            if msg.namespace == NS_DEVICE_AUTH {
+                return msg.payload_binary.ok_or_else(|| {
+                    CastError::Auth("Received non-binary payload on deviceauth namespace".into())
+                });
+            }
+        }
+    })
+    .await
+    .map_err(|_| CastError::Auth("Timed out waiting for Chromecast device-auth response".into()))??;
+
+    verify_auth_message(&auth_resp_bytes, &nonce, peer_cert_der, anchors)
+}
+
+#[cfg(test)]
+mod handshake_tests {
+    use super::*;
+    use ring::rand::SystemRandom;
+    use ring::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+
+    fn signed(message: &[u8]) -> (CertificateDer<'static>, Vec<u8>) {
+        let kp = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["cast.test".to_string()]).unwrap().self_signed(&kp).unwrap();
+        let rng = SystemRandom::new();
+        let ring_kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &kp.serialize_der(), &rng).unwrap();
+        let signature = ring_kp.sign(&rng, message).unwrap().as_ref().to_vec();
+        (CertificateDer::from(cert.der().to_vec()), signature)
+    }
+
+    #[test]
+    fn a_signature_made_with_the_certificates_key_is_accepted_and_any_other_is_not() {
+        let (cert, signature) = signed(b"handshake transcript");
+        let scheme = SignatureScheme::ECDSA_NISTP256_SHA256;
+        assert!(verify_handshake_signature(b"handshake transcript", &cert, scheme, &signature).is_ok());
+        assert!(verify_handshake_signature(b"another transcript", &cert, scheme, &signature).is_err(), "signature over other data");
+        // A certificate replayed without its key: someone else's signature does not verify against it.
+        let (other_cert, _) = signed(b"x");
+        assert!(verify_handshake_signature(b"handshake transcript", &other_cert, scheme, &signature).is_err());
+        assert!(verify_handshake_signature(b"handshake transcript", &cert, SignatureScheme::RSA_PSS_SHA256, &signature).is_err());
+    }
+}
