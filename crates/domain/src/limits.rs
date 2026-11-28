@@ -27,8 +27,23 @@ pub fn clip(s: &str, max: usize) -> String {
 
 /// Trim, drop control characters (keeping newlines), and clip.
 pub fn clean_text(s: &str, max: usize) -> String {
-    let cleaned: String = s.trim().chars().filter(|c| !c.is_control() || *c == '\n').collect();
-    clip(&cleaned, max)
+    // One pass that stops at `max`, so an oversized string never gets a full-size copy.
+    let mut out = String::with_capacity(s.len().min(max));
+    for c in s.chars() {
+        if c.is_control() && c != '\n' {
+            continue;
+        }
+        if out.is_empty() && c.is_whitespace() {
+            continue;
+        }
+        if out.len() + c.len_utf8() > max {
+            break;
+        }
+        out.push(c);
+    }
+    let kept = out.trim_end().len();
+    out.truncate(kept);
+    out
 }
 
 #[cfg(test)]
@@ -39,5 +54,9 @@ mod tests {
         assert_eq!(clip("héllo", 2), "h");
         assert_eq!(clip("abc", 10), "abc");
         assert_eq!(clean_text("  a\u{0007}b\nc  ", 10), "ab\nc");
+        assert_eq!(clean_text("\u{0007} \n a", 10), "a", "whitespace exposed by dropping a control character goes too");
+        assert_eq!(clean_text("hello world", 6), "hello", "a clip at a space doesn't leave one behind");
+        assert_eq!(clean_text("héllo", 2), "h");
+        assert_eq!(clean_text(&"x".repeat(1_000_000), 5), "xxxxx");
     }
 }

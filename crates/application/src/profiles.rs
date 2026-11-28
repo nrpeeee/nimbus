@@ -495,7 +495,7 @@ impl AppCore {
     /// carry over), then are its own.
     pub async fn create_profile(&self, name: &str, color: Option<String>, pin: Option<String>) -> AppResult<ProfileView> {
         let name = clean_name(name)?;
-        let mut blob = self.load_blob();
+        let blob = self.load_blob();
         if blob.profiles.len() >= MAX_PROFILES {
             return Err(AppError::invalid(format!("Up to {MAX_PROFILES} profiles")));
         }

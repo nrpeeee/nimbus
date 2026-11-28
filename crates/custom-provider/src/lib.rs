@@ -157,7 +157,7 @@ struct WireSubtitle {
 /// of failing the whole response.
 fn each<T: for<'de> Deserialize<'de>>(v: &serde_json::Value, key: &str, max: usize) -> Result<Vec<T>, ProviderError> {
     let arr = v.get(key).and_then(|a| a.as_array()).ok_or_else(|| ProviderError::malformed(format!("missing '{key}' array")))?;
-    Ok(arr.iter().take(max).filter_map(|x| serde_json::from_value(x.clone()).ok()).collect())
+    Ok(arr.iter().take(max).filter_map(|x| T::deserialize(x).ok()).collect())
 }
 
 fn opt_text(s: Option<String>, max: usize) -> Option<String> {
@@ -171,7 +171,7 @@ fn list(v: Vec<String>, max_items: usize, max_len: usize) -> Vec<String> {
 // ───────────────────────────── conversion ─────────────────────────────
 
 pub fn parse_manifest(v: &serde_json::Value) -> Result<ProviderManifest, ProviderError> {
-    let w: WireManifest = serde_json::from_value(v.clone()).map_err(|e| ProviderError::NotAManifest(e.to_string()))?;
+    let w: WireManifest = WireManifest::deserialize(v).map_err(|e| ProviderError::NotAManifest(e.to_string()))?;
     if w.protocol != PROTOCOL_TAG {
         return Err(ProviderError::NotAManifest(format!(
             "unsupported protocol '{}', expected '{PROTOCOL_TAG}'",
@@ -181,8 +181,28 @@ pub fn parse_manifest(v: &serde_json::Value) -> Result<ProviderManifest, Provide
     if w.id.is_empty() || w.id.len() > 128 || !w.id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')) {
         return Err(ProviderError::NotAManifest("invalid id".into()));
     }
-    let types: Vec<MediaType> = w.types.iter().filter_map(|t| t.parse().ok()).collect();
-    let prefixes = w.id_namespaces.map(|ns| ns.into_iter().take(32).map(|n| format!("{n}:")).collect::<Vec<_>>());
+    let name = clean_text(&w.name, 100);
+    if name.is_empty() {
+        return Err(ProviderError::NotAManifest("missing name".into()));
+    }
+    let mut types: Vec<MediaType> = Vec::new();
+    for raw_type in &w.types {
+        if let Ok(mt) = raw_type.parse()
+            && !types.contains(&mt)
+        {
+            types.push(mt);
+        }
+    }
+    // `opaque` and `opaque:` both mean the namespace `opaque`; blank entries are dropped.
+    let prefixes = w.id_namespaces.map(|ns| {
+        ns.into_iter()
+            .filter_map(|n| {
+                let cleaned = clean_text(n.trim().trim_end_matches(':'), 64);
+                (!cleaned.is_empty()).then(|| format!("{cleaned}:"))
+            })
+            .take(32)
+            .collect::<Vec<_>>()
+    });
     let resources: Vec<ResourceDef> = w
         .resources
         .iter()
@@ -198,15 +218,22 @@ pub fn parse_manifest(v: &serde_json::Value) -> Result<ProviderManifest, Provide
     if resources.is_empty() {
         return Err(ProviderError::NotAManifest("declares no supported resources".into()));
     }
+    let mut seen_catalogs = std::collections::HashSet::new();
     let catalogs = w
         .catalogs
         .into_iter()
         .take(100)
         .filter_map(|c| {
+            let media_type: MediaType = c.media_type.parse().ok()?;
+            let id = clean_text(&c.id, 128);
+            // A catalog without an id can't be asked for, and a repeated one would show twice.
+            if id.is_empty() || !seen_catalogs.insert((media_type, id.clone())) {
+                return None;
+            }
             Some(CatalogDef {
-                media_type: c.media_type.parse().ok()?,
-                name: opt_text(c.name, 100).unwrap_or_else(|| c.id.clone()),
-                id: clean_text(&c.id, 128),
+                media_type,
+                name: opt_text(c.name, 100).unwrap_or_else(|| id.clone()),
+                id,
                 supports_search: c.search || c.search_only,
                 search_only: c.search_only,
                 supports_skip: true,
@@ -218,7 +245,7 @@ pub fn parse_manifest(v: &serde_json::Value) -> Result<ProviderManifest, Provide
     Ok(ProviderManifest {
         id: w.id,
         version: clean_text(&w.version, 32),
-        name: clean_text(&w.name, 100),
+        name,
         description: opt_text(w.description, 1_000),
         logo: sanitize_image_url(w.logo.as_deref()),
         protocol: ProviderProtocol::NimbusV1,
@@ -256,7 +283,7 @@ fn details(w: WireDetails, provider_id: &str) -> Option<MediaDetails> {
         .videos
         .into_iter()
         .take(limits::MAX_VIDEOS)
-        .filter(|v| !v.id.is_empty() && v.id.len() <= limits::MAX_ID_LEN)
+        .filter(|v| !v.id.is_empty() && v.id.len() <= limits::MAX_ID_LEN && !v.id.chars().any(char::is_control))
         .map(|v| Video {
             title: opt_text(v.title, limits::MAX_NAME_LEN).unwrap_or_else(|| v.id.clone()),
             id: v.id,
@@ -292,7 +319,7 @@ fn subtitle(w: WireSubtitle, idx: usize, provider_id: &str) -> Option<SubtitleDe
     Some(SubtitleDescriptor {
         url: sanitize_http_url(Some(&w.url))?,
         id: opt_text(w.id, 128).unwrap_or_else(|| format!("{provider_id}-{idx}")),
-        lang: opt_text(w.lang, 16).unwrap_or_else(|| "und".into()),
+        lang: opt_text(w.lang, 16).map(|l| l.to_ascii_lowercase()).unwrap_or_else(|| "und".into()),
         label: opt_text(w.label, 80),
         provider_id: provider_id.to_owned(),
     })
@@ -307,7 +334,7 @@ fn stream(w: WireStream, m: &ProviderManifest) -> Option<StreamDescriptor> {
         name: opt_text(w.name, 200),
         description: opt_text(w.description, 1_000),
         filename: opt_text(w.filename, 300),
-        size_bytes: w.size_bytes,
+        size_bytes: w.size_bytes.filter(|&n| n > 0),
         binge_group: opt_text(w.binge_group, 200),
         headers: clean_headers(w.headers.iter().map(|(k, v)| (k.as_str(), v.as_str()))),
         expires: m.expiring_urls,
@@ -328,7 +355,8 @@ pub fn base_url(raw: &Url) -> Url {
     let mut u = raw.clone();
     u.set_query(None);
     u.set_fragment(None);
-    let p = u.path().trim_end_matches('/').trim_end_matches("/v1/manifest").to_owned();
+    let trimmed = u.path().trim_end_matches('/');
+    let p = trimmed.strip_suffix("/v1/manifest").unwrap_or(trimmed).trim_end_matches('/').to_owned();
     u.set_path(&p);
     u
 }
@@ -380,12 +408,15 @@ impl MediaProvider for CustomProvider {
     }
 
     async fn get_catalog(&self, req: &CatalogRequest) -> Result<CatalogPage, ProviderError> {
+        if !self.manifest.supports(Resource::Catalog, req.media_type, None) {
+            return Ok(CatalogPage { items: vec![], has_more: false });
+        }
         let mut q = vec![("type", req.media_type.as_str().to_owned()), ("skip", req.skip.to_string())];
         if let Some(s) = req.search.as_deref().filter(|s| !s.trim().is_empty()) {
             q.push(("search", s.trim().chars().take(200).collect()));
         }
-        if let Some(g) = &req.genre {
-            q.push(("genre", g.clone()));
+        if let Some(g) = req.genre.as_deref().filter(|g| !g.trim().is_empty()) {
+            q.push(("genre", g.trim().chars().take(64).collect()));
         }
         let path = format!("/v1/catalogs/{}/items", encode_component(&req.catalog_id));
         let v = self.get(&path, &q, LIST_LIMIT).await?;
@@ -406,7 +437,7 @@ impl MediaProvider for CustomProvider {
             None => Err(ProviderError::malformed("missing 'media'")),
             Some(serde_json::Value::Null) => Ok(None),
             Some(m) => {
-                let w: WireDetails = serde_json::from_value(m.clone()).map_err(ProviderError::malformed)?;
+                let w: WireDetails = WireDetails::deserialize(m).map_err(ProviderError::malformed)?;
                 details(w, &self.manifest.id).map(Some).ok_or_else(|| ProviderError::malformed("media failed validation"))
             }
         }
@@ -465,7 +496,28 @@ mod tests {
     }
 
     #[test]
+    fn manifest_names_types_namespaces_and_catalogs_are_cleaned() {
+        let m = parse_manifest(&json!({
+            "protocol": "nimbus-provider/1", "id": "dev.test", "name": " Test ", "version": "1",
+            "types": ["movie", "movie", "series"], "resources": ["catalog"],
+            "idNamespaces": ["opaque:", " ", "imdb"],
+            "catalogs": [
+                {"id": "new", "type": "movie"}, {"id": "new", "type": "movie"}, {"id": "  ", "type": "movie"},
+                {"id": "new", "type": "series"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(m.name, "Test");
+        assert_eq!(m.types, vec![MediaType::Movie, MediaType::Series]);
+        assert_eq!(m.resources[0].id_prefixes.as_deref(), Some(&["opaque:".to_owned(), "imdb:".to_owned()][..]));
+        assert_eq!(m.catalogs.len(), 2, "a repeat and a blank id are dropped; the same id under another type stays");
+        assert!(parse_manifest(&json!({"protocol": "nimbus-provider/1", "id": "a", "name": "  ", "version": "1", "resources": ["meta"]})).is_err());
+    }
+
+    #[test]
     fn urls() {
+        assert_eq!(base_url(&Url::parse("https://h/p/v1/manifest/").unwrap()).as_str(), "https://h/p");
+        assert_eq!(base_url(&Url::parse("https://h/p/").unwrap()).as_str(), "https://h/p");
         let b = base_url(&Url::parse("https://h/p/v1/manifest?x=1").unwrap());
         assert_eq!(b.as_str(), "https://h/p");
         let u = join(&b, &format!("/v1/media/{}", encode_component("imdb:tt1")), &[("type", "movie".into()), ("video", "a&b".into())]);

@@ -59,13 +59,20 @@ impl fmt::Display for MediaType {
 impl FromStr for MediaType {
     type Err = DomainError;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.to_ascii_lowercase().as_str() {
-            "movie" => Ok(MediaType::Movie),
-            "series" => Ok(MediaType::Series),
-            "episode" => Ok(MediaType::Episode),
-            "channel" => Ok(MediaType::Channel),
-            "tv" => Ok(MediaType::Tv),
-            other => Err(DomainError::UnsupportedMediaType(limits::clip(other, 32))),
+        // Compared without allocating a lowercase copy.
+        let is = |name: &str| s.eq_ignore_ascii_case(name);
+        if is("movie") {
+            Ok(MediaType::Movie)
+        } else if is("series") {
+            Ok(MediaType::Series)
+        } else if is("episode") {
+            Ok(MediaType::Episode)
+        } else if is("channel") {
+            Ok(MediaType::Channel)
+        } else if is("tv") {
+            Ok(MediaType::Tv)
+        } else {
+            Err(DomainError::UnsupportedMediaType(limits::clip(&s.to_ascii_lowercase(), 32)))
         }
     }
 }
@@ -93,7 +100,7 @@ impl MediaId {
         if !ns_ok {
             return Err(DomainError::InvalidMediaId(limits::clip(namespace, 40)));
         }
-        if value.is_empty() || value.len() > limits::MAX_ID_LEN || value.chars().any(|c| c.is_control()) {
+        if value.trim().is_empty() || value.len() > limits::MAX_ID_LEN || value.chars().any(|c| c.is_control()) {
             return Err(DomainError::InvalidMediaId(limits::clip(value, 40)));
         }
         Ok(Self { namespace: namespace.to_owned(), value: value.to_owned() })
@@ -109,7 +116,8 @@ impl MediaId {
             return Self::new("imdb", raw);
         }
         if let Some((prefix, rest)) = raw.split_once(':') {
-            let known = prefix.len() <= 16 && !prefix.is_empty() && prefix.bytes().all(|b| b.is_ascii_lowercase());
+            // `opaque:x` is not the opaque namespace's `x`: `to_stremio` drops that prefix, so it would not come back.
+            let known = prefix != OPAQUE_NAMESPACE && prefix.len() <= 16 && !prefix.is_empty() && prefix.bytes().all(|b| b.is_ascii_lowercase());
             if known && !rest.is_empty() && !rest.contains(':') {
                 return Self::new(prefix, rest);
             }
@@ -243,7 +251,8 @@ impl MediaDetails {
             release_info: self.release_info.clone(),
             rating: self.rating,
             genres: self.genres.clone(),
-            description: self.description.clone(),
+            // A summary's description is capped well below a full page's.
+            description: self.description.as_deref().map(|d| limits::clip(d, 600)),
             provider_id: self.provider_id.clone(),
         }
     }
@@ -362,6 +371,17 @@ mod tests {
         for raw in ["tt0111161", "tmdb:278", "mock-42", "tt1:1:2"] {
             assert_eq!(MediaId::from_stremio(raw).unwrap().to_stremio(), raw);
         }
+    }
+
+    #[test]
+    fn an_id_that_starts_with_opaque_still_round_trips_and_blank_values_are_refused() {
+        let id = MediaId::from_stremio("opaque:foo").unwrap();
+        assert_eq!((id.namespace(), id.value()), (OPAQUE_NAMESPACE, "opaque:foo"));
+        assert_eq!(id.to_stremio(), "opaque:foo");
+        assert!(MediaId::new("tmdb", "   ").is_err());
+        assert!(MediaId::new("tmdb", "").is_err());
+        assert_eq!("MOVIE".parse::<MediaType>().unwrap(), MediaType::Movie);
+        assert!("film".parse::<MediaType>().is_err());
     }
 
     #[test]

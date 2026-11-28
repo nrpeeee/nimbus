@@ -112,12 +112,26 @@ async fn store_import(dir: PathBuf, files: Vec<(PathBuf, Vec<u8>)>) -> AppResult
         for (path, bytes) in &files {
             std::fs::write(path, bytes)?;
         }
-        // Old imports are only needed while their playback lasts.
-        let mut found: Vec<(std::time::SystemTime, PathBuf)> =
-            std::fs::read_dir(&dir)?.filter_map(|e| e.ok()).filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
-        found.sort();
-        while found.len() > KEEP {
-            let _ = std::fs::remove_file(found.remove(0).1);
+        // Old imports are only needed while their playback lasts. Files sharing a name (a VobSub .idx and its .sub) are
+        // one import and go together, so a .sub is never left without its index.
+        let mut groups: std::collections::HashMap<std::ffi::OsString, (std::time::SystemTime, Vec<PathBuf>)> =
+            std::collections::HashMap::new();
+        for entry in std::fs::read_dir(&dir)?.flatten() {
+            let path = entry.path();
+            let Some(stem) = path.file_stem().map(|s| s.to_os_string()) else { continue };
+            let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else { continue };
+            let g = groups.entry(stem).or_insert_with(|| (modified, Vec::new()));
+            if modified > g.0 {
+                g.0 = modified;
+            }
+            g.1.push(path);
+        }
+        let mut ordered: Vec<(std::time::SystemTime, Vec<PathBuf>)> = groups.into_values().collect();
+        ordered.sort_by_key(|(t, _)| *t);
+        while ordered.len() > KEEP {
+            for path in ordered.remove(0).1 {
+                let _ = std::fs::remove_file(path);
+            }
         }
         Ok(())
     })
@@ -127,12 +141,13 @@ async fn store_import(dir: PathBuf, files: Vec<(PathBuf, Vec<u8>)>) -> AppResult
 }
 
 fn decode_limited(data_base64: &str, max_bytes: usize, what: &str) -> AppResult<Vec<u8>> {
+    let trimmed = data_base64.trim();
     // Check the size before decoding: base64 is 4 bytes for every 3.
-    if data_base64.len() > max_bytes / 3 * 4 + 8 {
+    if trimmed.len() > max_bytes / 3 * 4 + 8 {
         return Err(AppError::invalid(format!("The {what} is too large")));
     }
     let bytes = base64::engine::general_purpose::STANDARD
-        .decode(data_base64.trim())
+        .decode(trimmed)
         .map_err(|_| AppError::invalid(format!("The {what} couldn't be read")))?;
     if bytes.is_empty() || bytes.len() > max_bytes {
         return Err(AppError::invalid(format!("The {what} is empty or too large")));
@@ -219,20 +234,17 @@ impl AppCore {
             return Err(AppError::invalid(VOBSUB_MESSAGE));
         }
         let name = safe_file_name(file_name).ok_or_else(|| AppError::invalid("Choose a subtitle file (.srt, .ass, .ssa, .vtt or .sub)"))?;
-        // Check the size before decoding: base64 is 4 bytes for every 3.
-        if data_base64.len() > MAX_BYTES / 3 * 4 + 8 {
-            return Err(AppError::invalid("That subtitle file is too large (the limit is 5 MB)"));
-        }
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(data_base64.trim())
-            .map_err(|_| AppError::invalid("The subtitle file couldn't be read"))?;
-        if bytes.is_empty() || bytes.len() > MAX_BYTES {
-            return Err(AppError::invalid("That subtitle file is empty or too large (the limit is 5 MB)"));
-        }
-        if looks_binary(&bytes) {
-            return Err(AppError::invalid(VOBSUB_MESSAGE));
-        }
-        let text = decode_subtitle_text(&bytes);
+        // Decoding and converting up to 5 MB is CPU work: keep it off the async worker.
+        let data_base64 = data_base64.to_owned();
+        let text = tokio::task::spawn_blocking(move || -> AppResult<String> {
+            let bytes = decode_limited(&data_base64, MAX_BYTES, "subtitle file (the limit is 5 MB)")?;
+            if looks_binary(&bytes) {
+                return Err(AppError::invalid(VOBSUB_MESSAGE));
+            }
+            Ok(decode_subtitle_text(&bytes))
+        })
+        .await
+        .map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))??;
         let dir = self.data_dir.join(DIR);
         let path: PathBuf = dir.join(format!("{}-{name}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
         store_import(dir, vec![(path.clone(), text.into_bytes())]).await?;

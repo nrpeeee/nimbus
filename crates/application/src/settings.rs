@@ -240,7 +240,8 @@ impl Settings {
         for list in [&mut self.audio_languages, &mut self.subtitle_languages] {
             list.retain(|l| !l.trim().is_empty());
             list.iter_mut().for_each(|l| *l = l.trim().to_ascii_lowercase());
-            list.dedup();
+            let mut seen = std::collections::HashSet::new();
+            list.retain(|l| seen.insert(l.clone()));
             if list.len() > 8 || list.iter().any(|l| l.len() > 8 || !l.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')) {
                 return Err(AppError::invalid("languages must be short codes such as 'en' or 'pt-br'"));
             }
@@ -308,10 +309,15 @@ pub(crate) fn iso1_for(code: &str) -> Option<&'static str> {
     LANGUAGE_MAP.iter().find(|(two, three)| *two == base || *three == base).map(|(two, _)| *two)
 }
 
-/// Map an ISO 639-1 code to the forms players and providers use (`en` → `en`, `eng`).
+/// Map an ISO 639-1 code to the forms players and providers use (`en` → `en`, `eng`). A regional tag keeps its own
+/// spelling and also gets its base language's forms (`pt-br` → `pt-br`, `pt`, `por`).
 pub(crate) fn expand_language(code: &str) -> Vec<String> {
     let mut out = vec![code.to_owned()];
-    if let Some((_, three)) = LANGUAGE_MAP.iter().find(|(two, _)| *two == code) {
+    let base = code.split(['-', '_']).next().unwrap_or(code);
+    if !base.is_empty() && base != code {
+        out.push(base.to_owned());
+    }
+    if let Some((_, three)) = LANGUAGE_MAP.iter().find(|(two, _)| *two == base) {
         out.push((*three).to_owned());
         if *three == "fre" {
             out.push("fra".into());
@@ -400,6 +406,8 @@ impl AppCore {
 
     pub async fn set_settings(&self, mut settings: Settings) -> AppResult<Settings> {
         settings.validate()?;
+        // The profile this save is for: the active one can change while the write is awaited.
+        let active_profile = self.active_profile_id();
         let old = self.settings().await?;
         let changed: Vec<(String, serde_json::Value)> = {
             let before = sync_fields(&old);
@@ -416,7 +424,9 @@ impl AppCore {
         self.pdb(move |s| s.set_pref_fields(SETTINGS_KEY, &s2, &changed)).await?;
         {
             let mut c = self.settings_cache.write();
-            *c = Some((self.active_profile_id(), settings.clone()));
+            if self.active_profile_id() == active_profile {
+                *c = Some((active_profile, settings.clone()));
+            }
         }
         self.clear_streams_view(); // ranking and language preferences feed the source order
         // Subtitle look applies to what is playing right now, not only to the next playback.
@@ -516,6 +526,11 @@ mod tests {
     fn languages() {
         assert_eq!(expand_language("fr"), vec!["fr", "fre", "fra"]);
         assert_eq!(expand_language("xx"), vec!["xx"]);
+        assert_eq!(expand_language("pt-br"), vec!["pt-br", "pt", "por"]);
+        assert_eq!(expand_language("en_US"), vec!["en_US", "en", "eng"]);
+        let mut d = Settings { audio_languages: vec!["en".into(), "pt".into(), "en".into()], ..Default::default() };
+        d.validate().unwrap();
+        assert_eq!(d.audio_languages, vec!["en", "pt"], "repeats go even when not next to each other");
         let mut s = Settings { audio_languages: vec![" EN ".into(), "".into()], ..Default::default() };
         s.validate().unwrap();
         assert_eq!(s.audio_languages, vec!["en"]);

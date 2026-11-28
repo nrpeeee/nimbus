@@ -267,10 +267,17 @@ impl AppCore {
         }
         let client = self.rt().client.clone();
         let info = client.discover(url).await.map_err(sync_err)?;
+        // A sign-in under way is for the old server: drop it, and what was learned about that server's sessions.
+        self.sync_cancel_sign_in();
         prefs.server_url = Some(info.base.clone());
         prefs.info = Some(info);
         self.save_sync_prefs(prefs).await?;
-        self.rt().last_error = None;
+        {
+            let mut rt = self.rt();
+            rt.last_error = None;
+            rt.ask_password = false;
+            rt.config_refreshed = false;
+        }
         self.emit_sync();
         self.sync_status().await
     }
@@ -420,6 +427,7 @@ impl AppCore {
 
     /// Sign out on this device. Local data stays. `reason` is shown if set.
     async fn local_sign_out(&self, reason: Option<String>, rotate_device: bool) -> AppResult<()> {
+        self.sync_cancel_sign_in();
         let secrets = self.rt().platform.as_ref().map(|p| p.secrets.clone());
         if let Some(s) = secrets {
             secret_delete(&s, REFRESH_SECRET).await;
@@ -437,6 +445,7 @@ impl AppCore {
             rt.tokens = None;
             rt.phase = SyncPhase::Off;
             rt.last_error = reason;
+            rt.config_refreshed = false; // the next account or server is read afresh
         }
         self.emit_sync();
         Ok(())
@@ -541,6 +550,8 @@ impl AppCore {
         tokio::spawn(async move {
             let mut failures = 0u32;
             let mut delay = Duration::ZERO;
+            // A cycle that ends the engine while still signed in must not restart it at once, or it would spin.
+            let mut stopped_while_signed_in = false;
             loop {
                 tokio::select! {
                     _ = tokio::time::sleep(delay) => {}
@@ -554,7 +565,10 @@ impl AppCore {
                         failures = 0;
                         delay = POLL;
                     }
-                    Err(CycleError::Stopped) => break,
+                    Err(CycleError::Stopped) => {
+                        stopped_while_signed_in = core.sync_prefs().await.map(|p| p.signed_in).unwrap_or(false);
+                        break;
+                    }
                     Err(CycleError::Retry) => {
                         failures += 1;
                         delay = backoff(failures);
@@ -562,6 +576,11 @@ impl AppCore {
                 }
             }
             core.rt().engine = false;
+            // Signed in again while this loop was winding down: that sign-in saw the engine still running and left it
+            // at that, so start it here.
+            if !stopped_while_signed_in && core.sync_prefs().await.map(|p| p.signed_in).unwrap_or(false) {
+                core.start_sync_engine();
+            }
         });
     }
 
@@ -931,17 +950,21 @@ fn build_ops(s: &Store, entries: &[OutboxEntry], profile: Option<&str>, profiles
             "profile" if !profiles_ok => continue, // kept for a server that keeps profiles apart
             "profile" => {
                 let text = |k: &str| p.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
-                produced.push(PushOp {
-                    operation_id: op_id,
-                    op: Operation::Profile {
-                        profile_id: text("profileId"),
-                        name: text("name"),
-                        color: text("color"),
-                        deleted: p.get("deleted").and_then(|v| v.as_bool()).unwrap_or(false),
-                        at,
-                    },
-                    profile: None,
-                });
+                let profile_id = text("profileId");
+                // An entry without a profile id can't be applied anywhere: drop it rather than send it.
+                if !profile_id.is_empty() {
+                    produced.push(PushOp {
+                        operation_id: op_id,
+                        op: Operation::Profile {
+                            profile_id,
+                            name: text("name"),
+                            color: text("color"),
+                            deleted: p.get("deleted").and_then(|v| v.as_bool()).unwrap_or(false),
+                            at,
+                        },
+                        profile: None,
+                    });
+                }
             }
             _ => {}
         }

@@ -42,8 +42,10 @@ impl PlaybackProgress {
         if self.completed || self.position_ms < MIN_RESUME_MS {
             None
         } else {
+            // A position past the end (bad data) resumes at the end, not beyond it.
+            let pos = if self.duration_ms > 0 { self.position_ms.min(self.duration_ms) } else { self.position_ms };
             // Step back a few seconds so the viewer regains context.
-            Some((self.position_ms - RESUME_REWIND_MS).max(0))
+            Some(pos.saturating_sub(RESUME_REWIND_MS).max(0))
         }
     }
 }
@@ -67,9 +69,10 @@ pub fn is_completed_at(position_ms: i64, duration_ms: i64, percent: u32) -> bool
     if duration_ms <= 0 || position_ms <= 0 {
         return false;
     }
-    let percent = i64::from(percent.clamp(50, 100));
-    let remaining = duration_ms - position_ms;
-    position_ms * 100 >= duration_ms * percent || (percent < 100 && duration_ms > 600_000 && remaining <= 120_000)
+    let percent = i128::from(percent.clamp(50, 100));
+    let remaining = duration_ms.saturating_sub(position_ms);
+    // Widened so absurd values from a synced record can't overflow.
+    i128::from(position_ms) * 100 >= i128::from(duration_ms) * percent || (percent < 100 && duration_ms > 600_000 && remaining <= 120_000)
 }
 
 #[cfg(test)]
@@ -88,6 +91,15 @@ mod tests {
         assert!(is_completed_at(50_000, 100_000, 10));
         assert!(!is_completed_at(91_000, 100_000, DEFAULT_WATCHED_PERCENT));
         assert!(is_completed_at(92_000, 100_000, DEFAULT_WATCHED_PERCENT));
+    }
+
+    #[test]
+    fn huge_values_do_not_overflow_and_a_resume_never_passes_the_end() {
+        assert!(is_completed_at(i64::MAX, i64::MAX, 92));
+        assert!(!is_completed_at(1, i64::MAX, 92));
+        let key = ProgressKey { media_id: MediaId::imdb("tt1").unwrap(), video_id: String::new() };
+        let p = PlaybackProgress { key, position_ms: 500_000, duration_ms: 100_000, completed: false, updated_at: Utc::now(), revision: 1 };
+        assert_eq!(p.resume_position_ms(), Some(95_000));
     }
 
     #[test]

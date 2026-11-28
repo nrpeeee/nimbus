@@ -40,7 +40,8 @@ fn parse_version(s: &str) -> Option<([u64; 3], Option<String>)> {
     let s = s.trim().trim_start_matches(['v', 'V']);
     let s = s.split('+').next()?;
     let (core, pre) = match s.split_once('-') {
-        Some((c, p)) => (c, Some(p.to_string())),
+        Some((c, p)) if !p.is_empty() => (c, Some(p.to_string())),
+        Some(_) => return None, // a trailing hyphen with nothing after it
         None => (s, None),
     };
     let mut nums = [0u64; 3];
@@ -57,9 +58,34 @@ fn parse_version(s: &str) -> Option<([u64; 3], Option<String>)> {
     Some((nums, pre))
 }
 
+/// SemVer order for pre-release tags: dot-separated parts compared one by one, numbers as numbers (`beta.2` before
+/// `beta.10`), a number before text, and a shorter tag before a longer one that starts the same.
+fn cmp_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let mut ap = a.split('.');
+    let mut bp = b.split('.');
+    loop {
+        match (ap.next(), bp.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) => {
+                let ord = match (x.parse::<u64>(), y.parse::<u64>()) {
+                    (Ok(nx), Ok(ny)) => nx.cmp(&ny),
+                    (Ok(_), Err(_)) => Ordering::Less,
+                    (Err(_), Ok(_)) => Ordering::Greater,
+                    (Err(_), Err(_)) => x.cmp(y),
+                };
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
+    }
+}
+
 /// Is `candidate` newer than `current`? An unreadable version is never newer. A release is newer than a
-/// pre-release of the same numbers; two pre-releases compare as plain text, which is enough for
-/// `beta.1` before `beta.2`.
+/// pre-release of the same numbers; two pre-releases compare part by part (see `cmp_prerelease`).
 pub fn is_newer(current: &str, candidate: &str) -> bool {
     let (Some((a, ap)), Some((b, bp))) = (parse_version(current), parse_version(candidate)) else {
         return false;
@@ -70,7 +96,7 @@ pub fn is_newer(current: &str, candidate: &str) -> bool {
         std::cmp::Ordering::Equal => match (ap, bp) {
             (Some(_), None) => true,
             (None, _) => false,
-            (Some(x), Some(y)) => x < y,
+            (Some(x), Some(y)) => cmp_prerelease(&x, &y).is_lt(),
         },
     }
 }
@@ -79,14 +105,14 @@ impl AppCore {
     /// Fetch a release manifest and say whether it describes a newer version than this build. The fetch
     /// goes through the same network policy as add-on requests (public https only, redirects checked).
     pub async fn check_update(&self, manifest_url: &str) -> AppResult<UpdateInfo> {
-        let (_, m): (_, Manifest) = self.http.get_json(manifest_url, MAX_MANIFEST_BYTES).await?;
+        let (_, m): (_, Manifest) = self.http.get_json(manifest_url.trim(), MAX_MANIFEST_BYTES).await?;
         Ok(UpdateInfo {
             current: VERSION.into(),
             available: is_newer(VERSION, &m.version),
-            latest: m.version.trim_start_matches(['v', 'V']).to_string(),
+            latest: m.version.trim().trim_start_matches(['v', 'V']).to_string(),
             notes: m.notes,
-            url: m.url,
-            sha256: m.sha256,
+            url: m.url.map(|u| u.trim().to_owned()).filter(|u| !u.is_empty()),
+            sha256: m.sha256.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
         })
     }
 }
@@ -124,6 +150,12 @@ mod tests {
         assert!(!is_newer("0.4.0", "0.4.0-beta.1"));
         assert!(is_newer("0.4.0-beta.1", "0.4.0-beta.2"));
         assert!(is_newer("0.3.0", "0.4.0-beta.1"));
+        // Numbered parts compare as numbers, not text.
+        assert!(is_newer("0.4.0-beta.2", "0.4.0-beta.10"));
+        assert!(!is_newer("0.4.0-beta.10", "0.4.0-beta.2"));
+        assert!(is_newer("0.4.0-alpha", "0.4.0-beta"));
+        assert!(is_newer("0.4.0-rc", "0.4.0-rc.1"));
+        assert!(!is_newer("0.4.0-beta.1", "0.4.0-beta.1"));
     }
 
     #[test]
@@ -132,6 +164,7 @@ mod tests {
         assert!(!is_newer("0.3.0", "latest"));
         assert!(!is_newer("0.3.0", "1.2.3.4"));
         assert!(!is_newer("garbage", "1.0.0"));
+        assert!(!is_newer("0.3.0", "1.0.0-"), "an empty pre-release tag is unreadable");
     }
 
     #[test]

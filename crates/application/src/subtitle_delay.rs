@@ -24,7 +24,11 @@ pub(crate) fn language_key(lang: &str) -> String {
     if l.is_empty() || l == "und" {
         return "und".into();
     }
-    iso1_for(&l).map(str::to_owned).unwrap_or_else(|| l.split(['-', '_']).next().unwrap_or(&l).chars().take(3).collect())
+    if let Some(iso) = iso1_for(&l) {
+        return iso.to_owned();
+    }
+    let base: String = l.split(['-', '_']).next().unwrap_or(&l).chars().take(3).collect();
+    if base.is_empty() { "und".into() } else { base }
 }
 
 fn showing_language(tracks: &[Track]) -> Option<String> {
@@ -34,13 +38,6 @@ fn showing_language(tracks: &[Track]) -> Option<String> {
 impl AppCore {
     fn load_delays(&self) -> BTreeMap<String, i64> {
         self.store.lock().get_pref::<BTreeMap<String, i64>>(KEY).ok().flatten().unwrap_or_default()
-    }
-
-    fn save_delays(&self, delays: &BTreeMap<String, i64>) {
-        {
-            let mut s = self.store.lock();
-            let _ = s.set_pref(KEY, delays, false);
-        }
     }
 
     /// A new playback starts with no language chosen (and the player starts at no delay).
@@ -56,7 +53,12 @@ impl AppCore {
         if !self.remember_sub_delay.load(Ordering::Relaxed) {
             return;
         }
-        let Some(lang) = showing_language(tracks) else { return };
+        let Some(lang) = showing_language(tracks) else {
+            // Subtitles are off: no language owns the delay now, so a nudge isn't saved for the one shown before, and
+            // showing that language again applies its saved delay afresh.
+            self.forget_subtitle_language();
+            return;
+        };
         {
             let mut current = self.sub_delay_lang.lock();
             if current.as_deref() == Some(lang.as_str()) {
@@ -83,13 +85,15 @@ impl AppCore {
             return;
         }
         let Some(lang) = self.sub_delay_lang.lock().clone() else { return };
-        let mut delays = self.load_delays();
+        // One lock for the read and the write, so two quick nudges can't lose each other's change.
+        let mut s = self.store.lock();
+        let mut delays = s.get_pref::<BTreeMap<String, i64>>(KEY).ok().flatten().unwrap_or_default();
         if ms == 0 {
             delays.remove(&lang);
         } else if delays.contains_key(&lang) || delays.len() < MAX_LANGUAGES {
             delays.insert(lang, ms);
         }
-        self.save_delays(&delays);
+        let _ = s.set_pref(KEY, &delays, false);
     }
 }
 
@@ -113,6 +117,7 @@ mod tests {
             ("pt-BR", "pt"),
             ("zho", "zh"),
             ("", "und"),
+            ("-us", "und"),
             ("und", "und"),
             ("xyz", "xyz"),
         ] {
@@ -205,6 +210,13 @@ mod tests {
         // Setting the delay back to zero forgets it.
         core.set_subtitle_delay(0).unwrap();
         assert!(!core.load_delays().contains_key("en"));
+
+        // Subtitles turned off: a nudge is not saved for the language shown before.
+        core.on_tracks_for_delay(&showing("eng"));
+        core.set_subtitle_delay(800).unwrap();
+        core.on_tracks_for_delay(&[]);
+        core.set_subtitle_delay(300).unwrap();
+        assert_eq!(core.load_delays().get("en"), Some(&800));
 
         // No subtitle showing: nothing to remember it for.
         core.forget_subtitle_language();
