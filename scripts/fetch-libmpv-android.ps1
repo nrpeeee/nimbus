@@ -15,12 +15,17 @@ if (Test-Path $aar) {
   Write-Host "libmpv AAR already in $dest"
   return
 }
+
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 New-Item -ItemType Directory -Force $dest | Out-Null
-Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile "$aar.part"
-$got = (Get-FileHash "$aar.part" -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($got -ne $sha256) {
-  Remove-Item "$aar.part"
-  throw "downloaded AAR has SHA-256 $got, expected $sha256"
+try {
+  Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile "$aar.part"
+  $got = (Get-FileHash "$aar.part" -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($got -ne $sha256) {
+    throw "downloaded AAR has SHA-256 $got, expected $sha256"
+  }
+  
+  Move-Item -Force "$aar.part" $aar
+} finally {
+  if (Test-Path "$aar.part") { Remove-Item -Force "$aar.part" -ErrorAction SilentlyContinue }
 }
-Move-Item "$aar.part" $aar
-Write-Host "libmpv AAR -> $aar"

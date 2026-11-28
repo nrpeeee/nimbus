@@ -4,8 +4,23 @@
 # `pnpm install` already run in apps/desktop.
 # Usage: scripts/third-party-notices.sh [output-file]
 set -euo pipefail
-cd "$(dirname "$0")/.."
-out="${1:-THIRD_PARTY_LICENSES.md}"
+
+repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ $# -ge 1 ]]; then
+  case "$1" in
+    /*) out="$1" ;;
+    *)  out="$PWD/$1" ;;
+  esac
+else
+  out="$repo_root/THIRD_PARTY_LICENSES.md"
+fi
+
+cd "$repo_root"
+[[ -f THIRD_PARTY_NOTICES.md ]] || { echo "missing THIRD_PARTY_NOTICES.md" >&2; exit 1; }
+[[ -d apps/desktop/node_modules ]] || { echo "run 'pnpm install' in apps/desktop first" >&2; exit 1; }
+
+tmp="$(mktemp "${out}.XXXXXX")"
+trap 'rm -f "$tmp"' EXIT
 {
   cat THIRD_PARTY_NOTICES.md
   echo
@@ -13,5 +28,7 @@ out="${1:-THIRD_PARTY_LICENSES.md}"
   cargo about generate -c scripts/about/about.toml --manifest-path apps/desktop/src-tauri/Cargo.toml scripts/about/about.hbs
   echo
   node scripts/npm-licenses.mjs
-} >"$out"
+} >"$tmp"
+mv "$tmp" "$out"
+trap - EXIT
 echo "wrote $out"

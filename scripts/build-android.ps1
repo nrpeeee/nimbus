@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 
 node (Join-Path $PSScriptRoot 'version.mjs') bump
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & (Join-Path $PSScriptRoot 'fetch-libmpv-android.ps1')
 
 if (-not $env:ANDROID_HOME) { $env:ANDROID_HOME = Join-Path $env:LOCALAPPDATA 'Android\Sdk' }
@@ -18,13 +19,13 @@ cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 24 -o apps/android-tv
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 cargo build -p nimbus-ffi
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
 cargo run -q -p nimbus-ffi --features cli --bin uniffi-bindgen -- generate --library target/debug/nimbus_ffi.dll --language kotlin --no-format --out-dir apps/android-tv/app/src/main/java
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 Push-Location apps/android-tv
 try {
-    if (-not (Test-Path local.properties)) { "sdk.dir=$($env:ANDROID_HOME -replace '\\','/')" | Set-Content local.properties }
+    "sdk.dir=$($env:ANDROID_HOME -replace '\\','/')" | Set-Content local.properties
     .\gradlew.bat assembleRelease
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
 } finally { Pop-Location }
-Write-Host 'APK: apps\android-tv\app\build\outputs\apk\release\app-release.apk'

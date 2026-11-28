@@ -38,12 +38,13 @@ grep -Eq 'usr/share/icons/hicolor/.+/apps/.+\.png' <<<"$contents" || fail "deb d
 echo "checking $(basename "$rpm")"
 rpmdb="$(mktemp -d)"
 trap 'rm -rf "$rpmdb"' EXIT
-requires="$(rpm -qp --dbpath "$rpmdb" --requires "$rpm" 2>/dev/null)" || fail "rpm could not read $rpm"
+requires="$(rpm -qp --nosignature --dbpath "$rpmdb" --requires "$rpm" 2>/dev/null)" || fail "rpm could not read $rpm"
 for want in 'libmpv.so.2' 'libwebkit2gtk-4.1.so.0' 'libgtk-3.so.0'; do
   grep -Fq -- "$want" <<<"$requires" || fail "rpm Requires is missing '$want': $requires"
 done
-rpmfiles="$(rpm -qpl --dbpath "$rpmdb" "$rpm" 2>/dev/null)" || fail "rpm could not list $rpm"
+rpmfiles="$(rpm -qpl --nosignature --dbpath "$rpmdb" "$rpm" 2>/dev/null)" || fail "rpm could not list $rpm"
 grep -qx '/usr/bin/nimbus-desktop' <<<"$rpmfiles" || fail "rpm does not install /usr/bin/nimbus-desktop"
 grep -Eq '^/usr/share/applications/[^/]+\.desktop$' <<<"$rpmfiles" || fail "rpm does not install a .desktop file"
+grep -Eq '^/usr/share/icons/hicolor/.+/apps/.+\.png$' <<<"$rpmfiles" || fail "rpm does not install an icon"
 
 echo "OK: $(basename "$deb") and $(basename "$rpm") have the expected dependencies and files"

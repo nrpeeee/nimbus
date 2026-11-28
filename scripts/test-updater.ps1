@@ -1,18 +1,4 @@
 # Test the real in-app update (Settings > Check for updates > Install) on one PC, with no GitHub.
-#
-#   1. .\scripts\test-updater.ps1 -Step old
-#        Builds a normal-looking installer whose update address is http://127.0.0.1:8765/latest.json.
-#        Install it (run the .exe from target\release\bundle\nsis).
-#   2. .\scripts\test-updater.ps1 -Step new -KeyPath C:\path\to\your-updater.key
-#        Builds the next version (default 0.3.1) signed with your updater key, copies it to dist-update-test\
-#        and writes latest.json there. Needs the key's password in $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD
-#        if it has one. The version in the repo is put back afterwards.
-#   3. .\scripts\test-updater.ps1 -Step serve
-#        Serves dist-update-test\ on 127.0.0.1:8765. Leave it running, open the installed app, go to
-#        Settings > About > Check for updates, then Install.
-#
-# The updater only installs a build signed by the key that matches the public key in tauri.conf.json, so use the
-# private key from the same pair. Never commit the key.
 param(
   [Parameter(Mandatory = $true)][ValidateSet('old', 'new', 'serve')][string]$Step,
   [string]$KeyPath,
@@ -85,6 +71,8 @@ try {
       node (Join-Path $PSScriptRoot 'serve-update.mjs') $out $Port
     }
   }
+
 } finally {
+  Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY -ErrorAction SilentlyContinue
   if ($Step -ne 'serve' -and (Test-Path $testConf)) { Remove-Item $testConf -Force }
 }

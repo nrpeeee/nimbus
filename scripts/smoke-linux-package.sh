@@ -24,7 +24,15 @@ mapfile -t debs < <(find "$dir" -maxdepth 2 -type f -name '*.deb')
 deb="${debs[0]}"
 
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+# Stop the app (and anything it spawned) before removing the work directory, whichever way we exit.
+cleanup() {
+  if [[ -n "${pid:-}" ]]; then
+    pkill -P "$pid" 2>/dev/null || true
+    kill "$pid" 2>/dev/null || true
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
 dpkg-deb -x "$deb" "$work/root"
 bin="$work/root/usr/bin/nimbus-desktop"
 [[ -x "$bin" ]] || fail "the deb does not contain an executable usr/bin/nimbus-desktop"
@@ -35,12 +43,11 @@ log="$work/app.log"
 env GDK_BACKEND=x11 WEBKIT_DISABLE_COMPOSITING_MODE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1 \
   "$bin" >"$log" 2>&1 &
 pid=$!
-trap 'kill "$pid" 2>/dev/null || true; rm -rf "$work"' EXIT
 
 found=""
 for _ in $(seq 1 40); do
   kill -0 "$pid" 2>/dev/null || break
-  if xwininfo -root -tree 2>/dev/null | grep -Fq '"Nimbus"'; then
+  if xwininfo -root -tree 2>/dev/null | grep -Eq '^[[:space:]]+0x[0-9a-fA-F]+[[:space:]]+"Nimbus":'; then
     found=1
     break
   fi

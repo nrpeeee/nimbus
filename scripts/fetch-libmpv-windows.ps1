@@ -14,23 +14,30 @@ $Sha256 = @{
   aarch64 = 'ebfd0e1f571f87e6a577da95ed6a58d90cc3ad2fe17c9af34ffcc4f75343bdd9'
 }
 
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $root = Split-Path -Parent $PSScriptRoot
 $name = "mpv-dev-$Arch-$Build.7z"
-$archive = Join-Path ([IO.Path]::GetTempPath()) $name
-Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/nrpeeee/nimbus/releases/download/deps-libmpv/$name" -OutFile $archive
-$got = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($got -ne $Sha256[$Arch]) {
-  Remove-Item $archive
-  throw "$name has SHA-256 $got, expected $($Sha256[$Arch])"
+$archive = Join-Path ([IO.Path]::GetTempPath()) "$name.$([Guid]::NewGuid().ToString('N')).part"
+
+try {
+  Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/nrpeeee/nimbus/releases/download/deps-libmpv/$name" -OutFile $archive
+  $got = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($got -ne $Sha256[$Arch]) {
+    throw "$name has SHA-256 $got, expected $($Sha256[$Arch])"
+  }
+
+  $sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue).Source
+  if (-not $sevenZip) { $sevenZip = Join-Path $env:ProgramFiles '7-Zip\7z.exe' }
+  if (-not (Test-Path $sevenZip)) { throw '7-Zip is needed to extract the archive (winget install 7zip.7zip).' }
+
+  $dest = Join-Path $root "apps\desktop\src-tauri\libmpv\$Arch"
+  New-Item -ItemType Directory -Force $dest | Out-Null
+  & $sevenZip e $archive libmpv-2.dll "-o$dest" -y | Out-Null
+  if ($LASTEXITCODE) { throw "7-Zip failed with exit code $LASTEXITCODE" }
+  if (-not (Test-Path (Join-Path $dest 'libmpv-2.dll'))) {
+    throw "libmpv-2.dll was not found inside $name"
+  }
+} finally {
+  if (Test-Path $archive) { Remove-Item -Force $archive -ErrorAction SilentlyContinue }
 }
-
-$sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue).Source
-if (-not $sevenZip) { $sevenZip = Join-Path $env:ProgramFiles '7-Zip\7z.exe' }
-if (-not (Test-Path $sevenZip)) { throw '7-Zip is needed to extract the archive (winget install 7zip.7zip).' }
-
-$dest = Join-Path $root "apps\desktop\src-tauri\libmpv\$Arch"
-New-Item -ItemType Directory -Force $dest | Out-Null
-& $sevenZip e $archive libmpv-2.dll "-o$dest" -y | Out-Null
-if ($LASTEXITCODE) { throw "7-Zip failed with exit code $LASTEXITCODE" }
-Remove-Item $archive
 Write-Host "libmpv-2.dll ($Arch, $Build) -> $dest"

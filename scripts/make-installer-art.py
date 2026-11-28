@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""Draws the Windows installer's images (apps/desktop/src-tauri/installer/*.bmp) in Nimbus's colors, with the app logo.
 
-    python3 scripts/make-installer-art.py            # needs: pip install pillow cairosvg
-
-sidebar.bmp is the welcome/finish page picture (nominal 164x314); header.bmp and uninstall-header.bmp are the strip
-at the top of the other pages (nominal 150x57). They are saved at 3x so high-DPI screens don't pixelate them. NSIS only takes plain 24-bit BMP files.
-"""
 import io, os, re
 import cairosvg
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
@@ -17,7 +11,8 @@ AMBER = (245, 158, 11)                          # #F59E0B
 TEXT, MUTED = (248, 250, 252), (148, 163, 184)  # #F8FAFC, #94A3B8
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, '..', 'apps', 'desktop', 'src-tauri', 'installer')
-LOGO_SRC = open(os.path.join(HERE, '..', 'apps', 'desktop', 'src', 'components', 'NimbusLogo.tsx')).read()
+with open(os.path.join(HERE, '..', 'apps', 'desktop', 'src', 'components', 'NimbusLogo.tsx'), encoding='utf-8') as f:
+    LOGO_SRC = f.read()
 
 
 def lerp(a, b, t):
@@ -25,7 +20,6 @@ def lerp(a, b, t):
 
 
 def logo(size):
-    """The app logo, rendered from the same constants as the NimbusLogo React component."""
     get = lambda name: re.search(name + r" =\s*'([^']+)'", LOGO_SRC).group(1)
     svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
            f'<rect width="32" height="32" rx="8" fill="{get("NIMBUS_AMBER")}"/>'
@@ -35,7 +29,27 @@ def logo(size):
 
 
 def font(size, bold=True):
-    return ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans%s.ttf' % ('-Bold' if bold else ''), size)
+    candidates = (
+        [
+            '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+            'C:/Windows/Fonts/segoeuib.ttf',
+            'C:/Windows/Fonts/arialbd.ttf',
+            '/System/Library/Fonts/Supplemental/Arial Bold.ttf',
+            '/Library/Fonts/Arial Bold.ttf',
+        ]
+        if bold
+        else [
+            '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+            'C:/Windows/Fonts/segoeui.ttf',
+            'C:/Windows/Fonts/arial.ttf',
+            '/System/Library/Fonts/Supplemental/Arial.ttf',
+            '/Library/Fonts/Arial.ttf',
+        ]
+    )
+    for path in candidates:
+        if os.path.isfile(path):
+            return ImageFont.truetype(path, size)
+    return ImageFont.load_default()
 
 
 def background(w, h, glows):
