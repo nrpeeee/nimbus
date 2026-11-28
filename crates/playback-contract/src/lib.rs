@@ -1,6 +1,9 @@
 //! The playback contract. Desktop implements it with libmpv, Android TV with
 //! Media3; the application layer only ever sees these types.
 
+mod properties;
+pub use properties::{audio_properties, colorspace_hint, subtitle_style_properties, video_properties};
+
 use nimbus_domain::HttpHeader;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -39,6 +42,9 @@ pub struct Track {
     pub codec: Option<String>,
     pub selected: bool,
     pub external: bool,
+    /// For an external track, the file or URL it was loaded from (used to cast subtitles to a TV).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

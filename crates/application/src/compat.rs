@@ -103,9 +103,16 @@ impl AppCore {
             .unwrap_or(false)
     }
 
-    /// The codecs to rank down, for `streams()`.
+    /// The codecs to rank down (tests; `streams()` uses [`Self::codec_troubles_async`]).
+    #[cfg(test)]
     pub(crate) fn codec_troubles(&self) -> Vec<CodecTrouble> {
         self.load_notes().into_iter().filter(|(_, n)| Self::fresh(n)).map(|(codec, n)| CodecTrouble { codec, reason: n.reason }).collect()
+    }
+
+    /// [`Self::codec_troubles`] for async code: the read runs on the blocking pool.
+    pub(crate) async fn codec_troubles_async(&self) -> Vec<CodecTrouble> {
+        let notes = self.db(|s| s.get_pref::<BTreeMap<String, Note>>(KEY)).await.ok().flatten().unwrap_or_default();
+        notes.into_iter().filter(|(_, n)| Self::fresh(n)).map(|(codec, n)| CodecTrouble { codec, reason: n.reason }).collect()
     }
 
     /// What has struggled on this device, newest first.
@@ -155,23 +162,25 @@ impl AppCore {
             w.done = true;
             since.elapsed().as_secs_f64()
         };
-        let Some(stats) = self.player.stats() else { return };
+        // Asking the player for its stats waits on the engine, so it is not done on the async worker.
+        let player = self.player.clone();
+        let Some(stats) = tokio::task::spawn_blocking(move || player.stats()).await.ok().flatten() else { return };
         let hardware = self.settings().await.map(|s| s.hardware_decoding).unwrap_or(true);
         let Some((codec, verdict)) = assess(&stats, hardware, secs) else { return };
         tracing::info!(codec, ?verdict, hwdec = ?stats.hwdec, dropped = ?stats.dropped_frames, "compat: how this video is coping");
-        let mut notes = self.load_notes();
+        let mut notes = self.db(|s| s.get_pref::<BTreeMap<String, Note>>(KEY)).await.ok().flatten().unwrap_or_default();
         match verdict {
             Verdict::Trouble(reason) => {
                 let times = notes.get(codec).map_or(0, |n| n.times) + 1;
                 notes.insert(codec.to_owned(), Note { reason: reason.to_owned(), times, at: chrono::Utc::now().to_rfc3339() });
-                self.save_notes(&notes);
+                let _ = self.db(move |s| s.set_pref(KEY, &notes, false)).await;
                 self.clear_streams_view();
                 self.emit(AppEvent::Notice {
                     message: format!("{codec} didn't play well here ({reason}). Nimbus will rank other sources first next time."),
                 });
             }
             Verdict::Fine if notes.remove(codec).is_some() => {
-                self.save_notes(&notes);
+                let _ = self.db(move |s| s.set_pref(KEY, &notes, false)).await;
                 self.clear_streams_view();
             }
             _ => {}

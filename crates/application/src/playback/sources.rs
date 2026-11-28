@@ -121,7 +121,7 @@ impl AppCore {
         }
         let extra_subtitles: Vec<SubtitleDescriptor> = sub_results.into_iter().flatten().take(100).collect();
         let mut ranking = settings.ranking();
-        ranking.avoid_codecs = self.codec_troubles();
+        ranking.avoid_codecs = self.codec_troubles_async().await;
         if settings.torrent_enabled && all.iter().any(|s| matches!(s.source, StreamSource::Torrent { .. })) {
             self.ensure_torrent().await; // first use only; later lookups find it running
         }

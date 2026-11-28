@@ -87,6 +87,18 @@ pub async fn touch_device(pool: &PgPool, user: Uuid, device: Uuid, session: Opti
     }
     let stale = Utc::now() - last_seen >= chrono::Duration::seconds(LAST_SEEN_EVERY_SECS);
     let new_session = session.is_some_and(|s| known_session.as_deref() != Some(s));
+    // A device must not adopt a session that was already signed out from another device.
+    if new_session
+        && let Some(sid) = session
+        && session_revoked_at(pool, user, sid).await?.is_some()
+    {
+        sqlx::query("UPDATE devices SET revoked_at = COALESCE(revoked_at, now()) WHERE user_id = $1 AND id = $2")
+            .bind(user)
+            .bind(device)
+            .execute(pool)
+            .await?;
+        return Ok(DeviceState::Revoked);
+    }
     if stale || new_session {
         // Still conditional on not being revoked: a revoke between the read and here wins.
         let still_active: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
@@ -155,16 +167,23 @@ pub async fn devices(pool: &PgPool, user: Uuid, current: Uuid) -> Result<Vec<Dev
 /// signed in through the same session (e.g. two apps in one browser) are signed out with it.
 pub async fn revoke_device(pool: &PgPool, user: Uuid, device: Uuid) -> Result<bool> {
     let mut tx = pool.begin().await?;
-    let session: Option<Option<String>> = sqlx::query_scalar(
-        "UPDATE devices SET revoked_at = COALESCE(revoked_at, now()) WHERE user_id = $1 AND id = $2 RETURNING session_id",
+    // `was_active` makes a retried revoke of an already revoked device a no-op, so it can't move the session's
+    // cut-off past a sign-in that happened in between.
+    let row: Option<(Option<String>, bool)> = sqlx::query_as(
+        "WITH prev AS (
+             SELECT session_id, revoked_at IS NULL AS was_active FROM devices WHERE user_id = $1 AND id = $2 FOR UPDATE
+         )
+         UPDATE devices SET revoked_at = COALESCE(revoked_at, now())
+         FROM prev WHERE devices.user_id = $1 AND devices.id = $2
+         RETURNING devices.session_id, prev.was_active",
     )
     .bind(user)
     .bind(device)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(session) = session else { return Ok(false) };
-    if let Some(sid) = session {
-        // Revoking again later (after a fresh sign-in) moves the cut-off forward.
+    let Some((session, was_active)) = row else { return Ok(false) };
+    if was_active && let Some(sid) = session {
+        // Revoking a device that is still active after a fresh sign-in moves the cut-off forward.
         sqlx::query(
             "INSERT INTO revoked_sessions (user_id, session_id) VALUES ($1, $2)
              ON CONFLICT (user_id, session_id) DO UPDATE SET revoked_at = now()",
@@ -215,6 +234,11 @@ fn status_str(s: OpStatus) -> &'static str {
 /// locked for the duration, so this user's changes get gap-free, commit-ordered
 /// sequence numbers and two devices pushing at once are serialized.
 pub async fn push(pool: &PgPool, user: Uuid, device: Uuid, ops: Vec<PushOp>, poster_ok: impl Fn(&str) -> bool) -> Result<PushResponse> {
+    if ops.is_empty() {
+        // Nothing to apply: report the committed position without taking the row lock that serializes pushes.
+        let seq: i64 = sqlx::query_scalar("SELECT change_seq FROM users WHERE id = $1").bind(user).fetch_one(pool).await?;
+        return Ok(PushResponse { results: Vec::new(), cursor: encode_cursor(seq) });
+    }
     let now = Utc::now();
     let mut tx = pool.begin().await?;
     let start: i64 = sqlx::query_scalar("SELECT change_seq FROM users WHERE id = $1 FOR UPDATE").bind(user).fetch_one(&mut *tx).await?;

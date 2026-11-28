@@ -49,7 +49,26 @@ pub trait NativePlayer: Send + Sync {
     fn set_subtitle_delay(&self, delay_ms: i64);
     fn set_volume(&self, volume: f64);
     fn set_muted(&self, muted: bool);
+    /// Audio/video sync offset. Players without the control ignore it.
+    fn set_audio_delay(&self, delay_ms: i64);
+    /// Runtime-changeable player properties (subtitle style, audio and video tuning), as the same
+    /// name/value pairs the desktop player sets on libmpv. A player applies the ones it understands and
+    /// ignores the rest; one failing never affects another.
+    fn set_properties(&self, properties: Vec<PlayerProperty>);
+    /// A subtitle file already on disk (an app-private path); the player loads and selects it.
+    fn add_subtitle_file(&self, path: String);
     fn stop(&self);
+}
+
+/// One player property to change while playing.
+#[derive(uniffi::Record)]
+pub struct PlayerProperty {
+    pub name: String,
+    pub value: String,
+}
+
+fn properties(list: Vec<(&'static str, String)>) -> Vec<PlayerProperty> {
+    list.into_iter().map(|(name, value)| PlayerProperty { name: name.to_owned(), value }).collect()
 }
 
 /// Receives serialized `AppEvent`s (`{"kind": "player", "event": {...}}`, …).
@@ -166,6 +185,26 @@ impl Player for BridgePlayer {
         self.native.set_muted(muted);
         Ok(())
     }
+    fn set_audio_delay(&self, delay_ms: i64) -> Result<(), PlayerError> {
+        self.native.set_audio_delay(delay_ms);
+        Ok(())
+    }
+    fn set_subtitle_style(&self, style: nimbus_playback::SubtitleStyle) -> Result<(), PlayerError> {
+        self.native.set_properties(properties(nimbus_playback::subtitle_style_properties(style)));
+        Ok(())
+    }
+    fn set_audio_tuning(&self, audio: nimbus_playback::AudioTuning) -> Result<(), PlayerError> {
+        self.native.set_properties(properties(nimbus_playback::audio_properties(&audio)));
+        Ok(())
+    }
+    fn set_video_tuning(&self, video: nimbus_playback::VideoTuning) -> Result<(), PlayerError> {
+        self.native.set_properties(properties(nimbus_playback::video_properties(&video)));
+        Ok(())
+    }
+    fn add_subtitle_file(&self, path: &std::path::Path) -> Result<(), PlayerError> {
+        self.native.add_subtitle_file(path.to_string_lossy().into_owned());
+        Ok(())
+    }
     fn stop(&self) -> Result<(), PlayerError> {
         self.native.stop();
         let changed = std::mem::take(&mut *self.snap.lock()).state != PlaybackState::Idle;
@@ -211,7 +250,10 @@ impl NimbusCore {
             let _ = slot2.set(p.clone());
             p
         }))?;
-        let player = slot.get().cloned().expect("player constructed by AppCore::start");
+        let player = slot
+            .get()
+            .cloned()
+            .ok_or_else(|| AppError::new(nimbus_application::ErrorCode::Player, "the player was not created"))?;
         // Torrent streaming uses the same lazy engine as the desktop app. The
         // cache stays in the app's private data directory, and the engine only
         // starts when a torrent source is first listed or played.
@@ -314,6 +356,9 @@ mod tests {
         fn set_subtitle_delay(&self, _: i64) {}
         fn set_volume(&self, _: f64) {}
         fn set_muted(&self, _: bool) {}
+        fn set_audio_delay(&self, _: i64) {}
+        fn set_properties(&self, _: Vec<PlayerProperty>) {}
+        fn add_subtitle_file(&self, _: String) {}
         fn stop(&self) {
             self.calls.lock().unwrap().push("stop".into());
         }

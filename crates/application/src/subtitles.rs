@@ -141,9 +141,9 @@ fn decode_limited(data_base64: &str, max_bytes: usize, what: &str) -> AppResult<
 }
 
 impl AppCore {
-    /// Load a VobSub subtitle (an `.idx` index and the `.sub` pictures that go with it) and select it. The two
-    /// are saved next to each other under one shared name, which is how the player finds the pictures.
-    pub async fn add_vobsub(&self, idx_name: &str, idx_base64: &str, sub_name: &str, sub_base64: &str) -> AppResult<()> {
+    /// The checks that need no file content: something is playing, and the two names are right. Returns the index's
+    /// safe name.
+    fn vobsub_preflight(&self, idx_name: &str, sub_name: &str) -> AppResult<String> {
         if matches!(self.player.snapshot().state, PlaybackState::Idle | PlaybackState::Ended | PlaybackState::Failed) {
             return Err(AppError::invalid("Start playing something first, then add the subtitle files"));
         }
@@ -152,18 +152,61 @@ impl AppCore {
         if !sub_name.to_ascii_lowercase().ends_with(".sub") {
             return Err(AppError::invalid("The picture file must end in .sub"));
         }
-        let idx = decode_limited(idx_base64, VOBSUB_IDX_MAX_BYTES, ".idx file")?;
-        let pictures = decode_limited(sub_base64, VOBSUB_SUB_MAX_BYTES, ".sub file (the limit is 32 MB)")?;
-        if !looks_like_vobsub_index(&idx) {
-            return Err(AppError::invalid("That .idx file isn't a VobSub index"));
+        Ok(idx_safe)
+    }
+
+    /// Load a VobSub subtitle (an `.idx` index and the `.sub` pictures that go with it) and select it. The two
+    /// are saved next to each other under one shared name, which is how the player finds the pictures.
+    /// This takes base64 text (the browser dev bridge); the desktop app sends the raw bytes to [`Self::add_vobsub_bytes`].
+    pub async fn add_vobsub(&self, idx_name: &str, idx_base64: &str, sub_name: &str, sub_base64: &str) -> AppResult<()> {
+        let idx_safe = self.vobsub_preflight(idx_name, sub_name)?;
+        // Decoding tens of megabytes is CPU work: keep it off the async worker.
+        let (idx_base64, sub_base64) = (idx_base64.to_owned(), sub_base64.to_owned());
+        let (idx, pictures) = tokio::task::spawn_blocking(move || -> AppResult<(Vec<u8>, Vec<u8>)> {
+            Ok((
+                decode_limited(&idx_base64, VOBSUB_IDX_MAX_BYTES, ".idx file")?,
+                decode_limited(&sub_base64, VOBSUB_SUB_MAX_BYTES, ".sub file (the limit is 32 MB)")?,
+            ))
+        })
+        .await
+        .map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))??;
+        self.import_vobsub(&idx_safe, idx, pictures).await
+    }
+
+    /// The same as [`Self::add_vobsub`] from the files' raw bytes, which spares the base64 detour (a third larger
+    /// and a second copy in memory) for files this big.
+    pub async fn add_vobsub_bytes(&self, idx_name: &str, idx: Vec<u8>, sub_name: &str, pictures: Vec<u8>) -> AppResult<()> {
+        let idx_safe = self.vobsub_preflight(idx_name, sub_name)?;
+        if idx.is_empty() || idx.len() > VOBSUB_IDX_MAX_BYTES {
+            return Err(AppError::invalid("The .idx file is empty or too large"));
         }
-        check_vobsub_pictures(&pictures).map_err(AppError::invalid)?;
+        if pictures.is_empty() || pictures.len() > VOBSUB_SUB_MAX_BYTES {
+            return Err(AppError::invalid("The .sub file is empty or too large (the limit is 32 MB)"));
+        }
+        self.import_vobsub(&idx_safe, idx, pictures).await
+    }
+
+    /// Check the two files, save them side by side under one name and hand the index to the player.
+    async fn import_vobsub(&self, idx_safe: &str, idx: Vec<u8>, pictures: Vec<u8>) -> AppResult<()> {
+        // Scanning tens of megabytes is CPU work too.
+        let (idx, pictures) = tokio::task::spawn_blocking(move || -> AppResult<(Vec<u8>, Vec<u8>)> {
+            if !looks_like_vobsub_index(&idx) {
+                return Err(AppError::invalid("That .idx file isn't a VobSub index"));
+            }
+            check_vobsub_pictures(&pictures).map_err(AppError::invalid)?;
+            Ok((idx, pictures))
+        })
+        .await
+        .map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))??;
         let stem = idx_safe.trim_end_matches(".idx");
         let base = format!("{}-{stem}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
         let dir = self.data_dir.join(DIR);
         let idx_path = dir.join(format!("{base}.idx"));
         store_import(dir.clone(), vec![(dir.join(format!("{base}.sub")), pictures), (idx_path.clone(), idx)]).await?;
-        self.player.add_subtitle_file(&idx_path)?;
+        let player = self.player.clone();
+        tokio::task::spawn_blocking(move || player.add_subtitle_file(&idx_path))
+            .await
+            .map_err(|e| AppError::new(ErrorCode::Player, e.to_string()))??;
         Ok(())
     }
 
@@ -193,7 +236,10 @@ impl AppCore {
         let dir = self.data_dir.join(DIR);
         let path: PathBuf = dir.join(format!("{}-{name}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
         store_import(dir, vec![(path.clone(), text.into_bytes())]).await?;
-        self.player.add_subtitle_file(&path)?;
+        let player = self.player.clone();
+        tokio::task::spawn_blocking(move || player.add_subtitle_file(&path))
+            .await
+            .map_err(|e| AppError::new(ErrorCode::Player, e.to_string()))??;
         Ok(())
     }
 

@@ -5,7 +5,7 @@ use discord_rich_presence::{
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
-use tokio::task::JoinHandle;
+use std::thread::JoinHandle;
 use tokio::time::timeout;
 
 const MAX_TEXT_LEN: usize = 128;
@@ -54,13 +54,17 @@ impl DiscordRpc {
         let (tx, rx) = watch::channel(RpcState::Cleared);
         let handle = Handle::current();
 
-        let worker = tokio::task::spawn_blocking(move || {
-            run_worker(handle, config, rx);
-        });
+        // Its own thread: the worker lives as long as the app, and would otherwise hold one of the runtime's
+        // blocking-pool threads for all that time.
+        let worker = std::thread::Builder::new()
+            .name("discord-rpc".into())
+            .spawn(move || run_worker(handle, config, rx))
+            .map_err(|e| tracing::warn!("Discord Rich Presence couldn't start its thread: {e}"))
+            .ok();
 
         Self {
             tx: Some(tx),
-            worker: Some(worker),
+            worker,
         }
     }
 
@@ -85,7 +89,8 @@ impl DiscordRpc {
     pub async fn shutdown(mut self) {
         self.tx.take();
         if let Some(worker) = self.worker.take() {
-            let _ = worker.await;
+            // The worker exits as soon as the sender is gone; joining waits for its last IPC cleanup.
+            let _ = tokio::task::spawn_blocking(move || worker.join()).await;
         }
     }
 }
@@ -111,7 +116,9 @@ fn run_worker(handle: Handle, config: DiscordRpcConfig, mut rx: watch::Receiver<
     let mut last_applied: Option<AppliedActivity> = None;
 
     loop {
-        let current_state = match handle.block_on(timeout(RECONNECT_INTERVAL, rx.changed())) {
+        // `timeout()` has to be created inside the runtime (it registers a timer when built), so build it inside the
+        // async block: this thread isn't a runtime thread, and building it outside panics "no reactor running".
+        let current_state = match handle.block_on(async { timeout(RECONNECT_INTERVAL, rx.changed()).await }) {
             // New state received; `borrow_and_update` reads the latest value
             // and marks it as seen so intermediate updates are skipped.
             Ok(Ok(())) => rx.borrow_and_update().clone(),

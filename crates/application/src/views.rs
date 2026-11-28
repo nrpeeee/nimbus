@@ -129,6 +129,20 @@ pub struct NowPlayingInfo {
     pub provider_name: String,
 }
 
+/// Where the video that is playing now can be fetched from, for handing it to another device (casting).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CastTarget {
+    /// The address the player was given: the add-on's link after redirects, or the torrent engine's loopback address.
+    pub url: String,
+    /// The headers that go with `url` (kept only if they may go where the link ended up).
+    pub headers: std::collections::BTreeMap<String, String>,
+    /// `url` is the local torrent engine's, so only this computer can reach it directly.
+    pub torrent: bool,
+    /// The provider's name for the file (e.g. `Movie.2024.mkv`), when it gave one.
+    pub file_name: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NextVideo {

@@ -228,6 +228,7 @@ pub fn log_tail(data_dir: &Path, max_lines: usize) -> String {
 // ───────────────────────────── system information ─────────────────────────────
 
 /// Run a command and return its output, giving up (and abandoning the child) after `limit`.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn run_with_timeout(mut cmd: std::process::Command, limit: std::time::Duration) -> Option<String> {
     #[cfg(windows)]
     {
@@ -438,8 +439,13 @@ impl crate::AppCore {
         let providers = self.list_providers();
         let all_requests = self.requests.recent(usize::MAX);
         let (request_summary, recent) = summarize_requests(&all_requests, 40);
-        let crashes = self.crash_reports();
-        let log = log_tail(&self.data_dir, 300);
+        // Reading the crash folder and the log tail (with its redaction), and asking the player for its stats (which
+        // waits on libmpv), are all blocking work: off the async worker.
+        let data_dir = self.data_dir.clone();
+        let player = self.player.clone();
+        let (crashes, log, stats) = tokio::task::spawn_blocking(move || (reports(&data_dir), log_tail(&data_dir, 300), player.stats()))
+            .await
+            .map_err(|e| crate::AppError::new(crate::ErrorCode::Storage, e.to_string()))?;
         let playback_log: Vec<&str> = log
             .lines()
             .filter(|l| l.contains("::playback") || l.contains("nimbus_playback") || l.contains("torrent"))
@@ -486,7 +492,7 @@ impl crate::AppCore {
                 snap.buffered_ms as f64 / 1000.0
             ));
         }
-        match self.player.stats() {
+        match stats {
             Some(st) => {
                 let lines = playback_stats_lines(&st);
                 if lines.is_empty() {
@@ -576,7 +582,8 @@ impl crate::AppCore {
         r.push(if log.is_empty() { "(no log file yet)".into() } else { log });
 
         // Once more over the whole thing: nothing assembled above is allowed to leak.
-        Ok(redact(&r.join("\n")))
+        let text = r.join("\n");
+        tokio::task::spawn_blocking(move || redact(&text)).await.map_err(|e| crate::AppError::new(crate::ErrorCode::Storage, e.to_string()))
     }
 
     /// Build the report, save it under the app's data folder (keeping the last few) and return it.

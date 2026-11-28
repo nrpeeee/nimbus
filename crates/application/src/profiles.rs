@@ -132,6 +132,19 @@ fn hash_pin(salt: &str, pin: &str) -> String {
     h.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// [`hash_pin`] on the blocking pool: it is tens of thousands of hash rounds.
+async fn hash_pin_blocking(salt: String, pin: String) -> AppResult<String> {
+    tokio::task::spawn_blocking(move || hash_pin(&salt, &pin)).await.map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))
+}
+
+/// Open (creating the folder and running migrations for) a profile's database file.
+fn open_store_at(path: &std::path::Path) -> AppResult<Arc<Mutex<Store>>> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| AppError::new(ErrorCode::Storage, format!("can't create the profiles folder: {e}")))?;
+    }
+    Ok(Arc::new(Mutex::new(Store::open_profile(path)?)))
+}
+
 fn valid_pin(pin: &str) -> bool {
     (4..=8).contains(&pin.len()) && pin.bytes().all(|b| b.is_ascii_digit())
 }
@@ -163,9 +176,10 @@ fn clean_color(raw: &str) -> Option<String> {
     (c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|d| d.is_ascii_hexdigit())).then(|| c.to_ascii_uppercase())
 }
 
-/// A profile id is ours (hex), never something that could point outside the profiles folder.
+/// A profile id the sync protocol accepts (lowercase letters, digits, `-`, `_`; 1..=64), so every id the server can
+/// hand us is also usable here, and none can point outside the profiles folder.
 fn safe_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 16 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+    nimbus_sync_protocol::valid_profile_id(id)
 }
 
 impl AppCore {
@@ -209,20 +223,36 @@ impl AppCore {
     }
 
     fn open_profile_store(&self, id: &str) -> AppResult<Arc<Mutex<Store>>> {
-        let path = self.profile_path(id)?;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)
-                .map_err(|e| AppError::new(ErrorCode::Storage, format!("can't create the profiles folder: {e}")))?;
-        }
-        Ok(Arc::new(Mutex::new(Store::open_profile(&path)?)))
+        open_store_at(&self.profile_path(id)?)
     }
 
-    /// The extra profiles on this device (everything but the default one).
-    pub(crate) fn extra_profile_ids(&self) -> Vec<String> {
-        self.load_blob().profiles.into_iter().filter(|p| p.id != DEFAULT_ID).map(|p| p.id).collect()
+    /// [`Self::open_profile_store`] on the blocking pool, for use from async code (it touches the disk and migrates).
+    async fn open_profile_store_blocking(&self, id: &str) -> AppResult<Arc<Mutex<Store>>> {
+        let path = self.profile_path(id)?;
+        tokio::task::spawn_blocking(move || open_store_at(&path)).await.map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))?
+    }
+
+    /// `extra_profile_ids` without touching the database on the async worker.
+    pub(crate) async fn extra_profile_ids_blocking(&self) -> Vec<String> {
+        let blob = self.db(|s| s.get_pref::<Blob>(KEY)).await.ok().flatten().unwrap_or_default();
+        blob.profiles.into_iter().filter(|p| p.id != DEFAULT_ID).map(|p| p.id).collect()
+    }
+
+    /// [`Self::store_for_profile`] without opening a database on the async worker.
+    pub(crate) async fn store_for_profile_blocking(&self, id: &str) -> AppResult<Arc<Mutex<Store>>> {
+        {
+            let p = self.profile.read();
+            if p.id == id
+                && let Some(s) = &p.store
+            {
+                return Ok(s.clone());
+            }
+        }
+        self.open_profile_store_blocking(id).await
     }
 
     /// The database of an extra profile: the open one if it is in use, otherwise a new connection to its file.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn store_for_profile(&self, id: &str) -> AppResult<Arc<Mutex<Store>>> {
         {
             let p = self.profile.read();
@@ -331,19 +361,22 @@ impl AppCore {
         }
         self.save_blob(&blob)?;
         for id in removed {
-            self.remove_profile_files(&id);
+            self.remove_profile_files(&id).await;
         }
         self.emit(AppEvent::ProfileChanged);
         Ok(true)
     }
 
-    fn remove_profile_files(&self, id: &str) {
+    async fn remove_profile_files(&self, id: &str) {
         let Ok(path) = self.profile_path(id) else { return };
-        for suffix in ["", "-wal", "-shm"] {
-            let mut p = path.clone().into_os_string();
-            p.push(suffix);
-            let _ = std::fs::remove_file(PathBuf::from(p));
-        }
+        let _ = tokio::task::spawn_blocking(move || {
+            for suffix in ["", "-wal", "-shm"] {
+                let mut p = path.clone().into_os_string();
+                p.push(suffix);
+                let _ = std::fs::remove_file(PathBuf::from(p));
+            }
+        })
+        .await;
     }
 
     /// At start-up: make sure the default profile exists, and decide whether to ask who is watching.
@@ -417,7 +450,7 @@ impl AppCore {
 
     /// Switch to a profile (asking for its PIN if it has one). Whatever is playing is stopped and its progress saved first.
     pub async fn select_profile(&self, id: &str, pin: Option<String>) -> AppResult<ProfilesView> {
-        let mut blob = self.load_blob();
+        let blob = self.load_blob();
         let rec = blob.profiles.iter().find(|p| p.id == id).cloned().ok_or_else(|| AppError::not_found("That profile doesn't exist"))?;
         let already = self.profile.read().id == id;
         // Staying on the profile that is already open doesn't need its PIN again, but the first choice at launch does.
@@ -426,7 +459,7 @@ impl AppCore {
         }
         if !already {
             let _ = self.stop().await; // saves progress to the profile that was watching
-            let store = if id == DEFAULT_ID { None } else { Some(self.open_profile_store(id)?) };
+            let store = if id == DEFAULT_ID { None } else { Some(self.open_profile_store_blocking(id).await?) };
             {
                 let mut p = self.profile.write();
                 *p = ActiveProfile { id: id.to_owned(), store };
@@ -438,8 +471,17 @@ impl AppCore {
             self.clear_streams_view();
         }
         self.profile_chosen.store(true, Ordering::Relaxed);
-        blob.last_used = id.to_owned();
-        self.save_blob(&blob)?;
+        // `stop()` above awaited, so the list may have changed since it was read at the top (a profile added,
+        // renamed or removed meanwhile). Re-read it and change only `last_used`, under one lock, so none of that is lost.
+        {
+            let last_used = id.to_owned();
+            self.db(move |s| {
+                let mut fresh: Blob = s.get_pref::<Blob>(KEY).ok().flatten().unwrap_or(blob);
+                fresh.last_used = last_used;
+                s.set_pref(KEY, &fresh, false)
+            })
+            .await?;
+        }
         self.emit(AppEvent::ProfileChanged);
         self.emit(AppEvent::LibraryChanged);
         self.emit(AppEvent::SettingsChanged);
@@ -462,8 +504,8 @@ impl AppCore {
         }
         let id = random_hex(4);
         let color = color.as_deref().and_then(clean_color).unwrap_or_else(|| PALETTE[blob.profiles.len() % PALETTE.len()].to_owned());
-        let store = self.open_profile_store(&id)?;
-        let seed: Option<Settings> = self.store.lock().get_pref::<Settings>("settings").ok().flatten();
+        let store = self.open_profile_store_blocking(&id).await?;
+        let seed: Option<Settings> = self.db(|s| s.get_pref::<Settings>("settings")).await.ok().flatten();
         if let Some(seed) = seed {
             let mut s = store.lock();
             let _ = s.set_pref("settings", &seed, false);
@@ -471,7 +513,7 @@ impl AppCore {
         let (pin_salt, pin_hash) = match pin {
             Some(p) => {
                 let salt = random_hex(16);
-                let hash = hash_pin(&salt, &p);
+                let hash = hash_pin_blocking(salt.clone(), p).await?;
                 (Some(salt), Some(hash))
             }
             None => (None, None),
@@ -521,7 +563,7 @@ impl AppCore {
         match new_pin {
             Some(p) => {
                 let salt = random_hex(16);
-                rec.pin_hash = Some(hash_pin(&salt, &p));
+                rec.pin_hash = Some(hash_pin_blocking(salt.clone(), p).await?);
                 rec.pin_salt = Some(salt);
             }
             None => {
@@ -555,7 +597,7 @@ impl AppCore {
         }
         self.save_blob(&blob)?;
         self.profile_path(id)?;
-        self.remove_profile_files(id);
+        self.remove_profile_files(id).await;
         self.emit(AppEvent::ProfileChanged);
         Ok(self.profiles_view())
     }
@@ -643,7 +685,7 @@ pub(crate) mod tests {
         }
         assert!(hash_pin("salt", "1234") != hash_pin("salt", "1235"));
         assert!(hash_pin("a", "1234") != hash_pin("b", "1234"), "salted");
-        assert!(safe_id("a1b2c3d4") && !safe_id("../x") && !safe_id("a/b") && !safe_id("") && !safe_id(&"a".repeat(17)));
+        assert!(safe_id("a1b2c3d4") && !safe_id("../x") && !safe_id("a/b") && !safe_id("") && !safe_id("A") && safe_id("a-b_c") && safe_id(&"a".repeat(64)) && !safe_id(&"a".repeat(65)));
         assert_eq!(clean_color("#ffd400").as_deref(), Some("#FFD400"));
         assert!(clean_color("red").is_none() && clean_color("#12345").is_none());
         assert!(clean_name("  ").is_err() && clean_name(&"x".repeat(25)).is_err() && clean_name("Kids").is_ok());

@@ -4,6 +4,8 @@
 //! [`AppCore`]. It owns the provider registry, storage, network policy and the
 //! platform player, and exposes use cases with UI-ready return types.
 
+mod addon_backup;
+mod artwork;
 mod cache;
 mod catalog;
 pub mod commands;
@@ -26,6 +28,8 @@ mod updates;
 pub mod video;
 pub mod views;
 
+pub use addon_backup::{BackupEntry, parse as parse_addons_backup};
+pub use artwork::Artwork;
 pub use compat::CompatEntry;
 pub use error::{AppError, AppResult, ErrorCode};
 pub use profiles::{ProfileView, ProfilesView};
@@ -99,6 +103,8 @@ pub struct AppCore {
     pub(crate) streams: Mutex<cache::Lru<String, StreamCacheEntry>>,
     /// The source last recorded as working for a title, so resuming doesn't write the same preference again.
     pub(crate) last_source_note: Mutex<Option<(String, String)>>,
+    /// The volume last chosen in the player; the next playback starts there. Kept until the app closes.
+    pub(crate) session_volume: Mutex<Option<f64>>,
     /// Recently fetched source lists by target, so asking again within a minute is instant.
     pub(crate) streams_view: Mutex<cache::Lru<String, StreamsView>>,
     /// One lock per target, so identical lookups wait for each other instead of all asking the add-ons at once. An
@@ -178,6 +184,7 @@ impl AppCore {
             requests: Arc::new(health::RequestLog::default()),
             streams: Mutex::new(cache::Lru::new(playback::REMEMBERED_SOURCES)),
             last_source_note: Mutex::new(None),
+            session_volume: Mutex::new(None),
             streams_view: Mutex::new(cache::Lru::new(playback::REMEMBERED_SOURCE_LISTS)),
             streams_locks: Mutex::new(HashMap::new()),
             torrent: RwLock::new(None),

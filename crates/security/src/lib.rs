@@ -21,7 +21,7 @@ mod policy;
 pub use client::{FetchedBytes, ResolvedPlayback, SafeHttpClient};
 pub use headers::{ALLOWED_PLAYBACK_HEADERS, validate_header};
 pub use ip::{IpClass, classify_ip};
-pub use policy::{NetworkPolicy, SharedPolicy, is_shareable_url, redact_url};
+pub use policy::{NetworkPolicy, SharedPolicy, is_never_allowed_url, is_shareable_url, redact_url};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SecurityError {

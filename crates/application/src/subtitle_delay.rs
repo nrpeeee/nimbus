@@ -162,7 +162,7 @@ mod tests {
     }
 
     fn showing(lang: &str) -> Vec<Track> {
-        vec![Track { id: 1, kind: TrackKind::Subtitle, title: None, lang: Some(lang.into()), codec: None, selected: true, external: true }]
+        vec![Track { id: 1, kind: TrackKind::Subtitle, title: None, lang: Some(lang.into()), codec: None, selected: true, external: true, source: None }]
     }
 
     #[tokio::test]

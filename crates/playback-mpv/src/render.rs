@@ -111,8 +111,10 @@ unsafe extern "C" fn on_update(data: *mut c_void) {
 }
 
 impl RenderContext {
-    fn api(&self) -> &crate::ffi::RenderApi {
-        self.lib.render.as_ref().expect("created only with a render API")
+    /// libmpv's render API. A context is only created when the library has one, so `None` can't happen in practice;
+    /// the callers below do nothing (or report an error) rather than panic if it ever did.
+    fn api(&self) -> Option<&crate::ffi::RenderApi> {
+        self.lib.render.as_ref()
     }
 
     /// Call `f` whenever mpv has a new frame (or anything else) to draw. It runs on one of mpv's threads and must not
@@ -120,17 +122,19 @@ impl RenderContext {
     pub fn set_update_callback(&mut self, f: impl Fn() + Send + Sync + 'static) {
         let mut boxed: Box<Callback> = Box::new(Box::new(f));
         let data: *mut Callback = &mut *boxed;
+        let Some(api) = self.api() else { return };
         // SAFETY: valid context; `data` stays valid until replaced or the context is freed (see Drop).
-        unsafe { (self.api().set_update_callback)(self.raw, Some(on_update), data.cast()) };
+        unsafe { (api.set_update_callback)(self.raw, Some(on_update), data.cast()) };
         self.callback = Some(boxed);
     }
 
     /// Draw the current frame into framebuffer `fbo` (0: the default one) of `width`×`height` pixels. `flip_y` for
     /// framebuffers whose origin is the bottom left (the default framebuffer, and GTK's GL area).
     pub fn render(&self, fbo: i32, width: i32, height: i32, flip_y: bool) -> Result<(), String> {
+        let api = self.api().ok_or("this libmpv has no render API")?;
         // Acknowledge the update; mpv expects this before rendering.
         // SAFETY: valid context, called on the thread with the GL context current.
-        unsafe { (self.api().update)(self.raw) };
+        unsafe { (api.update)(self.raw) };
         let mut target = mpv_opengl_fbo { fbo, w: width, h: height, internal_format: 0 };
         let mut flip: c_int = flip_y.into();
         let mut params = [
@@ -139,24 +143,27 @@ impl RenderContext {
             mpv_render_param { kind: MPV_RENDER_PARAM_INVALID, data: std::ptr::null_mut() },
         ];
         // SAFETY: as above; the parameters outlive the call.
-        let rc = unsafe { (self.api().render)(self.raw, params.as_mut_ptr()) };
+        let rc = unsafe { (api.render)(self.raw, params.as_mut_ptr()) };
         if rc < 0 { Err(self.lib.error(rc)) } else { Ok(()) }
     }
 
     /// Tell mpv the frame was shown (after the surface's buffer swap), which helps its frame timing.
     pub fn report_swap(&self) {
-        // SAFETY: valid context.
-        unsafe { (self.api().report_swap)(self.raw) };
+        if let Some(api) = self.api() {
+            // SAFETY: valid context.
+            unsafe { (api.report_swap)(self.raw) };
+        }
     }
 }
 
 impl Drop for RenderContext {
     fn drop(&mut self) {
-        let api = self.api();
-        // SAFETY: valid context; after unregistering, mpv no longer calls the callback, so it can be freed below.
-        unsafe {
-            (api.set_update_callback)(self.raw, None, std::ptr::null_mut());
-            (api.free)(self.raw);
+        if let Some(api) = self.api() {
+            // SAFETY: valid context; after unregistering, mpv no longer calls the callback, so it can be freed below.
+            unsafe {
+                (api.set_update_callback)(self.raw, None, std::ptr::null_mut());
+                (api.free)(self.raw);
+            }
         }
         self.callback = None;
     }

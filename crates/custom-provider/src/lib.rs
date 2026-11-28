@@ -19,7 +19,7 @@ use nimbus_domain::{
 };
 use nimbus_provider_api::{
     CatalogDef, CatalogPage, CatalogRequest, MediaProvider, ProviderError, ProviderManifest, ProviderProtocol, Resource, ResourceDef,
-    clean_headers, encode_component, sanitize_image_url,
+    clean_headers, encode_component, sanitize_http_url, sanitize_image_url,
 };
 use nimbus_security::SafeHttpClient;
 use serde::Deserialize;
@@ -290,7 +290,7 @@ fn details(w: WireDetails, provider_id: &str) -> Option<MediaDetails> {
 
 fn subtitle(w: WireSubtitle, idx: usize, provider_id: &str) -> Option<SubtitleDescriptor> {
     Some(SubtitleDescriptor {
-        url: sanitize_image_url(Some(&w.url))?,
+        url: sanitize_http_url(Some(&w.url))?,
         id: opt_text(w.id, 128).unwrap_or_else(|| format!("{provider_id}-{idx}")),
         lang: opt_text(w.lang, 16).unwrap_or_else(|| "und".into()),
         label: opt_text(w.label, 80),
@@ -299,7 +299,7 @@ fn subtitle(w: WireSubtitle, idx: usize, provider_id: &str) -> Option<SubtitleDe
 }
 
 fn stream(w: WireStream, m: &ProviderManifest) -> Option<StreamDescriptor> {
-    let url = sanitize_image_url(Some(&w.url))?;
+    let url = sanitize_http_url(Some(&w.url))?;
     Some(StreamDescriptor {
         provider_id: m.id.clone(),
         provider_name: m.name.clone(),

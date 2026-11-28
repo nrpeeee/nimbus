@@ -53,7 +53,7 @@ impl Config {
             oidc: OidcSettings {
                 issuer: var("OIDC_ISSUER")?,
                 audience: opt("OIDC_AUDIENCE").unwrap_or_else(|| client_id.clone()),
-                allow_http: opt("OIDC_ALLOW_HTTP").is_some_and(|v| v == "1" || v == "true"),
+                allow_http: opt("OIDC_ALLOW_HTTP").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
             },
             scopes: opt("OIDC_SCOPES")
                 .unwrap_or_else(|| "openid profile offline_access".into())

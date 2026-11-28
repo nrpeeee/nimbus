@@ -191,6 +191,14 @@ async fn auth_is_required_and_checked() {
     let device = Dev::new(&s, "u", "Desktop").await;
     let ok = device.req(reqwest::Method::GET, "/v1/account").send().await.unwrap();
     assert_eq!(ok.status(), StatusCode::OK);
+    let r = http
+        .get(format!("{}/v1/account", s.url))
+        .bearer_auth(&good)
+        .header("x-nimbus-device", "not-a-uuid")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST, "a malformed device header is rejected");
 
     // Sync endpoints need a registered device.
     let r = http
@@ -255,6 +263,13 @@ async fn cursors_page_across_tables_and_resume() {
     let first = b.pull("", 5).await;
     assert_eq!(first.records.len(), 5);
     assert!(first.has_more);
+    // The snapshot route is the same paging without a cursor, for a device starting from nothing.
+    let r = b.req(reqwest::Method::GET, "/v1/sync/snapshot?limit=5").send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let snap: ChangesPage = r.json().await.unwrap();
+    assert_eq!(snap.records.len(), 5);
+    assert!(snap.has_more);
+    assert_eq!(snap.cursor, first.cursor);
     let rest = b.pull(&first.cursor, 100).await;
     assert_eq!(rest.records.len(), 7);
     assert!(!rest.has_more);
@@ -524,6 +539,15 @@ async fn a_signed_out_device_can_neither_wipe_the_account_nor_come_back_under_a_
     assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
     let r = fresh_id.req(reqwest::Method::GET, "/v1/sync/changes").send().await.unwrap();
     assert_eq!(r.status(), StatusCode::OK);
+    // Retrying the sign-out of the already signed-out device changes nothing: the person who just signed in again
+    // can still bring in another device with that same password entry.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let r = a.req(reqwest::Method::DELETE, &format!("/v1/devices/{}", b.id)).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = fresh_id.req(reqwest::Method::GET, "/v1/sync/changes").send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK, "retrying an already-revoked device must not invalidate a newer sign-in");
+    let r = fresh_id.as_new_device().register(Some(&reauth)).await;
+    assert_eq!(r.status(), StatusCode::OK, "the retry must not move the cut-off past the new sign-in: {:?}", r.text().await);
     // Signing that one out again moves the cut-off on: the earlier password entry no longer counts.
     tokio::time::sleep(Duration::from_millis(1100)).await;
     let r = a.req(reqwest::Method::DELETE, &format!("/v1/devices/{}", fresh_id.id)).send().await.unwrap();
@@ -712,6 +736,7 @@ async fn profiles_keep_their_own_library_and_old_clients_see_only_the_main_one()
     assert_eq!(r.results[0].status, OpStatus::Applied);
     let r = a.push_as(Some("kid1"), vec![fav("imdb:tt0000005", true, 13)]).await;
     assert_eq!(r.results[0].status, OpStatus::Applied);
+    s.cleanup().await;
 }
 
 #[tokio::test]
@@ -727,4 +752,5 @@ async fn an_account_can_hold_only_so_many_profiles() {
     // Updating one that exists is still fine.
     let r = a.push_as(None, vec![profile_op("p0", "Renamed", false, 3)]).await;
     assert_eq!(r.results[0].status, OpStatus::Applied);
+    s.cleanup().await;
 }

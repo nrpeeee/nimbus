@@ -170,7 +170,7 @@ impl Default for Settings {
             home_show_continue: true,
             watched_percent: nimbus_domain::DEFAULT_WATCHED_PERCENT,
             addon_subtitles: true,
-            discord_rich_presence: true,
+            discord_rich_presence: false,
         }
     }
 }
@@ -420,9 +420,15 @@ impl AppCore {
         }
         self.clear_streams_view(); // ranking and language preferences feed the source order
         // Subtitle look applies to what is playing right now, not only to the next playback.
-        let _ = self.player.set_subtitle_style(settings.subtitle_style());
-        let _ = self.player.set_audio_tuning(settings.audio_tuning());
-        let _ = self.player.set_video_tuning(settings.video_tuning());
+        // These go into the player's engine, which can be busy; keep that off the async worker.
+        let player = self.player.clone();
+        let (style, audio, video) = (settings.subtitle_style(), settings.audio_tuning(), settings.video_tuning());
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = player.set_subtitle_style(style);
+            let _ = player.set_audio_tuning(audio);
+            let _ = player.set_video_tuning(video);
+        })
+        .await;
         self.remember_sub_delay.store(settings.remember_subtitle_delay, std::sync::atomic::Ordering::Relaxed);
         if presence_changed {
             // Off clears the profile at once; On shows what is playing right now (if anything is).
@@ -481,13 +487,13 @@ mod tests {
     }
 
     #[test]
-    fn discord_presence_is_on_by_default_and_follows_the_account() {
-        assert!(Settings::default().discord_rich_presence);
+    fn discord_presence_is_off_by_default_and_follows_the_account() {
+        assert!(!Settings::default().discord_rich_presence);
         let keys: Vec<String> = sync_fields(&Settings::default()).into_iter().map(|(k, _)| k).collect();
         assert!(keys.iter().any(|k| k == "discordRichPresence"));
-        // Older saved settings without the field read as on.
+        // Older saved settings without the field read as off.
         let old: Settings = serde_json::from_str("{}").unwrap();
-        assert!(old.discord_rich_presence);
+        assert!(!old.discord_rich_presence);
     }
 
     #[test]

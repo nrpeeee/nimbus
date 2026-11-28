@@ -9,7 +9,23 @@ use std::collections::BTreeSet;
 
 /// Commands only the desktop shell has: they need a window or the desktop's own player and installer, so `dispatch`
 /// doesn't, and each other client answers them itself or does without.
-const DESKTOP_ONLY: &[&str] = &["install_info", "player_engine", "display_hdr", "window_fullscreen", "diagnostics_open"];
+const DESKTOP_ONLY: &[&str] = &[
+    "install_info",
+    "player_engine",
+    "display_hdr",
+    "window_fullscreen",
+    "diagnostics_open",
+    // Casting talks to Chromecasts on the local network from the desktop shell.
+    "start_cast_discovery",
+    "stop_cast_discovery",
+    "get_cast_devices",
+    "cast_load_media",
+    "cast_play",
+    "cast_pause",
+    "cast_seek",
+    "cast_set_volume",
+    "cast_stop",
+];
 
 /// Commands `dispatch` handles for the other clients that the desktop app doesn't have (it updates through Tauri).
 const NOT_ON_DESKTOP: &[&str] = &["update_check"];
@@ -67,7 +83,8 @@ fn the_sources_are_read_correctly() {
     assert!(names(&source(FRONTEND_API), FRONTEND_CALL).len() > 60);
     assert!(names(&source(ANDROID_CORE), ANDROID_CALL).len() > 40);
     assert_eq!(answered_by("crates/ffi/src/lib.rs", "pub fn call("), set(&["player_engine"]));
-    assert_eq!(answered_by("apps/dev-bridge/src/main.rs", "async fn dispatch("), set(&["player_engine", "window_fullscreen"]));
+    // The dev bridge answers every desktop-only command itself (with a stand-in where it has no window or installer).
+    assert_eq!(answered_by("apps/dev-bridge/src/main.rs", "async fn dispatch("), set(DESKTOP_ONLY));
 }
 
 #[test]

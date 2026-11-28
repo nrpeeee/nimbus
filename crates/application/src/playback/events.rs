@@ -27,83 +27,167 @@ pub(crate) fn spawn_event_pump(core: Arc<AppCore>, mut rx: mpsc::UnboundedReceiv
                 }
             };
             let Some(core) = weak.upgrade() else { break };
-            let mut trouble = None;
-            if let PlayerEvent::TracksChanged { tracks } = &ev {
-                core.on_tracks_for_delay(tracks);
+            // Everything that queued up while the last event was being handled. If handling stalled (a slow database
+            // write, a source switch), position and speed ticks pile up behind it; only the newest of each matters.
+            let mut batch = vec![ev];
+            while let Ok(more) = rx.try_recv() {
+                batch.push(more);
             }
-            if matches!(&ev, PlayerEvent::StateChanged { state: PlaybackState::Playing }) {
-                core.compat_mark_playing();
-                core.note_source_worked().await;
-            }
-            match &ev {
-                PlayerEvent::StateChanged { state } => trouble = core.note_state(*state),
-                PlayerEvent::TracksChanged { tracks } if core.audio_check_pending() => {
-                    if let Ok(prefs) = core.settings().await
-                        && prefs.auto_switch_source
-                    {
-                        trouble = core.note_tracks(tracks, &prefs.audio_languages);
-                    }
-                }
-                PlayerEvent::NetStats { bytes_per_sec, buffered_ms } => {
-                    if let Some(median) = core.note_speed(*bytes_per_sec, *buffered_ms) {
-                        core.save_speed(median).await;
-                    }
-                }
-                _ => {}
-            }
-            match &ev {
-                PlayerEvent::Position { position_ms, duration_ms } => {
-                    let save = core
-                        .now_playing
-                        .lock()
-                        .as_mut()
-                        .map(|n| {
-                            n.position_ms = *position_ms;
-                            if *duration_ms > 0 {
-                                n.duration_ms = *duration_ms;
-                            }
-                            n.throttle.on_position(*position_ms, n.duration_ms, Instant::now())
-                        })
-                        .unwrap_or(false);
-                    if save {
-                        core.flush_progress(false).await;
-                    }
-                }
-                PlayerEvent::StateChanged { state: PlaybackState::Paused } => core.flush_progress(false).await,
-                PlayerEvent::StateChanged { state: PlaybackState::Ended } => {
-                    if let Some(n) = core.now_playing.lock().as_mut()
-                        && n.duration_ms <= 0
-                    {
-                        n.duration_ms = core.player.snapshot().duration_ms;
-                    }
-                    core.flush_progress(true).await;
-                    {
-                        let mut np = core.now_playing.lock();
-                        *np = None;
-                    }
-                    let player = core.player.clone();
-                    let _ = tokio::task::spawn_blocking(move || player.stop()).await;
-                    core.close_torrent().await;
-                }
-                PlayerEvent::Closed => {
-                    let _ = core.stop().await;
-                }
-                _ => {}
-            }
-            // Discord Rich Presence: shown while playing (and through buffering), cleared on pause, stop and end. Position
-            // ticks only reach Discord after a seek, a new title or a periodic refresh.
-            match &ev {
-                PlayerEvent::StateChanged { state } => core.presence_sync(Some(*state), true).await,
-                PlayerEvent::Position { .. } => core.presence_sync(None, false).await,
-                _ => {}
-            }
-            core.emit(AppEvent::Player { event: ev });
-            if let Some(reason) = trouble {
-                // A drop part-way through gets one quiet retry; everything else (or a second failure) moves on.
-                if !(reason == "couldn't be played" && core.retry_same_source().await) {
-                    core.switch_source(reason).await;
-                }
+            for ev in coalesce(batch) {
+                handle_event(&core, ev).await;
             }
         }
     });
+}
+
+/// Keeps the order of everything that changes state, but within a run of `Position` / `NetStats` ticks (nothing else
+/// in between) keeps only the last of each kind.
+fn coalesce(batch: Vec<PlayerEvent>) -> Vec<PlayerEvent> {
+    let mut out: Vec<PlayerEvent> = Vec::with_capacity(batch.len());
+    let mut run_start = 0;
+    for ev in batch {
+        match &ev {
+            PlayerEvent::Position { .. } => {
+                if let Some(i) = out[run_start..].iter().position(|e| matches!(e, PlayerEvent::Position { .. })) {
+                    out.remove(run_start + i);
+                }
+            }
+            PlayerEvent::NetStats { .. } => {
+                if let Some(i) = out[run_start..].iter().position(|e| matches!(e, PlayerEvent::NetStats { .. })) {
+                    out.remove(run_start + i);
+                }
+            }
+            _ => {
+                out.push(ev);
+                run_start = out.len();
+                continue;
+            }
+        }
+        out.push(ev);
+    }
+    out
+}
+
+async fn handle_event(core: &Arc<AppCore>, ev: PlayerEvent) {
+    let mut trouble = None;
+    if let PlayerEvent::TracksChanged { tracks } = &ev {
+        // Reads the remembered delays from the database, so not on the async worker.
+        let (c, tracks) = (core.clone(), tracks.clone());
+        let _ = tokio::task::spawn_blocking(move || c.on_tracks_for_delay(&tracks)).await;
+    }
+    if matches!(&ev, PlayerEvent::StateChanged { state: PlaybackState::Playing }) {
+        core.compat_mark_playing();
+        core.note_source_worked().await;
+    }
+    match &ev {
+        PlayerEvent::StateChanged { state } => trouble = core.note_state(*state),
+        PlayerEvent::TracksChanged { tracks } if core.audio_check_pending() => {
+            if let Ok(prefs) = core.settings().await
+                && prefs.auto_switch_source
+            {
+                trouble = core.note_tracks(tracks, &prefs.audio_languages);
+            }
+        }
+        PlayerEvent::NetStats { bytes_per_sec, buffered_ms } => {
+            if let Some(median) = core.note_speed(*bytes_per_sec, *buffered_ms) {
+                core.save_speed(median).await;
+            }
+        }
+        _ => {}
+    }
+    match &ev {
+        PlayerEvent::Position { position_ms, duration_ms } => {
+            let save = core
+                .now_playing
+                .lock()
+                .as_mut()
+                .map(|n| {
+                    n.position_ms = *position_ms;
+                    if *duration_ms > 0 {
+                        n.duration_ms = *duration_ms;
+                    }
+                    n.throttle.on_position(*position_ms, n.duration_ms, Instant::now())
+                })
+                .unwrap_or(false);
+            if save {
+                core.flush_progress(false).await;
+            }
+        }
+        PlayerEvent::StateChanged { state: PlaybackState::Paused } => core.flush_progress(false).await,
+        PlayerEvent::StateChanged { state: PlaybackState::Ended } => {
+            if let Some(n) = core.now_playing.lock().as_mut()
+                && n.duration_ms <= 0
+            {
+                n.duration_ms = core.player.snapshot().duration_ms;
+            }
+            core.flush_progress(true).await;
+            {
+                let mut np = core.now_playing.lock();
+                *np = None;
+            }
+            let player = core.player.clone();
+            let _ = tokio::task::spawn_blocking(move || player.stop()).await;
+            core.close_torrent().await;
+        }
+        PlayerEvent::Closed => {
+            let _ = core.stop().await;
+        }
+        _ => {}
+    }
+    // Discord Rich Presence: shown while playing (and through buffering), cleared on pause, stop and end. Position
+    // ticks only reach Discord after a seek, a new title or a periodic refresh.
+    match &ev {
+        PlayerEvent::StateChanged { state } => core.presence_sync(Some(*state), true).await,
+        PlayerEvent::Position { .. } => core.presence_sync(None, false).await,
+        _ => {}
+    }
+    core.emit(AppEvent::Player { event: ev });
+    if let Some(reason) = trouble {
+        // A drop part-way through gets one quiet retry; everything else (or a second failure) moves on.
+        if !(reason == "couldn't be played" && core.retry_same_source().await) {
+            core.switch_source(reason).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pos(ms: i64) -> PlayerEvent {
+        PlayerEvent::Position { position_ms: ms, duration_ms: 100 }
+    }
+    fn state(s: PlaybackState) -> PlayerEvent {
+        PlayerEvent::StateChanged { state: s }
+    }
+    fn kinds(v: &[PlayerEvent]) -> Vec<String> {
+        v.iter()
+            .map(|e| match e {
+                PlayerEvent::Position { position_ms, .. } => format!("pos{position_ms}"),
+                PlayerEvent::NetStats { bytes_per_sec, .. } => format!("net{bytes_per_sec}"),
+                PlayerEvent::StateChanged { state } => format!("{state:?}"),
+                _ => "other".into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn ticks_collapse_but_state_changes_keep_their_order() {
+        let batch = vec![
+            pos(1),
+            PlayerEvent::NetStats { bytes_per_sec: 5, buffered_ms: 0 },
+            pos(2),
+            state(PlaybackState::Paused),
+            pos(3),
+            pos(4),
+            state(PlaybackState::Ended),
+        ];
+        // The run before `Paused` keeps its newest position and speed; the one after it keeps only the newest position.
+        assert_eq!(kinds(&coalesce(batch)), ["net5", "pos2", "Paused", "pos4", "Ended"]);
+    }
+
+    #[test]
+    fn a_single_event_is_untouched() {
+        assert_eq!(kinds(&coalesce(vec![pos(7)])), ["pos7"]);
+    }
 }

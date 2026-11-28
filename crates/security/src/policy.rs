@@ -151,6 +151,23 @@ impl NetworkPolicy {
     }
 }
 
+/// Whether a URL points somewhere no approval can ever allow: cloud-metadata names and addresses, the unspecified
+/// address, multicast, or credentials embedded in the URL. Unlike [`NetworkPolicy::check_url`] this ignores which
+/// hosts the user approved and doesn't reject private or loopback addresses, so it suits artwork URLs, which the
+/// UI (not [`crate::SafeHttpClient`]) fetches. It does no DNS lookup.
+pub fn is_never_allowed_url(raw: &str) -> bool {
+    let Ok(url) = Url::parse(raw.trim()) else { return true };
+    if !url.username().is_empty() || url.password().is_some() {
+        return true;
+    }
+    match url.host() {
+        Some(Host::Ipv4(v4)) => matches!(classify_ip(IpAddr::V4(v4)), IpClass::Metadata | IpClass::Unspecified | IpClass::Multicast),
+        Some(Host::Ipv6(v6)) => matches!(classify_ip(IpAddr::V6(v6)), IpClass::Metadata | IpClass::Unspecified | IpClass::Multicast),
+        Some(Host::Domain(d)) => METADATA_NAMES.contains(&d.trim_end_matches('.').to_ascii_lowercase().as_str()),
+        None => true,
+    }
+}
+
 /// Lowercased host without IPv6 brackets.
 fn host_string(url: &Url) -> Option<String> {
     Some(match url.host()? {

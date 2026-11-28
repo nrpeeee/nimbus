@@ -188,7 +188,11 @@ impl OidcVerifier {
     pub async fn verify(&self, token: &str) -> Result<Principal, AuthError> {
         let audience = self.settings.audience.clone();
         let (issuer, c) = self.decode(token, &audience).await?;
-        let display_name = c.name.or(c.preferred_username).or(c.email).map(|n| n.chars().take(100).collect());
+        let non_empty = |s: Option<String>| s.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+        let display_name = non_empty(c.name)
+            .or_else(|| non_empty(c.preferred_username))
+            .or_else(|| non_empty(c.email))
+            .map(|n| n.chars().take(100).collect());
         Ok(Principal { issuer, subject: c.sub, display_name, session: session_id(c.sid)? })
     }
 
@@ -221,6 +225,7 @@ impl OidcVerifier {
         v.set_issuer(&[issuer.as_str()]);
         v.set_audience(&[audience]);
         v.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+        v.validate_nbf = true;
         v.leeway = 30;
         let data = decode::<Claims>(token, &decoding, &v).map_err(|e| AuthError::Invalid(e.to_string()))?;
         let c = data.claims;

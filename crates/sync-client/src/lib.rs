@@ -471,54 +471,81 @@ impl BrowserLogin {
     /// Serve the loopback redirect until the authorization response arrives.
     /// Other requests (favicon probes) get a 404.
     async fn wait_for_code(&self) -> Result<String> {
+        // Each connection is read in its own task, so a browser's speculative or stalled connection can't hold up the
+        // real redirect behind it. The first one to deliver a verdict (a code, or a denial) ends the wait.
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<String>>(1);
         loop {
-            let (mut sock, _) = self.listener.accept().await.map_err(|e| SyncError::Config(e.to_string()))?;
-            let mut buf = vec![0u8; 8192];
-            let mut n = 0;
-            while n < buf.len() {
-                match tokio::time::timeout(Duration::from_secs(5), sock.read(&mut buf[n..])).await {
-                    Ok(Ok(0)) | Err(_) | Ok(Err(_)) => break,
-                    Ok(Ok(k)) => {
-                        n += k;
-                        if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
-                            break;
+            tokio::select! {
+                accepted = self.listener.accept() => {
+                    let (sock, _) = accepted.map_err(|e| SyncError::Config(e.to_string()))?;
+                    let (tx, state) = (tx.clone(), self.state.clone());
+                    tokio::spawn(async move {
+                        let handled = tokio::time::timeout(Duration::from_secs(20), serve_callback(sock, &state)).await;
+                        if let Ok(Some(verdict)) = handled {
+                            let _ = tx.send(verdict).await;
                         }
-                    }
+                    });
                 }
+                Some(verdict) = rx.recv() => return verdict,
             }
-            let head = String::from_utf8_lossy(&buf[..n]);
-            let target = head.lines().next().and_then(|l| l.split(' ').nth(1)).unwrap_or("");
-            let Ok(url) = Url::parse(&format!("http://127.0.0.1{target}")) else { continue };
-            if url.path() != "/callback" {
-                let _ = sock.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
-                continue;
-            }
-            let get = |k: &str| url.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned());
-            let reply = |ok: bool| {
-                let body = if ok {
-                    DONE_PAGE.to_owned()
-                } else {
-                    DONE_PAGE.replace("Signed in", "Sign-in failed").replace("You can close", "Close")
-                };
-                format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-            };
-            // The state must match, or this isn't the response to our request.
-            if get("state").as_deref() != Some(self.state.as_str()) {
-                let _ = sock.write_all(reply(false).as_bytes()).await;
-                continue;
-            }
-            if get("error").is_some() {
-                let _ = sock.write_all(reply(false).as_bytes()).await;
-                return Err(SyncError::Denied);
-            }
-            let Some(code) = get("code") else { continue };
-            let _ = sock.write_all(reply(true).as_bytes()).await;
-            return Ok(code);
         }
     }
+}
+
+/// Answer one connection to the loopback redirect. `Some` when it carried the authorization response (the code, or
+/// a denial); `None` for anything else (a favicon probe, a wrong `state`, a malformed request), each of which gets a
+/// reply of its own.
+async fn serve_callback(mut sock: tokio::net::TcpStream, expected_state: &str) -> Option<Result<String>> {
+    let mut buf = vec![0u8; 8192];
+    let mut n = 0;
+    while n < buf.len() {
+        match tokio::time::timeout(Duration::from_secs(5), sock.read(&mut buf[n..])).await {
+            Ok(Ok(0)) | Err(_) | Ok(Err(_)) => break,
+            Ok(Ok(k)) => {
+                n += k;
+                if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+        }
+    }
+    let head = String::from_utf8_lossy(&buf[..n]);
+    let target = head.lines().next().and_then(|l| l.split(' ').nth(1)).unwrap_or("");
+    let Ok(url) = Url::parse(&format!("http://127.0.0.1{target}")) else {
+        let _ = sock.write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
+        return None;
+    };
+    if url.path() != "/callback" {
+        let _ = sock.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
+        return None;
+    }
+    let get = |k: &str| url.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned());
+    let reply = |ok: bool| {
+        let body = if ok {
+            DONE_PAGE.to_owned()
+        } else {
+            DONE_PAGE.replace("Signed in", "Sign-in failed").replace("You can close", "Close")
+        };
+        format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    // The state must match, or this isn't the response to our request.
+    if get("state").as_deref() != Some(expected_state) {
+        let _ = sock.write_all(reply(false).as_bytes()).await;
+        return None;
+    }
+    if get("error").is_some() {
+        let _ = sock.write_all(reply(false).as_bytes()).await;
+        return Some(Err(SyncError::Denied));
+    }
+    let Some(code) = get("code") else {
+        let _ = sock.write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
+        return None;
+    };
+    let _ = sock.write_all(reply(true).as_bytes()).await;
+    Some(Ok(code))
 }
 
 // ───────────────────────────── device login ─────────────────────────────

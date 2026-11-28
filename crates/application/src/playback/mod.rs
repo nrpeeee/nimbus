@@ -114,6 +114,8 @@ pub(crate) struct NowPlaying {
     pub throttle: ProgressThrottle,
     pub position_ms: i64,
     pub duration_ms: i64,
+    /// What the player was given, for casting.
+    pub cast: crate::CastTarget,
 }
 
 fn stream_label(r: &RankedStream) -> String {
@@ -135,6 +137,13 @@ fn stream_label(r: &RankedStream) -> String {
 impl AppCore {
     /// Play a source previously returned by [`AppCore::streams`].
     pub async fn play(&self, stream_id: &str, from_start: bool) -> AppResult<PlayerView> {
+        self.play_from(stream_id, from_start, None).await
+    }
+
+    /// Like [`AppCore::play`], but `start_ms` (when given) replaces the saved resume point. This is how the
+    /// player's quality picker moves to another source of the same title without losing the place.
+    pub async fn play_from(&self, stream_id: &str, from_start: bool, start_ms: Option<i64>) -> AppResult<PlayerView> {
+        let start_ms = start_ms.map(|ms| ms.max(0));
         // The user chose this one themselves: start counting automatic switches afresh.
         {
             let mut a = self.auto_switch.lock();
@@ -142,7 +151,7 @@ impl AppCore {
         }
         // A newer choice wins over one still starting (or an automatic switch under way).
         self.play_generation.fetch_add(1, Ordering::SeqCst);
-        self.play_inner(stream_id, from_start, None).await
+        self.play_inner(stream_id, from_start, start_ms).await
     }
 
     /// `start_override` (ms) replaces the saved resume point, for switching source mid-episode.
@@ -170,8 +179,8 @@ impl AppCore {
         // One copy of the settings for the whole start-up (the link check, the torrent choices and the player tuning all
         // use it), so a change saved part-way through can't give them different answers.
         let settings = self.settings().await?;
-        // Whatever was streaming before (a torrent's data) is done with.
-        self.close_torrent().await;
+        // Whatever was streaming before (a torrent's data) stays until the new source has been handed to the player,
+        // so a switch that can't start leaves the old picture playing.
         let (play_url, play_headers) = match &ranked.stream.source {
             StreamSource::Url { url } => {
                 let headers: Vec<(String, String)> = ranked.stream.headers.iter().map(|h| (h.name.clone(), h.value.clone())).collect();
@@ -216,7 +225,10 @@ impl AppCore {
         let policy = self.policy.read().map(|p| p.clone()).unwrap_or_default();
         let provider_names: std::collections::HashMap<String, String> =
             self.enabled_providers().iter().map(|p| (p.provider_id().to_owned(), p.manifest().name.clone())).collect();
-        let subtitles: Vec<ExternalSubtitle> = ranked
+        // Subtitles get the same treatment as the video: every redirect hop and DNS answer is checked here, and the
+        // player is handed the final address, so it never follows an unvalidated redirect itself. Ones that fail are
+        // dropped (a missing subtitle must never block playback).
+        let candidates: Vec<_> = ranked
             .stream
             .subtitles
             .iter()
@@ -224,12 +236,23 @@ impl AppCore {
             .filter(|_| settings.addon_subtitles)
             .filter(|s| policy.check_url(&s.url).is_ok())
             .take(MAX_SUBTITLES_PER_PLAY)
-            .map(|s| ExternalSubtitle {
-                url: s.url.clone(),
-                lang: s.lang.clone(),
-                // Label the track with where it came from, so several subtitles
-                // in one language can be told apart.
-                title: s.label.clone().or_else(|| provider_names.get(&s.provider_id).cloned()),
+            .collect();
+        let http = &self.http;
+        let resolved_subs = join_all(candidates.iter().map(|s| async move {
+            http.resolve_playback(&s.url, &[], Some(std::time::Duration::from_secs(8))).await.ok().map(|r| r.url.to_string())
+        }))
+        .await;
+        let subtitles: Vec<ExternalSubtitle> = candidates
+            .iter()
+            .zip(resolved_subs)
+            .filter_map(|(s, url)| {
+                Some(ExternalSubtitle {
+                    url: url?,
+                    lang: s.lang.clone(),
+                    // Label the track with where it came from, so several subtitles
+                    // in one language can be told apart.
+                    title: s.label.clone().or_else(|| provider_names.get(&s.provider_id).cloned()),
+                })
             })
             .collect();
 
@@ -248,6 +271,12 @@ impl AppCore {
         let title = match &video_title {
             Some(v) => format!("{} — {v}", summary.name),
             None => summary.name.clone(),
+        };
+        let cast = crate::CastTarget {
+            url: play_url.clone(),
+            headers: play_headers.iter().map(|h| (h.name.clone(), h.value.clone())).collect(),
+            torrent: matches!(ranked.stream.source, StreamSource::Torrent { .. }),
+            file_name: ranked.stream.filename.clone(),
         };
         let source = MediaSource {
             url: play_url,
@@ -288,6 +317,7 @@ impl AppCore {
             throttle: ProgressThrottle::new(PROGRESS_INTERVAL),
             position_ms: start_ms.unwrap_or(0),
             duration_ms: 0,
+            cast,
         });
 
         {
@@ -300,10 +330,19 @@ impl AppCore {
         }
         self.forget_subtitle_language();
         self.compat_reset();
+        let is_torrent = matches!(ranked.stream.source, StreamSource::Torrent { .. });
         let player = self.player.clone();
+        let volume = *self.session_volume.lock();
         let handed_over = Instant::now();
-        let r = tokio::task::spawn_blocking(move || player.prepare(source))
-            .await
+        let r = tokio::task::spawn_blocking(move || -> Result<(), nimbus_playback::PlayerError> {
+            player.prepare(source)?;
+            // Start at the volume last chosen in this session rather than the player's default.
+            if let Some(v) = volume {
+                let _ = player.set_volume(v);
+            }
+            Ok(())
+        })
+        .await
             .map_err(|e| AppError::new(ErrorCode::Player, e.to_string()))?;
         tracing::info!(ms = handed_over.elapsed().as_millis() as u64, "play: player started loading");
         if let Err(e) = r {
@@ -314,7 +353,20 @@ impl AppCore {
             self.close_torrent().await;
             return Err(e.into());
         }
+        // The player has the new source: whatever streamed before is done with.
+        if is_torrent {
+            if let Some(b) = self.torrent_backend() {
+                b.finish_switch().await;
+            }
+        } else {
+            self.close_torrent().await;
+        }
         Ok(self.player_view())
+    }
+
+    /// Where the current video comes from, for casting it to another device.
+    pub fn cast_target(&self) -> AppResult<crate::CastTarget> {
+        self.now_playing.lock().as_ref().map(|n| n.cast.clone()).ok_or_else(|| AppError::not_found("Nothing is playing"))
     }
 
     pub fn player_view(&self) -> PlayerView {
@@ -410,6 +462,7 @@ impl AppCore {
     }
 
     pub fn set_volume(&self, v: f64) -> AppResult<()> {
+        *self.session_volume.lock() = Some(v);
         Ok(self.player.set_volume(v)?)
     }
     pub fn set_muted(&self, m: bool) -> AppResult<()> {

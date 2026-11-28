@@ -43,8 +43,9 @@ pub async fn dispatch(core: &std::sync::Arc<AppCore>, cmd: &str, a: &Value) -> R
             ok(core.details(arg::<MediaType>(a, "mediaType")?, &arg::<MediaId>(a, "id")?, hint.as_deref()).await?)
         }
         "streams" => ok(core.streams(arg::<PlayableRef>(a, "target")?).await?),
-        "play" => ok(core.play(&arg::<String>(a, "streamId")?, arg(a, "fromStart")?).await?),
+        "play" => ok(core.play_from(&arg::<String>(a, "streamId")?, arg(a, "fromStart")?, arg::<Option<i64>>(a, "startMs")?).await?),
         "player_state" => ok(core.player_view()),
+        "player_cast_target" => ok(core.cast_target()?),
         "player_pause" => ok(core.pause()?),
         "player_resume" => ok(core.resume_playback()?),
         "player_seek" => ok(core.seek(arg(a, "positionMs")?)?),
@@ -72,6 +73,8 @@ pub async fn dispatch(core: &std::sync::Arc<AppCore>, cmd: &str, a: &Value) -> R
         "profile_ask_at_launch" => ok(core.set_ask_at_launch(arg(a, "ask")?).await?),
         "video_choices" => ok(crate::video::video_choices()),
         "player_stats" => ok(core.playback_stats()),
+        "addons_backup" => ok(core.addons_backup()),
+        "addons_backup_parse" => ok(crate::addon_backup::parse(&arg::<String>(a, "text")?).map_err(AppError::invalid)?),
         "compat_list" => ok(core.compat_entries()),
         "compat_forget" => {
             core.forget_compat(&arg::<String>(a, "codec")?);

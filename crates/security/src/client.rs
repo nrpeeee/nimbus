@@ -239,7 +239,7 @@ impl SafeHttpClient {
 }
 
 async fn read_limited(resp: reqwest::Response, max: usize, url: &Url) -> Result<Vec<u8>, SecurityError> {
-    if resp.content_length().is_some_and(|n| n as usize > max) {
+    if resp.content_length().is_some_and(|n| n > max as u64) {
         return Err(SecurityError::ResponseTooLarge { limit: max });
     }
     let mut out = Vec::new();

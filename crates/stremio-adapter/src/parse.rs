@@ -5,7 +5,7 @@ use nimbus_domain::{
     MediaDetails, MediaId, MediaSummary, MediaType, PosterShape, StreamDescriptor, StreamSource, SubtitleDescriptor, Video,
 };
 use nimbus_provider_api::{
-    CatalogDef, ProviderError, ProviderManifest, ProviderProtocol, Resource, ResourceDef, clean_headers, sanitize_image_url,
+    CatalogDef, ProviderError, ProviderManifest, ProviderProtocol, Resource, ResourceDef, clean_headers, sanitize_http_url, sanitize_image_url,
 };
 use serde_json::Value;
 
@@ -61,7 +61,13 @@ fn valid_provider_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
+/// A stream, subtitle or page address: the scheme is checked here, where it leads by the network policy.
 fn http_url(raw: Option<&str>) -> Option<String> {
+    sanitize_http_url(raw)
+}
+
+/// Artwork the UI will load: also refuses cloud-metadata hosts and credentials.
+fn art_url(raw: Option<&str>) -> Option<String> {
     sanitize_image_url(raw)
 }
 
@@ -128,7 +134,7 @@ pub fn parse_manifest(v: &Value) -> Result<ProviderManifest, ProviderError> {
         version,
         name,
         description: text(v, "description", 1_000),
-        logo: http_url(str_of(v, "logo")),
+        logo: art_url(str_of(v, "logo")),
         protocol: ProviderProtocol::Stremio,
         types,
         resources,
@@ -181,7 +187,7 @@ fn parse_summary(v: &Value, provider_id: &str) -> Option<MediaSummary> {
         id,
         media_type: media_type(v)?,
         name: text(v, "name", limits::MAX_NAME_LEN)?,
-        poster: http_url(str_of(v, "poster")),
+        poster: art_url(str_of(v, "poster")),
         poster_shape: str_of(v, "posterShape").and_then(PosterShape::parse).unwrap_or_default(),
         release_info: loose_text(v, "releaseInfo", 32).or_else(|| loose_text(v, "year", 16)),
         rating: rating(v),
@@ -243,8 +249,8 @@ pub fn parse_meta(v: &Value, provider_id: &str) -> Result<Option<MediaDetails>, 
         name: s.name,
         poster: s.poster,
         poster_shape: s.poster_shape,
-        background: http_url(str_of(m, "background")),
-        logo: http_url(str_of(m, "logo")),
+        background: art_url(str_of(m, "background")),
+        logo: art_url(str_of(m, "logo")),
         description: text(m, "description", limits::MAX_DESCRIPTION_LEN),
         release_info: s.release_info,
         runtime: text(m, "runtime", 32),
@@ -273,7 +279,7 @@ fn parse_video(v: &Value) -> Option<Video> {
         season,
         episode,
         released: text(v, "released", 40),
-        thumbnail: http_url(str_of(v, "thumbnail")),
+        thumbnail: art_url(str_of(v, "thumbnail")),
         overview: text(v, "overview", 2_000).or_else(|| text(v, "description", 2_000)),
     })
 }

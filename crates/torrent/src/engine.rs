@@ -65,8 +65,20 @@ pub struct TorrentEngine {
     upload_bps: Option<u32>,
     session: Arc<Session>,
     shared: Arc<Shared>,
-    /// Id of the torrent currently open.
-    current: tokio::sync::Mutex<Option<usize>>,
+    /// The torrent being played.
+    current: tokio::sync::Mutex<Option<Active>>,
+    /// Torrents replaced by a newer `open` whose player has not switched over yet. They keep serving until
+    /// `finish_switch` (or the next `open`/`close`), so switching quality doesn't cut the picture while the new
+    /// torrent is still looking for peers.
+    retired: tokio::sync::Mutex<Vec<Active>>,
+}
+
+struct Active {
+    id: usize,
+    /// The info hash it was opened with, lowercase.
+    hash: String,
+    /// The key of its entry in `Shared::routes`.
+    token: String,
 }
 
 impl TorrentEngine {
@@ -92,14 +104,24 @@ impl TorrentEngine {
         let shared = Arc::new(Shared { port, routes: Mutex::new(HashMap::new()) });
         tokio::spawn(accept_loop(listener, shared.clone()));
         tracing::info!(port, "torrent streaming ready");
-        Ok(Arc::new(Self { upload_bps: cfg.upload_bytes_per_sec, session, shared, current: tokio::sync::Mutex::new(None) }))
+        Ok(Arc::new(Self { upload_bps: cfg.upload_bytes_per_sec, session, shared, current: tokio::sync::Mutex::new(None), retired: tokio::sync::Mutex::new(Vec::new()) }))
     }
 
     async fn open_inner(&self, req: TorrentRequest) -> Result<TorrentStream, String> {
         if !http::is_info_hash(&req.info_hash) {
             return Err("The add-on gave an invalid torrent hash".into());
         }
-        self.close_inner().await;
+        // Anything still kept from the last switch is done with; what is playing now stays until the new one is ready.
+        self.drop_retired().await;
+        // Opening the same torrent again (a retry, another episode from a season pack) starts it afresh, as it always has.
+        let same = self.current.lock().await.as_ref().is_some_and(|a| a.hash == req.info_hash.to_ascii_lowercase());
+        if same {
+            let old = self.current.lock().await.take();
+            if let Some(a) = old {
+                self.remove_route(&a.token);
+                self.delete_torrent(a.id).await;
+            }
+        }
         let magnet = format!("magnet:?xt=urn:btih:{}", req.info_hash);
         let opts = AddTorrentOptions {
             overwrite: true,
@@ -122,7 +144,28 @@ impl TorrentEngine {
             AddTorrentResponse::Added(id, h) | AddTorrentResponse::AlreadyManaged(id, h) => (id, h),
             AddTorrentResponse::ListOnly(_) => return Err("Couldn't open the torrent".into()),
         };
-        *self.current.lock().await = Some(id);
+        match self.start_stream(&handle, &req).await {
+            Ok((stream, token)) => {
+                let old = self.current.lock().await.replace(Active { id, hash: req.info_hash.to_ascii_lowercase(), token });
+                if let Some(old) = old {
+                    self.retired.lock().await.push(old);
+                }
+                Ok(stream)
+            }
+            Err(e) => {
+                // Only the torrent this call started is cleaned up; what was playing goes on.
+                self.delete_torrent(id).await;
+                Err(e)
+            }
+        }
+    }
+
+    /// Wait for the torrent to be ready and publish the file to play. Returns the address and its route key.
+    async fn start_stream(
+        &self,
+        handle: &Arc<ManagedTorrent>,
+        req: &TorrentRequest,
+    ) -> Result<(TorrentStream, String), String> {
         tokio::time::timeout(OPEN_TIMEOUT, handle.wait_until_initialized())
             .await
             .map_err(|_| "The torrent took too long to start".to_owned())?
@@ -151,18 +194,39 @@ impl TorrentEngine {
         if let Ok(mut routes) = self.shared.routes.lock() {
             routes.insert(token.clone(), Route { handle: handle.clone(), file_idx: idx, len, mime });
         }
-        Ok(TorrentStream { url: format!("http://127.0.0.1:{}/t/{token}/{leaf}", self.shared.port), title: handle.name() })
+        let stream = TorrentStream { url: format!("http://127.0.0.1:{}/t/{token}/{leaf}", self.shared.port), title: handle.name() };
+        Ok((stream, token))
+    }
+
+    fn remove_route(&self, token: &str) {
+        if let Ok(mut routes) = self.shared.routes.lock() {
+            routes.remove(token);
+        }
+    }
+
+    async fn delete_torrent(&self, id: usize) {
+        if let Err(e) = self.session.delete(TorrentIdOrHash::Id(id), true).await {
+            tracing::warn!("couldn't remove torrent data: {e}");
+        }
+    }
+
+    /// Stop serving and delete the torrents a newer `open` replaced.
+    async fn drop_retired(&self) {
+        let old: Vec<Active> = std::mem::take(&mut *self.retired.lock().await);
+        for a in old {
+            self.remove_route(&a.token);
+            self.delete_torrent(a.id).await;
+        }
     }
 
     async fn close_inner(&self) {
         if let Ok(mut routes) = self.shared.routes.lock() {
             routes.clear();
         }
-        let id = self.current.lock().await.take();
-        if let Some(id) = id
-            && let Err(e) = self.session.delete(TorrentIdOrHash::Id(id), true).await
-        {
-            tracing::warn!("couldn't remove torrent data: {e}");
+        let current = self.current.lock().await.take();
+        let retired = std::mem::take(&mut *self.retired.lock().await);
+        for id in current.into_iter().chain(retired).map(|a| a.id) {
+            self.delete_torrent(id).await;
         }
     }
 }
@@ -170,12 +234,12 @@ impl TorrentEngine {
 impl TorrentBackend for TorrentEngine {
     fn open<'a>(&'a self, request: TorrentRequest) -> BoxFuture<'a, Result<TorrentStream, String>> {
         Box::pin(async move {
-            let opened = self.open_inner(request).await;
-            if opened.is_err() {
-                self.close_inner().await; // don't leave a half-started torrent downloading
-            }
-            opened
+            self.open_inner(request).await
         })
+    }
+
+    fn finish_switch<'a>(&'a self) -> BoxFuture<'a, ()> {
+        Box::pin(self.drop_retired())
     }
 
     fn close<'a>(&'a self) -> BoxFuture<'a, ()> {
@@ -199,7 +263,15 @@ async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
         if !peer.ip().is_loopback() {
             continue;
         }
-        let Ok(permit) = permits.clone().try_acquire_owned() else { continue };
+        let Ok(permit) = permits.clone().try_acquire_owned() else {
+            // Every slot is busy: say so instead of just closing the connection.
+            tokio::spawn(async move {
+                let mut sock = sock;
+                let busy = b"HTTP/1.1 503 Service Unavailable\r\nretry-after: 1\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+                let _ = tokio::time::timeout(Duration::from_secs(2), sock.write_all(busy)).await;
+            });
+            continue;
+        };
         let shared = shared.clone();
         tokio::spawn(async move {
             let _permit = permit;

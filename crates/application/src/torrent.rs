@@ -28,8 +28,13 @@ pub struct TorrentStream {
 pub type TorrentFactory = std::sync::Arc<dyn Fn() -> BoxFuture<'static, Result<std::sync::Arc<dyn TorrentBackend>, String>> + Send + Sync>;
 
 pub trait TorrentBackend: Send + Sync {
-    /// Start streaming one file. Replaces (and cleans up) whatever was open before.
+    /// Start streaming one file. What was open before keeps serving, so the player can carry on with it while this
+    /// one looks for peers (and if this fails, nothing is lost); [`finish_switch`](Self::finish_switch) removes it.
     fn open<'a>(&'a self, request: TorrentRequest) -> BoxFuture<'a, Result<TorrentStream, String>>;
-    /// Stop the current torrent and delete its data.
+    /// The player has switched to the stream the last `open` returned: clean up the one it replaced.
+    fn finish_switch<'a>(&'a self) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+    /// Stop everything (the playing torrent and any not yet cleaned up) and delete the data.
     fn close<'a>(&'a self) -> BoxFuture<'a, ()>;
 }

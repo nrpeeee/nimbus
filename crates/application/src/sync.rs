@@ -40,6 +40,23 @@ pub trait SecretStore: Send + Sync {
     fn delete(&self, key: &str);
 }
 
+// The platform keystore can block (the OS keyring waits on an unlock prompt or a slow daemon), so it is never called
+// on an async worker directly.
+async fn secret_get(s: &Arc<dyn SecretStore>, key: &'static str) -> Option<String> {
+    let s = s.clone();
+    tokio::task::spawn_blocking(move || s.get(key)).await.ok().flatten()
+}
+
+async fn secret_set(s: &Arc<dyn SecretStore>, key: &'static str, value: String) -> Result<(), String> {
+    let s = s.clone();
+    tokio::task::spawn_blocking(move || s.set(key, &value)).await.map_err(|e| e.to_string())?
+}
+
+async fn secret_delete(s: &Arc<dyn SecretStore>, key: &'static str) {
+    let s = s.clone();
+    let _ = tokio::task::spawn_blocking(move || s.delete(key)).await;
+}
+
 /// Secrets in memory only (tests; platforms without a keystore sign in each launch).
 #[derive(Default)]
 pub struct MemorySecrets(Mutex<HashMap<String, String>>);
@@ -219,8 +236,8 @@ impl AppCore {
         let (snap, mut pending) = self.db(|s| Ok((s.sync_snapshot()?, s.outbox_len()?))).await?;
         // Other profiles' changes count once this server syncs them (until then they wait without being "pending").
         if prefs.signed_in && prefs.info.as_ref().is_some_and(|i| i.config.supports(FEATURE_PROFILES)) {
-            for id in self.extra_profile_ids() {
-                if let Ok(store) = self.store_for_profile(&id) {
+            for id in self.extra_profile_ids_blocking().await {
+                if let Ok(store) = self.store_for_profile_blocking(&id).await {
                     pending += Self::run_on(store, |s| s.outbox_len()).await.unwrap_or(0);
                 }
             }
@@ -379,7 +396,7 @@ impl AppCore {
         }
         registered.map_err(sync_err)?;
         let account = client.account(&info, &tokens.access_token, device).await.map_err(sync_err)?;
-        secrets.set(REFRESH_SECRET, &refresh).map_err(|e| AppError::new(ErrorCode::Storage, format!("can't save the sign-in: {e}")))?;
+        secret_set(&secrets, REFRESH_SECRET, refresh.to_string()).await.map_err(|e| AppError::new(ErrorCode::Storage, format!("can't save the sign-in: {e}")))?;
         self.rt().tokens = Some(tokens);
         // Merge this device's whole library into the account.
         let fields = sync_fields(&self.main_settings().await?);
@@ -405,7 +422,7 @@ impl AppCore {
     async fn local_sign_out(&self, reason: Option<String>, rotate_device: bool) -> AppResult<()> {
         let secrets = self.rt().platform.as_ref().map(|p| p.secrets.clone());
         if let Some(s) = secrets {
-            s.delete(REFRESH_SECRET);
+            secret_delete(&s, REFRESH_SECRET).await;
         }
         let mut prefs = self.sync_prefs().await?;
         prefs.signed_in = false;
@@ -453,7 +470,7 @@ impl AppCore {
             return Ok((info, t.access_token, device));
         }
         let secrets = secrets.ok_or_else(|| AppError::invalid("sync isn't available"))?;
-        let Some(refresh) = secrets.get(REFRESH_SECRET) else {
+        let Some(refresh) = secret_get(&secrets, REFRESH_SECRET).await else {
             self.local_sign_out(Some("Sign in again to keep syncing.".into()), false).await?;
             return Err(AppError::new(ErrorCode::Provider, "not signed in to sync"));
         };
@@ -462,7 +479,7 @@ impl AppCore {
                 if let Some(r) = &t.refresh_token
                     && *r != refresh
                 {
-                    secrets.set(REFRESH_SECRET, r).map_err(|e| AppError::new(ErrorCode::Storage, e))?;
+                    secret_set(&secrets, REFRESH_SECRET, r.clone()).await.map_err(|e| AppError::new(ErrorCode::Storage, e))?;
                 }
                 let token = t.access_token.clone();
                 self.rt().tokens = Some(t);
@@ -616,8 +633,8 @@ impl AppCore {
         if self.db(|s| s.get_pref::<bool>(PROFILE_SYNC_KEY)).await? == Some(true) {
             return Ok(());
         }
-        for id in self.extra_profile_ids() {
-            let store = self.store_for_profile(&id)?;
+        for id in self.extra_profile_ids_blocking().await {
+            let store = self.store_for_profile_blocking(&id).await?;
             Self::run_on(store, |s| {
                 let fields = s.get_pref::<crate::Settings>(SETTINGS_KEY)?.map(|st| sync_fields(&st)).unwrap_or_default();
                 s.enqueue_full_upload(&fields)
@@ -678,8 +695,8 @@ impl AppCore {
         // each extra profile's. Against a server without profiles, their changes simply wait in their queues.
         self.push_store(self.store.clone(), None, profiles_ok).await?;
         if profiles_ok {
-            for id in self.extra_profile_ids() {
-                let store = self.store_for_profile(&id).map_err(SyncFailure::App)?;
+            for id in self.extra_profile_ids_blocking().await {
+                let store = self.store_for_profile_blocking(&id).await.map_err(SyncFailure::App)?;
                 self.push_store(store, Some(id), profiles_ok).await?;
             }
         }
@@ -714,12 +731,12 @@ impl AppCore {
                 self.apply_remote_profiles(remote_profiles).await?;
             }
             let active = self.active_profile_id();
-            let known: std::collections::HashSet<String> = self.extra_profile_ids().into_iter().collect();
+            let known: std::collections::HashSet<String> = self.extra_profile_ids_blocking().await.into_iter().collect();
             for (id, records) in by_profile {
                 let store = if id == crate::profiles::DEFAULT_ID {
                     self.store.clone()
                 } else if known.contains(&id) {
-                    self.store_for_profile(&id).map_err(SyncFailure::App)?
+                    self.store_for_profile_blocking(&id).await.map_err(SyncFailure::App)?
                 } else {
                     // A profile this device doesn't have (removed here, or one past the per-device limit).
                     continue;

@@ -83,6 +83,7 @@ pub fn parse_tracks(json: &str) -> Vec<Track> {
                 codec: t.get("codec").and_then(|v| v.as_str()).map(str::to_owned),
                 selected: t.get("selected").and_then(|v| v.as_bool()).unwrap_or(false),
                 external: t.get("external").and_then(|v| v.as_bool()).unwrap_or(false),
+                source: t.get("external-filename").and_then(|v| v.as_str()).map(str::to_owned),
             })
         })
         .collect()
@@ -102,6 +103,7 @@ mod tests {
             codec: None,
             selected,
             external: false,
+            source: None,
         };
         let prefs: Vec<String> = vec!["en".into(), "eng".into()];
         // Japanese is playing and English is tagged: switch to English.

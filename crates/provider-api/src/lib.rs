@@ -152,15 +152,28 @@ pub trait MediaProvider: Send + Sync {
     async fn get_subtitles(&self, target: &PlayableRef) -> Result<Vec<SubtitleDescriptor>, ProviderError>;
 }
 
-/// Only image URLs with http(s) schemes reach the UI. Anything else
-/// (`javascript:`, `file:`, data blobs) is dropped.
-pub fn sanitize_image_url(raw: Option<&str>) -> Option<String> {
+/// Only http(s) URLs pass (a stream, subtitle or page address). Anything else (`javascript:`, `file:`, data blobs) is
+/// dropped. Where the address leads is the network policy's business later, which reports a blocked stream to the
+/// user instead of hiding it, so this checks the scheme and length only.
+pub fn sanitize_http_url(raw: Option<&str>) -> Option<String> {
     let raw = raw?.trim();
     if raw.len() > nimbus_domain::limits::MAX_URL_LEN {
         return None;
     }
     let lower = raw.get(..8).unwrap_or(raw).to_ascii_lowercase();
     (lower.starts_with("https://") || lower.starts_with("http://")).then(|| raw.to_owned())
+}
+
+/// Only image URLs with http(s) schemes reach the UI. Anything else
+/// (`javascript:`, `file:`, data blobs) is dropped, as are URLs aimed at cloud-metadata hosts or carrying credentials.
+/// The UI fetches artwork itself, outside the network policy, so this is the one place those are stopped.
+pub fn sanitize_image_url(raw: Option<&str>) -> Option<String> {
+    let raw = raw?.trim();
+    if raw.len() > nimbus_domain::limits::MAX_URL_LEN {
+        return None;
+    }
+    let lower = raw.get(..8).unwrap_or(raw).to_ascii_lowercase();
+    ((lower.starts_with("https://") || lower.starts_with("http://")) && !nimbus_security::is_never_allowed_url(raw)).then(|| raw.to_owned())
 }
 
 /// Validate provider-requested playback headers, dropping any that fail.
@@ -215,6 +228,13 @@ mod tests {
         assert_eq!(sanitize_image_url(Some("javascript:alert(1)")), None);
         assert_eq!(sanitize_image_url(Some("data:image/png;base64,AAA")), None);
         assert_eq!(sanitize_image_url(None), None);
+        assert_eq!(sanitize_image_url(Some("http://169.254.169.254/latest/meta-data")), None);
+        assert_eq!(sanitize_image_url(Some("http://metadata.google.internal/x.png")), None);
+        assert_eq!(sanitize_image_url(Some("https://user:pw@a/b.jpg")), None);
+        assert_eq!(sanitize_image_url(Some("http://0.0.0.0/x.png")), None);
+        // A stream aimed at a metadata address still reaches the policy, which reports it as blocked.
+        assert_eq!(sanitize_http_url(Some("http://169.254.169.254/x")), Some("http://169.254.169.254/x".into()));
+        assert_eq!(sanitize_http_url(Some("javascript:alert(1)")), None);
     }
 
     #[test]

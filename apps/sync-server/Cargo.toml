@@ -4,6 +4,7 @@ description = "Nimbus account sync service: Axum + PostgreSQL behind an OpenID C
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [lib]
 name = "nimbus_sync_server"
@@ -13,7 +14,6 @@ name = "nimbus-sync-server"
 path = "src/main.rs"
 
 [dependencies]
-nimbus-domain.workspace = true
 nimbus-security.workspace = true
 nimbus-sync-protocol.workspace = true
 axum.workspace = true
@@ -39,6 +39,7 @@ testing = ["dep:nimbus-test-fixtures"]
 [dev-dependencies]
 nimbus-sync-server = { path = ".", features = ["testing"] }
 nimbus-test-fixtures.workspace = true
+nimbus-domain.workspace = true
 futures.workspace = true
 base64.workspace = true
 hmac-sha256 = "1.1"
