@@ -12,7 +12,7 @@ Notable changes per release. Dates are when the tag was created. Versions follow
 - README: install section, a clearer verified-versus-built status table, refreshed screenshots.
 - The cargo-about license template and config moved to `scripts/about/`.
 
-## 0.3.2 (2026-11-26)
+## 0.3.2 (Nov 26, 2026)
 
 ### Changed
 - Playback: one start-up at a time (the newest request wins, and Stop cancels a start-up); the player only receives headers that survive a cross-origin redirect.
@@ -24,7 +24,7 @@ Notable changes per release. Dates are when the tag was created. Versions follow
 - Dependencies: rusqlite 0.43; two unfixable audit advisories are explicitly ignored.
 - CI: frontend tests and `cargo audit` added; the release job no longer uses a build cache.
 
-## 0.3.1 (2026-11-05)
+## 0.3.1 (Nov 5, 2026)
 
 ### Fixed
 - Sync: several fixes from an end-to-end run against Docker and Keycloak.
@@ -32,6 +32,6 @@ Notable changes per release. Dates are when the tag was created. Versions follow
 ### Changed
 - US English spelling throughout; dates and times use en-US with a 12-hour clock.
 
-## 0.3.0 (2026-11-05)
+## 0.3.0 (Nov 5, 2026)
 
 First tagged release: Windows installer and portable zip, Linux `.deb`, `.rpm` and `.AppImage`, built-in updater with signed updates, release notes with a download guide.
