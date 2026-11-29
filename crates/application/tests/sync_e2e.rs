@@ -127,6 +127,9 @@ async fn library_progress_and_settings_follow_the_account() {
     // Conflicting edits: the later one wins wherever it arrives first.
     desktop.set_favorite(MediaType::Series, &id("nmock:101"), false).await.unwrap();
     tokio::time::sleep(Duration::from_millis(20)).await;
+    // The TV already has it saved, and saving again records nothing, so it removes and re-adds: a real, later edit.
+    tv.set_favorite(MediaType::Series, &id("nmock:101"), false).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
     tv.set_favorite(MediaType::Series, &id("nmock:101"), true).await.unwrap();
     tv.sync_now().await.unwrap();
     desktop.sync_now().await.unwrap(); // its older removal is superseded
