@@ -2,23 +2,23 @@
 
 Notable changes per release. Dates are when the tag was created. Versions follow [Semantic Versioning](https://semver.org/); while Nimbus is 0.x, any release may change behavior.
 
-## Unreleased
-
-### Changed
-- Security and correctness pass over the provider API, network policy, Stremio add-on parsing, stream ranking, sync client and protocol, and torrent streaming. Highlights: stricter URL, header and redirect checks; add-on catalogs, stream hashes and tracker lists are validated before use; the sync sign-in page for a device code must be on the identity provider's own domain; opening the same torrent as hex and as base32 no longer deletes the one that is playing; range requests and Host headers are parsed more strictly.
-- The test provider rejects unknown catalogs and mismatched video ids, and exits with a clear error on a bad command-line value instead of ignoring it. `--public-ip` now accepts IPv6.
-
-## 0.4.0 (Nov 28, 2026)
+## 0.4.0 (Nov 29, 2026)
 
 ### Added
 - Discord Rich Presence: an optional "Watching Nimbus" status with the poster, title and a progress bar while something plays. On by default; switch it off under Settings → Playback → Discord Rich Presence. The setting syncs with your account.
 - Chromecast casting from the desktop player, with a cast button in the player controls.
 - Android: add-on backup and restore.
+- Library: the Continue watching tab has the same hover X as Home, to hide a title from it.
 - Linux: video renders inside the app window (mpv's render API into a GTK GL area) with the Nimbus controls on top. Tested only with software GL in a sandbox; set `NIMBUS_SEPARATE_PLAYER_WINDOW=1` to get the old separate mpv window back.
 
 ### Changed
 - A broad hardening pass: playback (volume and mute now carry across titles, player events stay in order, position handling is overflow-safe), profiles and PINs, sync (settings that stay on one device are never overwritten by the account), the local library (favorites, history and Continue Watching edge cases), add-on parsing, subtitles, updates, and Android focus and list handling.
 - README: install section, a clearer verified-versus-built status table, refreshed screenshots.
+- Security and correctness pass over the provider API, network policy, Stremio add-on parsing, stream ranking, sync client and protocol, and torrent streaming. Highlights: stricter URL, header and redirect checks; add-on catalogs, stream hashes and tracker lists are validated before use; the sync sign-in page for a device code must be on the identity provider's own domain; opening the same torrent as hex and as base32 no longer deletes the one that is playing; range requests and Host headers are parsed more strictly.
+- The test provider rejects unknown catalogs and mismatched video ids, and exits with a clear error on a bad command-line value instead of ignoring it. `--public-ip` now accepts IPv6.
+- Progress hints ("can take up to 40 seconds") and other status messages now use the same toast as every other message, with a warning style and a more readable background, instead of printing inside pages and menus.
+- Docs: a root `SECURITY.md`, a pull request template, a note on regenerating the Kotlin bindings, and test screenshots that use the built-in test provider.
+- CI: the Android job caches Gradle downloads.
 - The cargo-about license template and config moved to `scripts/about/`.
 
 ## 0.3.2 (Nov 26, 2026)
