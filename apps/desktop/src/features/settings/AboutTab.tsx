@@ -43,9 +43,12 @@ export function AboutTab({ status, engine, crashes, install, updater, report }: 
   return (
     <>
       <div className="card set-group">
-        <h2>About</h2>
+        <h2>About Nimbus</h2>
+        <p className="faint" style={{ margin: '0 0 14px', maxWidth: 560 }}>
+          Nimbus keeps your library and watch history on this device. Add-ons bring the catalogs, and you pick what to play. Sync is optional and runs through a server you host yourself. Nimbus is free software under the GPL.
+        </p>
         <dl className="kv">
-          <dt>Player engine</dt>
+          <dt>Player</dt>
           <dd style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             {engine.data && <i className={`dot${engine.data.available ? '' : ' off'}`} />}
             {engine.data?.detail ?? '…'}
@@ -76,8 +79,8 @@ export function AboutTab({ status, engine, crashes, install, updater, report }: 
               </dd>
             </>
           )}
-          <dt>Data folder</dt><dd>{status.data ? <Masked value={status.data.dataDir} /> : '…'}</dd>
-          <dt>Device ID</dt><dd>{status.data ? <Masked value={status.data.deviceId} /> : '…'}</dd>
+          <dt>Your data</dt><dd>{status.data ? <Masked value={status.data.dataDir} /> : '…'}</dd>
+          <dt>This device</dt><dd>{status.data ? <Masked value={status.data.deviceId} /> : '…'}</dd>
           <dt>Crash reports</dt>
           <dd style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             {crashes.data?.length && crashes.data[0] ? (
@@ -92,7 +95,7 @@ export function AboutTab({ status, engine, crashes, install, updater, report }: 
                 <button className="btn sm ghost" onClick={() => api.clearCrashReports().then(crashes.reload).catch(() => toast('error', 'Could not delete the crash reports'))}>Delete all</button>
               </>
             ) : (
-              <span className="faint">None. Reports stay on this device and are never sent anywhere.</span>
+              <span className="faint">None so far. Crash reports stay on this device and are never sent anywhere.</span>
             )}
           </dd>
           <dt>Diagnostics</dt>
@@ -109,7 +112,7 @@ export function AboutTab({ status, engine, crashes, install, updater, report }: 
                 <span className="faint path-short" title="Saved in the app's data folder">{shortPath(reportFile)}</span>
               </>
             ) : (
-              <span className="faint">System and graphics info, player stats, add-on health and recent logs, with tokens and private addresses removed. Nothing is sent anywhere.</span>
+              <span className="faint">Something not working? This bundles system and graphics info, player stats, add-on health and recent logs, with tokens and private addresses removed. You can read it before you save it, and nothing is sent anywhere.</span>
             )}
             {reportOpen && <ReportDialog onClose={() => setReportOpen(false)} onSaved={setReportFile} />}
           </dd>

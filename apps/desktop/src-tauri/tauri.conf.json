@@ -36,7 +36,7 @@
     "publisher": "nrpe",
     "copyright": "Copyright (c) 2026 nrpe",
     "license": "GPL-3.0-or-later",
-    "shortDescription": "Local-first media discovery and playback",
+    "shortDescription": "A media app that keeps your library on your own devices",
     "linux": {
       "deb": { "depends": ["libmpv2"] },
       "rpm": { "depends": ["libmpv.so.2()(64bit)"] }

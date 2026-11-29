@@ -20,12 +20,13 @@ Nimbus doesn't come with any content. Open **Add-ons** and paste the URL of a St
 cargo run -p nimbus-test-fixtures     # serves http://127.0.0.1:7878
 ```
 
-Then add `http://127.0.0.1:7878/stremio/manifest.json` under **Add-ons**.
+Then add `http://127.0.0.1:7878/stremio/manifest.json` under **Add-ons**. Add `--lan` (or `--public-ip <address>`, IPv4 or IPv6) to reach it from another device, and `--idp 7879` to also run a test sign-in provider for trying sync. See [Account sync](docs/SYNC.md).
 
 ## What it does
 
 - **Browse and discover:** Home, Discover with genre filters, search, and a Library with your saved titles, history and Continue Watching. Customize Home lets you reorder or hide rows.
 - **Sources you can understand:** every title lists its sources ranked by quality and language, and by how well the file size fits your connection. The reasons are shown under "Why this order". If a source fails, Nimbus can fall back to the next one.
+- **Torrent sources:** add-ons that list a torrent can play too, through a built-in engine that downloads only the file you're watching and clears it when you stop. Peers can see your IP address, so you can cap uploads or bind it to a VPN adapter; see [Playback](docs/PLAYBACK.md#torrent-streaming-desktop-and-android-tv).
 - **A real player:** libmpv inside the app window with hardware decoding, Up next, a stats overlay (press **I**), subtitle and audio options, and subtitle delay you can remember per language.
 - **Profiles:** each person gets their own library, history and settings, with an optional PIN.
 - **Casting and Discord:** cast to a Chromecast, and show a "Watching Nimbus" status in Discord if you want it (off any time in Settings → Playback).
@@ -54,16 +55,12 @@ Nimbus is an early release. **Verified** below means it has run on real hardware
 
 | | |
 |---|---|
-| ![Home](docs/screenshots/home.webp) | ![Details](docs/screenshots/details.webp) |
-| **Home:** Continue Watching and catalogs from your add-ons | **Details:** a title's page, with sources ranked and explained |
-| ![Discover](docs/screenshots/discover.webp) | ![Library](docs/screenshots/library.webp) |
-| **Discover:** every catalog your add-ons offer, with genre filters | **Library:** Continue Watching, saved titles and history, all stored on the device |
+| ![Discover](docs/screenshots/discover.webp) | ![Details](docs/screenshots/details.webp) |
+| **Discover:** every catalog your add-ons offer, with genre filters | **Details:** a title's page, with sources ranked and explained |
 | ![Add-ons](docs/screenshots/addons.webp) | ![Local network approval](docs/screenshots/local-network-prompt.webp) |
 | **Add-ons:** health, priority order, backup and restore; URLs hidden by default | **Local addresses need your OK:** add-ons can't reach your network unless you allow it |
-| ![Profiles](docs/screenshots/profiles.webp) | ![Playback settings](docs/screenshots/settings-playback.webp) |
-| **Profiles:** your own library, history and settings for each person | **Playback settings:** including the Discord switch |
-| ![Player with playback stats](docs/screenshots/player.webp) | |
-| **Player:** libmpv in the app window, hardware decoding and the stats overlay | |
+| ![Profiles](docs/screenshots/profiles.webp) | ![Player with playback stats](docs/screenshots/player.webp) |
+| **Profiles:** your own library, history and settings for each person | **Player:** libmpv in the app window, hardware decoding and the stats overlay |
 
 <sub>The screenshots use the test provider's made-up catalog. There are no Android screenshots yet.</sub>
 
@@ -125,6 +122,7 @@ crates/
   stream-resolver     compatibility checks and deterministic, explained ranking
   playback-contract   Player trait, events, progress throttle
   playback-mpv        libmpv adapter (desktop)
+  torrent             BitTorrent streaming engine: a loopback HTTP server for the file being played
   local-store         SQLite schema, repositories, outbox
   application         AppCore: the use cases every client calls, plus the command table and sync engine
   sync-protocol       sync wire types and the conflict rules both sides apply

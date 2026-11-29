@@ -2,6 +2,12 @@
 
 Notable changes per release. Dates are when the tag was created. Versions follow [Semantic Versioning](https://semver.org/); while Nimbus is 0.x, any release may change behavior.
 
+## Unreleased
+
+### Changed
+- Security and correctness pass over the provider API, network policy, Stremio add-on parsing, stream ranking, sync client and protocol, and torrent streaming. Highlights: stricter URL, header and redirect checks; add-on catalogs, stream hashes and tracker lists are validated before use; the sync sign-in page for a device code must be on the identity provider's own domain; opening the same torrent as hex and as base32 no longer deletes the one that is playing; range requests and Host headers are parsed more strictly.
+- The test provider rejects unknown catalogs and mismatched video ids, and exits with a clear error on a bad command-line value instead of ignoring it. `--public-ip` now accepts IPv6.
+
 ## 0.4.0 (Nov 28, 2026)
 
 ### Added

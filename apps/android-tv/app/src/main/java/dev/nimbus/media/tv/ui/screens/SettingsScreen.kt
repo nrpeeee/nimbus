@@ -307,8 +307,9 @@ private fun About(status: AppStatus?) {
     }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Nimbus ${appVersion ?: status?.version ?: ""} · Android TV · ${dev.nimbus.media.tv.player.Players.engine}", color = Neon.c.text2)
+        Text("Your library and history stay on this TV. Sync is optional and runs through a server you host.", color = Neon.c.muted, style = MaterialTheme.typography.bodySmall)
         status?.let {
-            Text("Device ${it.deviceId.take(8)} · data stays on this device", color = Neon.c.muted, style = MaterialTheme.typography.bodySmall)
+            Text("This device: ${it.deviceId.take(8)}", color = Neon.c.muted, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
