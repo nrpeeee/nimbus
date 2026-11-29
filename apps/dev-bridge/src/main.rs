@@ -486,8 +486,16 @@ mod tests {
         }
 
         shutdown_tx.send(true).unwrap();
-        let eof = timeout(Duration::from_secs(2), client.read(&mut buf)).await.unwrap().unwrap();
-        assert_eq!(eof, 0);
+        // The response is chunked, so the closing "0\r\n\r\n" chunk can arrive before the connection closes: read until EOF.
+        let mut tail = Vec::new();
+        loop {
+            let n = timeout(Duration::from_secs(2), client.read(&mut buf)).await.unwrap().unwrap();
+            if n == 0 {
+                break;
+            }
+            tail.extend_from_slice(&buf[..n]);
+        }
+        assert!(tail.is_empty() || tail.ends_with(b"0\r\n\r\n"), "unexpected data after shutdown: {tail:?}");
         timeout(Duration::from_secs(2), server).await.unwrap().unwrap();
     }
 }
