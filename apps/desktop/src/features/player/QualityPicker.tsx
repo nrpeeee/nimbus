@@ -4,6 +4,7 @@ import { useEffect, useState, type HTMLAttributes } from 'react'
 import { api } from '../../services/api'
 import { fmtSize, resolutionLabel } from '../../services/format'
 import type { NowPlayingInfo, RankedStream } from '../../services/types'
+import { useBusyToast } from '../../app/state'
 import { Spinner } from '../../components/ui'
 import * as Icon from '../../components/Icons'
 
@@ -48,6 +49,7 @@ export function QualityPicker({ np, positionMs, onClose, fail, controlsProps }: 
   const [streams, setStreams] = useState<RankedStream[] | null>(null)
   const [error, setError] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
+  useBusyToast(!!busy, 'Starting… the current quality keeps playing until the new one is ready. Torrents can take up to a minute to find peers.')
 
   useEffect(() => {
     let live = true
@@ -88,7 +90,6 @@ export function QualityPicker({ np, positionMs, onClose, fail, controlsProps }: 
       <h2><Icon.Quality aria-hidden="true" /> Quality</h2>
       {!streams && !error && <div className="center" style={{ padding: 16 }}><Spinner small /></div>}
       {error && <p className="muted">Couldn't load the other sources.</p>}
-      {busy && <p className="muted" style={{ margin: '4px 10px 8px', fontSize: 12 }}>Starting… the current quality keeps playing until the new one is ready. Torrents can take up to a minute to find peers.</p>}
       {streams && choices.length === 0 && <p className="muted">No other sources for this title.</p>}
       {choices.map((c) => (
         <button key={c.key} className={`track-opt${c.current ? ' on' : ''}`} onClick={() => pick(c)} aria-pressed={c.current} disabled={!!busy && busy !== c.key}>

@@ -49,30 +49,52 @@ export function useAppEvents(cb: Listener) {
 }
 
 // ───────── toasts ─────────
-interface Toast { id: number; kind: 'ok' | 'error' | 'info'; text: string }
-const ToastCtx = createContext<(kind: Toast['kind'], text: string) => void>(() => {})
+type ToastKind = 'ok' | 'info' | 'warn' | 'error'
+interface Toast { id: number; kind: ToastKind; text: string }
+type PushToast = (kind: ToastKind, text: string, ms?: number) => number
+const ToastCtx = createContext<PushToast>(() => 0)
+const DismissCtx = createContext<(id: number) => void>(() => {})
 export const useToast = () => useContext(ToastCtx)
+
+/**
+ * Show a message while something is in progress ("Finding a working source… can take up to 40 seconds") and
+ * remove it when the work ends. Messages like this used to be printed inline, where they landed in the middle of a
+ * title's description or inside a menu. Every message now uses the same toast, so they all look and read alike.
+ */
+export function useBusyToast(busy: boolean, text: string, kind: ToastKind = 'info') {
+  const push = useContext(ToastCtx)
+  const dismiss = useContext(DismissCtx)
+  useEffect(() => {
+    if (!busy) return
+    const id = push(kind, text, 120_000)
+    return () => dismiss(id)
+  }, [busy, text, kind, push, dismiss])
+}
 
 function Toasts({ children }: { children: ReactNode }) {
   const [list, setList] = useState<Toast[]>([])
-  const push = useCallback((kind: Toast['kind'], text: string) => {
+  const dismiss = useCallback((id: number) => setList((l) => l.filter((t) => t.id !== id)), [])
+  const push = useCallback<PushToast>((kind, text, ms) => {
     const id = Date.now() + Math.random()
     setList((l) => [...l.slice(-3), { id, kind, text }])
-    setTimeout(() => setList((l) => l.filter((t) => t.id !== id)), kind === 'error' ? 7000 : 3500)
+    setTimeout(() => setList((l) => l.filter((t) => t.id !== id)), ms ?? (kind === 'error' ? 7000 : kind === 'warn' ? 6000 : 3500))
+    return id
   }, [])
   return (
     <ToastCtx.Provider value={push}>
+      <DismissCtx.Provider value={dismiss}>
       {children}
       {/* Present from the start: a live region added together with its content is often not announced. */}
       <div className="toasts" aria-live="polite">
         {list.map((t) => (
           <div key={t.id} className={`toast ${t.kind}`} role={t.kind === 'error' ? 'alert' : 'status'}>
-            <span aria-hidden="true" style={{ display: 'contents' }}>{t.kind === 'error' ? <Icon.Alert /> : t.kind === 'ok' ? <Icon.Check /> : <Icon.Info />}</span>
+            <span aria-hidden="true" style={{ display: 'contents' }}>{t.kind === 'error' || t.kind === 'warn' ? <Icon.Alert /> : t.kind === 'ok' ? <Icon.Check /> : <Icon.Info />}</span>
             <span>{t.text}</span>
             <button className="x" onClick={() => setList((l) => l.filter((x) => x.id !== t.id))} aria-label="Dismiss"><Icon.X width={15} /></button>
           </div>
         ))}
       </div>
+      </DismissCtx.Provider>
     </ToastCtx.Provider>
   )
 }
@@ -163,7 +185,7 @@ function PlayerProvider({ children }: { children: ReactNode }) {
 
   useAppEvents((e) => {
     // Something Nimbus did on its own (for example switching to another source).
-    if (e.kind === 'notice') return toast('ok', e.message)
+    if (e.kind === 'notice') return toast('info', e.message)
     if (e.kind !== 'player') return
     const ev = e.event
     setView((v) => {

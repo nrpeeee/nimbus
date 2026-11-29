@@ -3,7 +3,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, isAppError } from '../../services/api'
 import { episodeLabel, fmtDate, fmtTime, pct, typeLabel } from '../../services/format'
 import type { MediaType, PlayableRef, Video } from '../../services/types'
-import { useAppEvents, useAsync, usePlaybackSession, usePlayerActions, useSettings, useToast } from '../../app/state'
+import { useAppEvents, useAsync, usePlaybackSession, usePlayerActions, useSettings, useBusyToast, useToast } from '../../app/state'
 import { Art, DetailsSkeleton, ErrorNotice, MetaLine, Rating, Spinner } from '../../components/ui'
 import { onTabKeys } from '../../components/a11y'
 import * as Icon from '../../components/Icons'
@@ -27,6 +27,7 @@ export function DetailsPage() {
   const nav = useNavigate()
   const [drawer, setDrawer] = useState<DrawerState | null>(null)
   const [quickBusy, setQuickBusy] = useState(false)
+  useBusyToast(quickBusy, 'Finding a working source… slow providers can take up to 40 seconds.')
   const [favBusy, setFavBusy] = useState(false)
   const autoPlayed = useRef(false)
 
@@ -166,7 +167,6 @@ export function DetailsPage() {
               <Icon.Heart /> {view.data!.favorite ? 'In library' : 'Add to library'}
             </button>
           </div>
-          {quickBusy && <p className="muted" role="status" style={{ margin: '8px 0 0' }}>Finding a working source… slow providers can take up to 40 seconds.</p>}
           {!isSeries && movieProgress && !movieProgress.completed && movieProgress.positionMs > 0 && (
             <div className="resume-meter">
               <div className="bar"><span style={{ width: `${pct(movieProgress.positionMs, movieProgress.durationMs)}%` }} /></div>

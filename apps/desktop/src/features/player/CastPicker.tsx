@@ -3,6 +3,7 @@ import { useEffect, useState, type HTMLAttributes } from 'react'
 import { castService, type CastDevice } from '../../services/cast'
 import type { NowPlayingInfo } from '../../services/types'
 import { fmtTime } from '../../services/format'
+import { useBusyToast } from '../../app/state'
 import { Spinner } from '../../components/ui'
 import * as Icon from '../../components/Icons'
 import { castErrorMessage, castTo, startDiscovery, stopCasting, stopDiscovery, useCast } from './cast'
@@ -16,6 +17,7 @@ export function CastPicker({ np, positionMs, onClose, fail, controlsProps }: {
 }) {
   const { devices, active } = useCast()
   const [busy, setBusy] = useState<string | null>(null)
+  useBusyToast(!!busy, "Connecting… TVs can't play every format, so some videos won't start.")
   const [searching, setSearching] = useState(true)
 
   // Look for devices while the menu is open (not needed once one is chosen).
@@ -73,7 +75,6 @@ export function CastPicker({ np, positionMs, onClose, fail, controlsProps }: {
           {busy === d.id && <Spinner small />}
         </button>
       ))}
-      {busy && <p className="muted" style={{ margin: '4px 10px 8px', fontSize: 12 }}>Connecting… TVs can't play every format, so some videos won't start.</p>}
     </div>
   )
 }
