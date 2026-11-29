@@ -68,10 +68,10 @@ impl SyncMedia {
         Self {
             id: s.id.clone(),
             media_type: s.media_type,
-            name: truncate(&s.name, MAX_NAME),
-            poster: s.poster.clone().filter(|p| p.len() <= MAX_URL && poster_ok(p)),
+            name: truncate(s.name.trim(), MAX_NAME),
+            poster: s.poster.as_deref().map(str::trim).filter(|p| p.len() <= MAX_URL && poster_ok(p)).map(str::to_owned),
             poster_shape: s.poster_shape,
-            release_info: s.release_info.as_deref().map(|r| truncate(r, 40)),
+            release_info: s.release_info.as_deref().map(str::trim).filter(|r| !r.is_empty()).map(|r| truncate(r, 40)),
         }
     }
 
@@ -97,6 +97,24 @@ const MAX_VIDEO_ID: usize = 256;
 const MAX_PREF_BYTES: usize = 4096;
 /// 30 days; anything longer is not a real position.
 const MAX_MS: i64 = 30 * 24 * 3600 * 1000;
+
+/// An http(s) poster address that is safe to store and hand to other devices: the scheme in any letter case, a host,
+/// no credentials, and no whitespace or control characters anywhere.
+fn is_valid_poster_url(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    let rest = if b.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://")) {
+        &raw[8..]
+    } else if b.get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://")) {
+        &raw[7..]
+    } else {
+        return false;
+    };
+    if b.iter().any(|c| c.is_ascii_control() || c.is_ascii_whitespace()) {
+        return false;
+    }
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    !authority.is_empty() && !authority.contains('@')
+}
 
 fn truncate(s: &str, max: usize) -> String {
     if s.len() <= max {
@@ -197,7 +215,7 @@ impl Operation {
                 if p.len() > MAX_URL {
                     return Err(InvalidOperation::TooLong("poster"));
                 }
-                if !(p.starts_with("https://") || p.starts_with("http://")) {
+                if !is_valid_poster_url(p) {
                     return Err(InvalidOperation::BadPoster);
                 }
             }
@@ -210,8 +228,16 @@ impl Operation {
                 if video_id.len() > MAX_VIDEO_ID {
                     return Err(InvalidOperation::TooLong("videoId"));
                 }
-                if video_title.as_ref().is_some_and(|t| t.len() > MAX_NAME) {
-                    return Err(InvalidOperation::TooLong("videoTitle"));
+                if video_id.chars().any(char::is_control) {
+                    return Err(InvalidOperation::OutOfRange("videoId"));
+                }
+                if let Some(t) = video_title {
+                    if t.len() > MAX_NAME {
+                        return Err(InvalidOperation::TooLong("videoTitle"));
+                    }
+                    if t.chars().any(char::is_control) {
+                        return Err(InvalidOperation::OutOfRange("videoTitle"));
+                    }
                 }
                 if !(0..=MAX_MS).contains(position_ms) {
                     return Err(InvalidOperation::OutOfRange("positionMs"));
@@ -222,16 +248,21 @@ impl Operation {
                 Ok(())
             }
             Self::HideProgress { .. } => Ok(()),
-            Self::Profile { profile_id, name, color, .. } => {
+            Self::Profile { profile_id, name, color, deleted, .. } => {
                 // The default profile always exists and can't be renamed or removed through sync.
                 if !valid_profile_id(profile_id) || profile_id == DEFAULT_PROFILE {
                     return Err(InvalidOperation::BadProfile(profile_id.clone()));
                 }
                 let n = name.trim();
-                if n.is_empty() || n.chars().count() > 24 || n.chars().any(char::is_control) {
+                if n.chars().count() > 24 || n.chars().any(char::is_control) {
                     return Err(InvalidOperation::TooLong("name"));
                 }
-                if !(color.len() == 7 && color.starts_with('#') && color[1..].chars().all(|c| c.is_ascii_hexdigit())) {
+                // A removal only needs the id; its name and color may be blank.
+                if !deleted && n.is_empty() {
+                    return Err(InvalidOperation::EmptyName);
+                }
+                let valid_color = color.len() == 7 && color.starts_with('#') && color[1..].chars().all(|c| c.is_ascii_hexdigit());
+                if !valid_color && !(*deleted && color.is_empty()) {
                     return Err(InvalidOperation::OutOfRange("color"));
                 }
                 Ok(())
@@ -249,12 +280,14 @@ impl Operation {
     }
 }
 
-/// `settings.<field>`: lowercase start, letters/digits/`_`/`.`, ≤ 64 bytes.
+/// `settings.<field>`: one or more `.`-separated segments, each starting with a lowercase letter and holding letters,
+/// digits and `_`; ≤ 64 bytes in all.
 pub fn valid_pref_key(key: &str) -> bool {
+    let Some(rest) = key.strip_prefix("settings.") else { return false };
     key.len() <= 64
-        && key.starts_with("settings.")
-        && key.len() > "settings.".len()
-        && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+        && rest.split('.').all(|seg| {
+            seg.as_bytes().first().is_some_and(u8::is_ascii_lowercase) && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
 }
 
 /// Clamp an event time to at most [`MAX_CLOCK_SKEW`] ahead of `now`.
@@ -303,6 +336,15 @@ impl PushOp {
     /// The profile this operation's data belongs to.
     pub fn profile_id(&self) -> &str {
         self.profile.as_deref().unwrap_or(DEFAULT_PROFILE)
+    }
+
+    /// Everything the server checks before merging: the profile this operation belongs to, then the operation itself.
+    pub fn validate(&self) -> Result<(), InvalidOperation> {
+        let pid = self.profile_id();
+        if !valid_profile_id(pid) {
+            return Err(InvalidOperation::BadProfile(pid.to_owned()));
+        }
+        self.op.validate()
     }
 }
 
@@ -502,7 +544,12 @@ pub fn decode_cursor(s: &str) -> Option<i64> {
     if s.is_empty() || s == "0" {
         return Some(0);
     }
-    s.strip_prefix('c')?.parse().ok().filter(|n: &i64| *n >= 0)
+    // Digits only: `parse` would also take `+42` (and `-0`), which `encode_cursor` never writes.
+    let digits = s.strip_prefix('c')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
 }
 
 #[cfg(test)]
@@ -577,8 +624,11 @@ mod tests {
 
     #[test]
     fn wire_format_is_stable() {
-        let op =
-            PushOp { operation_id: Uuid::from_u128(7), op: Operation::HideProgress { media_id: "nmock:1".parse().unwrap(), at: t(0) }, profile: None };
+        let op = PushOp {
+            operation_id: Uuid::from_u128(7),
+            op: Operation::HideProgress { media_id: "nmock:1".parse().unwrap(), at: t(0) },
+            profile: None,
+        };
         let v = serde_json::to_value(&op).unwrap();
         assert_eq!(v["op"]["kind"], "hideProgress");
         assert_eq!(v["op"]["mediaId"], "nmock:1");
@@ -628,7 +678,13 @@ mod tests {
         let r = Record::Favorite { media: media(), favorite: true, at: t(0), revision: 1, profile: None };
         assert!(!serde_json::to_string(&r).unwrap().contains("profile"));
         assert_eq!(r.profile_id(), Some(DEFAULT_PROFILE));
-        let r = Record::Preference { key: "settings.theme".into(), value: serde_json::json!("dark"), at: t(0), revision: 1, profile: Some("ab12".into()) };
+        let r = Record::Preference {
+            key: "settings.theme".into(),
+            value: serde_json::json!("dark"),
+            at: t(0),
+            revision: 1,
+            profile: Some("ab12".into()),
+        };
         let back: Record = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
         assert_eq!(back.profile_id(), Some("ab12"));
         // A config without features (an older server) supports none.
@@ -638,7 +694,13 @@ mod tests {
 
     #[test]
     fn profile_operations_are_checked() {
-        let p = |id: &str, name: &str, color: &str| Operation::Profile { profile_id: id.into(), name: name.into(), color: color.into(), deleted: false, at: t(0) };
+        let p = |id: &str, name: &str, color: &str| Operation::Profile {
+            profile_id: id.into(),
+            name: name.into(),
+            color: color.into(),
+            deleted: false,
+            at: t(0),
+        };
         assert!(p("3f9a0c", "Kids", "#F59E0B").validate().is_ok());
         assert!(p("default", "Main", "#F59E0B").validate().is_err(), "the main profile can't be renamed or removed by sync");
         assert!(p("../x", "Kids", "#F59E0B").validate().is_err());
@@ -647,5 +709,104 @@ mod tests {
         assert!(p("3f9a0c", "Kids", "red").validate().is_err());
         assert!(valid_profile_id("default") && valid_profile_id("a1b2c3") && !valid_profile_id("") && !valid_profile_id("UPPER"));
         assert!(!valid_profile_id(&"a".repeat(65)));
+    }
+
+    #[test]
+    fn push_op_and_cursor_strict_validation() {
+        let push = |profile: Option<&str>| PushOp {
+            operation_id: Uuid::from_u128(9),
+            op: Operation::HideProgress { media_id: "nmock:1".parse().unwrap(), at: t(0) },
+            profile: profile.map(Into::into),
+        };
+        assert_eq!(push(Some("../admin")).validate(), Err(InvalidOperation::BadProfile("../admin".into())));
+        assert_eq!(push(Some("UPPER")).validate(), Err(InvalidOperation::BadProfile("UPPER".into())));
+        assert!(push(None).validate().is_ok());
+        assert!(push(Some("kid1")).validate().is_ok());
+        for bad in ["c+42", "c", "c-1", "c4 2", "cx", "+42", "c99999999999999999999"] {
+            assert_eq!(decode_cursor(bad), None, "{bad:?}");
+        }
+        assert_eq!(decode_cursor("c0"), Some(0));
+        assert!(!valid_pref_key("settings..theme"));
+        assert!(!valid_pref_key("settings.theme."));
+        assert!(!valid_pref_key("settings.Theme"));
+        assert!(!valid_pref_key("settings.a.9b"));
+        assert!(valid_pref_key("settings.audioLanguages"));
+        assert!(valid_pref_key("settings.player.volume_2"));
+    }
+
+    #[test]
+    fn posters_and_video_fields_are_checked_strictly() {
+        let fav = |poster: &str| {
+            let mut m = media();
+            m.poster = Some(poster.into());
+            Operation::Favorite { media: m, favorite: true, at: t(0) }.validate()
+        };
+        assert!(fav("https://img.example/p.jpg").is_ok());
+        assert!(fav("HTTPS://img.example/p.jpg").is_ok());
+        for bad in [
+            "https://",
+            "https:///p.jpg",
+            "https://user:pw@img.example/p.jpg",
+            "https://img.example/a b.jpg",
+            "https://img.example/a\r\nb",
+            "https://\u{7f}",
+            "ftp://x/p",
+        ] {
+            assert_eq!(fav(bad), Err(InvalidOperation::BadPoster), "{bad:?}");
+        }
+        let progress = |id: &str, title: Option<&str>| {
+            Operation::Progress {
+                media: media(),
+                video_id: id.into(),
+                video_title: title.map(Into::into),
+                position_ms: 1,
+                duration_ms: 2,
+                completed: false,
+                at: t(0),
+            }
+            .validate()
+        };
+        assert!(progress("tt1:1:2", Some("Pilot")).is_ok());
+        assert_eq!(progress("tt1\n", None), Err(InvalidOperation::OutOfRange("videoId")));
+        assert_eq!(progress("", Some("a\u{0}b")), Err(InvalidOperation::OutOfRange("videoTitle")));
+    }
+
+    #[test]
+    fn profile_tombstones_may_be_blank_but_live_profiles_may_not() {
+        let p = |name: &str, color: &str, deleted: bool| Operation::Profile {
+            profile_id: "3f9a0c".into(),
+            name: name.into(),
+            color: color.into(),
+            deleted,
+            at: t(0),
+        };
+        assert_eq!(p("  ", "#F59E0B", false).validate(), Err(InvalidOperation::EmptyName));
+        assert!(p("", "", true).validate().is_ok());
+        assert!(p("Kids", "", true).validate().is_ok());
+        assert_eq!(p("Kids", "", false).validate(), Err(InvalidOperation::OutOfRange("color")));
+        assert_eq!(p("Kids", "red", true).validate(), Err(InvalidOperation::OutOfRange("color")));
+        assert_eq!(p(&"x".repeat(30), "#F59E0B", true).validate(), Err(InvalidOperation::TooLong("name")));
+    }
+
+    #[test]
+    fn summaries_are_trimmed_before_syncing() {
+        let mut s = MediaSummary {
+            id: "nmock:1".parse().unwrap(),
+            media_type: MediaType::Movie,
+            name: "  A Film ".into(),
+            poster: Some("  https://img/p.jpg \n".into()),
+            poster_shape: PosterShape::Poster,
+            release_info: Some("   ".into()),
+            rating: None,
+            genres: vec![],
+            description: None,
+            provider_id: "p".into(),
+        };
+        let m = SyncMedia::from_summary(&s, |u| u == "https://img/p.jpg");
+        assert_eq!(m.name, "A Film");
+        assert_eq!(m.poster.as_deref(), Some("https://img/p.jpg"));
+        assert_eq!(m.release_info, None, "a blank release info is no release info");
+        s.release_info = Some(" 1994 ".into());
+        assert_eq!(SyncMedia::from_summary(&s, |_| false).release_info.as_deref(), Some("1994"));
     }
 }

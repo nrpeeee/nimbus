@@ -96,7 +96,9 @@ impl MockOidc {
     /// such code is pending.
     pub fn approve_device(&self, user_code: &str, subject: &str) -> bool {
         let mut g = self.inner.lock().unwrap();
-        match g.devices.values_mut().find(|d| d.user_code == user_code) {
+        let now = Instant::now();
+        // A code that was denied or has expired is finished; approving it later changes nothing.
+        match g.devices.values_mut().find(|d| d.user_code == user_code && !d.denied && now <= d.expires) {
             Some(d) => {
                 d.subject = Some(subject.to_owned());
                 true
@@ -107,7 +109,12 @@ impl MockOidc {
 
     pub fn deny_device(&self, user_code: &str) -> bool {
         let mut g = self.inner.lock().unwrap();
-        g.devices.values_mut().find(|d| d.user_code == user_code).map(|d| d.denied = true).is_some()
+        let now = Instant::now();
+        g.devices
+            .values_mut()
+            .find(|d| d.user_code == user_code && d.subject.is_none() && now <= d.expires)
+            .map(|d| d.denied = true)
+            .is_some()
     }
 
     /// Lifetime of issued access tokens (default 10 minutes).
@@ -246,13 +253,21 @@ struct AuthorizeQuery {
     prompt: Option<String>,
 }
 
+/// `http://127.0.0.1:<port>/…` or `http://[::1]:<port>/…`, with the port running right up to the path: anything else
+/// between them (`127.0.0.1:80@evil.example`) would make the real host something other than loopback.
+fn is_loopback_redirect(uri: &str) -> bool {
+    let rest = uri.strip_prefix("http://127.0.0.1:").or_else(|| uri.strip_prefix("http://[::1]:"));
+    let Some(rest) = rest else { return false };
+    let port = rest.split(['/', '?', '#']).next().unwrap_or("");
+    port.parse::<u16>().is_ok_and(|p| p > 0)
+}
+
 async fn authorize(State(m): State<MockOidc>, Query(q): Query<AuthorizeQuery>) -> Response {
-    let loopback = q.redirect_uri.starts_with("http://127.0.0.1:") || q.redirect_uri.starts_with("http://[::1]:");
-    if q.response_type != "code" || q.client_id != TEST_CLIENT_ID || !loopback {
+    if q.response_type != "code" || q.client_id != TEST_CLIENT_ID || !is_loopback_redirect(&q.redirect_uri) {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
     }
     // Public clients must use PKCE.
-    let (Some(challenge), Some("S256")) = (q.code_challenge, q.code_challenge_method.as_deref()) else {
+    let (Some(challenge), Some("S256")) = (q.code_challenge.filter(|c| !c.is_empty()), q.code_challenge_method.as_deref()) else {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
     };
     let mut g = m.inner.lock().unwrap();
@@ -260,7 +275,8 @@ async fn authorize(State(m): State<MockOidc>, Query(q): Query<AuthorizeQuery>) -
     let subject = q.login_hint.unwrap_or_else(|| g.default_subject.clone());
     // Single sign-on: the existing session is reused, and only a real password prompt moves auth_time on.
     let (sid, auth_time) = match g.sso.get(&subject).cloned() {
-        Some((sid, _)) if q.prompt.as_deref() == Some("login") => (sid, now_secs()),
+        // Always later than the sign-in before it, even within the same second, so tests can tell the two apart.
+        Some((sid, prev)) if q.prompt.as_deref() == Some("login") => (sid, now_secs().max(prev + 1)),
         Some(existing) => existing,
         None => (g.random("sid-"), now_secs()),
     };
@@ -397,9 +413,11 @@ async fn token(State(m): State<MockOidc>, Form(f): Form<TokenForm>) -> Response 
                 return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant");
             }
             if Instant::now() > d.expires {
+                g.devices.remove(&code);
                 return oauth_error(StatusCode::BAD_REQUEST, "expired_token");
             }
             if d.denied {
+                g.devices.remove(&code);
                 return oauth_error(StatusCode::BAD_REQUEST, "access_denied");
             }
             let too_fast = d.last_poll.is_some_and(|t| t.elapsed() < Duration::from_millis(900));
@@ -418,5 +436,29 @@ async fn token(State(m): State<MockOidc>, Form(f): Form<TokenForm>) -> Response 
             }
         }
         _ => oauth_error(StatusCode::BAD_REQUEST, "unsupported_grant_type"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_loopback_redirect;
+
+    #[test]
+    fn only_real_loopback_redirects_are_accepted() {
+        for ok in ["http://127.0.0.1:8123/cb", "http://[::1]:9/", "http://127.0.0.1:65535", "http://127.0.0.1:80?x=1"] {
+            assert!(is_loopback_redirect(ok), "{ok}");
+        }
+        for bad in [
+            "http://127.0.0.1:80@evil.example/cb",
+            "http://127.0.0.1:/cb",
+            "http://127.0.0.1:0/cb",
+            "http://127.0.0.1:99999/cb",
+            "http://127.0.0.1.evil.example:80/cb",
+            "https://127.0.0.1:80/cb",
+            "http://localhost:80/cb",
+            "",
+        ] {
+            assert!(!is_loopback_redirect(bad), "{bad}");
+        }
     }
 }

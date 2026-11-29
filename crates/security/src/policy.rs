@@ -17,17 +17,37 @@ pub struct ApprovedHost {
     pub port: Option<u16>,
 }
 
+/// Drop a leading `http://` or `https://`, whatever its letter case.
+fn strip_scheme_ci(s: &str) -> &str {
+    let b = s.as_bytes();
+    if b.get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://")) {
+        &s[7..]
+    } else if b.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://")) {
+        &s[8..]
+    } else {
+        s
+    }
+}
+
+/// Cloud-metadata names, including any subdomain of `metadata.google.internal`. `host` must already be lowercase
+/// and free of a trailing dot.
+fn is_metadata_domain(host: &str) -> bool {
+    METADATA_NAMES.contains(&host) || host.ends_with(".metadata.google.internal")
+}
+
 impl ApprovedHost {
     /// Parse `host`, `host:port`, `[v6]` or `[v6]:port`.
     pub fn parse(s: &str) -> Option<Self> {
-        let s = s.trim().trim_end_matches('/');
-        let s = s.strip_prefix("http://").or_else(|| s.strip_prefix("https://")).unwrap_or(s);
-        if s.is_empty() || s.contains('/') || s.contains('@') {
+        let s = strip_scheme_ci(s.trim()).trim_end_matches('/');
+        if s.is_empty() || s.contains(['/', '?', '#', '@', '\\']) || s.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control()) {
             return None;
         }
         let url = Url::parse(&format!("http://{s}/")).ok()?;
         let host = host_string(&url)?;
-        Some(Self { host, port: url.port() })
+        // `http://` normalizes an explicit `:80` away (`port()` is `None`), which would widen "port 80 only" to every
+        // port. Re-read it under `https://`, where `:80` is not the default, to keep it.
+        let port = url.port().or_else(|| Url::parse(&format!("https://{s}/")).ok().and_then(|u| u.port()));
+        Some(Self { host, port })
     }
 }
 
@@ -111,7 +131,7 @@ impl NetworkPolicy {
             Some(Host::Ipv4(v4)) => self.check_ip_for(&host, port, IpAddr::V4(v4)),
             Some(Host::Ipv6(v6)) => self.check_ip_for(&host, port, IpAddr::V6(v6)),
             Some(Host::Domain(_)) => {
-                if METADATA_NAMES.contains(&host.as_str()) {
+                if is_metadata_domain(&host) {
                     return Err(SecurityError::HostBlocked(host));
                 }
                 let is_local_name = LOCAL_NAMES.contains(&host.as_str()) || host.ends_with(".localhost");
@@ -146,7 +166,7 @@ impl NetworkPolicy {
         match classify_ip(ip) {
             IpClass::Public => true,
             IpClass::Metadata | IpClass::Unspecified | IpClass::Multicast => false,
-            _ => self.host_approved_any_port(&host.to_ascii_lowercase()),
+            _ => self.host_approved_any_port(&host.trim_end_matches('.').to_ascii_lowercase()),
         }
     }
 }
@@ -163,7 +183,7 @@ pub fn is_never_allowed_url(raw: &str) -> bool {
     match url.host() {
         Some(Host::Ipv4(v4)) => matches!(classify_ip(IpAddr::V4(v4)), IpClass::Metadata | IpClass::Unspecified | IpClass::Multicast),
         Some(Host::Ipv6(v6)) => matches!(classify_ip(IpAddr::V6(v6)), IpClass::Metadata | IpClass::Unspecified | IpClass::Multicast),
-        Some(Host::Domain(d)) => METADATA_NAMES.contains(&d.trim_end_matches('.').to_ascii_lowercase().as_str()),
+        Some(Host::Domain(d)) => is_metadata_domain(&d.trim_end_matches('.').to_ascii_lowercase()),
         None => true,
     }
 }
@@ -239,6 +259,7 @@ pub fn is_shareable_url(raw: &str) -> bool {
         || url.query().is_some()
         || url.fragment().is_some()
         || url.host_str().is_none()
+        || is_never_allowed_url(raw)
     {
         return false;
     }
@@ -304,6 +325,45 @@ mod tests {
         let (p, _) = NetworkPolicy::from_strings(&["nas.lan:8096"]);
         assert!(p.check_url("http://nas.lan:8096/").is_ok());
         assert!(p.check_url("http://nas.lan:22/").is_err());
+    }
+
+    #[test]
+    fn explicit_port_80_is_not_widened_to_every_port() {
+        let h = ApprovedHost::parse("127.0.0.1:80").unwrap();
+        assert_eq!(h.port, Some(80));
+        assert_eq!(ApprovedHost::parse("HTTP://nas.lan:80/").unwrap().port, Some(80));
+        assert_eq!(ApprovedHost::parse("nas.lan").unwrap().port, None);
+        let (p, _) = NetworkPolicy::from_strings(&["127.0.0.1:80"]);
+        assert!(p.check_url("http://127.0.0.1/").is_ok());
+        assert!(p.check_url("http://127.0.0.1:22/").is_err());
+    }
+
+    #[test]
+    fn approved_host_input_is_strict() {
+        assert_eq!(ApprovedHost::parse("HTTPS://NAS.lan:8096").unwrap(), ApprovedHost { host: "nas.lan".into(), port: Some(8096) });
+        for bad in ["nas.lan?x=1", "nas.lan#f", "nas lan", "nas\t.lan", "user@nas.lan", "nas.lan\\x"] {
+            assert!(ApprovedHost::parse(bad).is_none(), "{bad:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn trailing_dot_names_still_match_approvals() {
+        let (p, _) = NetworkPolicy::from_strings(&["nas.lan"]);
+        let private: IpAddr = "192.168.1.20".parse().unwrap();
+        assert!(p.allow_resolved("nas.lan.", private));
+        assert!(p.allow_resolved("NAS.LAN.", private));
+        assert!(p.check_url("http://nas.lan.:8096/").is_ok());
+    }
+
+    #[test]
+    fn metadata_subdomains_are_never_allowed() {
+        let p = NetworkPolicy::default();
+        assert!(p.check_url("http://foo.metadata.google.internal/").is_err());
+        assert!(p.check_url("http://metadata.google.internal./").is_err());
+        assert!(is_never_allowed_url("http://a.metadata.google.internal/x.png"));
+        assert!(!is_never_allowed_url("http://notmetadata.google.internal.example.com/x.png"));
+        assert!(!is_shareable_url("http://169.254.169.254/latest/meta-data"));
+        assert!(!is_shareable_url("http://a.metadata.google.internal/p.jpg"));
     }
 
     #[test]

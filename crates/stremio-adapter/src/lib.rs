@@ -10,7 +10,9 @@
 mod parse;
 
 use nimbus_domain::{MediaDetails, MediaId, MediaType, PlayableRef, StreamDescriptor, SubtitleDescriptor};
-use nimbus_provider_api::{CatalogPage, CatalogRequest, MediaProvider, ProviderError, ProviderManifest, Resource, encode_component};
+use nimbus_provider_api::{
+    CatalogDef, CatalogPage, CatalogRequest, MediaProvider, ProviderError, ProviderManifest, Resource, encode_component,
+};
 use nimbus_security::SafeHttpClient;
 use url::Url;
 
@@ -100,6 +102,45 @@ fn stremio_type(t: MediaType) -> &'static str {
     }
 }
 
+/// The `extra` properties for a catalog request, or `None` when the request can only come back empty (a search-only
+/// catalog without a query, a page past the end of a catalog that can't page, a required genre it doesn't list).
+/// Extras the add-on never declared are not sent: add-ons answer those with a 404.
+fn catalog_extras<'a>(def: &'a CatalogDef, req: &'a CatalogRequest) -> Result<Option<Vec<(&'static str, String)>>, ProviderError> {
+    if req.skip > 0 && !def.supports_skip {
+        return Ok(None);
+    }
+    let mut extra: Vec<(&'static str, String)> = Vec::new();
+    if let Some(q) = req.search.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+        if !def.supports_search {
+            return Err(ProviderError::Unsupported("search".into()));
+        }
+        extra.push(("search", q.chars().take(200).collect()));
+    } else if def.search_only {
+        return Ok(None);
+    }
+    if let Some(g) = req.genre.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
+        if def.genres.is_empty() {
+            return Err(ProviderError::Unsupported("genre".into()));
+        }
+        extra.push(("genre", g.to_owned()));
+    } else if def.genre_required {
+        match def.genres.first() {
+            Some(g) => extra.push(("genre", g.clone())),
+            None => return Ok(None),
+        }
+    }
+    if req.skip > 0 {
+        extra.push(("skip", req.skip.to_string()));
+    }
+    Ok(Some(extra))
+}
+
+/// The id a stream or subtitle request goes out under: the episode's own id when there is one (blank counts as none),
+/// otherwise the title's.
+fn request_id(target: &PlayableRef) -> String {
+    target.video_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(|| target.id.to_stremio())
+}
+
 #[async_trait::async_trait]
 impl MediaProvider for StremioProvider {
     fn manifest(&self) -> &ProviderManifest {
@@ -107,32 +148,18 @@ impl MediaProvider for StremioProvider {
     }
 
     async fn get_catalog(&self, req: &CatalogRequest) -> Result<CatalogPage, ProviderError> {
+        if !self.manifest.supports(Resource::Catalog, req.media_type, None) {
+            return Err(ProviderError::Unsupported(format!("catalog {}", req.catalog_id)));
+        }
         let def = self
             .manifest
             .catalogs
             .iter()
             .find(|c| c.id == req.catalog_id && c.media_type == req.media_type)
             .ok_or_else(|| ProviderError::Unsupported(format!("catalog {}", req.catalog_id)))?;
-        let mut extra: Vec<(&str, String)> = Vec::new();
-        if let Some(q) = req.search.as_deref().filter(|q| !q.trim().is_empty()) {
-            if !def.supports_search {
-                return Err(ProviderError::Unsupported("search".into()));
-            }
-            extra.push(("search", q.trim().chars().take(200).collect()));
-        } else if def.search_only {
+        let Some(extra) = catalog_extras(def, req)? else {
             return Ok(CatalogPage { items: vec![], has_more: false });
-        }
-        if let Some(g) = &req.genre {
-            extra.push(("genre", g.clone()));
-        } else if def.genre_required {
-            match def.genres.first() {
-                Some(g) => extra.push(("genre", g.clone())),
-                None => return Ok(CatalogPage { items: vec![], has_more: false }),
-            }
-        }
-        if req.skip > 0 {
-            extra.push(("skip", req.skip.to_string()));
-        }
+        };
         let url = self.resource_url("catalog", stremio_type(req.media_type), &req.catalog_id, &extra);
         let json = self.get(url, CATALOG_LIMIT).await?;
         let items = parse_metas(&json, &self.manifest.id)?;
@@ -151,7 +178,7 @@ impl MediaProvider for StremioProvider {
     }
 
     async fn get_streams(&self, target: &PlayableRef) -> Result<Vec<StreamDescriptor>, ProviderError> {
-        let raw = target.video_id.clone().unwrap_or_else(|| target.id.to_stremio());
+        let raw = request_id(target);
         if !self.manifest.supports(Resource::Stream, target.media_type, Some(&raw)) {
             return Ok(vec![]);
         }
@@ -161,7 +188,7 @@ impl MediaProvider for StremioProvider {
     }
 
     async fn get_subtitles(&self, target: &PlayableRef) -> Result<Vec<SubtitleDescriptor>, ProviderError> {
-        let raw = target.video_id.clone().unwrap_or_else(|| target.id.to_stremio());
+        let raw = request_id(target);
         if !self.manifest.supports(Resource::Subtitles, target.media_type, Some(&raw)) {
             return Ok(vec![]);
         }
@@ -209,5 +236,75 @@ mod tests {
     fn rejects_non_manifest_url() {
         let m = Url::parse("https://addon.example/whatever.json").unwrap();
         assert!(base_url(&m).is_err());
+    }
+
+    fn def(f: impl FnOnce(&mut CatalogDef)) -> CatalogDef {
+        let mut d = CatalogDef {
+            id: "top".into(),
+            media_type: MediaType::Movie,
+            name: "Top".into(),
+            supports_search: false,
+            search_only: false,
+            supports_skip: false,
+            genres: vec![],
+            genre_required: false,
+        };
+        f(&mut d);
+        d
+    }
+
+    fn req(f: impl FnOnce(&mut CatalogRequest)) -> CatalogRequest {
+        let mut r = CatalogRequest { catalog_id: "top".into(), media_type: MediaType::Movie, search: None, genre: None, skip: 0 };
+        f(&mut r);
+        r
+    }
+
+    #[test]
+    fn catalog_requests_only_send_declared_extras() {
+        // Nothing declared: a plain request has no extras, and paging or genre can't be asked for.
+        assert_eq!(catalog_extras(&def(|_| {}), &req(|_| {})).unwrap(), Some(vec![]));
+        assert_eq!(catalog_extras(&def(|_| {}), &req(|r| r.skip = 50)).unwrap(), None, "no skip support: nothing after page one");
+        assert!(matches!(catalog_extras(&def(|_| {}), &req(|r| r.genre = Some("Action".into()))), Err(ProviderError::Unsupported(_))));
+        // A blank genre is no genre.
+        let with_genres = def(|d| {
+            d.genres = vec!["Action".into(), "Drama".into()];
+            d.genre_required = true;
+        });
+        assert_eq!(
+            catalog_extras(&with_genres, &req(|r| r.genre = Some("   ".into()))).unwrap(),
+            Some(vec![("genre", "Action".to_owned())])
+        );
+        assert_eq!(
+            catalog_extras(&with_genres, &req(|r| r.genre = Some(" Drama ".into()))).unwrap(),
+            Some(vec![("genre", "Drama".to_owned())])
+        );
+        // Paging and search are sent when declared.
+        let full = def(|d| {
+            d.supports_skip = true;
+            d.supports_search = true;
+        });
+        let got = catalog_extras(
+            &full,
+            &req(|r| {
+                r.skip = 100;
+                r.search = Some(" matrix ".into());
+            }),
+        )
+        .unwrap();
+        assert_eq!(got, Some(vec![("search", "matrix".to_owned()), ("skip", "100".to_owned())]));
+        // Search-only catalogs have nothing to show without a query.
+        assert_eq!(catalog_extras(&def(|d| d.search_only = true), &req(|r| r.search = Some("  ".into()))).unwrap(), None);
+    }
+
+    #[test]
+    fn blank_video_ids_fall_back_to_the_title_id() {
+        let mut t = PlayableRef { id: MediaId::from_stremio("tt1").unwrap(), media_type: MediaType::Movie, video_id: Some("   ".into()) };
+        assert_eq!(request_id(&t), "tt1");
+        t.video_id = Some(String::new());
+        assert_eq!(request_id(&t), "tt1");
+        t.video_id = Some(" tt1:1:2 ".into());
+        assert_eq!(request_id(&t), "tt1:1:2");
+        t.video_id = None;
+        assert_eq!(request_id(&t), "tt1");
     }
 }

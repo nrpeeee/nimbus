@@ -18,7 +18,7 @@ pub fn validate_header(name: &str, value: &str) -> Result<(String, String), Secu
     // CR/LF would let a provider inject extra headers (or a request body)
     // into the player's request. (The mpv adapter appends each header as one
     // list item, so commas inside a value are safe.)
-    if value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0 || (b < 0x20 && b != b'\t')) {
+    if value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0 || b == 0x7f || (b < 0x20 && b != b'\t')) {
         return Err(SecurityError::InvalidHeader(format!("value for '{lname}' contains control characters")));
     }
     Ok((lname, value.trim().to_owned()))
@@ -39,5 +39,6 @@ mod tests {
         assert!(validate_header("X-Forwarded-For", "1.2.3.4").is_err());
         assert!(validate_header("Referer", "a\r\nHost: evil").is_err());
         assert!(validate_header("Cookie", &"a".repeat(3000)).is_err());
+        assert!(validate_header("User-Agent", "a\u{7f}b").is_err(), "DEL is not a valid header byte");
     }
 }

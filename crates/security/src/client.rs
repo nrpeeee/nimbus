@@ -1,7 +1,9 @@
 use crate::{IpClass, NetworkPolicy, SecurityError, SharedPolicy, redact_url};
 use futures::StreamExt;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use reqwest::header::{AUTHORIZATION, COOKIE, HeaderMap, HeaderName, HeaderValue, LOCATION, PROXY_AUTHORIZATION, RANGE, WWW_AUTHENTICATE};
+use reqwest::header::{
+    AUTHORIZATION, COOKIE, HeaderMap, HeaderName, HeaderValue, LOCATION, ORIGIN, PROXY_AUTHORIZATION, RANGE, WWW_AUTHENTICATE,
+};
 use serde::de::DeserializeOwned;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -43,6 +45,12 @@ impl Resolve for PolicyResolver {
         let host = name.as_str().to_owned();
         Box::pin(async move {
             let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+            if addrs.is_empty() {
+                // Not a policy decision: there was simply nothing to connect to.
+                let err: Box<dyn std::error::Error + Send + Sync> =
+                    Box::new(SecurityError::Network { url: host, message: "DNS lookup returned no addresses".into() });
+                return Err(err);
+            }
             let policy = policy.read().map(|p| p.clone()).unwrap_or_default();
             let allowed: Vec<SocketAddr> = addrs.iter().copied().filter(|a| policy.allow_resolved(&host, a.ip())).collect();
             if allowed.is_empty() {
@@ -132,17 +140,21 @@ impl SafeHttpClient {
         timeout: Option<Duration>,
     ) -> Result<ResolvedPlayback, SecurityError> {
         let mut map = HeaderMap::new();
+        let mut validated: Vec<(String, String)> = Vec::with_capacity(headers.len());
         for (k, v) in headers {
-            let name = HeaderName::from_bytes(k.as_bytes()).map_err(|_| SecurityError::InvalidHeader(k.clone()))?;
-            let value = HeaderValue::from_str(v).map_err(|_| SecurityError::InvalidHeader(k.clone()))?;
-            map.insert(name, value);
+            // The same allowlist and value checks as every other provider-supplied header.
+            let (name, value) = crate::validate_header(k, v)?;
+            let hname = HeaderName::from_bytes(name.as_bytes()).map_err(|_| SecurityError::InvalidHeader(k.clone()))?;
+            let hvalue = HeaderValue::from_str(&value).map_err(|_| SecurityError::InvalidHeader(k.clone()))?;
+            map.insert(hname, hvalue);
+            validated.push((name, value));
         }
         map.insert(RANGE, HeaderValue::from_static("bytes=0-0"));
         let (url, resp, sent) = self.send_following(raw, map, timeout).await?;
         drop(resp); // don't read the body
         // Every name parsed above, so the lookup can't fail; RANGE was our own and isn't in `headers`.
         let headers =
-            headers.iter().filter(|(k, _)| HeaderName::from_bytes(k.as_bytes()).is_ok_and(|n| sent.contains_key(&n))).cloned().collect();
+            validated.into_iter().filter(|(k, _)| HeaderName::from_bytes(k.as_bytes()).is_ok_and(|n| sent.contains_key(&n))).collect();
         Ok(ResolvedPlayback { url, headers })
     }
 
@@ -208,7 +220,8 @@ impl SafeHttpClient {
             }
             let resp = request.send().await.map_err(|e| map_reqwest(e, &url))?;
             let status = resp.status();
-            if status.is_redirection() && status != reqwest::StatusCode::NOT_MODIFIED {
+            // Only the statuses that mean "go to Location"; 300, 305 and the like don't.
+            if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
                 let loc = resp
                     .headers()
                     .get(LOCATION)
@@ -222,7 +235,7 @@ impl SafeHttpClient {
                     || next.host_str() != url.host_str()
                     || next.port_or_known_default() != url.port_or_known_default();
                 if crossed {
-                    for name in [AUTHORIZATION, COOKIE, PROXY_AUTHORIZATION, WWW_AUTHENTICATE] {
+                    for name in [AUTHORIZATION, COOKIE, ORIGIN, PROXY_AUTHORIZATION, WWW_AUTHENTICATE] {
                         headers.remove(name);
                     }
                 }
@@ -246,7 +259,7 @@ async fn read_limited(resp: reqwest::Response, max: usize, url: &Url) -> Result<
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| map_reqwest(e, url))?;
-        if out.len() + chunk.len() > max {
+        if chunk.len() > max.saturating_sub(out.len()) {
             return Err(SecurityError::ResponseTooLarge { limit: max });
         }
         out.extend_from_slice(&chunk);
@@ -286,7 +299,7 @@ fn tracker_address(raw: &str) -> Option<(String, u16)> {
         "udp" => url.port()?,
         _ => return None,
     };
-    if !url.username().is_empty() || url.password().is_some() {
+    if port == 0 || !url.username().is_empty() || url.password().is_some() {
         return None;
     }
     let host = url.host_str()?.trim_start_matches('[').trim_end_matches(']').to_owned();
@@ -612,5 +625,45 @@ mod tests {
         let c = client(&[&format!("127.0.0.1:{port}"), &format!("127.0.0.1:{target}")]);
         let u = c.resolve_playback_url(&format!("http://127.0.0.1:{port}/play"), &[]).await.unwrap();
         assert_eq!(u.as_str(), format!("http://127.0.0.1:{target}/video.mp4?sig=1"));
+    }
+
+    #[tokio::test]
+    async fn a_redirect_to_another_origin_drops_origin_too() {
+        let body = "HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx";
+        let (target, seen) = capture(body.to_string()).await;
+        let first = serve(redirect(&format!("http://localhost:{target}/video.mp4"))).await;
+        let c = client(&[&format!("127.0.0.1:{first}"), &format!("localhost:{target}")]);
+        let headers = [("origin".to_owned(), "http://127.0.0.1".to_owned()), ("referer".to_owned(), "http://127.0.0.1/".to_owned())];
+        let r = c.resolve_playback(&format!("http://127.0.0.1:{first}/play"), &headers, None).await.unwrap();
+        let head = seen.lock().unwrap().first().cloned().unwrap_or_default().to_ascii_lowercase();
+        assert!(!head.contains("origin:"), "origin went to the other origin: {head}");
+        assert!(head.contains("referer"), "{head}");
+        assert_eq!(r.headers.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), vec!["referer"]);
+    }
+
+    #[tokio::test]
+    async fn resolve_playback_rejects_headers_the_allowlist_refuses() {
+        let port = serve(ok("{}")).await;
+        let c = client(&[&format!("127.0.0.1:{port}")]);
+        let url = format!("http://127.0.0.1:{port}/play");
+        for bad in [("host", "evil"), ("x-forwarded-for", "1.2.3.4"), ("user-agent", "a\u{7f}b")] {
+            let headers = [(bad.0.to_owned(), bad.1.to_owned())];
+            assert!(matches!(c.resolve_playback(&url, &headers, None).await, Err(SecurityError::InvalidHeader(_))), "{bad:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn multiple_choices_is_an_error_not_a_redirect() {
+        let port = serve("HTTP/1.1 300 Multiple Choices\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()).await;
+        let c = client(&[&format!("127.0.0.1:{port}")]);
+        let r = c.fetch(&format!("http://127.0.0.1:{port}/x"), 1024).await;
+        assert!(matches!(r, Err(SecurityError::HttpStatus { status: 300, .. })), "{r:?}");
+    }
+
+    #[test]
+    fn tracker_port_zero_is_rejected() {
+        assert_eq!(tracker_address("udp://tracker.example.com:6969/announce"), Some(("tracker.example.com".into(), 6969)));
+        assert_eq!(tracker_address("udp://tracker.example.com:0/announce"), None);
+        assert_eq!(tracker_address("http://tracker.example.com:0/announce"), None);
     }
 }

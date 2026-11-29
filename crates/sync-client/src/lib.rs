@@ -26,6 +26,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::Url;
 use uuid::Uuid;
 
+/// The most any sync-server or identity-provider response may hold (the server's own request limit is 2 MiB).
+const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum SyncError {
     #[error("can't reach {0}")]
@@ -64,15 +67,21 @@ pub fn check_url(raw: &str) -> Result<Url> {
     if !url.username().is_empty() || url.password().is_some() {
         return Err(SyncError::Config("URLs with credentials aren't allowed".into()));
     }
+    if url.host_str().is_none_or(str::is_empty) {
+        return Err(SyncError::Config("the address must include a host".into()));
+    }
     match url.scheme() {
         "https" => Ok(url),
         "http" => {
+            let local_class = |class| matches!(class, IpClass::Loopback | IpClass::Private | IpClass::SharedAddressSpace);
             let local = match url.host() {
-                Some(url::Host::Ipv4(ip)) => {
-                    matches!(classify_ip(ip.into()), IpClass::Loopback | IpClass::Private | IpClass::SharedAddressSpace)
+                Some(url::Host::Ipv4(ip)) => local_class(classify_ip(ip.into())),
+                Some(url::Host::Ipv6(ip)) => local_class(classify_ip(ip.into())),
+                Some(url::Host::Domain(d)) => {
+                    // `localhost.` is the same name; `*.localhost` always resolves to the loopback address.
+                    let host = d.trim_end_matches('.').to_ascii_lowercase();
+                    host == "localhost" || host.ends_with(".localhost")
                 }
-                Some(url::Host::Ipv6(ip)) => matches!(classify_ip(ip.into()), IpClass::Loopback | IpClass::Private),
-                Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
                 None => false,
             };
             if local {
@@ -87,6 +96,48 @@ pub fn check_url(raw: &str) -> Result<Url> {
 
 fn join(base: &Url, path: &str) -> String {
     format!("{}{}", base.as_str().trim_end_matches('/'), path)
+}
+
+/// Why a response body couldn't be read.
+enum BodyError {
+    TooLarge,
+    Net(reqwest::Error),
+}
+
+/// Read a response body, giving up once it passes `max_bytes` (counted after decompression), so a hostile or broken
+/// server can't make the app buffer without limit.
+async fn read_body_limited(mut res: reqwest::Response, max_bytes: usize) -> std::result::Result<Vec<u8>, BodyError> {
+    if res.content_length().is_some_and(|n| n > max_bytes as u64) {
+        return Err(BodyError::TooLarge);
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(BodyError::Net)? {
+        if chunk.len() > max_bytes.saturating_sub(out.len()) {
+            return Err(BodyError::TooLarge);
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+/// A device sign-in page must live where the identity provider does (same host, and https when the provider uses it),
+/// so a response can't send the user, or the QR code, to some other site.
+fn matches_idp_origin(candidate: &Url, idp_hosts: &[&Url]) -> bool {
+    let host = |u: &Url| u.host_str().map(|h| h.trim_end_matches('.').to_ascii_lowercase());
+    let Some(h) = host(candidate) else { return false };
+    idp_hosts.iter().any(|idp| {
+        let Some(ih) = host(idp) else { return false };
+        (idp.scheme() != "https" || candidate.scheme() == "https") && (ih == h || same_parent_domain(&ih, &h))
+    })
+}
+
+/// `auth.example.com` and `login.example.com` share a parent. There's no public-suffix list here, so this only
+/// applies to names with at least three labels and a parent of at least two (`example.com`, never just `com`), and
+/// never to IP addresses. A `co.uk`-style suffix can slip through, which is acceptable for a sign-in page link.
+fn same_parent_domain(a: &str, b: &str) -> bool {
+    let parent =
+        |h: &str| h.split_once('.').map(|(_, p)| p.to_owned()).filter(|p| p.contains('.') && h.parse::<std::net::IpAddr>().is_err());
+    matches!((parent(a), parent(b)), (Some(x), Some(y)) if x == y)
 }
 
 // ───────────────────────────── tokens ─────────────────────────────
@@ -187,12 +238,23 @@ impl SyncClient {
         if !res.status().is_success() {
             return Err(SyncError::Server(format!("{} answered {}", nimbus_security::redact_url(url), res.status())));
         }
-        res.json().await.map_err(|e| SyncError::Server(format!("unexpected response: {}", e.without_url())))
+        let bytes = read_body_limited(res, MAX_RESPONSE_BYTES).await.map_err(Self::body_err)?;
+        serde_json::from_slice(&bytes).map_err(|e| SyncError::Server(format!("unexpected response: {e}")))
+    }
+
+    fn body_err(e: BodyError) -> SyncError {
+        match e {
+            BodyError::TooLarge => SyncError::Server("the response was too large".into()),
+            BodyError::Net(e) => Self::net(e),
+        }
     }
 
     /// Look up a sync server and its identity provider.
     pub async fn discover(&self, server_url: &str) -> Result<ServerInfo> {
-        let base = check_url(server_url)?;
+        let mut base = check_url(server_url)?;
+        // Paths are appended below, so a pasted `?x=1` or `#top` would otherwise end up in the middle of them.
+        base.set_query(None);
+        base.set_fragment(None);
         let config: ClientConfig = self.get_json(&join(&base, "/v1/client-config")).await.map_err(|e| match e {
             SyncError::Server(_) => SyncError::Config("that address doesn't look like a Nimbus sync server".into()),
             other => other,
@@ -200,10 +262,18 @@ impl SyncClient {
         if config.protocol != PROTOCOL {
             return Err(SyncError::Config(format!("the server speaks {}, this app speaks {PROTOCOL}", config.protocol)));
         }
-        let issuer = check_url(&config.issuer)?;
+        if config.client_id.trim().is_empty() {
+            return Err(SyncError::Config("the sync server did not advertise a client_id".into()));
+        }
+        let mut issuer = check_url(&config.issuer)?;
+        issuer.set_query(None);
+        issuer.set_fragment(None);
         let endpoints: OidcEndpoints = self.get_json(&join(&issuer, "/.well-known/openid-configuration")).await?;
         if endpoints.issuer.trim_end_matches('/') != config.issuer.trim_end_matches('/') {
             return Err(SyncError::Config("the identity provider's discovery document names a different issuer".into()));
+        }
+        if endpoints.authorization_endpoint.is_none() && endpoints.device_authorization_endpoint.is_none() {
+            return Err(SyncError::Config("the identity provider supports neither browser nor device sign-in".into()));
         }
         for u in
             [Some(&endpoints.token_endpoint), endpoints.authorization_endpoint.as_ref(), endpoints.device_authorization_endpoint.as_ref()]
@@ -221,12 +291,19 @@ impl SyncClient {
         let res =
             self.http.post(&info.endpoints.token_endpoint).form(&form).send().await.map_err(|e| format!("network: {}", e.without_url()))?;
         let status = res.status();
-        let body = res.text().await.map_err(|e| format!("network: {}", e.without_url()))?;
+        let bytes = read_body_limited(res, MAX_RESPONSE_BYTES).await.map_err(|e| match e {
+            BodyError::TooLarge => "the response was too large".to_string(),
+            BodyError::Net(e) => format!("network: {}", e.without_url()),
+        })?;
+        let body = String::from_utf8_lossy(&bytes);
         if !status.is_success() {
             let code = serde_json::from_str::<OAuthError>(&body).map(|e| e.error).unwrap_or_else(|_| format!("http {status}"));
             return Err(code);
         }
         let t: TokenResponse = serde_json::from_str(&body).map_err(|_| "bad token response".to_string())?;
+        if t.access_token.trim().is_empty() {
+            return Err("bad token response".to_string());
+        }
         Ok(TokenSet {
             access_token: t.access_token,
             refresh_token: t.refresh_token,
@@ -312,6 +389,7 @@ impl SyncClient {
             .device_authorization_endpoint
             .as_ref()
             .ok_or_else(|| SyncError::Config("the identity provider doesn't support TV sign-in (device codes)".into()))?;
+        let idp_url = Url::parse(endpoint).map_err(|e| SyncError::Config(e.to_string()))?;
         let scope = info.config.scopes.join(" ");
         let mut form = vec![("client_id", info.config.client_id.as_str()), ("scope", scope.as_str())];
         if let Some(a) = &info.config.audience {
@@ -332,10 +410,20 @@ impl SyncClient {
             #[serde(default)]
             interval: Option<u64>,
         }
-        let r: R = res.json().await.map_err(|_| SyncError::Server("bad device sign-in response".into()))?;
+        let bytes = read_body_limited(res, MAX_RESPONSE_BYTES).await.map_err(Self::body_err)?;
+        let r: R = serde_json::from_slice(&bytes).map_err(|_| SyncError::Server("bad device sign-in response".into()))?;
+        // The user is told to open this page (or scans its QR code) and type their credentials there, so it must be
+        // the identity provider's own: same host as the provider's endpoints, and https wherever they use it.
+        let mut idp_urls: Vec<Url> = vec![idp_url];
+        idp_urls.extend([&info.config.issuer, &info.endpoints.token_endpoint].into_iter().filter_map(|u| Url::parse(u).ok()));
+        let idp_refs: Vec<&Url> = idp_urls.iter().collect();
+        let verify_url = check_url(&r.verification_uri)?;
+        if !matches_idp_origin(&verify_url, &idp_refs) {
+            return Err(SyncError::Config("the sign-in page isn't on the identity provider's own address".into()));
+        }
         // Only show the user links that go where they should.
-        let verification_uri_complete = r.verification_uri_complete.filter(|u| check_url(u).is_ok());
-        check_url(&r.verification_uri)?;
+        let verification_uri_complete =
+            r.verification_uri_complete.filter(|u| check_url(u).is_ok_and(|p| matches_idp_origin(&p, &idp_refs)));
         Ok(DeviceLogin {
             device_code: r.device_code,
             user_code: r.user_code,
@@ -348,10 +436,18 @@ impl SyncClient {
 
     /// Poll until the user approves (or denies, or the code expires).
     pub async fn finish_device_login(&self, info: &ServerInfo, login: &DeviceLogin) -> Result<TokenSet> {
-        let mut interval = login.interval;
+        // `interval` isn't serialized, so a `DeviceLogin` that went through serde has none: never poll faster than once
+        // a second, nor wait past the code's lifetime.
+        let mut interval = login.interval.clamp(Duration::from_secs(1), Duration::from_secs(60));
         loop {
-            tokio::time::sleep(interval).await;
-            if Utc::now() > login.expires_at {
+            let Ok(remaining) = (login.expires_at - Utc::now()).to_std() else {
+                return Err(SyncError::Expired);
+            };
+            if remaining.is_zero() {
+                return Err(SyncError::Expired);
+            }
+            tokio::time::sleep(interval.min(remaining)).await;
+            if Utc::now() >= login.expires_at {
                 return Err(SyncError::Expired);
             }
             match self
@@ -360,7 +456,7 @@ impl SyncClient {
             {
                 Ok(t) => return Ok(t),
                 Err(e) if e == "authorization_pending" => {}
-                Err(e) if e == "slow_down" => interval += Duration::from_secs(5),
+                Err(e) if e == "slow_down" => interval = (interval + Duration::from_secs(5)).min(Duration::from_secs(60)),
                 Err(e) if e == "access_denied" => return Err(SyncError::Denied),
                 Err(e) if e == "expired_token" => return Err(SyncError::Expired),
                 Err(e) if e.starts_with("network") => {} // keep trying until the code expires
@@ -378,12 +474,14 @@ impl SyncClient {
     async fn send<T: DeserializeOwned>(rb: reqwest::RequestBuilder) -> Result<T> {
         let res = rb.send().await.map_err(Self::net)?;
         let status = res.status();
+        let bytes = read_body_limited(res, MAX_RESPONSE_BYTES).await.map_err(Self::body_err)?;
         if status.is_success() {
-            let text = res.text().await.map_err(Self::net)?;
-            let text = if text.is_empty() { "null".to_owned() } else { text };
-            return serde_json::from_str(&text).map_err(|e| SyncError::Server(format!("unexpected response: {e}")));
+            let text = String::from_utf8_lossy(&bytes);
+            // An empty (or blank) body is how the server answers calls that return nothing.
+            let payload = if text.trim().is_empty() { "null" } else { text.as_ref() };
+            return serde_json::from_str(payload).map_err(|e| SyncError::Server(format!("unexpected response: {e}")));
         }
-        let err: Option<ApiError> = res.json().await.ok();
+        let err: Option<ApiError> = serde_json::from_slice(&bytes).ok();
         Err(match err.map(|e| (e.error, e.message)) {
             Some((ErrorCode::Unauthorized, _)) => SyncError::Unauthorized,
             Some((ErrorCode::DeviceRevoked, _)) => SyncError::DeviceRevoked,
@@ -492,11 +590,26 @@ impl BrowserLogin {
     }
 }
 
+/// Compare two secrets without stopping at the first differing byte.
+fn ct_eq(a: &str, b: &str) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.bytes().zip(b.bytes()).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
+}
+
+/// Send `bytes`, then close the connection cleanly so the browser gets the whole reply.
+async fn write_and_close(sock: &mut tokio::net::TcpStream, bytes: &[u8]) {
+    let _ = sock.write_all(bytes).await;
+    let _ = sock.flush().await;
+    let _ = sock.shutdown().await;
+}
+
 /// Answer one connection to the loopback redirect. `Some` when it carried the authorization response (the code, or
 /// a denial); `None` for anything else (a favicon probe, a wrong `state`, a malformed request), each of which gets a
 /// reply of its own.
 async fn serve_callback(mut sock: tokio::net::TcpStream, expected_state: &str) -> Option<Result<String>> {
-    let mut buf = vec![0u8; 8192];
+    let mut buf = vec![0u8; 16 * 1024];
     let mut n = 0;
     while n < buf.len() {
         match tokio::time::timeout(Duration::from_secs(5), sock.read(&mut buf[n..])).await {
@@ -510,41 +623,39 @@ async fn serve_callback(mut sock: tokio::net::TcpStream, expected_state: &str) -
         }
     }
     let head = String::from_utf8_lossy(&buf[..n]);
-    let target = head.lines().next().and_then(|l| l.split(' ').nth(1)).unwrap_or("");
+    let target = head.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("");
     let Ok(url) = Url::parse(&format!("http://127.0.0.1{target}")) else {
-        let _ = sock.write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
+        write_and_close(&mut sock, b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
         return None;
     };
     if url.path() != "/callback" {
-        let _ = sock.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
+        write_and_close(&mut sock, b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
         return None;
     }
     let get = |k: &str| url.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned());
     let reply = |ok: bool| {
-        let body = if ok {
-            DONE_PAGE.to_owned()
-        } else {
-            DONE_PAGE.replace("Signed in", "Sign-in failed").replace("You can close", "Close")
-        };
+        let body =
+            if ok { DONE_PAGE.to_owned() } else { DONE_PAGE.replace("Signed in", "Sign-in failed").replace("You can close", "Close") };
         format!(
             "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
         )
     };
     // The state must match, or this isn't the response to our request.
-    if get("state").as_deref() != Some(expected_state) {
-        let _ = sock.write_all(reply(false).as_bytes()).await;
+    if !get("state").as_deref().is_some_and(|s| ct_eq(s, expected_state)) {
+        write_and_close(&mut sock, reply(false).as_bytes()).await;
         return None;
     }
     if get("error").is_some() {
-        let _ = sock.write_all(reply(false).as_bytes()).await;
+        write_and_close(&mut sock, reply(false).as_bytes()).await;
         return Some(Err(SyncError::Denied));
     }
-    let Some(code) = get("code") else {
-        let _ = sock.write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
+    // `?code=` with nothing in it isn't an authorization response.
+    let Some(code) = get("code").filter(|c| !c.trim().is_empty()) else {
+        write_and_close(&mut sock, b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
         return None;
     };
-    let _ = sock.write_all(reply(true).as_bytes()).await;
+    write_and_close(&mut sock, reply(true).as_bytes()).await;
     Some(Ok(code))
 }
 
@@ -676,5 +787,185 @@ mod tests {
             }
         });
         format!("http://{addr}")
+    }
+
+    /// Answers every connection with exactly `response`, then closes.
+    async fn raw_server(response: Vec<u8>) -> String {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = l.accept().await else { break };
+                let r = response.clone();
+                tokio::spawn(async move {
+                    let mut b = [0u8; 2048];
+                    let _ = s.read(&mut b).await;
+                    let _ = s.write_all(&r).await;
+                    let _ = s.shutdown().await;
+                });
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn url_rules_cover_local_names_and_hosts() {
+        assert!(check_url("http://localhost.:8080").is_ok());
+        assert!(check_url("http://sync.localhost:8080").is_ok());
+        assert!(check_url("http://[::1]:8080").is_ok());
+        assert!(check_url("http://100.64.0.1").is_ok());
+        assert!(check_url("http://localhost.evil.example").is_err());
+        assert!(check_url("http://notlocalhost").is_err());
+        for bad in ["https://", "http://", "https://?q=1", "https:"] {
+            assert!(check_url(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn secrets_compare_exactly() {
+        assert!(ct_eq("abc", "abc"));
+        assert!(!ct_eq("abc", "abd"));
+        assert!(!ct_eq("abc", "abcd"));
+        assert!(ct_eq("", ""));
+    }
+
+    #[test]
+    fn sign_in_pages_must_be_on_the_identity_providers_host() {
+        let idp = Url::parse("https://auth.example.com/oauth/device/code").unwrap();
+        let other = Url::parse("https://login.example.com/token").unwrap();
+        let ok = |u: &str| matches_idp_origin(&Url::parse(u).unwrap(), &[&idp, &other]);
+        assert!(ok("https://auth.example.com/activate"));
+        assert!(ok("https://AUTH.example.com./activate?user_code=X"));
+        assert!(ok("https://login.example.com/device"));
+        assert!(!ok("http://auth.example.com/activate"), "no downgrade from https");
+        assert!(ok("https://accounts.example.com/activate"), "sibling under the same parent domain");
+        assert!(!ok("https://evil.example/activate"));
+        assert!(!ok("https://example.org/activate"));
+        assert!(!ok("https://auth.example.com.evil.example/activate"));
+        assert!(!ok("http://192.168.1.1/"));
+        // A plain-http provider (a test setup on the LAN) can use http pages, but still only its own host.
+        let lan = Url::parse("http://192.168.1.5:8080/device").unwrap();
+        assert!(matches_idp_origin(&Url::parse("http://192.168.1.5:8080/activate").unwrap(), &[&lan]));
+        assert!(!matches_idp_origin(&Url::parse("http://192.168.1.1/").unwrap(), &[&lan]));
+    }
+
+    fn dummy_info() -> ServerInfo {
+        ServerInfo {
+            base: "http://127.0.0.1:1".into(),
+            config: ClientConfig {
+                protocol: PROTOCOL.into(),
+                issuer: "http://127.0.0.1:1".into(),
+                client_id: "c".into(),
+                scopes: vec![],
+                audience: None,
+                features: vec![],
+            },
+            endpoints: OidcEndpoints {
+                issuer: "http://127.0.0.1:1".into(),
+                authorization_endpoint: None,
+                token_endpoint: "http://127.0.0.1:1/token".into(),
+                device_authorization_endpoint: None,
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn device_polling_never_spins_or_outlives_the_code() {
+        let client = SyncClient::new();
+        let mk = |expires_in_ms: i64| DeviceLogin {
+            device_code: "d".into(),
+            user_code: "u".into(),
+            verification_uri: "https://x".into(),
+            verification_uri_complete: None,
+            expires_at: Utc::now() + chrono::Duration::milliseconds(expires_in_ms),
+            // What a `DeviceLogin` that went through serde looks like.
+            interval: Duration::ZERO,
+        };
+        let began = std::time::Instant::now();
+        assert_eq!(client.finish_device_login(&dummy_info(), &mk(-1000)).await, Err(SyncError::Expired));
+        assert_eq!(client.finish_device_login(&dummy_info(), &mk(300)).await, Err(SyncError::Expired));
+        assert!(began.elapsed() < Duration::from_millis(900), "the wait is cut to the code's lifetime: {:?}", began.elapsed());
+    }
+
+    #[tokio::test]
+    async fn oversized_responses_are_refused() {
+        let client = SyncClient::new();
+        // Declared too large.
+        let url = raw_server(
+            b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 99999999\r\nconnection: close\r\n\r\n".to_vec(),
+        )
+        .await;
+        let r: Result<serde_json::Value> = client.get_json(&url).await;
+        assert!(matches!(r, Err(SyncError::Server(m)) if m.contains("too large")));
+        // Chunked, so only counting the bytes as they arrive can catch it: 5 × 1 MiB.
+        let mut body =
+            b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n".to_vec();
+        for _ in 0..5 {
+            body.extend_from_slice(b"100000\r\n");
+            body.extend(std::iter::repeat_n(b' ', 1 << 20));
+            body.extend_from_slice(b"\r\n");
+        }
+        body.extend_from_slice(b"0\r\n\r\n");
+        let url = raw_server(body).await;
+        let r: Result<serde_json::Value> = client.get_json(&url).await;
+        assert!(matches!(&r, Err(SyncError::Server(m)) if m.contains("too large")), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn blank_success_bodies_mean_nothing_to_return() {
+        let client = SyncClient::new();
+        for body in ["", "  \n", ""] {
+            let url =
+                raw_server(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).into_bytes())
+                    .await;
+            let r: Result<()> = SyncClient::send(client.http.get(&url)).await;
+            assert_eq!(r, Ok(()), "{body:?}");
+        }
+        let url = raw_server(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n".to_vec()).await;
+        assert_eq!(SyncClient::send::<()>(client.http.get(&url)).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn the_redirect_listener_only_accepts_real_responses() {
+        async fn hit(request: &str) -> (Option<Result<String>>, String) {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = l.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (sock, _) = l.accept().await.unwrap();
+                serve_callback(sock, "st4te").await
+            });
+            let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+            c.write_all(request.as_bytes()).await.unwrap();
+            let mut reply = String::new();
+            c.read_to_string(&mut reply).await.unwrap();
+            (server.await.unwrap(), reply)
+        }
+        let (v, reply) = hit("GET /callback?state=st4te&code=abc HTTP/1.1\r\n\r\n").await;
+        assert_eq!(v, Some(Ok("abc".into())));
+        assert!(reply.contains("Signed in"));
+        let (v, reply) = hit("GET /callback?state=st4te&code= HTTP/1.1\r\n\r\n").await;
+        assert_eq!(v, None, "an empty code is not an authorization response");
+        assert!(reply.starts_with("HTTP/1.1 400"));
+        let (v, _) = hit("GET /callback?state=wrong&code=abc HTTP/1.1\r\n\r\n").await;
+        assert_eq!(v, None);
+        let (v, _) = hit("GET /callback?state=st4te&error=access_denied HTTP/1.1\r\n\r\n").await;
+        assert_eq!(v, Some(Err(SyncError::Denied)));
+    }
+
+    #[tokio::test]
+    async fn discover_ignores_a_pasted_query_or_fragment() {
+        use nimbus_test_fixtures::oidc::{TEST_CLIENT_ID, spawn_oidc};
+        let idp = spawn_oidc("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let cfg = ClientConfig {
+            protocol: PROTOCOL.into(),
+            issuer: idp.issuer.clone(),
+            client_id: TEST_CLIENT_ID.into(),
+            scopes: vec!["openid".into()],
+            audience: None,
+            features: vec![],
+        };
+        let app = axum_like_server(cfg).await;
+        let info = SyncClient::new().discover(&format!("{app}/?ref=share#top")).await.unwrap();
+        assert_eq!(info.base, app);
     }
 }

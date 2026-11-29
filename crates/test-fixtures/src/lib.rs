@@ -364,6 +364,17 @@ fn parse_extra(extra: &str) -> HashMap<String, String> {
     extra.trim_end_matches(".json").split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_owned(), v.to_owned())).collect()
 }
 
+/// The catalogs the manifests declare, as (type, id).
+fn valid_catalog(kind: &str, catalog_id: &str) -> bool {
+    matches!((kind, catalog_id), ("movie", "featured") | ("series", "featured") | ("tv", "live"))
+}
+
+/// A title id, or one of its videos (`nmock:101:1:2`). Episode numbers aren't checked on purpose: tests browse far
+/// more episodes than the catalog lists, to exercise how many sources the app keeps.
+fn known_target(id: &str) -> bool {
+    find(&id.split(':').take(2).collect::<Vec<_>>().join(":")).is_some()
+}
+
 fn filter_titles(kind: &str, search: Option<&str>, genre: Option<&str>) -> Vec<&'static Title> {
     TITLES
         .iter()
@@ -388,6 +399,9 @@ async fn stremio_resource_extra(
 fn stremio_dispatch(ctx: &Ctx, resource: &str, kind: &str, id: &str, extra: &HashMap<String, String>) -> Response {
     match resource {
         "catalog" => {
+            if !valid_catalog(kind, id) {
+                return StatusCode::NOT_FOUND.into_response();
+            }
             let skip: usize = extra.get("skip").and_then(|s| s.parse().ok()).unwrap_or(0);
             let metas: Vec<Value> = filter_titles(kind, extra.get("search").map(String::as_str), extra.get("genre").map(String::as_str))
                 .into_iter()
@@ -398,12 +412,16 @@ fn stremio_dispatch(ctx: &Ctx, resource: &str, kind: &str, id: &str, extra: &Has
         }
         "meta" => Json(json!({ "meta": find(id).map(|t| details(ctx, t, false)) })).into_response(),
         "stream" => {
-            let base = id.split(':').take(2).collect::<Vec<_>>().join(":");
-            let streams = if find(&base).is_some() { streams(ctx, id, false) } else { vec![] };
+            let streams = if known_target(id) { streams(ctx, id, false) } else { vec![] };
             Json(json!({ "streams": streams })).into_response()
         }
         "subtitles" => {
-            Json(json!({ "subtitles": [{"id": "fr", "url": format!("{}/subs/fr.vtt", ctx.base), "lang": "fre"}] })).into_response()
+            let subs = if known_target(id) {
+                vec![json!({"id": "fr", "url": format!("{}/subs/fr.vtt", ctx.base), "lang": "fre"})]
+            } else {
+                vec![]
+            };
+            Json(json!({ "subtitles": subs })).into_response()
         }
         _ => StatusCode::NOT_FOUND.into_response(),
     }
@@ -429,15 +447,18 @@ async fn custom_manifest() -> Json<Value> {
     }))
 }
 
-async fn custom_items(State(ctx): State<Ctx>, Path(_catalog): Path<String>, Query(q): Query<HashMap<String, String>>) -> Json<Value> {
+async fn custom_items(State(ctx): State<Ctx>, Path(catalog): Path<String>, Query(q): Query<HashMap<String, String>>) -> Response {
     let kind = q.get("type").map(String::as_str).unwrap_or("movie");
+    if !valid_catalog(kind, &catalog) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let skip: usize = q.get("skip").and_then(|s| s.parse().ok()).unwrap_or(0);
     let items: Vec<Value> = filter_titles(kind, q.get("search").map(String::as_str), q.get("genre").map(String::as_str))
         .into_iter()
         .skip(skip)
         .map(|t| summary(&ctx, t, true))
         .collect();
-    Json(json!({ "items": items, "hasMore": false }))
+    Json(json!({ "items": items, "hasMore": false })).into_response()
 }
 
 async fn custom_media(State(ctx): State<Ctx>, Path(id): Path<String>) -> Json<Value> {
@@ -445,8 +466,10 @@ async fn custom_media(State(ctx): State<Ctx>, Path(id): Path<String>) -> Json<Va
 }
 
 async fn custom_streams(State(ctx): State<Ctx>, Path(id): Path<String>, Query(q): Query<HashMap<String, String>>) -> Json<Value> {
-    let vid = q.get("video").cloned().unwrap_or(id.clone());
-    let s = if find(&id).is_some() { streams(&ctx, &vid, true) } else { vec![] };
+    // A blank `?video=` is no video. Otherwise it must be this title's own id or one of its videos.
+    let vid = q.get("video").map(String::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&id);
+    let belongs = vid == id || vid.starts_with(&format!("{id}:"));
+    let s = if find(&id).is_some() && belongs { streams(&ctx, vid, true) } else { vec![] };
     Json(json!({ "streams": s }))
 }
 
@@ -534,4 +557,21 @@ pub async fn spawn_with_public_host(
         let _ = axum::serve(listener, app).await;
     });
     Ok(local)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{known_target, valid_catalog};
+
+    #[test]
+    fn only_declared_catalogs_exist() {
+        assert!(valid_catalog("movie", "featured") && valid_catalog("series", "featured") && valid_catalog("tv", "live"));
+        assert!(!valid_catalog("tv", "featured") && !valid_catalog("movie", "live") && !valid_catalog("movie", "nope"));
+    }
+
+    #[test]
+    fn targets_resolve_to_their_title() {
+        assert!(known_target("nmock:1") && known_target("nmock:101:1:2"));
+        assert!(!known_target("nmock:999") && !known_target("nope"));
+    }
 }

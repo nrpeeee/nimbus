@@ -75,12 +75,15 @@ impl ProviderManifest {
     /// Does this provider serve `resource` for this type and raw id?
     pub fn supports(&self, resource: Resource, media_type: MediaType, raw_id: Option<&str>) -> bool {
         self.resources.iter().any(|r| {
+            // A resource that declares no types inherits the manifest's own list.
+            let types = if r.types.is_empty() { &self.types } else { &r.types };
             r.resource == resource
-                && (r.types.is_empty()
-                    || r.types.contains(&media_type)
-                    || (media_type == MediaType::Episode && r.types.contains(&MediaType::Series)))
+                && (types.is_empty()
+                    || types.contains(&media_type)
+                    || (media_type == MediaType::Episode && types.contains(&MediaType::Series)))
                 && match (&r.id_prefixes, raw_id) {
-                    (Some(prefixes), Some(id)) => prefixes.iter().any(|p| id.starts_with(p.as_str())),
+                    // An empty prefix list (Stremio `"idPrefixes": []`) means unrestricted, not "matches nothing".
+                    (Some(prefixes), Some(id)) if !prefixes.is_empty() => prefixes.iter().any(|p| id.starts_with(p.as_str())),
                     _ => true,
                 }
         })
@@ -152,16 +155,33 @@ pub trait MediaProvider: Send + Sync {
     async fn get_subtitles(&self, target: &PlayableRef) -> Result<Vec<SubtitleDescriptor>, ProviderError>;
 }
 
+/// Shared structural check: http(s) scheme (matched on ASCII bytes, so a multi-byte character can never be sliced),
+/// a non-empty authority, no control characters or whitespace anywhere, and bounded length.
+fn has_valid_http_structure(raw: &str) -> bool {
+    if raw.len() > nimbus_domain::limits::MAX_URL_LEN {
+        return false;
+    }
+    let bytes = raw.as_bytes();
+    let rest = if bytes.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://")) {
+        &raw[8..]
+    } else if bytes.get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://")) {
+        &raw[7..]
+    } else {
+        return false;
+    };
+    if bytes.iter().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
+        return false;
+    }
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    authority_end > 0
+}
+
 /// Only http(s) URLs pass (a stream, subtitle or page address). Anything else (`javascript:`, `file:`, data blobs) is
 /// dropped. Where the address leads is the network policy's business later, which reports a blocked stream to the
-/// user instead of hiding it, so this checks the scheme and length only.
+/// user instead of hiding it, so this checks the scheme, structure and length only.
 pub fn sanitize_http_url(raw: Option<&str>) -> Option<String> {
     let raw = raw?.trim();
-    if raw.len() > nimbus_domain::limits::MAX_URL_LEN {
-        return None;
-    }
-    let lower = raw.get(..8).unwrap_or(raw).to_ascii_lowercase();
-    (lower.starts_with("https://") || lower.starts_with("http://")).then(|| raw.to_owned())
+    has_valid_http_structure(raw).then(|| raw.to_owned())
 }
 
 /// Only image URLs with http(s) schemes reach the UI. Anything else
@@ -169,22 +189,25 @@ pub fn sanitize_http_url(raw: Option<&str>) -> Option<String> {
 /// The UI fetches artwork itself, outside the network policy, so this is the one place those are stopped.
 pub fn sanitize_image_url(raw: Option<&str>) -> Option<String> {
     let raw = raw?.trim();
-    if raw.len() > nimbus_domain::limits::MAX_URL_LEN {
-        return None;
-    }
-    let lower = raw.get(..8).unwrap_or(raw).to_ascii_lowercase();
-    ((lower.starts_with("https://") || lower.starts_with("http://")) && !nimbus_security::is_never_allowed_url(raw)).then(|| raw.to_owned())
+    (has_valid_http_structure(raw) && !nimbus_security::is_never_allowed_url(raw)).then(|| raw.to_owned())
 }
 
-/// Validate provider-requested playback headers, dropping any that fail.
+/// Validate provider-requested playback headers, dropping any that fail. Names are normalized by the validator, so a
+/// repeated header (`User-Agent` / `user-agent`) keeps its last value and takes one slot, not two.
 pub fn clean_headers<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<nimbus_domain::HttpHeader> {
-    let mut out = Vec::new();
+    let mut out: Vec<nimbus_domain::HttpHeader> = Vec::new();
     for (k, v) in pairs {
-        if out.len() >= nimbus_domain::limits::MAX_HEADERS {
-            break;
-        }
         match nimbus_security::validate_header(k, v) {
-            Ok((name, value)) => out.push(nimbus_domain::HttpHeader { name, value }),
+            Ok((name, value)) => {
+                if let Some(existing) = out.iter_mut().find(|h| h.name == name) {
+                    existing.value = value;
+                } else {
+                    if out.len() >= nimbus_domain::limits::MAX_HEADERS {
+                        break;
+                    }
+                    out.push(nimbus_domain::HttpHeader { name, value });
+                }
+            }
             Err(e) => tracing::warn!("dropping provider header: {e}"),
         }
     }
@@ -235,6 +258,49 @@ mod tests {
         // A stream aimed at a metadata address still reaches the policy, which reports it as blocked.
         assert_eq!(sanitize_http_url(Some("http://169.254.169.254/x")), Some("http://169.254.169.254/x".into()));
         assert_eq!(sanitize_http_url(Some("javascript:alert(1)")), None);
+    }
+
+    #[test]
+    fn url_edge_cases() {
+        assert_eq!(sanitize_http_url(Some("http://")), None);
+        assert_eq!(sanitize_http_url(Some("https:///path")), None);
+        assert_eq!(sanitize_http_url(Some("http:///etc/passwd")), None);
+        assert_eq!(sanitize_http_url(Some("https://?q=1")), None);
+        assert_eq!(sanitize_http_url(Some("https://example.com/a\r\nHeader: 1")), None);
+        assert_eq!(sanitize_http_url(Some("https://example.com/a\0b")), None);
+        assert_eq!(sanitize_http_url(Some("https://example.com/my file.mp4")), None);
+        assert_eq!(sanitize_http_url(Some("HTTPS://example.com/x")), Some("HTTPS://example.com/x".into()));
+        assert_eq!(sanitize_http_url(Some("http://éxample.com/stream.m3u8")), Some("http://éxample.com/stream.m3u8".into()));
+        assert_eq!(sanitize_http_url(Some("é")), None);
+        assert_eq!(sanitize_image_url(Some("https:///img.png")), None);
+    }
+
+    #[test]
+    fn headers_deduplicate_by_normalized_name() {
+        let h = clean_headers([("User-Agent", "first"), ("user-agent", "second")]);
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].name, "user-agent");
+        assert_eq!(h[0].value, "second");
+    }
+
+    #[test]
+    fn supports_falls_back_to_manifest_types() {
+        let m = ProviderManifest {
+            id: "x".into(),
+            version: "1".into(),
+            name: "X".into(),
+            description: None,
+            logo: None,
+            protocol: ProviderProtocol::Stremio,
+            types: vec![MediaType::Movie],
+            resources: vec![ResourceDef { resource: Resource::Stream, types: vec![], id_prefixes: Some(vec![]) }],
+            catalogs: vec![],
+            expiring_urls: false,
+            requires_auth: false,
+        };
+        assert!(m.supports(Resource::Stream, MediaType::Movie, Some("tt1")));
+        assert!(!m.supports(Resource::Stream, MediaType::Series, Some("tt1")));
+        assert!(!m.supports(Resource::Stream, MediaType::Episode, Some("tt1:1:1")));
     }
 
     #[test]

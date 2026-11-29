@@ -200,8 +200,8 @@ re!(RE_AVC, r"(?i)\b(x264|h\.?264|avc)\b");
 re!(RE_AV1, r"(?i)\bav1\b");
 re!(RE_CAM, r"(?i)\b(cam|camrip|hdcam|ts|telesync|hdts|tc|telecine)\b");
 re!(RE_REMUX, r"(?i)\bremux\b");
-re!(RE_BLURAY, r"(?i)\b(blu-?ray|bdrip|brrip|bd)\b");
-re!(RE_WEB, r"(?i)\b(web-?dl|web-?rip|web)\b");
+re!(RE_BLURAY, r"(?i)\b(blu[- ]?ray|bdrip|brrip|bd)\b");
+re!(RE_WEB, r"(?i)\b(web[- ]?dl|web[- ]?rip|web)\b");
 re!(RE_ATMOS, r"(?i)\batmos\b");
 re!(RE_71, r"\b7\.1\b");
 re!(RE_51, r"\b5\.1\b");
@@ -222,6 +222,27 @@ const LANGUAGES: &[(&str, &[&str])] = &[
     ("hi", &["hin", "hindi", "🇮🇳"]),
 ];
 
+/// Normalize a language tag or name (`"pt-BR"`, `"POR"`, `"Portuguese"`, `"en_US"`) to its lowercase ISO 639-1 code.
+/// Anything not in [`LANGUAGES`] keeps its lowercase base subtag.
+fn normalize_iso1(code: &str) -> String {
+    let lower = code.trim().to_ascii_lowercase();
+    let base = lower.split(['-', '_']).next().unwrap_or("");
+    match LANGUAGES.iter().find(|(c, words)| *c == base || words.contains(&base) || words.contains(&lower.as_str())) {
+        Some((iso1, _)) => (*iso1).to_owned(),
+        None => base.to_owned(),
+    }
+}
+
+/// A codec as `parse_quality` labels it (`AV1`, `HEVC`, `H.264`), from any common spelling (`x265`, `h264`, `hevc`).
+fn normalize_codec_label(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "av1" => Some("AV1"),
+        "hevc" | "h265" | "h.265" | "x265" => Some("HEVC"),
+        "h264" | "h.264" | "avc" | "x264" => Some("H.264"),
+        _ => None,
+    }
+}
+
 fn detect_languages(text: &str) -> Vec<String> {
     let lower = text.to_lowercase();
     let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
@@ -236,7 +257,14 @@ fn detect_languages(text: &str) -> Vec<String> {
 }
 
 pub fn parse_quality(s: &StreamDescriptor) -> QualityInfo {
-    let text = [s.name.as_deref(), s.description.as_deref(), s.filename.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ");
+    // Release names often use `_` as a separator (`WEB_DL`, `Movie_1080p_WEB`), but `_` is a word character to `\b`,
+    // so none of the patterns below would see a boundary there.
+    let text = [s.name.as_deref(), s.description.as_deref(), s.filename.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace('_', " ");
     let resolution = if RE_2160.is_match(&text) {
         Some(Resolution::Uhd)
     } else if RE_1080.is_match(&text) {
@@ -277,11 +305,13 @@ pub fn parse_quality(s: &StreamDescriptor) -> QualityInfo {
     } else {
         None
     };
-    let size_bytes = s.size_bytes.or_else(|| {
+    // A provider that doesn't know the size often sends 0; that means "unknown", so fall back to the label.
+    let size_bytes = s.size_bytes.filter(|&b| b > 0).or_else(|| {
         let c = RE_SIZE.captures(&text)?;
         let n: f64 = c[1].replace(',', ".").parse().ok()?;
         let mul = if c[2].to_ascii_uppercase().starts_with('G') { 1_073_741_824.0 } else { 1_048_576.0 };
-        Some((n * mul) as u64)
+        let bytes = (n * mul) as u64;
+        (bytes > 0).then_some(bytes)
     });
     QualityInfo {
         resolution,
@@ -314,7 +344,8 @@ pub fn stream_id(s: &StreamDescriptor) -> String {
     let src = match &s.source {
         StreamSource::Url { url } => format!("u:{url}"),
         StreamSource::Torrent { info_hash, file_idx, .. } => {
-            format!("t:{info_hash}:{}", file_idx.map(|i| i.to_string()).unwrap_or_default())
+            // Hex case varies between providers; the same torrent must get the same id.
+            format!("t:{}:{}", info_hash.trim().to_ascii_lowercase(), file_idx.map(|i| i.to_string()).unwrap_or_default())
         }
         StreamSource::YouTube { id } => format!("y:{id}"),
         StreamSource::External { url } => format!("e:{url}"),
@@ -361,14 +392,23 @@ fn resolution_score(q: Option<Resolution>, pref: Option<Resolution>, reasons: &m
                     reasons.push(format!("{} is below your preferred {}", r.label(), p.label()));
                     30
                 }
-                d if d > 1 => 20,
-                _ => 8,
+                d if d > 1 => {
+                    reasons.push(format!("{} is well above your preferred {} (much larger download)", r.label(), p.label()));
+                    20
+                }
+                _ => {
+                    reasons.push(format!("{} is well below your preferred {}", r.label(), p.label()));
+                    8
+                }
             }
         }
     }
 }
 
 pub fn rank_streams(streams: Vec<StreamDescriptor>, prefs: &RankingPreferences) -> Vec<RankedStream> {
+    // Preferences may arrive as `pt-BR`, `EN`, `por`, `Portuguese`; detected languages are lowercase ISO 639-1.
+    let pref_audio: Vec<String> = prefs.audio_languages.iter().map(|l| normalize_iso1(l)).filter(|l| !l.is_empty()).collect();
+    let pref_subs: Vec<String> = prefs.subtitle_languages.iter().map(|l| normalize_iso1(l)).filter(|l| !l.is_empty()).collect();
     let mut seen = std::collections::HashSet::new();
     let mut ranked: Vec<(usize, RankedStream)> = Vec::new();
     for (idx, s) in streams.into_iter().enumerate() {
@@ -391,20 +431,18 @@ pub fn rank_streams(streams: Vec<StreamDescriptor>, prefs: &RankingPreferences) 
             None => {}
         }
 
-        if let Some(pref) = prefs.audio_languages.iter().find(|l| quality.languages.contains(l)) {
+        if let Some(pref) = pref_audio.iter().find(|l| quality.languages.contains(l)) {
             score += 20;
             reasons.push(format!("Audio in a preferred language ({pref})"));
         } else if quality.multi_audio {
             score += 10;
             reasons.push("Multiple audio tracks".into());
-        } else if !quality.languages.is_empty() && !prefs.audio_languages.is_empty() {
+        } else if !quality.languages.is_empty() && !pref_audio.is_empty() {
             score -= 35;
             reasons.push(format!("Labeled for another language ({}), with none of yours", quality.languages.join(", ")));
         }
 
-        if !prefs.subtitle_languages.is_empty()
-            && s.subtitles.iter().any(|sub| prefs.subtitle_languages.iter().any(|l| lang_matches(&sub.lang, l)))
-        {
+        if !pref_subs.is_empty() && s.subtitles.iter().any(|sub| pref_subs.iter().any(|l| lang_matches(&sub.lang, l))) {
             score += 5;
             reasons.push("Includes subtitles in a preferred language".into());
         }
@@ -419,7 +457,11 @@ pub fn rank_streams(streams: Vec<StreamDescriptor>, prefs: &RankingPreferences) 
             }
             _ => {}
         }
-        if let Some(bad) = quality.codec.as_deref().and_then(|c| prefs.avoid_codecs.iter().find(|t| t.codec == c)) {
+        if let Some(bad) = quality
+            .codec
+            .as_deref()
+            .and_then(|c| prefs.avoid_codecs.iter().find(|t| normalize_codec_label(&t.codec).unwrap_or(t.codec.trim()) == c))
+        {
             score -= 25;
             reasons.push(format!("{} has run poorly on this device before ({})", bad.codec, bad.reason));
         }
@@ -440,7 +482,10 @@ pub fn rank_streams(streams: Vec<StreamDescriptor>, prefs: &RankingPreferences) 
             }
             HdrPreference::Sdr => {}
         }
-        if let (Some(limit), Some(mins), Some(size)) = (prefs.max_bitrate_mbps, prefs.runtime_minutes, quality.size_bytes) {
+        // A limit or speed that is zero, negative or NaN means "not measured", not "nothing is fast enough".
+        let max_bitrate = prefs.max_bitrate_mbps.filter(|v| v.is_finite() && *v > 0.0);
+        let connection = prefs.connection_mbps.filter(|v| v.is_finite() && *v > 0.0);
+        if let (Some(limit), Some(mins), Some(size)) = (max_bitrate, prefs.runtime_minutes, quality.size_bytes) {
             let needed = estimated_mbps(size, mins);
             if needed > limit {
                 score -= 50;
@@ -449,7 +494,7 @@ pub fn rank_streams(streams: Vec<StreamDescriptor>, prefs: &RankingPreferences) 
         }
         // A web source whose bitrate is above what this connection has managed will stall.
         if let (Some(mbps), Some(mins), Some(size), StreamSource::Url { .. }) =
-            (prefs.connection_mbps, prefs.runtime_minutes, quality.size_bytes, &s.source)
+            (connection, prefs.runtime_minutes, quality.size_bytes, &s.source)
         {
             let needed = estimated_mbps(size, mins);
             if needed > mbps * 1.5 {
@@ -478,13 +523,18 @@ pub fn rank_streams(streams: Vec<StreamDescriptor>, prefs: &RankingPreferences) 
     ranked.into_iter().map(|(_, r)| r).collect()
 }
 
-/// `eng`/`en`/`English` all match `en`.
+/// `eng`/`en`/`English`/`en-US`/`en_US` all match `en`, `EN` or `en-US`.
 pub fn lang_matches(provider_lang: &str, iso1: &str) -> bool {
-    let p = provider_lang.to_ascii_lowercase();
-    if p == iso1 || p.starts_with(&format!("{iso1}-")) {
+    let target = normalize_iso1(iso1);
+    if target.is_empty() {
+        return false;
+    }
+    let p = provider_lang.trim().to_ascii_lowercase();
+    let p_base = p.split(['-', '_']).next().unwrap_or("");
+    if p_base == target {
         return true;
     }
-    LANGUAGES.iter().find(|(c, _)| *c == iso1).is_some_and(|(_, words)| words.contains(&p.as_str()))
+    LANGUAGES.iter().find(|(c, _)| *c == target).is_some_and(|(_, words)| words.contains(&p.as_str()) || words.contains(&p_base))
 }
 
 #[cfg(test)]
@@ -623,5 +673,91 @@ mod tests {
         assert_eq!(r[0].stream.source, StreamSource::Url { url: "https://a/2".into() });
         assert!(r[1].reasons.iter().any(|x| x.contains("subtitles")));
         assert!(lang_matches("eng", "en") && lang_matches("en-US", "en") && !lang_matches("fra", "en"));
+    }
+
+    #[test]
+    fn regional_and_three_letter_preferences_match() {
+        let prefs =
+            RankingPreferences { audio_languages: vec!["pt-BR".into()], subtitle_languages: vec!["EN-US".into()], ..Default::default() };
+        let mut pt = s("p", "https://a/1", "1080p", "Movie.1080p.WEB_DL.Portuguese");
+        pt.subtitles.push(SubtitleDescriptor {
+            id: "1".into(),
+            url: "https://s".into(),
+            lang: "en_US".into(),
+            label: None,
+            provider_id: "p".into(),
+        });
+        let r = rank_streams(vec![pt], &prefs);
+        assert_eq!(r[0].quality.source, Some(SourceKind::Web));
+        assert!(r[0].reasons.iter().any(|x| x.contains("preferred language (pt)")), "{:?}", r[0].reasons);
+        assert!(r[0].reasons.iter().all(|x| !x.contains("Labeled for another language")), "{:?}", r[0].reasons);
+        assert!(r[0].reasons.iter().any(|x| x.contains("subtitles")));
+        assert!(lang_matches("eng", "en-US") && lang_matches("en_US", "EN") && lang_matches("English", "eng") && !lang_matches("fra", ""));
+        assert_eq!(normalize_iso1("POR"), "pt");
+        assert_eq!(normalize_iso1("xx_YY"), "xx");
+    }
+
+    #[test]
+    fn underscore_separated_release_tags_are_understood() {
+        for (text, source) in [
+            ("Movie.WEB_DL.1080p", SourceKind::Web),
+            ("Movie_Blu_Ray_1080p", SourceKind::BluRay),
+            ("Movie.BluRay.x264", SourceKind::BluRay),
+        ] {
+            assert_eq!(parse_quality(&s("p", "https://a", "x", text)).source, Some(source), "{text}");
+        }
+        let q = parse_quality(&s("p", "https://a", "x", "Movie_2160p_HEVC_HDR10+_5.1"));
+        assert_eq!((q.resolution, q.codec.as_deref(), q.hdr, q.audio.as_deref()), (Some(Resolution::Uhd), Some("HEVC"), true, Some("5.1")));
+        assert!(parse_quality(&s("p", "https://a", "x", "Movie.1080p.HDR10+ x265")).hdr);
+    }
+
+    #[test]
+    fn torrent_hash_case_deduplication_and_zero_size_fallback() {
+        let mut t1 = s("p", "", "1080p", "Movie.1080p.HDR10+.x265 4.5 GB");
+        t1.size_bytes = Some(0);
+        t1.source =
+            StreamSource::Torrent { info_hash: "ABCDEF0123456789ABCDEF0123456789ABCDEF01".into(), file_idx: Some(0), trackers: vec![] };
+        let mut t2 = t1.clone();
+        t2.source =
+            StreamSource::Torrent { info_hash: "abcdef0123456789abcdef0123456789abcdef01".into(), file_idx: Some(0), trackers: vec![] };
+        let prefs =
+            RankingPreferences { capabilities: PlayerCapabilities { http: true, torrent: true, youtube: false }, ..Default::default() };
+        let r = rank_streams(vec![t1, t2], &prefs);
+        assert_eq!(r.len(), 1);
+        assert!(r[0].quality.hdr);
+        assert_eq!(r[0].quality.size_bytes, Some((4.5 * 1_073_741_824.0) as u64));
+    }
+
+    #[test]
+    fn unmeasured_bitrate_limits_do_not_penalise_everything() {
+        let streams = vec![s("a", "https://a/1", "A\n1080p", "Movie.1080p.WEB-DL.x264 20 GB")];
+        for bad in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+            let prefs = RankingPreferences {
+                runtime_minutes: Some(100),
+                max_bitrate_mbps: Some(bad),
+                connection_mbps: Some(bad),
+                ..Default::default()
+            };
+            let r = rank_streams(streams.clone(), &prefs);
+            assert!(r[0].reasons.iter().all(|x| !x.contains("Mbit/s")), "{bad}: {:?}", r[0].reasons);
+        }
+    }
+
+    #[test]
+    fn avoid_codecs_accepts_any_spelling_and_far_resolutions_explain_themselves() {
+        let hevc = s("a", "https://a/1", "A\n1080p", "Movie.1080p.WEB-DL.x265 5 GB");
+        let prefs = RankingPreferences {
+            avoid_codecs: vec![CodecTrouble { codec: "x265".into(), reason: "software".into() }],
+            ..Default::default()
+        };
+        let r = rank_streams(vec![hevc], &prefs);
+        assert!(r[0].reasons.iter().any(|x| x.contains("has run poorly")), "{:?}", r[0].reasons);
+
+        let prefs = RankingPreferences { resolution: Some(Resolution::Hd), ..Default::default() };
+        let r = rank_streams(vec![s("a", "https://a/1", "A", "2160p")], &prefs);
+        assert!(r[0].reasons.iter().any(|x| x.contains("well above")), "{:?}", r[0].reasons);
+        let prefs = RankingPreferences { resolution: Some(Resolution::FullHd), ..Default::default() };
+        let r = rank_streams(vec![s("a", "https://a/1", "A", "480p")], &prefs);
+        assert!(r[0].reasons.iter().any(|x| x.contains("well below")), "{:?}", r[0].reasons);
     }
 }

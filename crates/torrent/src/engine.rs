@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::SeekFrom;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
@@ -42,9 +43,9 @@ impl TorrentConfig {
         Self {
             cache_dir,
             upload_bytes_per_sec: Some(kbps.saturating_mul(1024).max(1024)),
-            bind_device: std::env::var("NIMBUS_TORRENT_BIND").ok().filter(|v| !v.trim().is_empty()),
-            enable_dht: std::env::var("NIMBUS_TORRENT_DHT").map(|v| v != "0").unwrap_or(true),
-            dht_persistence: std::env::var("NIMBUS_TORRENT_DHT_PERSIST").map(|v| v != "0").unwrap_or(true),
+            bind_device: std::env::var("NIMBUS_TORRENT_BIND").ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()),
+            enable_dht: std::env::var("NIMBUS_TORRENT_DHT").map(|v| v.trim() != "0").unwrap_or(true),
+            dht_persistence: std::env::var("NIMBUS_TORRENT_DHT_PERSIST").map(|v| v.trim() != "0").unwrap_or(true),
         }
     }
 }
@@ -65,12 +66,22 @@ pub struct TorrentEngine {
     upload_bps: Option<u32>,
     session: Arc<Session>,
     shared: Arc<Shared>,
+    /// The accept loop, stopped when the engine is dropped.
+    server_task: tokio::task::AbortHandle,
+    /// Bumped by every `open` and `close`; an `open` that finds it changed has been superseded and backs out.
+    generation: AtomicU64,
     /// The torrent being played.
     current: tokio::sync::Mutex<Option<Active>>,
     /// Torrents replaced by a newer `open` whose player has not switched over yet. They keep serving until
     /// `finish_switch` (or the next `open`/`close`), so switching quality doesn't cut the picture while the new
     /// torrent is still looking for peers.
     retired: tokio::sync::Mutex<Vec<Active>>,
+}
+
+impl Drop for TorrentEngine {
+    fn drop(&mut self) {
+        self.server_task.abort();
+    }
 }
 
 struct Active {
@@ -102,27 +113,37 @@ impl TorrentEngine {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|e| format!("torrent server: {e}"))?;
         let port = listener.local_addr().map_err(|e| format!("torrent server: {e}"))?.port();
         let shared = Arc::new(Shared { port, routes: Mutex::new(HashMap::new()) });
-        tokio::spawn(accept_loop(listener, shared.clone()));
+        let server_task = tokio::spawn(accept_loop(listener, shared.clone())).abort_handle();
         tracing::info!(port, "torrent streaming ready");
-        Ok(Arc::new(Self { upload_bps: cfg.upload_bytes_per_sec, session, shared, current: tokio::sync::Mutex::new(None), retired: tokio::sync::Mutex::new(Vec::new()) }))
+        Ok(Arc::new(Self {
+            upload_bps: cfg.upload_bytes_per_sec,
+            session,
+            shared,
+            server_task,
+            generation: AtomicU64::new(0),
+            current: tokio::sync::Mutex::new(None),
+            retired: tokio::sync::Mutex::new(Vec::new()),
+        }))
     }
 
     async fn open_inner(&self, req: TorrentRequest) -> Result<TorrentStream, String> {
-        if !http::is_info_hash(&req.info_hash) {
+        // Hex and base32 spell the same hash; compare and add it in one form.
+        let Some(norm_hash) = http::normalize_info_hash(&req.info_hash) else {
             return Err("The add-on gave an invalid torrent hash".into());
-        }
+        };
+        let ticket = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         // Anything still kept from the last switch is done with; what is playing now stays until the new one is ready.
         self.drop_retired().await;
         // Opening the same torrent again (a retry, another episode from a season pack) starts it afresh, as it always has.
-        let same = self.current.lock().await.as_ref().is_some_and(|a| a.hash == req.info_hash.to_ascii_lowercase());
-        if same {
-            let old = self.current.lock().await.take();
-            if let Some(a) = old {
-                self.remove_route(&a.token);
-                self.delete_torrent(a.id).await;
-            }
+        let same_old = {
+            let mut cur = self.current.lock().await;
+            if cur.as_ref().is_some_and(|a| a.hash == norm_hash) { cur.take() } else { None }
+        };
+        if let Some(a) = same_old {
+            self.remove_route(&a.token);
+            self.delete_torrent(a.id).await;
         }
-        let magnet = format!("magnet:?xt=urn:btih:{}", req.info_hash);
+        let magnet = format!("magnet:?xt=urn:btih:{norm_hash}");
         let opts = AddTorrentOptions {
             overwrite: true,
             only_files: req.file_idx.map(|i| vec![i as usize]),
@@ -140,32 +161,53 @@ impl TorrentEngine {
             .await
             .map_err(|_| "Couldn't find any peers for this torrent".to_owned())?
             .map_err(|e| format!("Couldn't open the torrent: {e}"))?;
-        let (id, handle) = match added {
-            AddTorrentResponse::Added(id, h) | AddTorrentResponse::AlreadyManaged(id, h) => (id, h),
+        // Only a torrent this call added is this call's to delete; an already-managed one belongs to another open.
+        let (id, handle, ours) = match added {
+            AddTorrentResponse::Added(id, h) => (id, h, true),
+            AddTorrentResponse::AlreadyManaged(id, h) => (id, h, false),
             AddTorrentResponse::ListOnly(_) => return Err("Couldn't open the torrent".into()),
         };
+        if self.generation.load(Ordering::SeqCst) != ticket {
+            if ours {
+                self.delete_torrent(id).await;
+            }
+            return Err("Torrent open was superseded or closed".into());
+        }
         match self.start_stream(&handle, &req).await {
             Ok((stream, token)) => {
-                let old = self.current.lock().await.replace(Active { id, hash: req.info_hash.to_ascii_lowercase(), token });
+                // Checked under the lock `close` and the next `open` also take, so only one of them wins.
+                let mut cur = self.current.lock().await;
+                if self.generation.load(Ordering::SeqCst) != ticket {
+                    drop(cur);
+                    self.remove_route(&token);
+                    if ours {
+                        self.delete_torrent(id).await;
+                    }
+                    return Err("Torrent open was superseded or closed".into());
+                }
+                let old = cur.replace(Active { id, hash: norm_hash, token });
+                drop(cur);
                 if let Some(old) = old {
-                    self.retired.lock().await.push(old);
+                    if old.id == id {
+                        self.remove_route(&old.token);
+                    } else {
+                        self.retired.lock().await.push(old);
+                    }
                 }
                 Ok(stream)
             }
             Err(e) => {
                 // Only the torrent this call started is cleaned up; what was playing goes on.
-                self.delete_torrent(id).await;
+                if ours {
+                    self.delete_torrent(id).await;
+                }
                 Err(e)
             }
         }
     }
 
     /// Wait for the torrent to be ready and publish the file to play. Returns the address and its route key.
-    async fn start_stream(
-        &self,
-        handle: &Arc<ManagedTorrent>,
-        req: &TorrentRequest,
-    ) -> Result<(TorrentStream, String), String> {
+    async fn start_stream(&self, handle: &Arc<ManagedTorrent>, req: &TorrentRequest) -> Result<(TorrentStream, String), String> {
         tokio::time::timeout(OPEN_TIMEOUT, handle.wait_until_initialized())
             .await
             .map_err(|_| "The torrent took too long to start".to_owned())?
@@ -179,15 +221,18 @@ impl TorrentEngine {
             Some(_) => return Err("The add-on pointed at a file that isn't in this torrent".into()),
             None => http::pick_main_file(&files).ok_or_else(|| "This torrent has no files".to_owned())?,
         };
-        if req.file_idx.is_none() && files.len() > 1 {
-            // The engine was told to fetch everything; narrow it to the one file being watched.
+        let (len, name) = files[idx].clone();
+        if len == 0 {
+            return Err("This torrent file is empty".into());
+        }
+        if files.len() > 1 {
+            // Narrow the fetch to the one file being watched, also when reusing a torrent that was already managed.
             self.session
-                .update_only_files(&handle, &HashSet::from([idx]))
+                .update_only_files(handle, &HashSet::from([idx]))
                 .await
                 .map_err(|e| format!("Couldn't select the video file: {e}"))?;
         }
 
-        let (len, name) = files[idx].clone();
         let token = uuid::Uuid::new_v4().simple().to_string();
         let leaf = http::safe_name(&name);
         let mime = http::mime_for(&leaf);
@@ -220,6 +265,8 @@ impl TorrentEngine {
     }
 
     async fn close_inner(&self) {
+        // Any `open` still in flight is now stale.
+        self.generation.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut routes) = self.shared.routes.lock() {
             routes.clear();
         }
@@ -233,9 +280,7 @@ impl TorrentEngine {
 
 impl TorrentBackend for TorrentEngine {
     fn open<'a>(&'a self, request: TorrentRequest) -> BoxFuture<'a, Result<TorrentStream, String>> {
-        Box::pin(async move {
-            self.open_inner(request).await
-        })
+        Box::pin(async move { self.open_inner(request).await })
     }
 
     fn finish_switch<'a>(&'a self) -> BoxFuture<'a, ()> {

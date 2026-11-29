@@ -1,12 +1,13 @@
-//! `nimbus-mock-provider [--port 7878] [--lan] [--media path/to/sample.mp4] [--idp 7879]`
+//! `nimbus-mock-provider [--port 7878] [--lan | --public-ip 192.168.1.20] [--media path/to/sample.mp4] [--idp 7879]`
 //!
 //! `--lan` listens on every interface and advertises this machine's LAN
 //! address, so an Android TV or phone on the same network can use it.
+//! `--public-ip` does the same with an address you choose (IPv4 or IPv6).
 //!
 //! `--idp PORT` also starts the test identity provider (for trying the sync
 //! server locally; never use it for real accounts).
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 
 /// The address this machine uses to reach the LAN. Connecting a UDP socket
@@ -15,6 +16,21 @@ fn lan_ip() -> Option<IpAddr> {
     let s = UdpSocket::bind("0.0.0.0:0").ok()?;
     s.connect("192.0.2.1:9").ok()?;
     s.local_addr().ok().map(|a| a.ip()).filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+}
+
+/// The next command-line value, parsed; a missing or malformed one stops the program instead of being ignored.
+fn next_arg<T: std::str::FromStr>(args: &mut impl Iterator<Item = String>, flag: &str) -> T {
+    let Some(val) = args.next() else {
+        eprintln!("missing value for {flag}");
+        std::process::exit(2);
+    };
+    match val.parse::<T>() {
+        Ok(parsed) => parsed,
+        Err(_) => {
+            eprintln!("invalid value {val:?} for {flag}");
+            std::process::exit(2);
+        }
+    }
 }
 
 #[tokio::main]
@@ -27,16 +43,16 @@ async fn main() -> std::io::Result<()> {
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--port" => port = args.next().and_then(|p| p.parse().ok()).unwrap_or(port),
-            "--media" => media = args.next().map(PathBuf::from).unwrap_or(media),
+            "--port" => port = next_arg(&mut args, "--port"),
+            "--media" => media = PathBuf::from(next_arg::<String>(&mut args, "--media")),
             "--lan" => lan = true,
-            "--idp" => idp = args.next().and_then(|p| p.parse().ok()),
+            "--idp" => idp = Some(next_arg(&mut args, "--idp")),
             "--public-ip" => {
                 lan = true;
-                public = args.next().and_then(|p| p.parse().ok());
+                public = Some(next_arg(&mut args, "--public-ip"));
             }
             "-h" | "--help" => {
-                println!("nimbus-mock-provider [--port 7878] [--lan | --public-ip 192.168.1.20] [--media sample.mp4]");
+                println!("nimbus-mock-provider [--port 7878] [--lan | --public-ip 192.168.1.20] [--media sample.mp4] [--idp 7879]");
                 return Ok(());
             }
             other => eprintln!("ignoring unknown argument {other}"),
@@ -46,12 +62,13 @@ async fn main() -> std::io::Result<()> {
         eprintln!("warning: test video not found at {}", media.display());
     }
     let (bind, public) = if lan {
-        let ip = public.or_else(lan_ip);
-        if ip.is_none() {
+        let Some(ip) = public.or_else(lan_ip) else {
             eprintln!("could not work out this machine's LAN address; pass --public-ip <address>");
             std::process::exit(2);
-        }
-        (SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)), ip)
+        };
+        // Listen on the same address family the address it advertises belongs to.
+        let any: IpAddr = if ip.is_ipv6() { Ipv6Addr::UNSPECIFIED.into() } else { Ipv4Addr::UNSPECIFIED.into() };
+        (SocketAddr::new(any, port), Some(ip))
     } else {
         (SocketAddr::from(([127, 0, 0, 1], port)), None)
     };
@@ -64,9 +81,15 @@ async fn main() -> std::io::Result<()> {
     }
     println!("  It's a local address, so Nimbus will ask you to allow {addr} the first time.");
     if let Some(p) = idp {
-        let host = public.map(|ip| ip.to_string()).unwrap_or_else(|| "127.0.0.1".into());
-        let bind_ip: IpAddr = if lan { Ipv4Addr::UNSPECIFIED.into() } else { Ipv4Addr::LOCALHOST.into() };
-        let oidc = nimbus_test_fixtures::oidc::spawn_oidc_as(SocketAddr::new(bind_ip, p), Some(format!("http://{host}:{p}"))).await?;
+        let public_ip = public.unwrap_or_else(|| Ipv4Addr::LOCALHOST.into());
+        let bind_ip: IpAddr = match (lan, public_ip.is_ipv6()) {
+            (false, _) => Ipv4Addr::LOCALHOST.into(),
+            (true, true) => Ipv6Addr::UNSPECIFIED.into(),
+            (true, false) => Ipv4Addr::UNSPECIFIED.into(),
+        };
+        // `SocketAddr` writes an IPv6 address in brackets, which a URL needs.
+        let issuer_addr = SocketAddr::new(public_ip, p);
+        let oidc = nimbus_test_fixtures::oidc::spawn_oidc_as(SocketAddr::new(bind_ip, p), Some(format!("http://{issuer_addr}"))).await?;
         let issuer = oidc.issuer.clone();
         println!("  Test identity provider (TESTS ONLY) on {issuer}");
         println!("  Run the sync server against it with:");

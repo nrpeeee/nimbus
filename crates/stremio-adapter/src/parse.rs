@@ -5,7 +5,8 @@ use nimbus_domain::{
     MediaDetails, MediaId, MediaSummary, MediaType, PosterShape, StreamDescriptor, StreamSource, SubtitleDescriptor, Video,
 };
 use nimbus_provider_api::{
-    CatalogDef, ProviderError, ProviderManifest, ProviderProtocol, Resource, ResourceDef, clean_headers, sanitize_http_url, sanitize_image_url,
+    CatalogDef, ProviderError, ProviderManifest, ProviderProtocol, Resource, ResourceDef, clean_headers, sanitize_http_url,
+    sanitize_image_url,
 };
 use serde_json::Value;
 
@@ -93,7 +94,13 @@ pub fn parse_manifest(v: &Value) -> Result<ProviderManifest, ProviderError> {
             Value::String(s) => (s.as_str(), types.clone(), top_prefixes.clone()),
             Value::Object(_) => {
                 let Some(n) = str_of(r, "name") else { continue };
-                let rt: Vec<MediaType> = string_list(r, "types", 16, 32).iter().filter_map(|t| t.parse().ok()).collect();
+                // No `types` (or an empty list) inherits the manifest's. A list naming only types Nimbus doesn't
+                // handle (`["podcast"]`) must not be widened to everything the manifest declares: skip the resource.
+                let declared = string_list(r, "types", 16, 32);
+                let rt: Vec<MediaType> = declared.iter().filter_map(|t| t.parse().ok()).collect();
+                if rt.is_empty() && !declared.is_empty() {
+                    continue;
+                }
                 let p = r
                     .get("idPrefixes")
                     .and_then(Value::as_array)
@@ -113,9 +120,12 @@ pub fn parse_manifest(v: &Value) -> Result<ProviderManifest, ProviderError> {
         resources.push(ResourceDef { resource, types: rtypes, id_prefixes: prefixes });
     }
 
-    let mut catalogs = Vec::new();
+    let mut catalogs: Vec<CatalogDef> = Vec::new();
     for c in v.get("catalogs").and_then(Value::as_array).into_iter().flatten().take(MAX_CATALOGS) {
-        if let Some(def) = parse_catalog_def(c) {
+        // The same (type, id) twice would be one request URL; the first entry wins.
+        if let Some(def) = parse_catalog_def(c)
+            && !catalogs.iter().any(|existing| existing.media_type == def.media_type && existing.id == def.id)
+        {
             catalogs.push(def);
         }
     }
@@ -159,17 +169,23 @@ fn parse_catalog_def(c: &Value) -> Option<CatalogDef> {
             required.push(n.to_owned());
         }
         if n == "genre" {
-            genres = string_list(e, "options", 200, 64);
+            // A bare `{"name": "genre"}` must not wipe out the catalog's top-level `genres`.
+            let opts = string_list(e, "options", 200, 64);
+            if !opts.is_empty() {
+                genres = opts;
+            }
         }
     }
     let has = |l: &[String], n: &str| l.iter().any(|x| x == n);
+    // Something an add-on requires is also something it supports, even when only `extraRequired` names it.
+    let supports = |n: &str| has(&supported, n) || has(&required, n);
     Some(CatalogDef {
         id,
         media_type,
         name,
-        supports_search: has(&supported, "search"),
+        supports_search: supports("search"),
         search_only: has(&required, "search"),
-        supports_skip: has(&supported, "skip"),
+        supports_skip: supports("skip"),
         genre_required: has(&required, "genre"),
         genres,
     })
@@ -236,10 +252,11 @@ pub fn parse_meta(v: &Value, provider_id: &str) -> Result<Option<MediaDetails>, 
         genres = link_names(m, "Genres");
     }
 
+    let mut seen_videos = std::collections::HashSet::new();
     let mut videos: Vec<Video> = m
         .get("videos")
         .and_then(Value::as_array)
-        .map(|a| a.iter().take(limits::MAX_VIDEOS).filter_map(parse_video).collect())
+        .map(|a| a.iter().take(limits::MAX_VIDEOS).filter_map(parse_video).filter(|v| seen_videos.insert(v.id.clone())).collect())
         .unwrap_or_default();
     videos.sort_by_key(|v| (v.season.unwrap_or(u32::MAX), v.episode.unwrap_or(u32::MAX)));
 
@@ -290,6 +307,7 @@ fn parse_video(v: &Value) -> Option<Video> {
 /// 32-character base32 form (as in many magnet links) is the same hash, so it's accepted and converted; that way the
 /// same torrent from two add-ons is still recognized as one.
 fn info_hash_hex(s: &str) -> Option<String> {
+    let s = s.trim();
     match s.len() {
         40 if s.bytes().all(|b| b.is_ascii_hexdigit()) => Some(s.to_ascii_lowercase()),
         32 => {
@@ -319,15 +337,25 @@ fn info_hash_hex(s: &str) -> Option<String> {
 
 /// Tracker URLs from a stream's `sources` (`"tracker:udp://..."` entries; the `dht:` ones are ignored).
 fn torrent_trackers(v: &Value) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
     v.get("sources")
         .and_then(Value::as_array)
         .map(|a| {
             a.iter()
                 .filter_map(Value::as_str)
-                .map(|s| s.strip_prefix("tracker:").unwrap_or(s))
-                .filter(|u| u.len() <= 300 && ["udp://", "http://", "https://"].iter().any(|p| u.starts_with(p)))
+                .map(|s| s.trim())
+                .map(|s| s.strip_prefix("tracker:").unwrap_or(s).trim())
+                .filter(|u| u.len() <= 300)
+                .filter_map(|u| {
+                    // Schemes are case-insensitive; hand the engine the lowercase form.
+                    let scheme = ["udp://", "http://", "https://"]
+                        .into_iter()
+                        .find(|s| u.as_bytes().get(..s.len()).is_some_and(|p| p.eq_ignore_ascii_case(s.as_bytes())))?;
+                    let rest = &u[scheme.len()..];
+                    (!rest.is_empty()).then(|| format!("{scheme}{rest}"))
+                })
+                .filter(|u| seen.insert(u.clone()))
                 .take(30)
-                .map(str::to_owned)
                 .collect()
         })
         .unwrap_or_default()
@@ -338,8 +366,9 @@ fn parse_stream(v: &Value, manifest: &ProviderManifest) -> Option<StreamDescript
         StreamSource::Url { url }
     } else if let Some(h) = str_of(v, "infoHash").and_then(info_hash_hex) {
         StreamSource::Torrent { info_hash: h, file_idx: small_u32(v, "fileIdx"), trackers: torrent_trackers(v) }
-    } else if let Some(y) =
-        str_of(v, "ytId").filter(|y| y.len() <= 20 && y.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+    } else if let Some(y) = str_of(v, "ytId")
+        .map(str::trim)
+        .filter(|y| !y.is_empty() && y.len() <= 20 && y.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
     {
         StreamSource::YouTube { id: y.to_owned() }
     } else {
@@ -364,7 +393,7 @@ fn parse_stream(v: &Value, manifest: &ProviderManifest) -> Option<StreamDescript
         name: text(v, "name", 200),
         description: text(v, "description", 1_000).or_else(|| text(v, "title", 1_000)),
         filename: text(&hints, "filename", 300),
-        size_bytes: hints.get("videoSize").and_then(Value::as_u64),
+        size_bytes: hints.get("videoSize").and_then(Value::as_u64).filter(|&n| n > 0),
         binge_group: text(&hints, "bingeGroup", 200),
         headers,
         expires: manifest.expiring_urls,
@@ -381,10 +410,11 @@ pub fn parse_streams(v: &Value, manifest: &ProviderManifest) -> Result<Vec<Strea
 fn parse_subtitle(v: &Value, idx: usize, provider_id: &str) -> Option<SubtitleDescriptor> {
     let url = http_url(str_of(v, "url"))?;
     let lang = text(v, "lang", 16).unwrap_or_else(|| "und".into());
+    let label = text(v, "label", 80).or_else(|| text(v, "title", 80)).or_else(|| text(v, "name", 80));
     Some(SubtitleDescriptor {
         id: text(v, "id", 128).unwrap_or_else(|| format!("{provider_id}-{idx}")),
         url,
-        label: None,
+        label,
         lang,
         provider_id: provider_id.to_owned(),
     })
@@ -521,5 +551,73 @@ mod tests {
         assert!(matches!(&s[1].source, StreamSource::Torrent { info_hash, file_idx: Some(2), .. } if info_hash == &"a".repeat(40)));
         assert!(matches!(s[2].source, StreamSource::YouTube { .. }));
         assert!(matches!(s[3].source, StreamSource::External { .. }));
+    }
+
+    #[test]
+    fn unsupported_resource_types_do_not_widen_and_empty_ytid_is_rejected() {
+        let m = parse_manifest(&json!({
+            "id": "p", "name": "P", "version": "1",
+            "types": ["movie", "series"],
+            "resources": [
+                {"name": "stream", "types": ["podcast"]},
+                {"name": "meta", "types": ["movie"]},
+                {"name": "subtitles", "types": []}
+            ],
+            "catalogs": [
+                {"type": "movie", "id": "top", "genres": ["Action"], "extra": [{"name": "genre"}]},
+                {"type": "movie", "id": "top", "name": "Duplicate"}
+            ]
+        }))
+        .unwrap();
+        assert!(!m.has_resource(Resource::Stream), "podcast-only resource is skipped, not widened");
+        assert!(m.supports(Resource::Subtitles, MediaType::Series, None), "an empty list still inherits the manifest's types");
+        assert_eq!(m.catalogs.len(), 1);
+        assert_eq!(m.catalogs[0].genres, vec!["Action"]);
+
+        let s = parse_streams(&json!({"streams": [{"ytId": ""}, {"ytId": "   "}, {"ytId": " abc123 "}]}), &m).unwrap();
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].source, StreamSource::YouTube { id: "abc123".into() });
+    }
+
+    #[test]
+    fn required_extras_count_as_supported() {
+        let c = parse_catalog_def(&json!({"type": "movie", "id": "q", "extraRequired": ["search", "skip"]})).unwrap();
+        assert!(c.supports_search && c.search_only && c.supports_skip);
+    }
+
+    #[test]
+    fn duplicate_videos_are_dropped() {
+        let v = json!({"meta": {"id": "tt9", "type": "series", "name": "Show", "videos": [
+            {"id": "tt9:1:1", "season": 1, "episode": 1, "title": "First"},
+            {"id": "tt9:1:1", "season": 1, "episode": 1, "title": "Again"}
+        ]}});
+        let d = parse_meta(&v, "p").unwrap().unwrap();
+        assert_eq!(d.videos.len(), 1);
+        assert_eq!(d.videos[0].title, "First");
+    }
+
+    #[test]
+    fn torrent_fields_are_trimmed_and_deduplicated() {
+        let hex = "e2467cbf021192c241367b892230dc1e05c0580e";
+        assert_eq!(info_hash_hex(&format!("  {hex}\n")).as_deref(), Some(hex));
+        let t = torrent_trackers(&json!({"sources": [
+            " tracker:UDP://t.example:1337/announce ", "udp://t.example:1337/announce", "tracker:HTTPS://t2.example/a",
+            "dht:abc", "tracker:ftp://x", "udp://"
+        ]}));
+        assert_eq!(t, vec!["udp://t.example:1337/announce", "https://t2.example/a"]);
+    }
+
+    #[test]
+    fn stream_size_zero_is_unknown_and_subtitle_labels_survive() {
+        let m = parse_manifest(&json!({"id": "p", "name": "P", "version": "1", "resources": ["stream"], "types": ["movie"]})).unwrap();
+        let s = parse_streams(
+            &json!({"streams": [{"url": "https://a/v.mp4", "behaviorHints": {"videoSize": 0},
+                "subtitles": [{"url": "https://a/s.vtt", "lang": "eng", "label": "English (SDH)"}, {"url": "https://a/t.vtt", "title": "Forced"}]}]}),
+            &m,
+        )
+        .unwrap();
+        assert_eq!(s[0].size_bytes, None);
+        assert_eq!(s[0].subtitles[0].label.as_deref(), Some("English (SDH)"));
+        assert_eq!(s[0].subtitles[1].label.as_deref(), Some("Forced"));
     }
 }
