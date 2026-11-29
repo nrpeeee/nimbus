@@ -43,7 +43,13 @@ pub async fn dispatch(core: &std::sync::Arc<AppCore>, cmd: &str, a: &Value) -> R
             ok(core.details(arg::<MediaType>(a, "mediaType")?, &arg::<MediaId>(a, "id")?, hint.as_deref()).await?)
         }
         "streams" => ok(core.streams(arg::<PlayableRef>(a, "target")?).await?),
-        "play" => ok(core.play_from(&arg::<String>(a, "streamId")?, arg::<Option<bool>>(a, "fromStart")?.unwrap_or(false), arg::<Option<i64>>(a, "startMs")?).await?),
+        "play" => ok(core
+            .play_from(
+                &arg::<String>(a, "streamId")?,
+                arg::<Option<bool>>(a, "fromStart")?.unwrap_or(false),
+                arg::<Option<i64>>(a, "startMs")?,
+            )
+            .await?),
         "player_state" => ok(core.player_view()),
         "player_cast_target" => ok(core.cast_target()?),
         "player_pause" => ok(core.pause()?),

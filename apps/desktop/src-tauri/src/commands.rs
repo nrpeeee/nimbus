@@ -43,9 +43,7 @@ pub async fn start_cast_discovery(
 }
 
 #[tauri::command]
-pub async fn stop_cast_discovery(
-    state: tauri::State<'_, crate::casting::CastState>,
-) -> Result<(), crate::casting::CastError> {
+pub async fn stop_cast_discovery(state: tauri::State<'_, crate::casting::CastState>) -> Result<(), crate::casting::CastError> {
     crate::casting::commands::stop_cast_discovery(state).await
 }
 
@@ -67,16 +65,12 @@ pub async fn cast_load_media(
 }
 
 #[tauri::command]
-pub async fn cast_play(
-    state: tauri::State<'_, crate::casting::CastState>,
-) -> Result<(), crate::casting::CastError> {
+pub async fn cast_play(state: tauri::State<'_, crate::casting::CastState>) -> Result<(), crate::casting::CastError> {
     crate::casting::commands::cast_play(state).await
 }
 
 #[tauri::command]
-pub async fn cast_pause(
-    state: tauri::State<'_, crate::casting::CastState>,
-) -> Result<(), crate::casting::CastError> {
+pub async fn cast_pause(state: tauri::State<'_, crate::casting::CastState>) -> Result<(), crate::casting::CastError> {
     crate::casting::commands::cast_pause(state).await
 }
 
@@ -99,9 +93,7 @@ pub async fn cast_set_volume(
 }
 
 #[tauri::command]
-pub async fn cast_stop(
-    state: tauri::State<'_, crate::casting::CastState>,
-) -> Result<(), crate::casting::CastError> {
+pub async fn cast_stop(state: tauri::State<'_, crate::casting::CastState>) -> Result<(), crate::casting::CastError> {
     crate::casting::commands::cast_stop(state).await
 }
 
@@ -554,8 +546,8 @@ pub async fn player_subtitle_vobsub(core: Core<'_>, request: tauri::ipc::Request
     let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
         return Err(nimbus_application::AppError::invalid("The subtitle files weren't sent correctly"));
     };
-    let (idx_name, sub_name, idx, sub) = split_vobsub_body(body)
-        .ok_or_else(|| nimbus_application::AppError::invalid("The subtitle files weren't sent correctly"))?;
+    let (idx_name, sub_name, idx, sub) =
+        split_vobsub_body(body).ok_or_else(|| nimbus_application::AppError::invalid("The subtitle files weren't sent correctly"))?;
     core.add_vobsub_bytes(&idx_name, idx.to_vec(), &sub_name, sub.to_vec()).await
 }
 

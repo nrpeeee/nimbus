@@ -137,7 +137,10 @@ impl AppCore {
         let wanted: Vec<String> = preferred.iter().flat_map(|l| expand_language(l)).collect();
         let tag = |a: &Track| a.lang.as_deref().map(str::to_ascii_lowercase).filter(|l| !l.is_empty() && l != "und" && l != "zxx");
         let all_tagged = audio.iter().all(|a| tag(a).is_some());
-        let any_wanted = audio.iter().filter_map(|a| tag(a)).any(|l| wanted.iter().any(|w| l == *w || l.starts_with(&format!("{w}-")) || l.starts_with(&format!("{w}_"))));
+        let any_wanted = audio
+            .iter()
+            .filter_map(|a| tag(a))
+            .any(|l| wanted.iter().any(|w| l == *w || l.starts_with(&format!("{w}-")) || l.starts_with(&format!("{w}_"))));
         if all_tagged && !any_wanted {
             t.fired = true;
             return Some("has no audio in your language");

@@ -571,12 +571,8 @@ impl AppCore {
         if new_pin.as_deref().is_some_and(|p| !valid_pin(p)) {
             return Err(AppError::invalid("A PIN is 4 to 8 digits"));
         }
-        let snapshot = self
-            .load_blob()
-            .profiles
-            .into_iter()
-            .find(|p| p.id == id)
-            .ok_or_else(|| AppError::not_found("That profile doesn't exist"))?;
+        let snapshot =
+            self.load_blob().profiles.into_iter().find(|p| p.id == id).ok_or_else(|| AppError::not_found("That profile doesn't exist"))?;
         self.verify_pin(&snapshot, current_pin.as_deref())?;
         let next_pin = match new_pin {
             Some(p) => {
@@ -615,7 +611,8 @@ impl AppCore {
             return Err(AppError::invalid("Switch to another profile before deleting this one"));
         }
         let mut blob = self.load_blob();
-        let mut rec = blob.profiles.iter().find(|p| p.id == id).cloned().ok_or_else(|| AppError::not_found("That profile doesn't exist"))?;
+        let mut rec =
+            blob.profiles.iter().find(|p| p.id == id).cloned().ok_or_else(|| AppError::not_found("That profile doesn't exist"))?;
         self.verify_pin(&rec, pin.as_deref())?;
         // Removing it removes it on the account's other devices too (with a server that keeps profiles apart).
         self.queue_profile_sync(&mut rec, true);
@@ -713,7 +710,16 @@ pub(crate) mod tests {
         }
         assert!(hash_pin("salt", "1234") != hash_pin("salt", "1235"));
         assert!(hash_pin("a", "1234") != hash_pin("b", "1234"), "salted");
-        assert!(safe_id("a1b2c3d4") && !safe_id("../x") && !safe_id("a/b") && !safe_id("") && !safe_id("A") && safe_id("a-b_c") && safe_id(&"a".repeat(64)) && !safe_id(&"a".repeat(65)));
+        assert!(
+            safe_id("a1b2c3d4")
+                && !safe_id("../x")
+                && !safe_id("a/b")
+                && !safe_id("")
+                && !safe_id("A")
+                && safe_id("a-b_c")
+                && safe_id(&"a".repeat(64))
+                && !safe_id(&"a".repeat(65))
+        );
         assert_eq!(clean_color("#ffd400").as_deref(), Some("#FFD400"));
         assert!(clean_color("red").is_none() && clean_color("#12345").is_none());
         assert!(clean_name("  ").is_err() && clean_name(&"x".repeat(25)).is_err() && clean_name("Kids").is_ok());

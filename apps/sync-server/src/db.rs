@@ -3,8 +3,8 @@
 
 use chrono::{DateTime, Utc};
 use nimbus_sync_protocol::{
-    AccountInfo, ChangesPage, DEFAULT_PROFILE, DeviceInfo, MAX_ACCOUNT_PROFILES, OpResult, OpStatus, Operation, PushOp, PushResponse, Record,
-    Stamp, SyncMedia, clamp_at, encode_cursor, still_hidden, valid_profile_id,
+    AccountInfo, ChangesPage, DEFAULT_PROFILE, DeviceInfo, MAX_ACCOUNT_PROFILES, OpResult, OpStatus, Operation, PushOp, PushResponse,
+    Record, Stamp, SyncMedia, clamp_at, encode_cursor, still_hidden, valid_profile_id,
 };
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -260,14 +260,23 @@ pub async fn push(pool: &PgPool, user: Uuid, device: Uuid, ops: Vec<PushOp>, pos
     // Profiles removed from the account: changes for them are refused (a device that hasn't heard yet keeps
     // sending), so a removed profile can't fill up again.
     let mut removed: std::collections::HashSet<String> =
-        sqlx::query_scalar("SELECT profile_id FROM profiles WHERE user_id = $1 AND deleted").bind(user).fetch_all(&mut *tx).await?.into_iter().collect();
+        sqlx::query_scalar("SELECT profile_id FROM profiles WHERE user_id = $1 AND deleted")
+            .bind(user)
+            .fetch_all(&mut *tx)
+            .await?
+            .into_iter()
+            .collect();
     for PushOp { operation_id, mut op, profile } in ops {
         let profile = profile.unwrap_or_else(|| DEFAULT_PROFILE.to_owned());
         if let Some(revision) = seen.get(&operation_id) {
             results.push(OpResult { operation_id, status: OpStatus::Duplicate, revision: *revision, error: None });
             continue;
         }
-        let checked = if valid_profile_id(&profile) { op.validate().map_err(|e| e.to_string()) } else { Err(format!("profile id {profile:?} is not valid")) };
+        let checked = if valid_profile_id(&profile) {
+            op.validate().map_err(|e| e.to_string())
+        } else {
+            Err(format!("profile id {profile:?} is not valid"))
+        };
         let (status, revision, error) = match checked {
             Err(e) => (OpStatus::Rejected, None, Some(e)),
             Ok(()) if !matches!(op, Operation::Profile { .. }) && removed.contains(&profile) => (OpStatus::Superseded, None, None),
@@ -376,8 +385,8 @@ async fn apply(tx: &mut Tx<'_>, user: Uuid, device: Uuid, profile: &str, op: &Op
                     .bind(user)
                     .bind(&id)
                     .bind(profile)
-                .fetch_optional(&mut **tx)
-                .await?;
+                    .fetch_optional(&mut **tx)
+                    .await?;
             let hidden_at = hide.filter(|h| still_hidden(Some(*h), *at));
             let rev: i64 = sqlx::query_scalar(
                 "INSERT INTO playback_progress (user_id, media_id, video_id, media, video_title, position_ms, duration_ms, completed, at, device_id, hidden_at, revision, seq, profile_id)
@@ -672,7 +681,9 @@ pub async fn delete_account_data(pool: &PgPool, user: Uuid) -> Result<i64> {
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE").bind(user).execute(&mut *tx).await?;
     let mut n = 0i64;
-    for table in ["favorites", "playback_progress", "progress_hides", "user_preferences", "profiles", "sync_operations", "device_cursors", "devices"] {
+    for table in
+        ["favorites", "playback_progress", "progress_hides", "user_preferences", "profiles", "sync_operations", "device_cursors", "devices"]
+    {
         // Table names are constants above, never user input.
         n += sqlx::query(&format!("DELETE FROM {table} WHERE user_id = $1")).bind(user).execute(&mut *tx).await?.rows_affected() as i64;
     }

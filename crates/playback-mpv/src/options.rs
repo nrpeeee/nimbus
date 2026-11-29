@@ -82,9 +82,7 @@ pub fn base_options(config: &MpvConfig, source: &MediaSource) -> Vec<(String, St
         }
     }
     // Blank entries and commas inside an entry would corrupt mpv's comma-separated list.
-    let langs = |v: &[String]| -> Vec<String> {
-        v.iter().map(|l| l.trim().replace(',', "")).filter(|l| !l.is_empty()).collect()
-    };
+    let langs = |v: &[String]| -> Vec<String> { v.iter().map(|l| l.trim().replace(',', "")).filter(|l| !l.is_empty()).collect() };
     let audio_langs = langs(&source.audio_languages);
     if !audio_langs.is_empty() {
         o.push(("alang".into(), audio_langs.join(",")));
@@ -141,8 +139,8 @@ fn canonical_header(lower: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nimbus_playback::AudioProcessing;
     use nimbus_domain::HttpHeader;
+    use nimbus_playback::AudioProcessing;
 
     fn source() -> MediaSource {
         MediaSource {

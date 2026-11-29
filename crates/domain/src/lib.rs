@@ -117,7 +117,8 @@ impl MediaId {
         }
         if let Some((prefix, rest)) = raw.split_once(':') {
             // `opaque:x` is not the opaque namespace's `x`: `to_stremio` drops that prefix, so it would not come back.
-            let known = prefix != OPAQUE_NAMESPACE && prefix.len() <= 16 && !prefix.is_empty() && prefix.bytes().all(|b| b.is_ascii_lowercase());
+            let known =
+                prefix != OPAQUE_NAMESPACE && prefix.len() <= 16 && !prefix.is_empty() && prefix.bytes().all(|b| b.is_ascii_lowercase());
             if known && !rest.is_empty() && !rest.contains(':') {
                 return Self::new(prefix, rest);
             }

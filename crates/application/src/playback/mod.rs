@@ -344,7 +344,7 @@ impl AppCore {
             Ok(())
         })
         .await
-            .map_err(|e| AppError::new(ErrorCode::Player, e.to_string()))?;
+        .map_err(|e| AppError::new(ErrorCode::Player, e.to_string()))?;
         tracing::info!(ms = handed_over.elapsed().as_millis() as u64, "play: player started loading");
         if let Err(e) = r {
             {

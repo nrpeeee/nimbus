@@ -33,7 +33,15 @@ pub fn keep_video_below(parent: i64) {
             }
             // Already the bottom-most child: nothing to do (avoids needless repaints).
             if GetWindow(child, GW_HWNDLAST) != child {
-                SetWindowPos(child, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
+                SetWindowPos(
+                    child,
+                    HWND_BOTTOM,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS,
+                );
             }
         }
     }

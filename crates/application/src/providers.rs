@@ -211,7 +211,10 @@ mod tests {
         assert_eq!(normalize_input("Stremio://a.b/manifest.json").unwrap(), "https://a.b/manifest.json");
         assert_eq!(normalize_input("stremio://127.0.0.1:7000/manifest.json").unwrap(), "http://127.0.0.1:7000/manifest.json");
         assert_eq!(normalize_input("stremio://localhost/manifest.json").unwrap(), "http://localhost/manifest.json");
-        assert_eq!(normalize_input("stremio://localhost.example.com/manifest.json").unwrap(), "https://localhost.example.com/manifest.json");
+        assert_eq!(
+            normalize_input("stremio://localhost.example.com/manifest.json").unwrap(),
+            "https://localhost.example.com/manifest.json"
+        );
         assert_eq!(normalize_input("http://127.0.0.1:7878/stremio/manifest.json").unwrap(), "http://127.0.0.1:7878/stremio/manifest.json");
         assert!(normalize_input("  ").is_err());
     }

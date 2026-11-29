@@ -24,8 +24,8 @@ mod tracks;
 
 use ffi::*;
 use nimbus_playback::{
-    AudioDevice, AudioTuning, EventSink, MediaSource, PlaybackState, PlaybackStats, Player, PlayerError, PlayerEvent,
-    PlayerSnapshot, SubtitleStyle, Track, TrackKind, VideoTuning,
+    AudioDevice, AudioTuning, EventSink, MediaSource, PlaybackState, PlaybackStats, Player, PlayerError, PlayerEvent, PlayerSnapshot,
+    SubtitleStyle, Track, TrackKind, VideoTuning,
 };
 use parking_lot::Mutex;
 use std::ffi::{CStr, c_int};

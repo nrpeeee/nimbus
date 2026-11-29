@@ -42,20 +42,20 @@ pub fn handle<R: tauri::Runtime>(ctx: UriSchemeContext<'_, R>, request: tauri::h
         match core.fetch_artwork(&url).await {
             Ok(art) => {
                 // A provider's odd Content-Type (control bytes, non-ASCII) must not make the response builder fail.
-                let content_type = HeaderValue::from_str(&art.content_type)
-                    .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+                let content_type =
+                    HeaderValue::from_str(&art.content_type).unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
                 responder.respond(
-                Response::builder()
-                    .status(StatusCode::OK)
-                    .header("Content-Type", content_type)
-                    // Readable by the page's canvas, which samples posters for their tint.
-                    .header("Access-Control-Allow-Origin", "*")
-                    .header("Cache-Control", "private, max-age=86400, immutable")
-                    .header("X-Content-Type-Options", "nosniff")
-                    // An SVG shown as an image can't run script anyway; this keeps it that way if it's ever opened directly.
-                    .header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
-                    .body(art.bytes)
-                    .expect("static response"),
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header("Content-Type", content_type)
+                        // Readable by the page's canvas, which samples posters for their tint.
+                        .header("Access-Control-Allow-Origin", "*")
+                        .header("Cache-Control", "private, max-age=86400, immutable")
+                        .header("X-Content-Type-Options", "nosniff")
+                        // An SVG shown as an image can't run script anyway; this keeps it that way if it's ever opened directly.
+                        .header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+                        .body(art.bytes)
+                        .expect("static response"),
                 )
             }
             Err(e) => {

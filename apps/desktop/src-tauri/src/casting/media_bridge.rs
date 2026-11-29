@@ -1,21 +1,21 @@
 use crate::casting::{CastError, SubtitleTrackRequest};
 use axum::{
+    Router,
     body::Body,
     extract::{Path, State},
-    http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
-    Router,
 };
 use bytes::{Bytes, BytesMut};
 use futures::stream;
-use if_addrs::{get_if_addrs, IfAddr};
+use if_addrs::{IfAddr, get_if_addrs};
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 use tokio::process::Command;
@@ -62,9 +62,8 @@ pub struct MediaBridge {
 
 impl MediaBridge {
     pub async fn start() -> Result<Self, CastError> {
-        let http_client = reqwest::Client::builder()
-            .build()
-            .map_err(|e| CastError::MediaBridge(format!("Failed to build HTTP client: {e}")))?;
+        let http_client =
+            reqwest::Client::builder().build().map_err(|e| CastError::MediaBridge(format!("Failed to build HTTP client: {e}")))?;
 
         let ffmpeg_path = resolve_ffmpeg_binary();
         if let Some(ref path) = ffmpeg_path {
@@ -85,21 +84,11 @@ impl MediaBridge {
             .allow_origin(Any)
             .allow_methods([Method::GET, Method::HEAD, Method::OPTIONS])
             .allow_headers(Any)
-            .expose_headers([
-                header::CONTENT_LENGTH,
-                header::CONTENT_RANGE,
-                header::ACCEPT_RANGES,
-            ]);
+            .expose_headers([header::CONTENT_LENGTH, header::CONTENT_RANGE, header::ACCEPT_RANGES]);
 
         let router = Router::new()
-            .route(
-                "/stream/{session_id}",
-                get(proxy_stream_handler).head(proxy_stream_handler),
-            )
-            .route(
-                "/remux/{file}",
-                get(remux_stream_handler).head(remux_stream_handler),
-            )
+            .route("/stream/{session_id}", get(proxy_stream_handler).head(proxy_stream_handler))
+            .route("/remux/{file}", get(remux_stream_handler).head(remux_stream_handler))
             .route("/subtitles/{file}", get(subtitle_handler))
             .layer(cors)
             .with_state(state.clone());
@@ -126,36 +115,22 @@ impl MediaBridge {
 
     pub async fn register_stream(&self, session: StreamSession) -> String {
         let session_id = Uuid::new_v4().to_string();
-        self.state
-            .streams
-            .write()
-            .await
-            .insert(session_id.clone(), session);
+        self.state.streams.write().await.insert(session_id.clone(), session);
         session_id
     }
 
     pub async fn register_remux(&self, session: RemuxSession) -> Result<String, CastError> {
         if self.state.ffmpeg_path.is_none() {
-            return Err(CastError::MediaBridge(
-                "FFmpeg binary not found (set NIMBUS_FFMPEG or place ffmpeg in PATH)".into(),
-            ));
+            return Err(CastError::MediaBridge("FFmpeg binary not found (set NIMBUS_FFMPEG or place ffmpeg in PATH)".into()));
         }
         let session_id = Uuid::new_v4().to_string();
-        self.state
-            .remuxes
-            .write()
-            .await
-            .insert(session_id.clone(), session);
+        self.state.remuxes.write().await.insert(session_id.clone(), session);
         Ok(session_id)
     }
 
     pub async fn register_subtitle(&self, track: SubtitleTrackRequest) -> String {
         let session_id = Uuid::new_v4().to_string();
-        self.state
-            .subtitles
-            .write()
-            .await
-            .insert(session_id.clone(), SubtitleSession { track });
+        self.state.subtitles.write().await.insert(session_id.clone(), SubtitleSession { track });
         session_id
     }
 
@@ -213,8 +188,7 @@ fn resolve_ffmpeg_binary() -> Option<PathBuf> {
 }
 
 pub fn resolve_lan_ipv4_for_target(target_ip: Ipv4Addr) -> Result<Ipv4Addr, CastError> {
-    let ifaces = get_if_addrs()
-        .map_err(|e| CastError::MediaBridge(format!("Failed to enumerate network interfaces: {e}")))?;
+    let ifaces = get_if_addrs().map_err(|e| CastError::MediaBridge(format!("Failed to enumerate network interfaces: {e}")))?;
 
     let target_u32 = u32::from(target_ip);
     let mut fallback_rfc1918: Option<Ipv4Addr> = None;
@@ -237,18 +211,11 @@ pub fn resolve_lan_ipv4_for_target(target_ip: Ipv4Addr) -> Result<Ipv4Addr, Cast
         }
     }
 
-    fallback_rfc1918.ok_or_else(|| {
-        CastError::MediaBridge(format!(
-            "No active LAN IPv4 interface found matching target Chromecast {target_ip}"
-        ))
-    })
+    fallback_rfc1918
+        .ok_or_else(|| CastError::MediaBridge(format!("No active LAN IPv4 interface found matching target Chromecast {target_ip}")))
 }
 
-async fn remux_stream_handler(
-    Path(file): Path<String>,
-    State(state): State<BridgeAppState>,
-    method: Method,
-) -> Response {
+async fn remux_stream_handler(Path(file): Path<String>, State(state): State<BridgeAppState>, method: Method) -> Response {
     let session_id = file.strip_suffix(".mp4").unwrap_or(&file);
 
     let session = {
@@ -274,11 +241,7 @@ async fn remux_stream_handler(
     }
 
     let mut cmd = Command::new(ffmpeg_bin);
-    cmd.kill_on_drop(true)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .args(["-hide_banner", "-loglevel", "error"]);
+    cmd.kill_on_drop(true).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).args(["-hide_banner", "-loglevel", "error"]);
 
     #[cfg(windows)]
     {
@@ -287,10 +250,7 @@ async fn remux_stream_handler(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    if !session.headers.is_empty()
-        && (session.upstream_url.starts_with("http://")
-            || session.upstream_url.starts_with("https://"))
-    {
+    if !session.headers.is_empty() && (session.upstream_url.starts_with("http://") || session.upstream_url.starts_with("https://")) {
         let mut raw_headers = String::new();
         for (k, v) in &session.headers {
             raw_headers.push_str(k);
@@ -311,9 +271,7 @@ async fn remux_stream_handler(
     cmd.args(["-map", "0:v:0", "-map", "0:a:0?"]);
 
     if session.transcode_video_to_h264 {
-        cmd.args([
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
-        ]);
+        cmd.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"]);
     } else {
         cmd.args(["-c:v", "copy"]);
     }
@@ -322,23 +280,13 @@ async fn remux_stream_handler(
     cmd.args(["-c:a", "aac", "-b:a", "192k", "-ac", "2"]);
 
     // Fragmented MP4 flags required for streaming over an unseekable HTTP pipe
-    cmd.args([
-        "-f",
-        "mp4",
-        "-movflags",
-        "frag_keyframe+empty_moov+default_base_moof",
-        "pipe:1",
-    ]);
+    cmd.args(["-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "pipe:1"]);
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
             warn!(%session_id, error = %e, "Failed to spawn FFmpeg remux process");
-            return (
-                StatusCode::BAD_GATEWAY,
-                format!("Failed to start FFmpeg remux: {e}"),
-            )
-                .into_response();
+            return (StatusCode::BAD_GATEWAY, format!("Failed to start FFmpeg remux: {e}")).into_response();
         }
     };
 
@@ -418,11 +366,7 @@ async fn proxy_stream_handler(
         return (StatusCode::NOT_FOUND, "Unknown stream session").into_response();
     };
 
-    let reqwest_method = if method == Method::HEAD {
-        reqwest::Method::HEAD
-    } else {
-        reqwest::Method::GET
-    };
+    let reqwest_method = if method == Method::HEAD { reqwest::Method::HEAD } else { reqwest::Method::GET };
 
     let mut upstream_req = state.http_client.request(reqwest_method, &session.upstream_url);
 
@@ -446,27 +390,16 @@ async fn proxy_stream_handler(
         Ok(resp) => resp,
         Err(e) => {
             warn!(%session_id, error = %e, "Upstream stream request failed");
-            return (
-                StatusCode::BAD_GATEWAY,
-                format!("Upstream stream error: {e}"),
-            )
-                .into_response();
+            return (StatusCode::BAD_GATEWAY, format!("Upstream stream error: {e}")).into_response();
         }
     };
 
-    let status = StatusCode::from_u16(upstream_resp.status().as_u16())
-        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let status = StatusCode::from_u16(upstream_resp.status().as_u16()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
 
     let mut resp_headers = HeaderMap::new();
     resp_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
 
-    let forward_headers = [
-        header::CONTENT_TYPE,
-        header::CONTENT_LENGTH,
-        header::CONTENT_RANGE,
-        header::ETAG,
-        header::LAST_MODIFIED,
-    ];
+    let forward_headers = [header::CONTENT_TYPE, header::CONTENT_LENGTH, header::CONTENT_RANGE, header::ETAG, header::LAST_MODIFIED];
 
     for h in forward_headers {
         if let Some(val) = upstream_resp.headers().get(h.as_str()) {
@@ -482,19 +415,12 @@ async fn proxy_stream_handler(
         }
     }
 
-    let body = if method == Method::HEAD {
-        Body::empty()
-    } else {
-        Body::from_stream(upstream_resp.bytes_stream())
-    };
+    let body = if method == Method::HEAD { Body::empty() } else { Body::from_stream(upstream_resp.bytes_stream()) };
 
     (status, resp_headers, body).into_response()
 }
 
-async fn subtitle_handler(
-    Path(file): Path<String>,
-    State(state): State<BridgeAppState>,
-) -> Response {
+async fn subtitle_handler(Path(file): Path<String>, State(state): State<BridgeAppState>) -> Response {
     let session_id = file.strip_suffix(".vtt").unwrap_or(&file);
 
     let sub_session = {
@@ -514,29 +440,18 @@ async fn subtitle_handler(
     let vtt = convert_to_webvtt(&raw_text);
 
     let mut headers = HeaderMap::new();
-    headers.insert(
-        HeaderName::from_static("content-type"),
-        HeaderValue::from_static("text/vtt; charset=utf-8"),
-    );
+    headers.insert(HeaderName::from_static("content-type"), HeaderValue::from_static("text/vtt; charset=utf-8"));
 
     (StatusCode::OK, headers, vtt).into_response()
 }
 
 async fn load_subtitle_raw(client: &reqwest::Client, source: &str) -> Result<String, CastError> {
     if source.starts_with("http://") || source.starts_with("https://") {
-        let resp = client
-            .get(source)
-            .send()
-            .await
-            .map_err(|e| CastError::Subtitle(format!("Failed to download subtitle: {e}")))?;
-        resp.text()
-            .await
-            .map_err(|e| CastError::Subtitle(format!("Failed to decode subtitle body: {e}")))
+        let resp = client.get(source).send().await.map_err(|e| CastError::Subtitle(format!("Failed to download subtitle: {e}")))?;
+        resp.text().await.map_err(|e| CastError::Subtitle(format!("Failed to decode subtitle body: {e}")))
     } else {
         let path = PathBuf::from(source);
-        tokio::fs::read_to_string(&path)
-            .await
-            .map_err(|e| CastError::Subtitle(format!("Failed to read subtitle file: {e}")))
+        tokio::fs::read_to_string(&path).await.map_err(|e| CastError::Subtitle(format!("Failed to read subtitle file: {e}")))
     }
 }
 

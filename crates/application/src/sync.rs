@@ -403,7 +403,9 @@ impl AppCore {
         }
         registered.map_err(sync_err)?;
         let account = client.account(&info, &tokens.access_token, device).await.map_err(sync_err)?;
-        secret_set(&secrets, REFRESH_SECRET, refresh.to_string()).await.map_err(|e| AppError::new(ErrorCode::Storage, format!("can't save the sign-in: {e}")))?;
+        secret_set(&secrets, REFRESH_SECRET, refresh.to_string())
+            .await
+            .map_err(|e| AppError::new(ErrorCode::Storage, format!("can't save the sign-in: {e}")))?;
         self.rt().tokens = Some(tokens);
         // Merge this device's whole library into the account.
         let fields = sync_fields(&self.main_settings().await?);
@@ -742,9 +744,7 @@ impl AppCore {
                     }
                     // A setting that describes one machine (decoder, audio device...) never applies from elsewhere.
                     Record::Preference { ref key, .. }
-                        if key
-                            .strip_prefix(&format!("{SETTINGS_KEY}."))
-                            .is_some_and(|field| LOCAL_ONLY_FIELDS.contains(&field)) => {}
+                        if key.strip_prefix(&format!("{SETTINGS_KEY}.")).is_some_and(|field| LOCAL_ONLY_FIELDS.contains(&field)) => {}
                     other => {
                         let id = other.profile_id().unwrap_or(crate::profiles::DEFAULT_ID).to_owned();
                         by_profile.entry(id).or_default().push(other);
@@ -949,7 +949,11 @@ fn build_ops(s: &Store, entries: &[OutboxEntry], profile: Option<&str>, profiles
                 } else if let Some(field) = key.strip_prefix("settings.")
                     && !LOCAL_ONLY_FIELDS.contains(&field)
                 {
-                    produced.push(PushOp { operation_id: op_id, op: Operation::Preference { key: key.to_owned(), value, at }, profile: None });
+                    produced.push(PushOp {
+                        operation_id: op_id,
+                        op: Operation::Preference { key: key.to_owned(), value, at },
+                        profile: None,
+                    });
                 }
             }
             "profile" if !profiles_ok => continue, // kept for a server that keeps profiles apart

@@ -44,11 +44,7 @@ fn parse_args_from<I>(args: I) -> Result<Option<CliArgs>, String>
 where
     I: IntoIterator<Item = String>,
 {
-    let mut cfg = CliArgs {
-        port: 5174,
-        data: PathBuf::from("nimbus-dev-data"),
-        headless: false,
-    };
+    let mut cfg = CliArgs { port: 5174, data: PathBuf::from("nimbus-dev-data"), headless: false };
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -80,11 +76,7 @@ fn parse_args() -> Result<Option<CliArgs>, String> {
 }
 
 fn parse_command_body(body: &Bytes) -> Result<Value, String> {
-    if body.is_empty() {
-        Ok(Value::Null)
-    } else {
-        serde_json::from_slice(body).map_err(|err| err.to_string())
-    }
+    if body.is_empty() { Ok(Value::Null) } else { serde_json::from_slice(body).map_err(|err| err.to_string()) }
 }
 
 async fn sync_player_settings(ctx: &Ctx) {
@@ -113,10 +105,7 @@ async fn dispatch(ctx: &Ctx, cmd: &str, a: &Value) -> Result<Value, AppError> {
         "cast_set_volume" => Ok(Value::Null),
         "cast_stop" => Ok(Value::Null),
         "get_cast_devices" => Ok(json!([])),
-        "cast_load_media" => Err(nimbus_application::AppError::new(
-            nimbus_application::ErrorCode::Player,
-            "Casting needs the desktop app",
-        )),
+        "cast_load_media" => Err(nimbus_application::AppError::new(nimbus_application::ErrorCode::Player, "Casting needs the desktop app")),
         _ => {
             let v = nimbus_application::commands::dispatch(&ctx.core, cmd, a).await?;
             if cmd == "settings_set"
@@ -149,10 +138,7 @@ async fn api(State(ctx): State<Ctx>, Path(cmd): Path<String>, body: Bytes) -> Re
     }
 }
 
-fn event_stream<T>(
-    mut rx: broadcast::Receiver<T>,
-    mut shutdown: watch::Receiver<bool>,
-) -> impl Stream<Item = Result<Event, Infallible>>
+fn event_stream<T>(mut rx: broadcast::Receiver<T>, mut shutdown: watch::Receiver<bool>) -> impl Stream<Item = Result<Event, Infallible>>
 where
     T: Serialize + Clone + Send + 'static,
 {
@@ -205,21 +191,13 @@ fn extract_hostname(authority: &str) -> Option<&str> {
         let end = rest.find(']')?;
         let host = &authority[..=end + 1];
         let suffix = &rest[end + 1..];
-        if suffix.is_empty()
-            || suffix
-                .strip_prefix(':')
-                .is_some_and(|port| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
-        {
+        if suffix.is_empty() || suffix.strip_prefix(':').is_some_and(|port| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())) {
             Some(host)
         } else {
             None
         }
     } else if let Some((host, port)) = authority.split_once(':') {
-        if !host.is_empty() && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
-            Some(host)
-        } else {
-            None
-        }
+        if !host.is_empty() && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) { Some(host) } else { None }
     } else if !authority.is_empty() {
         Some(authority)
     } else {
@@ -228,10 +206,7 @@ fn extract_hostname(authority: &str) -> Option<&str> {
 }
 
 fn is_loopback_host(host: &str) -> bool {
-    matches!(
-        host.to_ascii_lowercase().as_str(),
-        "127.0.0.1" | "localhost" | "[::1]"
-    )
+    matches!(host.to_ascii_lowercase().as_str(), "127.0.0.1" | "localhost" | "[::1]")
 }
 
 fn is_allowed_origin(origin: &str) -> bool {
@@ -305,25 +280,13 @@ async fn main() {
         tracing_subscriber::registry()
             .with(filter)
             .with(tracing_subscriber::fmt::layer())
-            .with(
-                tracing_subscriber::fmt::layer()
-                    .with_ansi(false)
-                    .with_writer(nimbus_application::diagnostics::RotatingLog::open(&data)),
-            )
+            .with(tracing_subscriber::fmt::layer().with_ansi(false).with_writer(nimbus_application::diagnostics::RotatingLog::open(&data)))
             .init();
     }
     nimbus_application::diagnostics::install_panic_hook(&data);
     let mut engine = None;
     let core = AppCore::start(&data, |sink| {
-        let p = Arc::new(MpvPlayer::new(
-            MpvConfig {
-                headless,
-                hardware_decoding: true,
-                embed_window: None,
-                surface: None,
-            },
-            sink,
-        ));
+        let p = Arc::new(MpvPlayer::new(MpvConfig { headless, hardware_decoding: true, embed_window: None, surface: None }, sink));
         engine = Some(p.clone());
         p
     })
@@ -338,11 +301,7 @@ async fn main() {
         })
         .await;
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let ctx = Ctx {
-        core,
-        engine: engine.expect("player"),
-        shutdown: shutdown_rx,
-    };
+    let ctx = Ctx { core, engine: engine.expect("player"), shutdown: shutdown_rx };
     sync_player_settings(&ctx).await;
     let app = Router::new()
         .route("/api/events", get(events))
@@ -351,11 +310,7 @@ async fn main() {
         .with_state(ctx.clone());
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await.expect("bind");
-    println!(
-        "nimbus dev bridge on http://{addr} (data: {}){}",
-        data.display(),
-        if headless { " [headless player]" } else { "" }
-    );
+    println!("nimbus dev bridge on http://{addr} (data: {}){}", data.display(), if headless { " [headless player]" } else { "" });
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             shutdown_signal().await;
@@ -381,19 +336,11 @@ mod tests {
     fn cli_args_parse_and_validate() {
         assert_eq!(
             parse_args_from(args(&[])).unwrap(),
-            Some(CliArgs {
-                port: 5174,
-                data: PathBuf::from("nimbus-dev-data"),
-                headless: false,
-            })
+            Some(CliArgs { port: 5174, data: PathBuf::from("nimbus-dev-data"), headless: false })
         );
         assert_eq!(
             parse_args_from(args(&["--port=6100", "--data", "/tmp/nimbus", "--headless"])).unwrap(),
-            Some(CliArgs {
-                port: 6100,
-                data: PathBuf::from("/tmp/nimbus"),
-                headless: true,
-            })
+            Some(CliArgs { port: 6100, data: PathBuf::from("/tmp/nimbus"), headless: true })
         );
         assert_eq!(parse_args_from(args(&["--help"])).unwrap(), None);
         assert!(parse_args_from(args(&["--port"])).is_err());
@@ -430,10 +377,7 @@ mod tests {
     #[test]
     fn command_body_accepts_empty_and_valid_json() {
         assert_eq!(parse_command_body(&Bytes::new()).unwrap(), Value::Null);
-        assert_eq!(
-            parse_command_body(&Bytes::from_static(br#"{"volume":80}"#)).unwrap(),
-            json!({"volume": 80})
-        );
+        assert_eq!(parse_command_body(&Bytes::from_static(br#"{"volume":80}"#)).unwrap(), json!({"volume": 80}));
         assert!(parse_command_body(&Bytes::from_static(b"{not-json")).is_err());
     }
 
@@ -479,11 +423,8 @@ mod tests {
         .await;
         assert!(bad_origin.starts_with("HTTP/1.1 403"));
 
-        let missing_header = send_raw(
-            addr,
-            "POST /api/ping HTTP/1.1\r\nHost: [::1]\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-        )
-        .await;
+        let missing_header =
+            send_raw(addr, "POST /api/ping HTTP/1.1\r\nHost: [::1]\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
         assert!(missing_header.starts_with("HTTP/1.1 403"));
 
         let empty_ok = send_raw(
@@ -508,9 +449,7 @@ mod tests {
                 get({
                     let event_tx = event_tx.clone();
                     let shutdown_rx = shutdown_rx.clone();
-                    move || async move {
-                        Sse::new(event_stream(event_tx.subscribe(), shutdown_rx))
-                    }
+                    move || async move { Sse::new(event_stream(event_tx.subscribe(), shutdown_rx)) }
                 }),
             )
             .layer(middleware::from_fn(guard));
@@ -529,40 +468,26 @@ mod tests {
 
         let mut client = TcpStream::connect(addr).await.unwrap();
         client
-            .write_all(
-                b"GET /api/events HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://localhost:5173\r\nConnection: close\r\n\r\n",
-            )
+            .write_all(b"GET /api/events HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://localhost:5173\r\nConnection: close\r\n\r\n")
             .await
             .unwrap();
 
         let mut buf = [0u8; 512];
-        let n = timeout(Duration::from_secs(2), client.read(&mut buf))
-            .await
-            .unwrap()
-            .unwrap();
+        let n = timeout(Duration::from_secs(2), client.read(&mut buf)).await.unwrap().unwrap();
         let head = String::from_utf8_lossy(&buf[..n]);
         assert!(head.starts_with("HTTP/1.1 200"));
 
         event_tx.send(json!({"type": "ready"})).unwrap();
         let mut received = head.into_owned();
         while !received.contains(r#"data: {"type":"ready"}"#) {
-            let n = timeout(Duration::from_secs(2), client.read(&mut buf))
-                .await
-                .unwrap()
-                .unwrap();
+            let n = timeout(Duration::from_secs(2), client.read(&mut buf)).await.unwrap().unwrap();
             assert!(n > 0, "SSE stream closed before delivering event");
             received.push_str(&String::from_utf8_lossy(&buf[..n]));
         }
 
         shutdown_tx.send(true).unwrap();
-        let eof = timeout(Duration::from_secs(2), client.read(&mut buf))
-            .await
-            .unwrap()
-            .unwrap();
+        let eof = timeout(Duration::from_secs(2), client.read(&mut buf)).await.unwrap().unwrap();
         assert_eq!(eof, 0);
-        timeout(Duration::from_secs(2), server)
-            .await
-            .unwrap()
-            .unwrap();
+        timeout(Duration::from_secs(2), server).await.unwrap().unwrap();
     }
 }

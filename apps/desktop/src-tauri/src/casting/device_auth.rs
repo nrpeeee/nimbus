@@ -2,14 +2,13 @@ use crate::casting::CastError;
 use prost::Message;
 use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{
-    self, UnparsedPublicKey, VerificationAlgorithm, RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY,
-    RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY, RSA_PSS_2048_8192_SHA256,
+    self, RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY, RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY, RSA_PSS_2048_8192_SHA256,
+    UnparsedPublicKey, VerificationAlgorithm,
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 use x509_parser::certificate::X509Certificate;
 use x509_parser::oid_registry::{
-    OID_PKCS1_RSASSAPSS, OID_PKCS1_SHA1WITHRSA, OID_PKCS1_SHA256WITHRSA, OID_PKCS1_SHA384WITHRSA,
-    OID_PKCS1_SHA512WITHRSA,
+    OID_PKCS1_RSASSAPSS, OID_PKCS1_SHA1WITHRSA, OID_PKCS1_SHA256WITHRSA, OID_PKCS1_SHA384WITHRSA, OID_PKCS1_SHA512WITHRSA,
 };
 use x509_parser::pem::parse_x509_pem;
 use x509_parser::prelude::FromDer;
@@ -131,23 +130,16 @@ impl AuthTrustAnchors {
             }
         }
         if root_ca_ders.is_empty() {
-            return Err(CastError::Auth(
-                "No PEM certificates found in Cast Root CA bundle".into(),
-            ));
+            return Err(CastError::Auth("No PEM certificates found in Cast Root CA bundle".into()));
         }
-        Ok(Self {
-            root_ca_ders,
-            allow_expired_intermediates: false,
-        })
+        Ok(Self { root_ca_ders, allow_expired_intermediates: false })
     }
 }
 
 /// Builds a binary `DeviceAuthMessage` challenge with a 16-byte cryptographic nonce.
 pub fn build_challenge() -> Result<(Vec<u8>, Vec<u8>), CastError> {
     let mut nonce = vec![0u8; 16];
-    SystemRandom::new()
-        .fill(&mut nonce)
-        .map_err(|_| CastError::Auth("Failed to generate random auth nonce".into()))?;
+    SystemRandom::new().fill(&mut nonce).map_err(|_| CastError::Auth("Failed to generate random auth nonce".into()))?;
 
     let msg = DeviceAuthMessage {
         challenge: Some(AuthChallenge {
@@ -170,37 +162,28 @@ pub fn verify_auth_message(
     peer_cert_der: &[u8],
     anchors: &AuthTrustAnchors,
 ) -> Result<(), CastError> {
-    let auth_msg = DeviceAuthMessage::decode(raw_protobuf)
-        .map_err(|e| CastError::Auth(format!("Invalid DeviceAuthMessage protobuf: {e}")))?;
+    let auth_msg =
+        DeviceAuthMessage::decode(raw_protobuf).map_err(|e| CastError::Auth(format!("Invalid DeviceAuthMessage protobuf: {e}")))?;
 
     if let Some(err) = auth_msg.error {
-        return Err(CastError::Auth(format!(
-            "Chromecast returned AuthError (code {})",
-            err.error_type
-        )));
+        return Err(CastError::Auth(format!("Chromecast returned AuthError (code {})", err.error_type)));
     }
 
-    let response = auth_msg
-        .response
-        .ok_or_else(|| CastError::Auth("DeviceAuthMessage missing AuthResponse".into()))?;
+    let response = auth_msg.response.ok_or_else(|| CastError::Auth("DeviceAuthMessage missing AuthResponse".into()))?;
 
-    let now_unix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| CastError::Auth("System clock precedes UNIX epoch".into()))?
-        .as_secs() as i64;
+    let now_unix =
+        SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| CastError::Auth("System clock precedes UNIX epoch".into()))?.as_secs()
+            as i64;
 
     // 1. The TLS certificate only has to parse: devices generate it themselves, often with a clock-less validity
     // window, so (like Chrome) its dates are not checked. What matters is that the device key signs it below.
-    X509Certificate::from_der(peer_cert_der)
-        .map_err(|e| CastError::Auth(format!("Invalid TLS peer certificate DER: {e}")))?;
+    X509Certificate::from_der(peer_cert_der).map_err(|e| CastError::Auth(format!("Invalid TLS peer certificate DER: {e}")))?;
 
     // 2. Verify nonce and construct signed payload (`nonce || peer_cert_der` when nonce is echoed)
     let signed_payload = match &response.sender_nonce {
         Some(echoed_nonce) => {
             if echoed_nonce.as_slice() != expected_nonce {
-                return Err(CastError::Auth(
-                    "AuthResponse sender_nonce mismatch (possible replay attack)".into(),
-                ));
+                return Err(CastError::Auth("AuthResponse sender_nonce mismatch (possible replay attack)".into()));
             }
             let mut buf = Vec::with_capacity(expected_nonce.len() + peer_cert_der.len());
             buf.extend_from_slice(expected_nonce);
@@ -218,30 +201,22 @@ pub fn verify_auth_message(
         .map_err(|e| CastError::Auth(format!("Invalid client_auth_certificate DER: {e}")))?;
     check_validity(&device_cert, now_unix, "Device certificate")?;
 
-    let sig_alg = response
-        .signature_algorithm
-        .unwrap_or(SignatureAlgorithm::RsassaPkcs1v15 as i32);
-    let hash_alg = response
-        .hash_algorithm
-        .unwrap_or(HashAlgorithm::Sha1 as i32);
+    let sig_alg = response.signature_algorithm.unwrap_or(SignatureAlgorithm::RsassaPkcs1v15 as i32);
+    let hash_alg = response.hash_algorithm.unwrap_or(HashAlgorithm::Sha1 as i32);
 
     let ring_alg: &'static dyn VerificationAlgorithm = match (sig_alg, hash_alg) {
         (1, 1) => &RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY,
         (1, 0) => &RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY,
         (2, 1) => &RSA_PSS_2048_8192_SHA256,
         _ => {
-            return Err(CastError::Auth(format!(
-                "Unsupported Cast signature/hash algorithm pair: sig={sig_alg}, hash={hash_alg}"
-            )));
+            return Err(CastError::Auth(format!("Unsupported Cast signature/hash algorithm pair: sig={sig_alg}, hash={hash_alg}")));
         }
     };
 
     let device_spki = rsa_key_bytes(&device_cert);
     UnparsedPublicKey::new(ring_alg, device_spki)
         .verify(&signed_payload, &response.signature)
-        .map_err(|_| {
-            CastError::Auth("Device certificate signature over TLS peer cert failed".into())
-        })?;
+        .map_err(|_| CastError::Auth("Device certificate signature over TLS peer cert failed".into()))?;
 
     // 4. Verify certificate chain: device_cert -> intermediate_certificate[..] -> trusted Google Root CA
     verify_cert_chain(
@@ -254,13 +229,7 @@ pub fn verify_auth_message(
 
     if let Some(crl_bytes) = &response.crl {
         if !crl_bytes.is_empty() {
-            verify_crl(
-                crl_bytes,
-                &device_cert,
-                &response.intermediate_certificate,
-                anchors,
-                now_unix,
-            )?;
+            verify_crl(crl_bytes, &device_cert, &response.intermediate_certificate, anchors, now_unix)?;
         }
     }
     Ok(())
@@ -275,12 +244,9 @@ fn verify_cert_chain(
 ) -> Result<(), CastError> {
     let mut intermediates = Vec::with_capacity(intermediate_ders.len());
     for (idx, der) in intermediate_ders.iter().enumerate() {
-        let (_, cert) = X509Certificate::from_der(der)
-            .map_err(|e| CastError::Auth(format!("Invalid intermediate cert #{idx}: {e}")))?;
+        let (_, cert) = X509Certificate::from_der(der).map_err(|e| CastError::Auth(format!("Invalid intermediate cert #{idx}: {e}")))?;
         if !cert.is_ca() {
-            return Err(CastError::Auth(format!(
-                "Intermediate cert #{idx} lacks CA BasicConstraints"
-            )));
+            return Err(CastError::Auth(format!("Intermediate cert #{idx} lacks CA BasicConstraints")));
         }
         if !allow_expired_intermediates {
             check_validity(&cert, now_unix, &format!("Intermediate cert #{idx}"))?;
@@ -290,8 +256,7 @@ fn verify_cert_chain(
 
     let mut roots = Vec::with_capacity(root_ders.len());
     for (idx, der) in root_ders.iter().enumerate() {
-        let (_, cert) = X509Certificate::from_der(der)
-            .map_err(|e| CastError::Auth(format!("Invalid trusted Root CA #{idx}: {e}")))?;
+        let (_, cert) = X509Certificate::from_der(der).map_err(|e| CastError::Auth(format!("Invalid trusted Root CA #{idx}: {e}")))?;
         roots.push(cert);
     }
 
@@ -305,14 +270,7 @@ fn verify_cert_chain(
     for _depth in 0..=intermediates.len() {
         // Check if a trusted Google Cast Root CA directly issued the current certificate
         for root in &roots {
-            if root.subject() == current_issuer
-                && verify_x509_sig(
-                    current_tbs,
-                    current_sig,
-                    &current_sig_oid,
-                    rsa_key_bytes(root),
-                )
-                .is_ok()
+            if root.subject() == current_issuer && verify_x509_sig(current_tbs, current_sig, &current_sig_oid, rsa_key_bytes(root)).is_ok()
             {
                 return Ok(());
             }
@@ -324,19 +282,10 @@ fn verify_cert_chain(
             .enumerate()
             .find(|(i, c)| !visited_intermediates[*i] && c.subject() == current_issuer)
             .map(|(i, _)| i)
-            .ok_or_else(|| {
-                CastError::Auth(format!(
-                    "Untrusted or incomplete Cast certificate chain (missing issuer: {current_issuer})"
-                ))
-            })?;
+            .ok_or_else(|| CastError::Auth(format!("Untrusted or incomplete Cast certificate chain (missing issuer: {current_issuer})")))?;
 
         let issuer_cert = &intermediates[next_idx];
-        verify_x509_sig(
-            current_tbs,
-            current_sig,
-            &current_sig_oid,
-            rsa_key_bytes(issuer_cert),
-        )?;
+        verify_x509_sig(current_tbs, current_sig, &current_sig_oid, rsa_key_bytes(issuer_cert))?;
 
         visited_intermediates[next_idx] = true;
         current_tbs = issuer_cert.tbs_certificate.as_ref();
@@ -345,9 +294,7 @@ fn verify_cert_chain(
         current_issuer = issuer_cert.issuer();
     }
 
-    Err(CastError::Auth(
-        "Certificate chain did not terminate at a trusted Google Cast Root CA".into(),
-    ))
+    Err(CastError::Auth("Certificate chain did not terminate at a trusted Google Cast Root CA".into()))
 }
 
 fn verify_x509_sig(
@@ -367,9 +314,7 @@ fn verify_x509_sig(
     } else if *oid == OID_PKCS1_RSASSAPSS {
         &RSA_PSS_2048_8192_SHA256
     } else {
-        return Err(CastError::Auth(format!(
-            "Unsupported X.509 certificate signature OID: {oid}"
-        )));
+        return Err(CastError::Auth(format!("Unsupported X.509 certificate signature OID: {oid}")));
     };
 
     UnparsedPublicKey::new(alg, issuer_spki)
@@ -381,9 +326,7 @@ fn check_validity(cert: &X509Certificate<'_>, now_unix: i64, label: &str) -> Res
     let nb = cert.validity().not_before.timestamp();
     let na = cert.validity().not_after.timestamp();
     if now_unix < nb || now_unix > na {
-        return Err(CastError::Auth(format!(
-            "{label} is expired or not yet valid (now={now_unix}, valid={nb}..{na})"
-        )));
+        return Err(CastError::Auth(format!("{label} is expired or not yet valid (now={now_unix}, valid={nb}..{na})")));
     }
     Ok(())
 }
@@ -394,80 +337,54 @@ fn verify_crl(
     anchors: &AuthTrustAnchors,
     now_unix: i64,
 ) -> Result<(), CastError> {
-    let crl = CastCrl::decode(crl_bytes)
-        .map_err(|e| CastError::Auth(format!("Invalid CastCRL protobuf: {e}")))?;
+    let crl = CastCrl::decode(crl_bytes).map_err(|e| CastError::Auth(format!("Invalid CastCRL protobuf: {e}")))?;
 
-    let tbs_bytes = crl
-        .tbs_crl
-        .as_deref()
-        .ok_or_else(|| CastError::Auth("CastCRL missing tbs_crl".into()))?;
-    let sig_bytes = crl
-        .signature
-        .as_deref()
-        .ok_or_else(|| CastError::Auth("CastCRL missing signature".into()))?;
-    let signer_der = crl
-        .signer_cert
-        .as_deref()
-        .ok_or_else(|| CastError::Auth("CastCRL missing signer_cert".into()))?;
+    let tbs_bytes = crl.tbs_crl.as_deref().ok_or_else(|| CastError::Auth("CastCRL missing tbs_crl".into()))?;
+    let sig_bytes = crl.signature.as_deref().ok_or_else(|| CastError::Auth("CastCRL missing signature".into()))?;
+    let signer_der = crl.signer_cert.as_deref().ok_or_else(|| CastError::Auth("CastCRL missing signer_cert".into()))?;
 
     // 1. Validate the CRL signer certificate against the trusted Cast Root CAs
-    let (_, signer_cert) = X509Certificate::from_der(signer_der)
-        .map_err(|e| CastError::Auth(format!("Invalid CRL signer certificate DER: {e}")))?;
+    let (_, signer_cert) =
+        X509Certificate::from_der(signer_der).map_err(|e| CastError::Auth(format!("Invalid CRL signer certificate DER: {e}")))?;
     check_validity(&signer_cert, now_unix, "Cast CRL signer certificate")?;
     verify_cert_chain(&signer_cert, &[], &anchors.root_ca_ders, now_unix, false)?;
 
     // 2. Verify RSASSA-PKCS1-v1.5 SHA-256 signature over tbs_crl
-    UnparsedPublicKey::new(
-        &signature::RSA_PKCS1_2048_8192_SHA256,
-        rsa_key_bytes(&signer_cert),
-    )
-    .verify(tbs_bytes, sig_bytes)
-    .map_err(|_| CastError::Auth("CastCRL signature verification failed".into()))?;
+    UnparsedPublicKey::new(&signature::RSA_PKCS1_2048_8192_SHA256, rsa_key_bytes(&signer_cert))
+        .verify(tbs_bytes, sig_bytes)
+        .map_err(|_| CastError::Auth("CastCRL signature verification failed".into()))?;
 
     // 3. Decode TbsCRL and verify its timestamp window
-    let tbs = TbsCrl::decode(tbs_bytes)
-        .map_err(|e| CastError::Auth(format!("Invalid TbsCRL protobuf: {e}")))?;
+    let tbs = TbsCrl::decode(tbs_bytes).map_err(|e| CastError::Auth(format!("Invalid TbsCRL protobuf: {e}")))?;
 
     let now_u64 = u64::try_from(now_unix).unwrap_or(0);
     if let (Some(nb), Some(na)) = (tbs.not_before_seconds, tbs.not_after_seconds) {
         if now_u64 < nb || now_u64 > na {
-            return Err(CastError::Auth(format!(
-                "CastCRL is expired or not yet valid (now={now_u64}, valid={nb}..{na})"
-            )));
+            return Err(CastError::Auth(format!("CastCRL is expired or not yet valid (now={now_u64}, valid={nb}..{na})")));
         }
     }
 
     // 4. Check leaf + intermediate certificates against revoked SPKI hashes and serial ranges
     let mut parsed_intermediates = Vec::with_capacity(intermediate_ders.len());
     for der in intermediate_ders {
-        let (_, cert) = X509Certificate::from_der(der).map_err(|e| {
-            CastError::Auth(format!("Invalid intermediate cert during CRL check: {e}"))
-        })?;
+        let (_, cert) =
+            X509Certificate::from_der(der).map_err(|e| CastError::Auth(format!("Invalid intermediate cert during CRL check: {e}")))?;
         parsed_intermediates.push(cert);
     }
 
     let mut root_certs = Vec::with_capacity(anchors.root_ca_ders.len());
     for der in &anchors.root_ca_ders {
-        let (_, root) = X509Certificate::from_der(der)
-            .map_err(|e| CastError::Auth(format!("Invalid root cert during CRL check: {e}")))?;
+        let (_, root) = X509Certificate::from_der(der).map_err(|e| CastError::Auth(format!("Invalid root cert during CRL check: {e}")))?;
         root_certs.push(root);
     }
 
-    let chain_certs: Vec<&X509Certificate<'_>> = std::iter::once(leaf)
-        .chain(parsed_intermediates.iter())
-        .collect();
+    let chain_certs: Vec<&X509Certificate<'_>> = std::iter::once(leaf).chain(parsed_intermediates.iter()).collect();
 
     for (idx, cert) in chain_certs.iter().enumerate() {
         // Check revoked SPKI SHA-256 hashes
         let spki_hash = ring::digest::digest(&ring::digest::SHA256, cert.public_key().raw);
-        if tbs
-            .revoked_public_key_hashes
-            .iter()
-            .any(|h| h.as_slice() == spki_hash.as_ref())
-        {
-            return Err(CastError::Auth(
-                "Chromecast certificate public key is revoked by CastCRL".into(),
-            ));
+        if tbs.revoked_public_key_hashes.iter().any(|h| h.as_slice() == spki_hash.as_ref()) {
+            return Err(CastError::Auth("Chromecast certificate public key is revoked by CastCRL".into()));
         }
 
         // Check issuer-scoped serial number ranges (issuer must appear later in chain or in roots)
@@ -475,12 +392,7 @@ fn verify_crl(
             .iter()
             .find(|c| c.subject() == cert.issuer())
             .map(|c| c.public_key().raw)
-            .or_else(|| {
-                root_certs
-                    .iter()
-                    .find(|r| r.subject() == cert.issuer())
-                    .map(|r| r.public_key().raw)
-            });
+            .or_else(|| root_certs.iter().find(|r| r.subject() == cert.issuer()).map(|r| r.public_key().raw));
 
         if let (Some(issuer_spki), Some(serial)) = (issuer_spki, serial_to_u64(cert.raw_serial())) {
             let issuer_hash = ring::digest::digest(&ring::digest::SHA256, issuer_spki);
@@ -489,9 +401,7 @@ fn verify_crl(
                     let first = range.first_serial_number.unwrap_or(u64::MAX);
                     let last = range.last_serial_number.unwrap_or(0);
                     if serial >= first && serial <= last {
-                        return Err(CastError::Auth(format!(
-                            "Chromecast certificate serial {serial} is revoked by CastCRL"
-                        )));
+                        return Err(CastError::Auth(format!("Chromecast certificate serial {serial} is revoked by CastCRL")));
                     }
                 }
             }
@@ -524,12 +434,12 @@ fn rsa_key_bytes<'a>(cert: &'a X509Certificate<'_>) -> &'a [u8] {
 mod tests {
     use super::*;
     use rcgen::{
-        date_time_ymd, BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa,
-        Issuer, KeyPair, KeyUsagePurpose, SerialNumber, PKCS_RSA_SHA256,
+        BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose, PKCS_RSA_SHA256,
+        SerialNumber, date_time_ymd,
     };
     use ring::signature::RsaKeyPair;
-    use rsa::pkcs8::EncodePrivateKey;
     use rsa::RsaPrivateKey;
+    use rsa::pkcs8::EncodePrivateKey;
     use rustls::pki_types::PrivatePkcs8KeyDer;
 
     struct TestRsaIdentity {
@@ -544,11 +454,8 @@ mod tests {
             let pkcs8 = priv_key.to_pkcs8_der().expect("encode PKCS#8 DER");
             let pkcs8_bytes = pkcs8.as_bytes();
 
-            let rcgen_kp = KeyPair::from_pkcs8_der_and_sign_algo(
-                &PrivatePkcs8KeyDer::from(pkcs8_bytes.to_vec()),
-                &PKCS_RSA_SHA256,
-            )
-            .expect("load RSA key into rcgen");
+            let rcgen_kp = KeyPair::from_pkcs8_der_and_sign_algo(&PrivatePkcs8KeyDer::from(pkcs8_bytes.to_vec()), &PKCS_RSA_SHA256)
+                .expect("load RSA key into rcgen");
             let ring_kp = RsaKeyPair::from_pkcs8(pkcs8_bytes).expect("load RSA key into ring");
 
             Self { rcgen_kp, ring_kp }
@@ -556,14 +463,7 @@ mod tests {
 
         fn sign_sha256(&self, data: &[u8]) -> Vec<u8> {
             let mut sig = vec![0u8; self.ring_kp.public().modulus_len()];
-            self.ring_kp
-                .sign(
-                    &ring::signature::RSA_PKCS1_SHA256,
-                    &SystemRandom::new(),
-                    data,
-                    &mut sig,
-                )
-                .expect("sign payload");
+            self.ring_kp.sign(&ring::signature::RSA_PKCS1_SHA256, &SystemRandom::new(), data, &mut sig).expect("sign payload");
             sig
         }
     }
@@ -577,7 +477,7 @@ mod tests {
         leaf_id: TestRsaIdentity,
         peer_tls_der: Vec<u8>,
     }
-    
+
     fn cn_dn(cn: &str) -> DistinguishedName {
         let mut dn = DistinguishedName::new();
         dn.push(DnType::CommonName, cn);
@@ -606,8 +506,7 @@ mod tests {
         let ica_issuer = Issuer::new(ica_params, &ica_id.rcgen_kp);
 
         let leaf_id = TestRsaIdentity::generate();
-        let mut leaf_params =
-            CertificateParams::new(vec!["Test Chromecast Leaf".to_string()]).unwrap();
+        let mut leaf_params = CertificateParams::new(vec!["Test Chromecast Leaf".to_string()]).unwrap();
         leaf_params.distinguished_name = cn_dn("Test Chromecast Leaf");
         leaf_params.serial_number = Some(SerialNumber::from(leaf_serial));
         let leaf_cert = leaf_params.signed_by(&leaf_id.rcgen_kp, &ica_issuer).unwrap();
@@ -627,11 +526,7 @@ mod tests {
         }
     }
 
-    fn build_signed_auth_msg(
-        pki: &TestCastPki,
-        nonce: &[u8],
-        crl_bytes: Option<Vec<u8>>,
-    ) -> Vec<u8> {
+    fn build_signed_auth_msg(pki: &TestCastPki, nonce: &[u8], crl_bytes: Option<Vec<u8>>) -> Vec<u8> {
         let mut signed_payload = Vec::with_capacity(nonce.len() + pki.peer_tls_der.len());
         signed_payload.extend_from_slice(nonce);
         signed_payload.extend_from_slice(&pki.peer_tls_der);
@@ -656,25 +551,18 @@ mod tests {
 
     fn build_signed_crl(pki: &TestCastPki, tbs: TbsCrl) -> Vec<u8> {
         let crl_signer_id = TestRsaIdentity::generate();
-        let mut signer_params =
-            CertificateParams::new(vec!["Cast CRL Signer".to_string()]).unwrap();
+        let mut signer_params = CertificateParams::new(vec!["Cast CRL Signer".to_string()]).unwrap();
         signer_params.not_before = date_time_ymd(2024, 1, 1);
         signer_params.not_after = date_time_ymd(2034, 1, 1);
 
         let root_issuer = Issuer::new(pki.root_params.clone(), &pki.root_id.rcgen_kp);
-        let signer_cert = signer_params
-            .signed_by(&crl_signer_id.rcgen_kp, &root_issuer)
-            .unwrap();
+        let signer_cert = signer_params.signed_by(&crl_signer_id.rcgen_kp, &root_issuer).unwrap();
 
         let tbs_bytes = tbs.encode_to_vec();
         let signature = crl_signer_id.sign_sha256(&tbs_bytes);
 
-        CastCrl {
-            tbs_crl: Some(tbs_bytes),
-            signature: Some(signature),
-            signer_cert: Some(signer_cert.der().as_ref().to_vec()),
-        }
-        .encode_to_vec()
+        CastCrl { tbs_crl: Some(tbs_bytes), signature: Some(signature), signer_cert: Some(signer_cert.der().as_ref().to_vec()) }
+            .encode_to_vec()
     }
 
     #[test]
@@ -689,13 +577,9 @@ mod tests {
         let pki = build_test_pki(false, 100);
         let (nonce, _) = build_challenge().unwrap();
         let msg = build_signed_auth_msg(&pki, &nonce, None);
-        let anchors = AuthTrustAnchors {
-            root_ca_ders: vec![pki.root_der],
-            allow_expired_intermediates: false,
-        };
+        let anchors = AuthTrustAnchors { root_ca_ders: vec![pki.root_der], allow_expired_intermediates: false };
 
-        verify_auth_message(&msg, &nonce, &pki.peer_tls_der, &anchors)
-            .expect("valid chain and signature should pass");
+        verify_auth_message(&msg, &nonce, &pki.peer_tls_der, &anchors).expect("valid chain and signature should pass");
     }
 
     #[test]
@@ -706,10 +590,7 @@ mod tests {
         wrong_nonce[0] ^= 0xFF;
 
         let msg = build_signed_auth_msg(&pki, &wrong_nonce, None);
-        let anchors = AuthTrustAnchors {
-            root_ca_ders: vec![pki.root_der],
-            allow_expired_intermediates: false,
-        };
+        let anchors = AuthTrustAnchors { root_ca_ders: vec![pki.root_der], allow_expired_intermediates: false };
 
         let err = verify_auth_message(&msg, &nonce, &pki.peer_tls_der, &anchors).unwrap_err();
         assert!(err.to_string().contains("sender_nonce mismatch"));
@@ -721,10 +602,7 @@ mod tests {
         let other_pki = build_test_pki(false, 200);
         let (nonce, _) = build_challenge().unwrap();
         let msg = build_signed_auth_msg(&pki, &nonce, None);
-        let anchors = AuthTrustAnchors {
-            root_ca_ders: vec![other_pki.root_der],
-            allow_expired_intermediates: false,
-        };
+        let anchors = AuthTrustAnchors { root_ca_ders: vec![other_pki.root_der], allow_expired_intermediates: false };
 
         assert!(verify_auth_message(&msg, &nonce, &pki.peer_tls_der, &anchors).is_err());
     }
@@ -735,16 +613,10 @@ mod tests {
         let (nonce, _) = build_challenge().unwrap();
         let msg = build_signed_auth_msg(&pki, &nonce, None);
 
-        let strict_anchors = AuthTrustAnchors {
-            root_ca_ders: vec![pki.root_der.clone()],
-            allow_expired_intermediates: false,
-        };
+        let strict_anchors = AuthTrustAnchors { root_ca_ders: vec![pki.root_der.clone()], allow_expired_intermediates: false };
         assert!(verify_auth_message(&msg, &nonce, &pki.peer_tls_der, &strict_anchors).is_err());
 
-        let legacy_anchors = AuthTrustAnchors {
-            root_ca_ders: vec![pki.root_der],
-            allow_expired_intermediates: true,
-        };
+        let legacy_anchors = AuthTrustAnchors { root_ca_ders: vec![pki.root_der], allow_expired_intermediates: true };
         verify_auth_message(&msg, &nonce, &pki.peer_tls_der, &legacy_anchors)
             .expect("legacy override should accept expired intermediate CA");
     }
@@ -753,15 +625,9 @@ mod tests {
     fn crl_allows_clean_device_and_blocks_revoked_spki_or_serial() {
         let pki = build_test_pki(false, 500);
         let (nonce, _) = build_challenge().unwrap();
-        let now_u64 = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
+        let now_u64 = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
 
-        let anchors = AuthTrustAnchors {
-            root_ca_ders: vec![pki.root_der.clone()],
-            allow_expired_intermediates: false,
-        };
+        let anchors = AuthTrustAnchors { root_ca_ders: vec![pki.root_der.clone()], allow_expired_intermediates: false };
 
         // 1. Clean CRL (serial 500 is outside revoked range 10..=20)
         let clean_crl = build_signed_crl(
@@ -779,13 +645,11 @@ mod tests {
             },
         );
         let clean_msg = build_signed_auth_msg(&pki, &nonce, Some(clean_crl));
-        verify_auth_message(&clean_msg, &nonce, &pki.peer_tls_der, &anchors)
-            .expect("unrevoked device should pass CRL check");
+        verify_auth_message(&clean_msg, &nonce, &pki.peer_tls_der, &anchors).expect("unrevoked device should pass CRL check");
 
         // 2. Revoked leaf SPKI SHA-256 hash
         let (_, leaf_x509) = X509Certificate::from_der(&pki.leaf_der).unwrap();
-        let leaf_spki_hash =
-            ring::digest::digest(&ring::digest::SHA256, leaf_x509.public_key().raw);
+        let leaf_spki_hash = ring::digest::digest(&ring::digest::SHA256, leaf_x509.public_key().raw);
 
         let revoked_spki_crl = build_signed_crl(
             &pki,
@@ -798,14 +662,12 @@ mod tests {
             },
         );
         let revoked_spki_msg = build_signed_auth_msg(&pki, &nonce, Some(revoked_spki_crl));
-        let err =
-            verify_auth_message(&revoked_spki_msg, &nonce, &pki.peer_tls_der, &anchors).unwrap_err();
+        let err = verify_auth_message(&revoked_spki_msg, &nonce, &pki.peer_tls_der, &anchors).unwrap_err();
         assert!(err.to_string().contains("revoked by CastCRL"));
 
         // 3. Revoked serial number range scoped to intermediate CA SPKI hash
         let (_, ica_x509) = X509Certificate::from_der(&pki.ica_der).unwrap();
-        let ica_spki_hash =
-            ring::digest::digest(&ring::digest::SHA256, ica_x509.public_key().raw);
+        let ica_spki_hash = ring::digest::digest(&ring::digest::SHA256, ica_x509.public_key().raw);
 
         let revoked_serial_crl = build_signed_crl(
             &pki,
@@ -822,8 +684,7 @@ mod tests {
             },
         );
         let revoked_serial_msg = build_signed_auth_msg(&pki, &nonce, Some(revoked_serial_crl));
-        let err = verify_auth_message(&revoked_serial_msg, &nonce, &pki.peer_tls_der, &anchors)
-            .unwrap_err();
+        let err = verify_auth_message(&revoked_serial_msg, &nonce, &pki.peer_tls_der, &anchors).unwrap_err();
         assert!(err.to_string().contains("serial 500 is revoked"));
     }
 }

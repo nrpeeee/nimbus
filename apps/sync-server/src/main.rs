@@ -29,9 +29,7 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState::new(db, &config)?;
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     tracing::info!(issuer = %config.oidc.issuer, "nimbus sync listening on {bind}");
-    axum::serve(listener, router(state))
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    axum::serve(listener, router(state)).with_graceful_shutdown(shutdown_signal()).await?;
     Ok(())
 }
 

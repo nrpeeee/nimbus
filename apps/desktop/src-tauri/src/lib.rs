@@ -156,7 +156,11 @@ pub fn run() {
             if std::env::var_os("NIMBUS_SEPARATE_PLAYER_WINDOW").is_none()
                 && let Some(win) = app.get_webview_window("main")
             {
-                match win.set_background_color(Some(tauri::window::Color(7, 11, 22, 0))).map_err(|e| e.to_string()).and_then(|()| linux_video::install(&win)) {
+                match win
+                    .set_background_color(Some(tauri::window::Color(7, 11, 22, 0)))
+                    .map_err(|e| e.to_string())
+                    .and_then(|()| linux_video::install(&win))
+                {
                     Ok(()) => engine.set_video_surface(Some(Arc::new(linux_video::GlSurface))),
                     Err(e) => tracing::warn!("in-window video unavailable, using a separate player window: {e}"),
                 }
@@ -352,7 +356,6 @@ pub fn run() {
             commands::cast_seek,
             commands::cast_stop,
             commands::cast_set_volume,
-            
         ])
         .run(tauri::generate_context!())
         .expect("error while running Nimbus");

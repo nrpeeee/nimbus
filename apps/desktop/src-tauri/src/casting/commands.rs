@@ -1,14 +1,11 @@
 use crate::casting::cast_client::{CastSessionHandle, StandardLoadParams};
-use crate::casting::discovery::{sorted_devices, DiscoveryController};
+use crate::casting::discovery::{DiscoveryController, sorted_devices};
 use crate::casting::media_bridge::StreamSession;
 use crate::casting::{CastDevice, CastError, CastMediaRequest, CastSource, CastState};
 use std::collections::HashMap;
 use tauri::{AppHandle, State};
 
-pub async fn start_cast_discovery(
-    app: AppHandle,
-    state: State<'_, CastState>,
-) -> Result<(), CastError> {
+pub async fn start_cast_discovery(app: AppHandle, state: State<'_, CastState>) -> Result<(), CastError> {
     let mut guard = state.discovery.lock().await;
     if guard.is_some() {
         return Ok(());
@@ -40,29 +37,18 @@ pub async fn cast_load_media(
     let original_request = request.clone();
     let device = {
         let guard = state.devices.read().await;
-        guard
-            .get(&device_id)
-            .cloned()
-            .ok_or_else(|| CastError::DeviceNotFound(device_id.clone()))?
+        guard.get(&device_id).cloned().ok_or_else(|| CastError::DeviceNotFound(device_id.clone()))?
     };
 
     tracing::info!(device = %device.friendly_name, source = match &request.source { CastSource::DirectUrl { .. } => "direct url", CastSource::LocalTorrentStream { .. } => "torrent stream", CastSource::YouTube { .. } => "youtube" }, title = ?request.title, "cast: load requested");
 
     // Reuse existing session if already connected to the same device; otherwise connect fresh
     let mut session_guard = state.active_session.lock().await;
-    let needs_reconnect = session_guard
-        .as_ref()
-        .map(|s| s.device.id != device.id)
-        .unwrap_or(true);
+    let needs_reconnect = session_guard.as_ref().map(|s| s.device.id != device.id).unwrap_or(true);
 
     if needs_reconnect {
         *session_guard = None;
-        let new_session = CastSessionHandle::connect(
-            app.clone(),
-            device.clone(),
-            state.trust_anchors.clone(),
-        )
-        .await?;
+        let new_session = CastSessionHandle::connect(app.clone(), device.clone(), state.trust_anchors.clone()).await?;
         *session_guard = Some(new_session);
     }
 
@@ -77,8 +63,8 @@ pub async fn cast_load_media(
             session.load_youtube(&app, &video_id).await?;
         }
         CastSource::LocalTorrentStream { local_stream_url } => {
-            let should_remux = request.use_ffmpeg_remux
-                || ((request.prefer_ffmpeg_remux || is_mkv_url(&local_stream_url)) && ffmpeg_available);
+            let should_remux =
+                request.use_ffmpeg_remux || ((request.prefer_ffmpeg_remux || is_mkv_url(&local_stream_url)) && ffmpeg_available);
 
             let (playback_url, content_type, start_time) = if should_remux {
                 let remux_id = state
@@ -90,18 +76,14 @@ pub async fn cast_load_media(
                         start_position_secs: request.start_position_secs,
                     })
                     .await?;
-                *state.active_remux.lock().await = Some(crate::casting::ActiveRemuxContext {
-                    device_id: device.id.clone(),
-                    request: original_request,
-                });
+                *state.active_remux.lock().await =
+                    Some(crate::casting::ActiveRemuxContext { device_id: device.id.clone(), request: original_request });
                 // The TV counts from where FFmpeg starts, so show its time from there.
                 session.set_time_offset(request.start_position_secs.unwrap_or(0.0)).await;
                 // FFmpeg already applied `-ss` on its input, so the receiver starts at 0.
                 (state.bridge.remux_url_for(device.ip, &remux_id)?, "video/mp4".to_string(), None)
             } else {
-                let ct = request
-                    .content_type
-                    .unwrap_or_else(|| infer_mime_type(&local_stream_url));
+                let ct = request.content_type.unwrap_or_else(|| infer_mime_type(&local_stream_url));
                 let stream_session_id = state
                     .bridge
                     .register_stream(StreamSession {
@@ -113,8 +95,7 @@ pub async fn cast_load_media(
                 (state.bridge.stream_url_for(device.ip, &stream_session_id)?, ct, request.start_position_secs)
             };
 
-            let (subtitle_url, subtitle_lang, subtitle_label) =
-                prepare_subtitle_url(&state, device.ip, request.subtitle).await?;
+            let (subtitle_url, subtitle_lang, subtitle_label) = prepare_subtitle_url(&state, device.ip, request.subtitle).await?;
 
             session
                 .load_standard_media(StandardLoadParams {
@@ -129,13 +110,8 @@ pub async fn cast_load_media(
                 })
                 .await?;
         }
-        CastSource::DirectUrl {
-            url,
-            headers,
-            force_proxy,
-        } => {
-            let should_remux = request.use_ffmpeg_remux
-                || ((request.prefer_ffmpeg_remux || is_mkv_url(&url)) && ffmpeg_available);
+        CastSource::DirectUrl { url, headers, force_proxy } => {
+            let should_remux = request.use_ffmpeg_remux || ((request.prefer_ffmpeg_remux || is_mkv_url(&url)) && ffmpeg_available);
 
             let (playback_url, content_type, start_time) = if should_remux {
                 let remux_id = state
@@ -147,26 +123,16 @@ pub async fn cast_load_media(
                         start_position_secs: request.start_position_secs,
                     })
                     .await?;
-                *state.active_remux.lock().await = Some(crate::casting::ActiveRemuxContext {
-                    device_id: device.id.clone(),
-                    request: original_request,
-                });
+                *state.active_remux.lock().await =
+                    Some(crate::casting::ActiveRemuxContext { device_id: device.id.clone(), request: original_request });
                 // The TV counts from where FFmpeg starts, so show its time from there.
                 session.set_time_offset(request.start_position_secs.unwrap_or(0.0)).await;
                 (state.bridge.remux_url_for(device.ip, &remux_id)?, "video/mp4".to_string(), None)
             } else {
-                let ct = request
-                    .content_type
-                    .unwrap_or_else(|| infer_mime_type(&url));
+                let ct = request.content_type.unwrap_or_else(|| infer_mime_type(&url));
                 let resolved_url = if force_proxy || !headers.is_empty() || is_loopback_url(&url) {
-                    let stream_session_id = state
-                        .bridge
-                        .register_stream(StreamSession {
-                            upstream_url: url,
-                            headers,
-                            content_type: Some(ct.clone()),
-                        })
-                        .await;
+                    let stream_session_id =
+                        state.bridge.register_stream(StreamSession { upstream_url: url, headers, content_type: Some(ct.clone()) }).await;
                     state.bridge.stream_url_for(device.ip, &stream_session_id)?
                 } else {
                     url
@@ -174,8 +140,7 @@ pub async fn cast_load_media(
                 (resolved_url, ct, request.start_position_secs)
             };
 
-            let (subtitle_url, subtitle_lang, subtitle_label) =
-                prepare_subtitle_url(&state, device.ip, request.subtitle).await?;
+            let (subtitle_url, subtitle_lang, subtitle_label) = prepare_subtitle_url(&state, device.ip, request.subtitle).await?;
 
             session
                 .load_standard_media(StandardLoadParams {
@@ -209,11 +174,7 @@ pub async fn cast_pause(state: State<'_, CastState>) -> Result<(), CastError> {
     session.pause().await
 }
 
-pub async fn cast_seek(
-    app: AppHandle,
-    state: State<'_, CastState>,
-    position_secs: f64,
-) -> Result<(), CastError> {
+pub async fn cast_seek(app: AppHandle, state: State<'_, CastState>, position_secs: f64) -> Result<(), CastError> {
     // A remuxed stream can't be scrubbed on the TV: start FFmpeg again at the new position.
     let remux_ctx = state.active_remux.lock().await.clone();
     if let Some(mut ctx) = remux_ctx {
@@ -227,11 +188,7 @@ pub async fn cast_seek(
     session.seek(position_secs).await
 }
 
-pub async fn cast_set_volume(
-    state: State<'_, CastState>,
-    level: f32,
-    muted: bool,
-) -> Result<(), CastError> {
+pub async fn cast_set_volume(state: State<'_, CastState>, level: f32, muted: bool) -> Result<(), CastError> {
     let guard = state.active_session.lock().await;
     let session = guard.as_ref().ok_or(CastError::NoActiveSession)?;
     tracing::info!(level, muted, "cast: set volume");
@@ -270,11 +227,7 @@ fn is_loopback_url(url: &str) -> bool {
 }
 
 fn is_mkv_url(url: &str) -> bool {
-    url.split('?')
-        .next()
-        .unwrap_or(url)
-        .to_ascii_lowercase()
-        .ends_with(".mkv")
+    url.split('?').next().unwrap_or(url).to_ascii_lowercase().ends_with(".mkv")
 }
 
 fn infer_mime_type(url: &str) -> String {

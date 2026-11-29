@@ -69,7 +69,8 @@ impl Dev {
         self.req(reqwest::Method::POST, path).json(&body).send().await.unwrap()
     }
     async fn push(&self, ops: Vec<(Uuid, Operation)>) -> PushResponse {
-        let body = PushRequest { operations: ops.into_iter().map(|(operation_id, op)| PushOp { operation_id, op, profile: None }).collect() };
+        let body =
+            PushRequest { operations: ops.into_iter().map(|(operation_id, op)| PushOp { operation_id, op, profile: None }).collect() };
         let r = self.req(reqwest::Method::POST, "/v1/sync/changes").json(&body).send().await.unwrap();
         assert_eq!(r.status(), StatusCode::OK);
         r.json().await.unwrap()
@@ -96,11 +97,7 @@ impl Dev {
         let mut out = vec![];
         let mut cursor = String::new();
         loop {
-            let r = self
-                .req(reqwest::Method::GET, &format!("/v1/sync/changes?cursor={cursor}&limit=3&profiles=1"))
-                .send()
-                .await
-                .unwrap();
+            let r = self.req(reqwest::Method::GET, &format!("/v1/sync/changes?cursor={cursor}&limit=3&profiles=1")).send().await.unwrap();
             assert_eq!(r.status(), StatusCode::OK);
             let p: ChangesPage = r.json().await.unwrap();
             out.extend(p.records);
@@ -191,13 +188,7 @@ async fn auth_is_required_and_checked() {
     let device = Dev::new(&s, "u", "Desktop").await;
     let ok = device.req(reqwest::Method::GET, "/v1/account").send().await.unwrap();
     assert_eq!(ok.status(), StatusCode::OK);
-    let r = http
-        .get(format!("{}/v1/account", s.url))
-        .bearer_auth(&good)
-        .header("x-nimbus-device", "not-a-uuid")
-        .send()
-        .await
-        .unwrap();
+    let r = http.get(format!("{}/v1/account", s.url)).bearer_auth(&good).header("x-nimbus-device", "not-a-uuid").send().await.unwrap();
     assert_eq!(r.status(), StatusCode::BAD_REQUEST, "a malformed device header is rejected");
 
     // Sync endpoints need a registered device.

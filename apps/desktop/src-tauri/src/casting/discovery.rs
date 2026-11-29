@@ -3,7 +3,7 @@ use mdns_sd::{ServiceDaemon, ServiceEvent};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
-use tokio::sync::{oneshot, RwLock};
+use tokio::sync::{RwLock, oneshot};
 
 const GOOGLECAST_SERVICE_TYPE: &str = "_googlecast._tcp.local.";
 pub const EVENT_DEVICES_UPDATED: &str = "cast://devices-updated";
@@ -13,15 +13,10 @@ pub struct DiscoveryController {
 }
 
 impl DiscoveryController {
-    pub fn start(
-        app: AppHandle,
-        devices: Arc<RwLock<HashMap<String, CastDevice>>>,
-    ) -> Result<Self, CastError> {
-        let daemon = ServiceDaemon::new()
-            .map_err(|e| CastError::Discovery(format!("Failed to start mDNS daemon: {e}")))?;
-        let receiver = daemon
-            .browse(GOOGLECAST_SERVICE_TYPE)
-            .map_err(|e| CastError::Discovery(format!("Failed to browse mDNS service: {e}")))?;
+    pub fn start(app: AppHandle, devices: Arc<RwLock<HashMap<String, CastDevice>>>) -> Result<Self, CastError> {
+        let daemon = ServiceDaemon::new().map_err(|e| CastError::Discovery(format!("Failed to start mDNS daemon: {e}")))?;
+        let receiver =
+            daemon.browse(GOOGLECAST_SERVICE_TYPE).map_err(|e| CastError::Discovery(format!("Failed to browse mDNS service: {e}")))?;
 
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
 
@@ -92,7 +87,7 @@ impl DiscoveryController {
 
                                 let _ = app.emit(EVENT_DEVICES_UPDATED, &snapshot);
                             }
-                            
+
                             ServiceEvent::ServiceRemoved(_ty, fullname) => {
                                 if let Some(id) = fullname_to_id.remove(&fullname) {
                                     let snapshot = {
@@ -110,9 +105,7 @@ impl DiscoveryController {
             }
         });
 
-        Ok(Self {
-            shutdown_tx: Some(shutdown_tx),
-        })
+        Ok(Self { shutdown_tx: Some(shutdown_tx) })
     }
 
     pub fn stop(&mut self) {

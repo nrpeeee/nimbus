@@ -72,12 +72,7 @@ impl Serialize for CastError {
             CastError::Subtitle(_) => "SUBTITLE_ERROR",
             CastError::Io(_) => "IO_ERROR",
         };
-        SerializedCastError {
-            code,
-            message: self.to_string(),
-            detail: None,
-        }
-        .serialize(serializer)
+        SerializedCastError { code, message: self.to_string(), detail: None }.serialize(serializer)
     }
 }
 
@@ -105,13 +100,9 @@ pub enum CastSource {
         force_proxy: bool,
     },
     /// Local HTTP stream URL exposed by librqbit (e.g. http://127.0.0.1:3030/torrents/0/stream/0)
-    LocalTorrentStream {
-        local_stream_url: String,
-    },
+    LocalTorrentStream { local_stream_url: String },
     /// YouTube video ID (cast directly to receiver app 233637DE)
-    YouTube {
-        video_id: String,
-    },
+    YouTube { video_id: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -192,9 +183,7 @@ impl CastState {
         // Install rustls ring CryptoProvider once for the entire process
         let _ = rustls::crypto::ring::default_provider().install_default();
 
-        let trust_anchors = Arc::new(device_auth::AuthTrustAnchors::from_pem_bytes(
-            include_bytes!("../../certs/cast_root_cas.pem"),
-        )?);
+        let trust_anchors = Arc::new(device_auth::AuthTrustAnchors::from_pem_bytes(include_bytes!("../../certs/cast_root_cas.pem"))?);
 
         let bridge = MediaBridge::start().await?;
         Ok(Self {

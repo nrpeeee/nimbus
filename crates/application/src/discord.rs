@@ -1,11 +1,11 @@
 use discord_rich_presence::{
-    activity::{self, ActivityType},
     DiscordIpc, DiscordIpcClient,
+    activity::{self, ActivityType},
 };
+use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
-use std::thread::JoinHandle;
 use tokio::time::timeout;
 
 const MAX_TEXT_LEN: usize = 128;
@@ -62,19 +62,12 @@ impl DiscordRpc {
             .map_err(|e| tracing::warn!("Discord Rich Presence couldn't start its thread: {e}"))
             .ok();
 
-        Self {
-            tx: Some(tx),
-            worker,
-        }
+        Self { tx: Some(tx), worker }
     }
 
     pub fn update(&self, state: PlaybackState) {
         if let Some(tx) = &self.tx {
-            let next = if state.is_playing {
-                RpcState::Active(state)
-            } else {
-                RpcState::Cleared
-            };
+            let next = if state.is_playing { RpcState::Active(state) } else { RpcState::Cleared };
             let _ = tx.send(next);
         }
     }
@@ -155,20 +148,13 @@ fn run_worker(handle: Handle, config: DiscordRpcConfig, mut rx: watch::Receiver<
                     }
                 }
 
-                let now_secs = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs();
+                let now_secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
 
-                let effective_elapsed = if state.duration_secs > 0 {
-                    state.elapsed_secs.min(state.duration_secs)
-                } else {
-                    state.elapsed_secs
-                };
+                let effective_elapsed =
+                    if state.duration_secs > 0 { state.elapsed_secs.min(state.duration_secs) } else { state.elapsed_secs };
 
                 let start_secs = now_secs.saturating_sub(effective_elapsed);
-                let end_secs = (state.duration_secs > 0)
-                    .then(|| start_secs.saturating_add(state.duration_secs));
+                let end_secs = (state.duration_secs > 0).then(|| start_secs.saturating_add(state.duration_secs));
 
                 let candidate = AppliedActivity {
                     title: truncate_utf8(&state.title, MAX_TEXT_LEN).to_owned(),
@@ -187,11 +173,8 @@ fn run_worker(handle: Handle, config: DiscordRpcConfig, mut rx: watch::Receiver<
                     // The connection to Discord dropped: reconnect and send it again straight away, rather than
                     // waiting for the next update or the periodic retry.
                     connected = client.reconnect().is_ok();
-                    last_applied = if connected && client.set_activity(build_activity(&candidate, &config)).is_ok() {
-                        Some(candidate)
-                    } else {
-                        None
-                    };
+                    last_applied =
+                        if connected && client.set_activity(build_activity(&candidate, &config)).is_ok() { Some(candidate) } else { None };
                 }
             }
         }

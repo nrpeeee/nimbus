@@ -8,12 +8,12 @@
 //! Order matters and is kept here: the render context exists before the file loads (otherwise mpv's video output finds
 //! no context and gives up on video), and it is freed before the player is destroyed.
 
+use crate::Handle;
 use crate::ffi::{
     MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_PARAM_FLIP_Y, MPV_RENDER_PARAM_INVALID, MPV_RENDER_PARAM_OPENGL_FBO,
     MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, MPV_RENDER_PARAM_WL_DISPLAY, MPV_RENDER_PARAM_X11_DISPLAY, Mpv, mpv_opengl_fbo,
     mpv_opengl_init_params, mpv_render_context, mpv_render_param,
 };
-use crate::Handle;
 use std::ffi::{c_char, c_int, c_void};
 use std::fmt;
 use std::sync::Arc;
@@ -70,7 +70,12 @@ impl RenderTarget {
     /// Call with the surface's GL context current on this thread. `get_proc_address` must look functions up in that
     /// context and stay valid (with `ctx`) for as long as the returned context lives; a [`NativeDisplay`] pointer must
     /// be the display that context belongs to.
-    pub unsafe fn create_gl(self, get_proc_address: GetProcAddress, ctx: *mut c_void, display: NativeDisplay) -> Result<RenderContext, String> {
+    pub unsafe fn create_gl(
+        self,
+        get_proc_address: GetProcAddress,
+        ctx: *mut c_void,
+        display: NativeDisplay,
+    ) -> Result<RenderContext, String> {
         let api = self.lib.render.as_ref().ok_or("this libmpv has no render API")?;
         let mut init = mpv_opengl_init_params { get_proc_address: Some(get_proc_address), get_proc_address_ctx: ctx };
         let mut params = vec![

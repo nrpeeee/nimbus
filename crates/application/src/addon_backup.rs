@@ -36,7 +36,8 @@ pub fn build(addons: &[BackupEntry]) -> String {
 
 fn is_installable(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
-    ["http://", "https://", "stremio://"].iter().any(|p| lower.starts_with(p) && url.len() > p.len()) && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+    ["http://", "https://", "stremio://"].iter().any(|p| lower.starts_with(p) && url.len() > p.len())
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 /// Read a backup back: the object [`build`] writes, a list of links, or one link per line. Drops duplicates, keeping

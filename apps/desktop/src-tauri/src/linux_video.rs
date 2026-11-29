@@ -35,10 +35,7 @@ pub fn install(win: &tauri::WebviewWindow) -> Result<(), String> {
     let vbox = win.default_vbox().map_err(|e| format!("no window box: {e}"))?;
     let webview = find_webview(vbox.upcast_ref()).ok_or("the webview isn't where it was expected")?;
     // Usually the window's box itself, but a wrapper around the webview in some Tauri/wry versions.
-    let parent = webview
-        .parent()
-        .and_then(|p| p.dynamic_cast::<gtk::Container>().ok())
-        .unwrap_or_else(|| vbox.clone().upcast());
+    let parent = webview.parent().and_then(|p| p.dynamic_cast::<gtk::Container>().ok()).unwrap_or_else(|| vbox.clone().upcast());
     make_transparent(&webview)?;
     let area = gtk::GLArea::new();
     area.set_auto_render(false);
@@ -342,9 +339,8 @@ unsafe extern "C" fn get_proc_address(_ctx: *mut c_void, name: *const c_char) ->
 /// without one (seen with a software-only Wayland session).
 fn native_display() -> NativeDisplay {
     use glib::translate::ToGlibPtr;
-    let has_render_node = std::fs::read_dir("/dev/dri")
-        .map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("renderD")))
-        .unwrap_or(false);
+    let has_render_node =
+        std::fs::read_dir("/dev/dri").map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("renderD"))).unwrap_or(false);
     if !has_render_node {
         return NativeDisplay::None;
     }

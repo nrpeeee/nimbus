@@ -146,9 +146,8 @@ fn decode_limited(data_base64: &str, max_bytes: usize, what: &str) -> AppResult<
     if trimmed.len() > max_bytes / 3 * 4 + 8 {
         return Err(AppError::invalid(format!("The {what} is too large")));
     }
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(trimmed)
-        .map_err(|_| AppError::invalid(format!("The {what} couldn't be read")))?;
+    let bytes =
+        base64::engine::general_purpose::STANDARD.decode(trimmed).map_err(|_| AppError::invalid(format!("The {what} couldn't be read")))?;
     if bytes.is_empty() || bytes.len() > max_bytes {
         return Err(AppError::invalid(format!("The {what} is empty or too large")));
     }

@@ -511,7 +511,10 @@ mod tests {
         assert_eq!(m.types, vec![MediaType::Movie, MediaType::Series]);
         assert_eq!(m.resources[0].id_prefixes.as_deref(), Some(&["opaque:".to_owned(), "imdb:".to_owned()][..]));
         assert_eq!(m.catalogs.len(), 2, "a repeat and a blank id are dropped; the same id under another type stays");
-        assert!(parse_manifest(&json!({"protocol": "nimbus-provider/1", "id": "a", "name": "  ", "version": "1", "resources": ["meta"]})).is_err());
+        assert!(
+            parse_manifest(&json!({"protocol": "nimbus-provider/1", "id": "a", "name": "  ", "version": "1", "resources": ["meta"]}))
+                .is_err()
+        );
     }
 
     #[test]

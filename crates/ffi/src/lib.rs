@@ -284,17 +284,17 @@ impl NimbusCore {
         let slot: Arc<OnceLock<Arc<BridgePlayer>>> = Arc::new(OnceLock::new());
         let slot2 = slot.clone();
         let core = rt.block_on(AppCore::start(std::path::Path::new(&data_dir), move |sink| {
-            let p = Arc::new(BridgePlayer { native: player, snap: Mutex::new(PlayerSnapshot { volume: 100.0, ..Default::default() }),
+            let p = Arc::new(BridgePlayer {
+                native: player,
+                snap: Mutex::new(PlayerSnapshot { volume: 100.0, ..Default::default() }),
                 event_lock: Mutex::new(()),
                 sink,
             });
             let _ = slot2.set(p.clone());
             p
         }))?;
-        let player = slot
-            .get()
-            .cloned()
-            .ok_or_else(|| AppError::new(nimbus_application::ErrorCode::Player, "the player was not created"))?;
+        let player =
+            slot.get().cloned().ok_or_else(|| AppError::new(nimbus_application::ErrorCode::Player, "the player was not created"))?;
         // Torrent streaming uses the same lazy engine as the desktop app. The
         // cache stays in the app's private data directory, and the engine only
         // starts when a torrent source is first listed or played.

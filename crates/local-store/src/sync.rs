@@ -414,8 +414,20 @@ mod tests {
                         revision: 1,
                         profile: None,
                     },
-                    Record::Preference { key: "settings.theme".into(), value: serde_json::json!("light"), at: far(0), revision: 1, profile: None },
-                    Record::Preference { key: "network.approvedHosts".into(), value: serde_json::json!(["x"]), at: far(0), revision: 1, profile: None },
+                    Record::Preference {
+                        key: "settings.theme".into(),
+                        value: serde_json::json!("light"),
+                        at: far(0),
+                        revision: 1,
+                        profile: None,
+                    },
+                    Record::Preference {
+                        key: "network.approvedHosts".into(),
+                        value: serde_json::json!(["x"]),
+                        at: far(0),
+                        revision: 1,
+                        profile: None,
+                    },
                 ],
                 "settings",
             )

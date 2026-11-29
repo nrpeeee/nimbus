@@ -156,7 +156,12 @@ impl Store {
     /// `at` is when it happened, so the newest change wins on every device.
     pub fn queue_profile_change(&mut self, id: &str, name: &str, color: &str, deleted: bool, at: &str) -> Result<()> {
         let tx = self.conn.transaction()?;
-        Self::enqueue(&tx, "profile", id, serde_json::json!({"profileId": id, "name": name, "color": color, "deleted": deleted, "at": at}))?;
+        Self::enqueue(
+            &tx,
+            "profile",
+            id,
+            serde_json::json!({"profileId": id, "name": name, "color": color, "deleted": deleted, "at": at}),
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -212,9 +217,8 @@ impl Store {
         Self::upsert_media_tx(&tx, summary)?;
         let id = summary.id.to_string();
         // Nothing to record when the state is already what was asked for (no tombstone for something never a favorite).
-        let existing: Option<bool> = tx
-            .query_row("SELECT deleted_at IS NULL FROM favorites WHERE media_id = ?1", params![id], |r| r.get(0))
-            .optional()?;
+        let existing: Option<bool> =
+            tx.query_row("SELECT deleted_at IS NULL FROM favorites WHERE media_id = ?1", params![id], |r| r.get(0)).optional()?;
         if existing == Some(favorite) || (existing.is_none() && !favorite) {
             tx.commit()?;
             return Ok(());
@@ -293,7 +297,9 @@ impl Store {
         Self::upsert_media_tx(tx, summary)?;
         let id = summary.id.to_string();
         let known_duration: i64 = tx
-            .query_row("SELECT duration_ms FROM playback_progress WHERE media_id = ?1 AND video_id = ?2", params![id, video_id], |r| r.get(0))
+            .query_row("SELECT duration_ms FROM playback_progress WHERE media_id = ?1 AND video_id = ?2", params![id, video_id], |r| {
+                r.get(0)
+            })
             .optional()?
             .unwrap_or(0);
         let position_ms = position_ms.max(0);
@@ -428,7 +434,10 @@ impl Store {
     pub fn hide_from_continue_watching(&mut self, id: &MediaId) -> Result<()> {
         let tx = self.conn.transaction()?;
         let ts = now();
-        let n = tx.execute("UPDATE playback_progress SET hidden = 1, hidden_at = ?2 WHERE media_id = ?1 AND hidden = 0", params![id.to_string(), ts])?;
+        let n = tx.execute(
+            "UPDATE playback_progress SET hidden = 1, hidden_at = ?2 WHERE media_id = ?1 AND hidden = 0",
+            params![id.to_string(), ts],
+        )?;
         if n > 0 {
             Self::enqueue(&tx, "progress", &id.to_string(), serde_json::json!({"mediaId": id.to_string(), "hidden": true, "at": ts}))?;
         }
@@ -717,7 +726,10 @@ mod tests {
         assert!(main.get_progress(&ProgressKey { media_id: summary("tt2").id, video_id: String::new() }).unwrap().is_none());
         // Each database queues its own changes; the sync engine tags the profile database's with the profile id.
         let kid_queue = kid.pending_outbox(10).unwrap();
-        assert!(kid_queue.iter().all(|e| e.payload["mediaId"] == "imdb:tt2" || e.entity_type == "preference"), "nothing of the main library leaks in");
+        assert!(
+            kid_queue.iter().all(|e| e.payload["mediaId"] == "imdb:tt2" || e.entity_type == "preference"),
+            "nothing of the main library leaks in"
+        );
         assert!(kid_queue.len() >= 3);
         assert!(main.pending_outbox(10).unwrap().iter().all(|e| e.payload["mediaId"] != "imdb:tt2"));
         let _ = std::fs::remove_dir_all(&dir);

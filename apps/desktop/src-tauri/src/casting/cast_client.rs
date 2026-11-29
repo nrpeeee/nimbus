@@ -1,21 +1,18 @@
 use crate::casting::device_auth::AuthTrustAnchors;
-use crate::casting::{
-    CastDevice, CastError, PlaybackStatusEvent, DEFAULT_MEDIA_RECEIVER_APP_ID,
-    YOUTUBE_RECEIVER_APP_ID,
-};
+use crate::casting::{CastDevice, CastError, DEFAULT_MEDIA_RECEIVER_APP_ID, PlaybackStatusEvent, YOUTUBE_RECEIVER_APP_ID};
 use bytes::{BufMut, BytesMut};
 use prost::Message;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, IpAddr as PkiIpAddr, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
-use serde_json::{json, Value};
-use std::sync::atomic::{AtomicI64, Ordering};
+use serde_json::{Value, json};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot, watch, Mutex};
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio_rustls::TlsConnector;
 
 pub const EVENT_PLAYBACK_STATUS: &str = "cast://playback-status";
@@ -198,19 +195,14 @@ impl CastSessionHandle {
             .with_no_client_auth();
 
         let connector = TlsConnector::from(Arc::new(tls_config));
-        let tcp = tokio::time::timeout(
-            Duration::from_secs(8),
-            TcpStream::connect((device.ip, device.port)),
-        )
-        .await
-        .map_err(|_| CastError::Connection("Timed out connecting to Chromecast".into()))?
-        .map_err(|e| CastError::Connection(format!("TCP connect failed: {e}")))?;
+        let tcp = tokio::time::timeout(Duration::from_secs(8), TcpStream::connect((device.ip, device.port)))
+            .await
+            .map_err(|_| CastError::Connection("Timed out connecting to Chromecast".into()))?
+            .map_err(|e| CastError::Connection(format!("TCP connect failed: {e}")))?;
 
         let server_name = ServerName::IpAddress(PkiIpAddr::V4(device.ip.octets().into()));
-        let mut tls_stream = connector
-            .connect(server_name, tcp)
-            .await
-            .map_err(|e| CastError::Connection(format!("TLS handshake failed: {e}")))?;
+        let mut tls_stream =
+            connector.connect(server_name, tcp).await.map_err(|e| CastError::Connection(format!("TLS handshake failed: {e}")))?;
         tracing::info!(device = %device.friendly_name, "cast: TLS handshake ok");
         let peer_cert_der = captured_peer_cert
             .lock()
@@ -229,10 +221,7 @@ impl CastSessionHandle {
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
         let (app_watch_tx, app_watch_rx) = watch::channel::<Option<ActiveAppInfo>>(None);
 
-        let runtime = Arc::new(Mutex::new(SessionRuntime {
-            volume_level: 1.0,
-            ..Default::default()
-        }));
+        let runtime = Arc::new(Mutex::new(SessionRuntime { volume_level: 1.0, ..Default::default() }));
 
         // Writer task
         let writer_handle = tokio::spawn(async move {
@@ -397,14 +386,7 @@ impl CastSessionHandle {
             }
         });
 
-        let handle = Self {
-            device,
-            outbound_tx,
-            runtime,
-            app_watch_rx,
-            next_req_id: AtomicI64::new(1),
-            shutdown_tx: Some(shutdown_tx),
-        };
+        let handle = Self { device, outbound_tx, runtime, app_watch_rx, next_req_id: AtomicI64::new(1), shutdown_tx: Some(shutdown_tx) };
 
         // Establish initial virtual connection to receiver-0
         handle.send_json(RECEIVER_ID, NS_CONNECTION, json!({ "type": "CONNECT" }))?;
@@ -451,9 +433,7 @@ impl CastSessionHandle {
         .map_err(|_| CastError::Protocol(format!("Timed out launching receiver app {target_app_id}")))?;
 
         if result.is_empty() {
-            return Err(CastError::Protocol(
-                "Connection closed while waiting for receiver launch".into(),
-            ));
+            return Err(CastError::Protocol("Connection closed while waiting for receiver launch".into()));
         }
 
         Ok(result)
@@ -628,13 +608,8 @@ impl CastSessionHandle {
 
     async fn require_media_session(&self) -> Result<(String, i64), CastError> {
         let rt = self.runtime.lock().await;
-        let app = rt
-            .active_app
-            .as_ref()
-            .ok_or_else(|| CastError::Protocol("No active receiver application".into()))?;
-        let msid = rt
-            .media_session_id
-            .ok_or_else(|| CastError::Protocol("No active media session ID yet".into()))?;
+        let app = rt.active_app.as_ref().ok_or_else(|| CastError::Protocol("No active receiver application".into()))?;
+        let msid = rt.media_session_id.ok_or_else(|| CastError::Protocol("No active media session ID yet".into()))?;
         Ok((app.transport_id.clone(), msid))
     }
 }
@@ -677,8 +652,7 @@ async fn read_cast_frame<R: AsyncReadExt + Unpin>(reader: &mut R) -> Result<Cast
     let mut payload_buf = vec![0u8; frame_len];
     reader.read_exact(&mut payload_buf).await?;
 
-    CastMessage::decode(&payload_buf[..])
-        .map_err(|e| CastError::Protocol(format!("Failed to decode CastMessage protobuf: {e}")))
+    CastMessage::decode(&payload_buf[..]).map_err(|e| CastError::Protocol(format!("Failed to decode CastMessage protobuf: {e}")))
 }
 
 async fn perform_device_auth<S>(
@@ -689,7 +663,7 @@ async fn perform_device_auth<S>(
 where
     S: AsyncReadExt + AsyncWriteExt + Unpin,
 {
-    use crate::casting::device_auth::{build_challenge, verify_auth_message, NS_DEVICE_AUTH};
+    use crate::casting::device_auth::{NS_DEVICE_AUTH, build_challenge, verify_auth_message};
 
     let (nonce, challenge_bytes) = build_challenge()?;
 
@@ -714,9 +688,7 @@ where
         loop {
             let msg = read_cast_frame(stream).await?;
             if msg.namespace == NS_DEVICE_AUTH {
-                return msg.payload_binary.ok_or_else(|| {
-                    CastError::Auth("Received non-binary payload on deviceauth namespace".into())
-                });
+                return msg.payload_binary.ok_or_else(|| CastError::Auth("Received non-binary payload on deviceauth namespace".into()));
             }
         }
     })
@@ -730,7 +702,7 @@ where
 mod handshake_tests {
     use super::*;
     use ring::rand::SystemRandom;
-    use ring::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+    use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair};
 
     fn signed(message: &[u8]) -> (CertificateDer<'static>, Vec<u8>) {
         let kp = rcgen::KeyPair::generate().unwrap();
