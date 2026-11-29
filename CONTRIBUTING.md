@@ -27,6 +27,19 @@ cd apps/desktop && pnpm install && pnpm typecheck && pnpm test
 
 To try the app without any real add-on, run `cargo run -p nimbus-test-fixtures` and add `http://127.0.0.1:7878/stremio/manifest.json` under Add-ons. For UI work in a normal browser, see "UI in a normal browser" in the [README](README.md#the-ui-in-a-normal-browser-for-development).
 
+## Generated Kotlin bindings
+
+`apps/android-tv/app/src/main/java/dev/nimbus/ffi/nimbus_ffi.kt` is generated from `crates/ffi` by UniFFI. Don't edit it by hand. After changing the FFI surface, regenerate and commit it (CI fails if it is out of date):
+
+```bash
+cargo build -p nimbus-ffi
+cargo run -q -p nimbus-ffi --features cli --bin uniffi-bindgen -- generate \
+  --library target/debug/libnimbus_ffi.so --language kotlin --no-format \
+  --out-dir apps/android-tv/app/src/main/java
+```
+
+(Use `libnimbus_ffi.dylib` on macOS or `nimbus_ffi.dll` on Windows.) The `phone/` package next to the TV screens in the same app is the phone UI; one Android app serves both.
+
 ## Pull requests
 
 - Keep a change focused, and add or update a test when behavior changes.
