@@ -135,6 +135,7 @@ apps/
   sync-server         the sync service (Axum and PostgreSQL)
   dev-bridge          dev-only HTTP bridge for browser testing
 deploy/sync/          Dockerfile and compose file for the sync server
+packaging/            Arch Linux PKGBUILD
 docs/                 architecture, protocol, security, playback, building
 schemas/              custom provider JSON schema
 migrations/local/     SQLite migrations
@@ -158,6 +159,7 @@ cd apps/android-tv && ./gradlew testDebugUnitTest   # Kotlin bindings and TV scr
 - [Playback](docs/PLAYBACK.md)
 - [Database](docs/DATABASE.md)
 - [Building](docs/BUILDING.md)
+- [Readiness](docs/READINESS.md) and the [roadmap](docs/ROADMAP.md)
 - [Operations](docs/OPERATIONS.md): installing, upgrading, backup, restore, deleting your data, uninstalling, and the release checklist
 - [Account sync](docs/SYNC.md) (running your own server) and its [API](docs/sync-api.yaml)
 - [Contributing](CONTRIBUTING.md) and the [changelog](CHANGELOG.md)

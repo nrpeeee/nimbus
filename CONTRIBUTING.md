@@ -22,7 +22,9 @@ See [docs/BUILDING.md](docs/BUILDING.md) for toolchains and libmpv. The short ve
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
+eval "$(scripts/test-postgres.sh)" && cargo test -p nimbus-sync-server -p nimbus-application   # sync against real PostgreSQL
 cd apps/desktop && pnpm install && pnpm typecheck && pnpm test
+cd apps/android-tv && ./gradlew testDebugUnitTest   # needs a host build of the core; see docs/BUILDING.md
 ```
 
 To try the app without any real add-on, run `cargo run -p nimbus-test-fixtures` and add `http://127.0.0.1:7878/stremio/manifest.json` under Add-ons. For UI work in a normal browser, see "UI in a normal browser" in the [README](README.md#the-ui-in-a-normal-browser-for-development).
@@ -43,7 +45,7 @@ cargo run -q -p nimbus-ffi --features cli --bin uniffi-bindgen -- generate \
 ## Pull requests
 
 - Keep a change focused, and add or update a test when behavior changes.
-- CI runs rustfmt, clippy with warnings denied, the Rust tests, the frontend tests and `cargo audit`; run them locally first.
+- CI runs rustfmt, clippy with warnings denied, the Rust tests (including sync against PostgreSQL), the frontend tests, the Android build and unit tests, and `cargo audit`; run what your change touches locally first.
 - Commands exposed to the UI appear in several places (Tauri handler, capabilities, the dispatch table, `api.ts`, `Core.kt`); a test checks they agree.
 - Use US English spelling and en-US dates and times in the UI.
 - Screenshots in `docs/screenshots/` must only show the built-in test provider's fictional catalog, never real artwork or titles.
