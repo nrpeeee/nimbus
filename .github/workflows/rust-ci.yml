@@ -66,6 +66,12 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+          # Cache Gradle's downloads so a run doesn't refetch every jar from Maven Central (which rate-limits CI with 429s).
+          cache: gradle
+          cache-dependency-path: |
+            apps/android-tv/**/*.gradle*
+            apps/android-tv/**/gradle-wrapper.properties
+            apps/android-tv/gradle/libs.versions.toml
       - run: cargo install cargo-ndk --locked
       - name: Rust core for Android
         # ANDROID_NDK_LATEST_HOME is set by the runner image, so read it in the shell:

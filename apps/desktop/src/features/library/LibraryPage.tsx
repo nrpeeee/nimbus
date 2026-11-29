@@ -106,7 +106,14 @@ export function LibraryPage() {
           none(d.continueWatching.length, <Empty title="Nothing in progress">Start something and it'll appear here so you can pick up where you left off.</Empty>)
         ) : (
           <div className="grid">
-            {cont.map((e) => <PosterCard key={`${e.summary.mediaType}/${e.summary.id}`} item={e.summary} progress={e.progress} />)}
+            {cont.map((e) => (
+              <PosterCard
+                key={`${e.summary.mediaType}/${e.summary.id}`}
+                item={e.summary}
+                progress={e.progress}
+                onRemove={() => api.hideFromContinue(e.summary.id).then(lib.reload).catch(() => toast('error', 'Could not update'))}
+              />
+            ))}
           </div>
         ))}
 

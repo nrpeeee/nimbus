@@ -161,13 +161,35 @@ export function DetailsSkeleton() {
   )
 }
 
-export function PosterCard({ item, progress }: { item: MediaSummary; progress?: { positionMs: number; durationMs: number } }) {
+export function PosterCard({
+  item,
+  progress,
+  onRemove,
+}: {
+  item: MediaSummary
+  progress?: { positionMs: number; durationMs: number }
+  /** When set, a small X appears on hover/focus that calls this instead of opening the title. */
+  onRemove?: () => void
+}) {
   return (
     <Link className={`poster ${item.posterShape ?? 'poster'}`} to={titleHref(item.mediaType, item.id, item.providerId)} title={item.name}>
       <div className="poster-art">
         <Art src={item.poster} alt="" fallback={item.name} />
         {progress && progress.durationMs > 0 && (
           <div className="progress-track"><div className="progress-fill" style={{ width: `${pct(progress.positionMs, progress.durationMs)}%` }} /></div>
+        )}
+        {onRemove && (
+          <button
+            className="poster-remove"
+            aria-label={`Remove ${item.name} from Continue Watching`}
+            onClick={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
+              onRemove()
+            }}
+          >
+            <Icon.X />
+          </button>
         )}
       </div>
       <div className="poster-meta">

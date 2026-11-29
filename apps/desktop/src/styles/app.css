@@ -527,6 +527,10 @@ button.chip.selected { background: var(--accent-soft); color: var(--accent); box
 .cw-remove svg { width: 13px; height: 13px; }
 .cw-remove:hover { background: rgba(9, 11, 16, .92); }
 .cw-card:hover .cw-remove, .cw-remove:focus-visible { opacity: 1; }
+.poster-remove { position: absolute; top: 8px; right: 8px; z-index: 3; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%; color: #fff; background: rgba(9, 11, 16, .7); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); opacity: 0; transition: opacity var(--t-fast), background var(--t-fast); }
+.poster-remove svg { width: 12px; height: 12px; }
+.poster-remove:hover { background: rgba(9, 11, 16, .92); }
+.poster:hover .poster-remove, .poster-remove:focus-visible { opacity: 1; }
 
 /* ───────── home: editorial hero ───────── */
 .hero {
