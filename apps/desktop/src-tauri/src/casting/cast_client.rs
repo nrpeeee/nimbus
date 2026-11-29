@@ -301,11 +301,9 @@ impl CastSessionHandle {
                                         rt.is_muted = muted;
                                     }
 
-                                    if let Some(app_obj) = status["applications"].as_array().and_then(|a| a.first()) {
-                                        if let (Some(app_id), Some(transport_id)) = (
-                                            app_obj["appId"].as_str(),
-                                            app_obj["transportId"].as_str(),
-                                        ) {
+                                    if let Some(app_obj) = status["applications"].as_array().and_then(|a| a.first())
+                                        && let (Some(app_id), Some(transport_id)) = (app_obj["appId"].as_str(), app_obj["transportId"].as_str())
+                                    {
                                             if !connected_transports.iter().any(|t| t == transport_id) {
                                                 connected_transports.push(transport_id.to_string());
                                                 let _ = reader_tx.send(build_json_msg(
@@ -325,7 +323,6 @@ impl CastSessionHandle {
                                             };
                                             reader_runtime.lock().await.active_app = Some(info.clone());
                                             let _ = app_watch_tx.send(Some(info));
-                                        }
                                     }
                                 }
                             }
@@ -334,8 +331,7 @@ impl CastSessionHandle {
                                 if matches!(kind, "LOAD_FAILED" | "LOAD_CANCELLED" | "INVALID_REQUEST" | "INVALID_PLAYER_STATE") {
                                     tracing::warn!(device = %device_name, %payload, "cast: the device could not play the media");
                                 }
-                                if kind == "MEDIA_STATUS" {
-                                    if let Some(status_obj) = payload["status"].as_array().and_then(|s| s.first()) {
+                                if kind == "MEDIA_STATUS" && let Some(status_obj) = payload["status"].as_array().and_then(|s| s.first()) {
                                         let mut rt = reader_runtime.lock().await;
                                         if let Some(msid) = status_obj["mediaSessionId"].as_i64() {
                                             rt.media_session_id = Some(msid);
@@ -371,13 +367,10 @@ impl CastSessionHandle {
                                         drop(rt);
 
                                         let _ = app.emit(EVENT_PLAYBACK_STATUS, &event);
-                                    }
                                 }
                             }
-                            NS_CONNECTION => {
-                                if payload.get("type").and_then(Value::as_str) == Some("CLOSE") {
-                                    tracing::warn!(device = %device_name, source = %msg.source_id, "cast: the device closed a virtual connection");
-                                }
+                            NS_CONNECTION if payload.get("type").and_then(Value::as_str) == Some("CLOSE") => {
+                                tracing::warn!(device = %device_name, source = %msg.source_id, "cast: the device closed a virtual connection");
                             }
                             _ => {}
                         }
@@ -419,10 +412,10 @@ impl CastSessionHandle {
         let mut watcher = self.app_watch_rx.clone();
         let result = tokio::time::timeout(Duration::from_secs(12), async move {
             loop {
-                if let Some(info) = watcher.borrow().clone() {
-                    if info.app_id == target_app_id {
-                        return info.transport_id;
-                    }
+                if let Some(info) = watcher.borrow().clone()
+                    && info.app_id == target_app_id
+                {
+                    return info.transport_id;
                 }
                 if watcher.changed().await.is_err() {
                     return String::new();

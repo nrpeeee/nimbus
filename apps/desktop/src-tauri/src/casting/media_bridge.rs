@@ -374,16 +374,16 @@ async fn proxy_stream_handler(
         upstream_req = upstream_req.header(k, v);
     }
 
-    if let Some(range) = req_headers.get(header::RANGE) {
-        if let Ok(range_str) = range.to_str() {
-            debug!(%session_id, range = range_str, "Forwarding Range request to upstream stream");
-            upstream_req = upstream_req.header(reqwest::header::RANGE, range_str);
-        }
+    if let Some(range) = req_headers.get(header::RANGE)
+        && let Ok(range_str) = range.to_str()
+    {
+        debug!(%session_id, range = range_str, "Forwarding Range request to upstream stream");
+        upstream_req = upstream_req.header(reqwest::header::RANGE, range_str);
     }
-    if let Some(if_range) = req_headers.get(header::IF_RANGE) {
-        if let Ok(val_str) = if_range.to_str() {
-            upstream_req = upstream_req.header(reqwest::header::IF_RANGE, val_str);
-        }
+    if let Some(if_range) = req_headers.get(header::IF_RANGE)
+        && let Ok(val_str) = if_range.to_str()
+    {
+        upstream_req = upstream_req.header(reqwest::header::IF_RANGE, val_str);
     }
 
     let upstream_resp = match upstream_req.send().await {
@@ -402,17 +402,17 @@ async fn proxy_stream_handler(
     let forward_headers = [header::CONTENT_TYPE, header::CONTENT_LENGTH, header::CONTENT_RANGE, header::ETAG, header::LAST_MODIFIED];
 
     for h in forward_headers {
-        if let Some(val) = upstream_resp.headers().get(h.as_str()) {
-            if let Ok(hv) = HeaderValue::from_bytes(val.as_bytes()) {
-                resp_headers.insert(h, hv);
-            }
+        if let Some(val) = upstream_resp.headers().get(h.as_str())
+            && let Ok(hv) = HeaderValue::from_bytes(val.as_bytes())
+        {
+            resp_headers.insert(h, hv);
         }
     }
 
-    if let Some(ref ct) = session.content_type {
-        if let Ok(hv) = HeaderValue::from_str(ct) {
-            resp_headers.insert(header::CONTENT_TYPE, hv);
-        }
+    if let Some(ref ct) = session.content_type
+        && let Ok(hv) = HeaderValue::from_str(ct)
+    {
+        resp_headers.insert(header::CONTENT_TYPE, hv);
     }
 
     let body = if method == Method::HEAD { Body::empty() } else { Body::from_stream(upstream_resp.bytes_stream()) };

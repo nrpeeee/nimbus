@@ -227,10 +227,10 @@ pub fn verify_auth_message(
         anchors.allow_expired_intermediates,
     )?;
 
-    if let Some(crl_bytes) = &response.crl {
-        if !crl_bytes.is_empty() {
-            verify_crl(crl_bytes, &device_cert, &response.intermediate_certificate, anchors, now_unix)?;
-        }
+    if let Some(crl_bytes) = &response.crl
+        && !crl_bytes.is_empty()
+    {
+        verify_crl(crl_bytes, &device_cert, &response.intermediate_certificate, anchors, now_unix)?;
     }
     Ok(())
 }
@@ -358,10 +358,10 @@ fn verify_crl(
     let tbs = TbsCrl::decode(tbs_bytes).map_err(|e| CastError::Auth(format!("Invalid TbsCRL protobuf: {e}")))?;
 
     let now_u64 = u64::try_from(now_unix).unwrap_or(0);
-    if let (Some(nb), Some(na)) = (tbs.not_before_seconds, tbs.not_after_seconds) {
-        if now_u64 < nb || now_u64 > na {
-            return Err(CastError::Auth(format!("CastCRL is expired or not yet valid (now={now_u64}, valid={nb}..{na})")));
-        }
+    if let (Some(nb), Some(na)) = (tbs.not_before_seconds, tbs.not_after_seconds)
+        && (now_u64 < nb || now_u64 > na)
+    {
+        return Err(CastError::Auth(format!("CastCRL is expired or not yet valid (now={now_u64}, valid={nb}..{na})")));
     }
 
     // 4. Check leaf + intermediate certificates against revoked SPKI hashes and serial ranges
