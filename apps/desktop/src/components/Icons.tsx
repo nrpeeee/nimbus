@@ -55,3 +55,11 @@ export const Help = I(<><circle cx="12" cy="12" r="9" /><path d="M9.6 9.3a2.5 2.
 export const ListPlus = I(<><path d="M4 6h12M4 11h12M4 16h7" /><path d="M18 13v7M14.5 16.5h7" /></>)
 export const SkipFwd = I(<><path d="m5 6 7 6-7 6z" /><path d="m12 6 7 6-7 6z" /></>)
 export const ArrowRight = I(<><path d="M5 12h14" /><path d="m13 6 6 6-6 6" /></>)
+export const LogOut = I(<><path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4" /><path d="M15 16l4-4-4-4" /><path d="M19 12H9" /></>)
+export const More = (p: P) => <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" {...p}><circle cx="5.5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="18.5" cy="12" r="1.8" /></svg>
+export const Download = I(<><path d="M12 4v11" /><path d="m7 10 5 5 5-5" /><path d="M5 20h14" /></>)
+export const Bookmark = I(<path d="M6 4h12v16l-6-4-6 4z" />)
+export const Tv = I(<><rect x="3" y="6" width="18" height="13" rx="2.5" /><path d="m8 2 4 4 4-4" /></>)
+export const Heart2 = I(<path d="M12 20.5s-7.5-4.4-9.2-9.3C1.6 7.6 4 4.5 7.3 4.5c2 0 3.6 1.1 4.7 2.7 1.1-1.6 2.7-2.7 4.7-2.7 3.3 0 5.7 3.1 4.5 6.7-1.7 4.9-9.2 9.3-9.2 9.3Z" />)
+export const PiP = I(<><rect x="3" y="5" width="18" height="14" rx="2.5" /><rect x="12" y="11" width="7" height="6" rx="1.2" fill="currentColor" stroke="none" /></>)
+export const List = I(<><path d="M8 6h12M8 12h12M8 18h12" /><path d="M4 6h.01M4 12h.01M4 18h.01" /></>)

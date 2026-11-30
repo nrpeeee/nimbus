@@ -11,8 +11,9 @@ import * as Icon from './Icons'
  * Whether a title is in the library, and a toggle for it. Starts from the cached details (Home cards don't carry the
  * flag) and keeps the answer the core gives back.
  */
-export function useSaved(item: MediaSummary, known?: boolean) {
-  const details = useDetails(known === undefined ? item : null)
+export function useSaved(item: MediaSummary, known?: boolean, lazy = false) {
+  // `lazy`: don't fetch details just to learn the flag (big grids pass what the library says instead).
+  const details = useDetails(known === undefined && !lazy ? item : null)
   const [saved, setSaved] = useState<boolean | undefined>(known)
   const [busy, setBusy] = useState(false)
   const toast = useToast()

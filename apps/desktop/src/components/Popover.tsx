@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useLocation } from 'react-router-dom'
 
 /**
  * A button that opens a rounded glass panel under it. Closes on Escape, on a click outside, and when something inside
@@ -26,6 +27,9 @@ export function Popover({
   const wrap = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
   const id = useId()
+  // Going to another page closes it (the top bar, and its pop-ups, stay mounted across pages).
+  const loc = useLocation()
+  useEffect(() => setOpen(false), [loc.pathname, loc.search])
   const close = (refocus = true) => {
     setOpen(false)
     if (refocus) button.current?.focus()
@@ -52,6 +56,7 @@ export function Popover({
     <div ref={wrap} className="pop-wrap">
       <button
         ref={button}
+        type="button"
         className={`${triggerClass}${open ? ' open' : ''}`}
         aria-label={label}
         aria-expanded={open}

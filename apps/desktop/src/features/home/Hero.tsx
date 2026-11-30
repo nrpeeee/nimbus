@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { titleHref, typeLabel } from '../../services/format'
+import { titleHref } from '../../services/format'
 import type { MediaSummary } from '../../services/types'
 import { detailsKey, getDetails, useDetails } from '../../services/detailsCache'
 import { artUrl, preloadArtwork, useArtwork } from '../../services/artwork'
 import { useAmbient } from '../../services/ambient'
-import { Rating } from '../../components/ui'
+import { ClearLogo, HeroGenres, HeroKicker, HeroMeta, HeroSide } from './heroParts'
 import { RateButton, useSaved } from '../../components/TitleActions'
 import * as Icon from '../../components/Icons'
 
@@ -138,8 +138,10 @@ export function Hero({ items, onSkip }: { items: MediaSummary[]; onSkip?: (item:
   if (!item) return null
   const description = d?.description ?? item.description
   const href = titleHref(item.mediaType, item.id, item.providerId)
+  const join = item.providerId ? '&' : '?'
   const resume = details.data?.resume
-  const playHref = `${href}${item.providerId ? '&' : '?'}play=1`
+  const episodes = d && d.videos.length > 0 ? `${d.videos.length} episode${d.videos.length > 1 ? 's' : ''}` : null
+  const status = resume ? 'In progress' : saved.saved ? 'In your library' : null
 
   return (
     <section
@@ -168,19 +170,20 @@ export function Hero({ items, onSkip }: { items: MediaSummary[]; onSkip?: (item:
         aria-roledescription="slide"
         aria-label={count > 1 ? `${at + 1} of ${count}: ${item.name}` : item.name}
       >
-        <TitleMeta type={item.mediaType} year={item.releaseInfo} runtime={d?.runtime} rating={item.rating} />
-        <h1>{item.name}</h1>
+        <HeroKicker type={item.mediaType} />
+        <ClearLogo name={item.name} logo={d?.logo} />
+        <HeroMeta rating={item.rating} items={[item.releaseInfo, episodes ?? d?.runtime]} status={status} />
         {description && <p className="synopsis">{description}</p>}
       </div>
       <div className="hero-bar">
         <div className="hero-actions">
-          <Link className="btn cta" to={playHref}>
-            <Icon.Play className="play-glyph" /> {resume ? 'Resume' : 'Play'}
+          <Link className="icon-btn round glass" to={`${href}${join}sources=1`} aria-label={`Sources for ${item.name}`} title="Sources">
+            <Icon.Download />
           </Link>
-          <Link className="btn glass" to={href}>
-            <Icon.Info /> More info
+          <Link className="btn cta" to={`${href}${join}play=1`}>
+            <Icon.Play className="play-glyph" /> {resume ? 'Resume' : 'Watch now'}
           </Link>
-          <span className="sep" aria-hidden="true" />
+          <RateButton item={item} />
           <button
             className={`icon-btn round glass${saved.saved ? ' on' : ''}`}
             onClick={saved.toggle}
@@ -191,16 +194,18 @@ export function Hero({ items, onSkip }: { items: MediaSummary[]; onSkip?: (item:
           >
             {saved.saved ? <Icon.Check /> : <Icon.Plus />}
           </button>
-          <RateButton item={item} />
+          <Link className="icon-btn round glass" to={href} aria-label={`More info about ${item.name}`} title="More info">
+            <Icon.Info />
+          </Link>
           {onSkip && (
             <button className="icon-btn round glass" onClick={() => onSkip(item)} aria-label={`Skip ${item.name} and hide it from Featured for a week`} title="Skip featured">
-              <Icon.SkipFwd />
+              <Icon.SkipNext />
             </button>
           )}
         </div>
-        {count > 1 && (
-          <div className="hero-side">
-            <div className="hero-dots glass" role="group" aria-label="Featured titles">
+        <HeroSide>
+          {count > 1 && (
+            <div className="hero-dots" role="group" aria-label="Featured titles">
               {items.map((it, i) => (
                 <button
                   key={detailsKey(it)}
@@ -223,21 +228,10 @@ export function Hero({ items, onSkip }: { items: MediaSummary[]; onSkip?: (item:
                 {userPaused ? <Icon.Play /> : <Icon.Pause />}
               </button>
             </div>
-          </div>
-        )}
+          )}
+        </HeroSide>
       </div>
+      <HeroGenres genres={item.genres} />
     </section>
-  )
-}
-
-/** `Movie • 2017 • 164 min • ★ 8.0`: the compact line above a title on the hero and the title page. */
-export function TitleMeta({ type, year, runtime, rating, extra }: { type: string; year?: string | null; runtime?: string | null; rating?: number | null; extra?: ReactNode }) {
-  const parts = [typeLabel(type as MediaSummary['mediaType']), year, runtime].filter((x): x is string => typeof x === 'string' && x.trim() !== '')
-  return (
-    <div className="title-meta">
-      {parts.map((p) => <span key={p}>{p}</span>)}
-      {typeof rating === 'number' && Number.isFinite(rating) && rating > 0 && <span><Rating value={rating} /></span>}
-      {extra && <span>{extra}</span>}
-    </div>
   )
 }

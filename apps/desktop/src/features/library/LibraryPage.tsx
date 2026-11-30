@@ -1,11 +1,13 @@
-import { useState, type ReactNode } from 'react'
+import { useMemo, useState, type ComponentType, type ReactNode, type SVGProps } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../../services/api'
 import { fmtDate, fmtTime, titleHref } from '../../services/format'
 import type { MediaSummary, WatchEntry } from '../../services/types'
 import { useAppEvents, useAsync, useToast } from '../../app/state'
 import { createCollection, deleteCollection, titleKey, useUserLists } from '../../services/userLists'
-import { Art, Empty, ErrorNotice, PosterCard, Row, SkeletonRow } from '../../components/ui'
+import { Art, Empty, ErrorNotice, Row, SkeletonRow } from '../../components/ui'
+import { applyFilters, FilterBar, isFiltered, NO_FILTERS, type Filters } from '../../components/FilterBar'
+import { WideCard } from '../../components/Cards'
 import * as Icon from '../../components/Icons'
 
 type Kind = 'all' | 'movie' | 'series'
@@ -18,6 +20,7 @@ export function matches(name: string, mediaType: string, text: string, kind: Kin
 
 interface Shelf {
   id: string
+  icon: ComponentType<SVGProps<SVGSVGElement>>
   title: string
   hint: string
   items: MediaSummary[]
@@ -32,9 +35,7 @@ export function LibraryPage() {
   const lists = useUserLists()
   const [params, setParams] = useSearchParams()
   const open = params.get('shelf')
-  const [text, setText] = useState('')
-  const [kind, setKind] = useState<Kind>('all')
-  const [minRating, setMinRating] = useState<number | null>(null)
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS)
   const [status, setStatus] = useState<Status>('watched')
   const [newName, setNewName] = useState('')
   const toast = useToast()
@@ -59,15 +60,24 @@ export function LibraryPage() {
     </div>
   )
 
+  // Genres to offer: whatever the titles in your library carry.
+  const genreChoices = useMemo(() => {
+    const d = lib.data
+    if (!d) return []
+    const all = [...d.favorites, ...d.continueWatching.map((e) => e.summary), ...d.history.map((e) => e.summary), ...Object.values(lists.ratings).map((r) => r.summary)]
+    return [...new Set(all.flatMap((m) => m.genres))].sort()
+  }, [lib.data, lists.ratings])
+
   if (lib.loading && !lib.data) return <>{head(null)}<SkeletonRow wide count={4} /><SkeletonRow /></>
   if (lib.error) return <ErrorNotice error={lib.error} onRetry={lib.reload} />
   const d = lib.data!
 
-  const keep = (m: MediaSummary) => matches(m.name, m.mediaType, text, kind) && (minRating === null || (m.rating ?? 0) >= minRating)
+  const keep = (m: MediaSummary) => applyFilters([m], filters).length > 0
   const started = new Set(d.history.map((e) => titleKey(e.summary)))
   const shelves: Shelf[] = [
     {
       id: 'continue',
+      icon: Icon.Clock,
       title: 'Continue watching',
       hint: 'Pick up where you left off',
       items: d.continueWatching.map((e) => e.summary),
@@ -76,13 +86,15 @@ export function LibraryPage() {
     },
     {
       id: 'want',
-      title: 'Want to watch',
+      icon: Icon.Bookmark,
+      title: 'Watch later',
       hint: 'Saved, not started yet',
       items: d.favorites.filter((m) => !started.has(titleKey(m))),
       empty: 'Use Add to library (+) on any title to save it for later.',
     },
     {
       id: 'favorites',
+      icon: Icon.Heart,
       title: 'Favorites',
       hint: 'Titles you rated 4 stars or more',
       items: Object.values(lists.ratings).filter((r) => r.stars >= 4).sort((a, b) => b.at - a.at).map((r) => r.summary),
@@ -90,44 +102,29 @@ export function LibraryPage() {
     },
     {
       id: 'watched',
+      icon: Icon.Check,
       title: 'Watched',
       hint: 'Finished titles and episodes',
       items: d.history.filter((e) => e.progress.completed).map((e) => e.summary),
       empty: 'Titles you finish are kept here.',
     },
-    ...lists.collections.map((c) => ({ id: `c:${c.id}`, title: c.name, hint: 'Your collection', items: c.items, empty: 'Add titles with the Collection button on a title page.', collection: true })),
+    ...lists.collections.map((c) => ({ id: `c:${c.id}`, icon: Icon.List, title: c.name, hint: 'Your collection', items: c.items, empty: 'Add titles with the Collection button on a title page.', collection: true })),
   ]
-  const filtered = text.trim() !== '' || kind !== 'all' || minRating !== null
+  const filtered = isFiltered(filters)
 
-  const tools = (
-    <div className="lib-tools" role="group" aria-label="Filter your library">
-      <label className="lib-search">
-        <Icon.Search />
-        <input type="search" value={text} onChange={(e) => setText(e.target.value)} placeholder="Search your library" aria-label="Search your library" />
-      </label>
-      <div className="seg" role="group" aria-label="Kind">
-        {([['all', 'All'], ['movie', 'Movies'], ['series', 'Series']] as const).map(([v, l]) => (
-          <button key={v} className={kind === v ? 'active' : ''} aria-pressed={kind === v} onClick={() => setKind(v)}>{l}</button>
-        ))}
-      </div>
-      <div className="pill-row" role="radiogroup" aria-label="Minimum rating">
-        {[6, 7, 8].map((r) => (
-          <button key={r} role="radio" aria-checked={minRating === r} className={`chip${minRating === r ? ' selected' : ''}`} onClick={() => setMinRating(minRating === r ? null : r)}>★ {r}+</button>
-        ))}
-      </div>
-      {filtered && <button className="btn sm ghost" onClick={() => { setText(''); setKind('all'); setMinRating(null) }}>Clear</button>}
+  const tools = <FilterBar value={filters} onApply={setFilters} genres={genreChoices} inputId="lib-search" placeholder="Search" order="library" />
+
+  const cards = (s: Shelf, items: MediaSummary[]) => items.map((m) => <WideCard key={titleKey(m)} item={m} progress={s.progress?.get(titleKey(m))} />)
+  const shelfHead = (s: Shelf, count: number, action: ReactNode, expanded = false) => (
+    <div className="shelf-head">
+      <span className="shelf-ico" aria-hidden="true"><s.icon /></span>
+      <h2 id={`shelf-${s.id}`}>{s.title}</h2>
+      {expanded && <span className="count">{count}</span>}
+      {expanded && <span className="hint">{s.hint}</span>}
+      <span className="grow" />
+      {action}
     </div>
   )
-
-  const cards = (s: Shelf, items: MediaSummary[]) =>
-    items.map((m) => (
-      <PosterCard
-        key={titleKey(m)}
-        item={m}
-        progress={s.progress?.get(titleKey(m))}
-        onRemove={s.id === 'continue' ? () => api.hideFromContinue(m.id).then(lib.reload).catch(() => toast('error', 'Could not update')) : undefined}
-      />
-    ))
 
   // ── one shelf, opened in full
   const shelf = open ? shelves.find((s) => s.id === open) : undefined
@@ -139,18 +136,18 @@ export function LibraryPage() {
     return (
       <>
         <button className="shelf-back" onClick={() => setOpen(null)}><Icon.ChevronLeft /> All shelves</button>
-        {head(tools)}
-        <div className="shelf-head">
-          <h2>{shelf.title}</h2>
-          <span className="count">{shelf.id === 'watched' ? hist.length : items.length}</span>
-          <span className="hint">{shelf.hint}</span>
-          <span className="grow" />
-          {shelf.collection && (
-            <button className="btn sm ghost" onClick={() => { deleteCollection(shelf.id.slice(2)); setOpen(null); toast('ok', `Deleted “${shelf.title}”`) }}>
+        {head(null)}
+        {tools}
+        {shelfHead(
+          shelf,
+          shelf.id === 'watched' ? hist.length : items.length,
+          shelf.collection && (
+            <button className="btn sm ghost pill" onClick={() => { deleteCollection(shelf.id.slice(2)); setOpen(null); toast('ok', `Deleted “${shelf.title}”`) }}>
               <Icon.Trash /> Delete collection
             </button>
-          )}
-        </div>
+          ),
+          true,
+        )}
         {shelf.id === 'watched' ? (
           <>
             <div className="seg" role="group" aria-label="Watched status" style={{ marginBottom: 16 }}>
@@ -163,7 +160,7 @@ export function LibraryPage() {
         ) : items.length === 0 ? (
           <Empty title={filtered ? 'Nothing matches these filters' : `Nothing in ${shelf.title} yet`}>{!filtered && shelf.empty}</Empty>
         ) : (
-          <div className="grid">{cards(shelf, items)}</div>
+          <div className="wide-grid">{cards(shelf, items)}</div>
         )}
       </>
     )
@@ -171,22 +168,19 @@ export function LibraryPage() {
 
   return (
     <>
-      {head(tools)}
+      {head(null)}
+      {tools}
       {shelves.map((s) => {
         const items = s.items.filter(keep)
         if (filtered && items.length === 0) return null
         return (
           <section className="section" key={s.id} aria-labelledby={`shelf-${s.id}`}>
-            <div className="shelf-head">
-              <h2 id={`shelf-${s.id}`}>{s.title}</h2>
-              <span className="count">{items.length}</span>
-              <span className="hint">{s.hint}</span>
-              <span className="grow" />
-              <button className="icon-btn round expand" onClick={() => setOpen(s.id)} aria-label={`Open all of ${s.title}`} title="Open shelf">
-                <Icon.ArrowRight />
-              </button>
-            </div>
-            {items.length === 0 ? <div className="shelf-empty">{s.empty}</div> : <Row>{cards(s, items)}</Row>}
+            {shelfHead(
+              s,
+              items.length,
+              <button className="see-all" onClick={() => setOpen(s.id)} aria-label={`Explore all of ${s.title}`}>Explore All <Icon.ChevronRight /></button>,
+            )}
+            {items.length === 0 ? <div className="shelf-empty">{s.empty}</div> : <Row className="wide-row">{cards(s, items.slice(0, 12))}</Row>}
           </section>
         )
       })}

@@ -8,12 +8,12 @@ import { NimbusLogo } from '../components/NimbusLogo'
 import { CommandPalette } from '../components/CommandPalette'
 import { Popover } from '../components/Popover'
 import { useSpatialNav } from './spatialNav'
-import { titleHref } from '../services/format'
-import { getDetails } from '../services/detailsCache'
+import { episodeLabel, fmtTime, timeAgo, titleHref } from '../services/format'
+import { getDetails, useDetails } from '../services/detailsCache'
 import { setListsProfile } from '../services/userLists'
 import type { MediaSummary } from '../services/types'
 import * as Icon from '../components/Icons'
-import { Art, Rating } from '../components/ui'
+import { Art } from '../components/ui'
 import { NowPlayingBar } from '../features/player/NowPlayingBar'
 import { MediaKeyBridge } from '../features/player/MediaKeyBridge'
 import { HomePage } from '../features/home/HomePage'
@@ -76,17 +76,22 @@ class RouteBoundary extends Component<{ resetKey: string; children: ReactNode },
 
 const NAV = [
   { to: '/', label: 'Home', end: true },
+  { to: '/series', label: 'Series' },
+  { to: '/movies', label: 'Movies' },
   { to: '/discover', label: 'Discover' },
   { to: '/library', label: 'Library' },
   { to: '/addons', label: 'Add-ons' },
 ]
 
-/** Episodes released in the last month, for series in the library. Computed from real details, once the app is idle. */
-interface NewEpisodes { title: MediaSummary; count: number; latest: string }
+/**
+ * What the bell lists, built from real library data: new episodes (released in the last month) of series you save or
+ * watch, then titles you left part-way. Computed once the app is idle.
+ */
+interface Notice { key: string; kind: 'New episode' | 'Continue watching'; title: MediaSummary; line: string; image?: string | null; at: string }
 const NEW_WINDOW_MS = 30 * 24 * 3600_000
 
-function useNewEpisodes() {
-  const [items, setItems] = useState<NewEpisodes[] | null>(null)
+function useNotices() {
+  const [items, setItems] = useState<Notice[] | null>(null)
   useEffect(() => {
     let live = true
     const run = async () => {
@@ -97,23 +102,37 @@ function useNewEpisodes() {
           .filter((m) => m.mediaType === 'series' && !seen.has(m.id) && (seen.add(m.id), true))
           .slice(0, 10)
         const now = Date.now()
-        const found = await Promise.all(
-          series.map(async (m) => {
+        const fresh = await Promise.all(
+          series.map(async (m): Promise<Notice[]> => {
             try {
               const v = await getDetails(m)
-              const fresh = v.details.videos.filter((x) => {
-                const t = x.released ? Date.parse(x.released) : NaN
-                return Number.isFinite(t) && t <= now && now - t < NEW_WINDOW_MS
-              })
-              if (fresh.length === 0) return null
-              const latest = fresh.map((x) => x.released!).sort().at(-1)!
-              return { title: m, count: fresh.length, latest }
+              return v.details.videos
+                .filter((x) => {
+                  const t = x.released ? Date.parse(x.released) : NaN
+                  return Number.isFinite(t) && t <= now && now - t < NEW_WINDOW_MS
+                })
+                .map((x) => ({
+                  key: `ep:${m.id}:${x.id}`,
+                  kind: 'New episode' as const,
+                  title: m,
+                  line: [episodeLabel(x.season, x.episode), x.title].filter(Boolean).join(' · '),
+                  image: x.thumbnail ?? v.details.background,
+                  at: x.released!,
+                }))
             } catch {
-              return null
+              return []
             }
           }),
         )
-        if (live) setItems(found.filter((x): x is NewEpisodes => x !== null).sort((a, b) => b.latest.localeCompare(a.latest)))
+        const cont: Notice[] = lib.continueWatching.slice(0, 6).map((e) => ({
+          key: `cw:${e.summary.id}`,
+          kind: 'Continue watching',
+          title: e.summary,
+          line: e.progress.durationMs > 0 ? `${fmtTime(Math.max(0, e.progress.durationMs - e.progress.positionMs))} left` : (e.videoTitle ?? ''),
+          image: null,
+          at: e.progress.updatedAt,
+        }))
+        if (live) setItems([...fresh.flat(), ...cont].sort((a, b) => b.at.localeCompare(a.at)))
       } catch {
         if (live) setItems([])
       }
@@ -129,36 +148,42 @@ function useNewEpisodes() {
   return items
 }
 
+/** A wide thumbnail for a notice: the episode still, else the title's backdrop, else its poster. */
+function NoticeThumb({ n }: { n: Notice }) {
+  const details = useDetails(n.image ? null : n.title)
+  const src = n.image ?? details.data?.details.background ?? n.title.poster
+  return <span className="notif-thumb"><Art src={src} alt="" fallback="" /></span>
+}
+
 function Notifications() {
-  const items = useNewEpisodes()
+  const items = useNotices()
+  const [all, setAll] = useState(false)
+  const fresh = items?.filter((n) => n.kind === 'New episode').length ?? 0
+  const shown = all ? items ?? [] : (items ?? []).slice(0, 5)
   return (
-    <Popover label="Notifications" badge={items?.length} className="notif-pop" trigger={<Icon.Bell />}>
+    <Popover label="Notifications" badge={fresh} className="notif-pop" trigger={<Icon.Bell />}>
       {(close) => (
         <>
-          <div className="pop-head">
-            <span className="pop-title">New episodes</span>
-            <span className="faint">Last 30 days</span>
-          </div>
-          {items === null && <div className="pop-note">Checking your series…</div>}
-          {items?.length === 0 && <div className="pop-note">Nothing new in your series. New episodes of shows you save or watch appear here.</div>}
-          {items && items.length > 0 && (
+          {items === null && <div className="pop-note">Checking your library…</div>}
+          {items?.length === 0 && <div className="pop-note">You're all caught up. New episodes of shows you save or watch appear here.</div>}
+          {shown.length > 0 && (
             <ul className="pop-list">
-              {items.map(({ title: m, count }) => (
-                <li key={m.id}>
-                  <Link className="notif" to={titleHref(m.mediaType, m.id, m.providerId)} onClick={close}>
-                    <span className="notif-thumb"><Art src={m.poster} alt="" fallback="" /></span>
+              {shown.map((n) => (
+                <li key={n.key}>
+                  <Link className="notif" to={titleHref(n.title.mediaType, n.title.id, n.title.providerId)} onClick={close}>
+                    <NoticeThumb n={n} />
                     <span className="grow">
-                      <span className="notif-name">{m.name}</span>
-                      <span className="notif-meta">
-                        {count} new episode{count > 1 ? 's' : ''}
-                        <Rating value={m.rating} />
-                      </span>
+                      <span className={`notif-kind${n.kind === 'New episode' ? ' new' : ''}`}>{n.kind === 'New episode' ? <Icon.Sparkle /> : <Icon.Clock />}{n.kind}</span>
+                      <span className="notif-name">{n.title.name}</span>
+                      <span className="notif-meta">{[n.line, timeAgo(n.at)].filter(Boolean).join(' · ')}</span>
                     </span>
-                    <Icon.ChevronRight className="notif-go" />
                   </Link>
                 </li>
               ))}
             </ul>
+          )}
+          {items && items.length > 5 && (
+            <button className="pop-foot" onClick={() => setAll((v) => !v)}>{all ? 'Show fewer' : 'View all notifications'}</button>
           )}
         </>
       )}
@@ -174,35 +199,36 @@ function AccountMenu() {
     <Popover
       label="Account and settings"
       className="account-pop"
-      trigger={active ? <Avatar profile={active} size={28} /> : <Icon.User />}
+      triggerClass="icon-btn round glass avatar-btn"
+      trigger={active ? <Avatar profile={active} size={36} /> : <Icon.User />}
     >
       {(close) => (
-        <>
+        <nav className="pop-menu" aria-label="Account">
           {active && (
             <div className="account-head">
-              <Avatar profile={active} size={36} />
-              <div className="grow">
-                <div className="account-name">{active.name}</div>
-                {view && view.profiles.length > 1 && (
-                  <button className="pop-link" onClick={() => (close(), openPicker())}>Switch profile</button>
-                )}
-              </div>
+              <Avatar profile={active} size={32} />
+              <span className="account-name">{active.name}</span>
             </div>
           )}
-          <nav className="pop-menu" aria-label="Account">
-            <Link className="pop-row" to="/settings" onClick={close}><Icon.Gear /><span className="grow">Settings & preferences</span></Link>
-            <Link className="pop-row" to="/addons" onClick={close}><Icon.Puzzle /><span className="grow">Manage add-ons</span></Link>
-            <div className="pop-row static" title={engine.data?.detail}>
-              <Icon.Play />
-              <span className="grow">Player status</span>
-              <span className={`status-pill${engine.data && !ready ? ' off' : ''}`}>
-                <i className="dot" />
-                {engine.data ? (ready ? 'Player ready' : 'libmpv missing') : 'Checking…'}
-              </span>
-            </div>
-            <Link className="pop-row" to="/settings?tab=about" onClick={close}><Icon.Help /><span className="grow">Help & about</span></Link>
-          </nav>
-        </>
+          <Link className="pop-row" to="/settings" onClick={close}><Icon.Gear /><span className="grow">Account & settings</span></Link>
+          <Link className="pop-row" to="/addons" onClick={close}><Icon.Puzzle /><span className="grow">Manage add-ons</span></Link>
+          <div className="pop-row static" title={engine.data?.detail}>
+            <Icon.Play />
+            <span className="grow">Player status</span>
+            <span className={`status-pill${engine.data && !ready ? ' off' : ''}`}>
+              <i className="dot" />
+              {engine.data ? (ready ? 'Ready' : 'libmpv missing') : 'Checking…'}
+            </span>
+          </div>
+          <Link className="pop-row" to="/library?shelf=watched" onClick={close}><Icon.Clock /><span className="grow">Watching history</span></Link>
+          <Link className="pop-row" to="/settings?tab=about" onClick={close}><Icon.Help /><span className="grow">Help</span></Link>
+          {view && view.profiles.length > 1 && (
+            <>
+              <div className="pop-sep" role="separator" />
+              <button className="pop-row" onClick={() => (close(), openPicker())}><Icon.LogOut /><span className="grow">Switch profile</span></button>
+            </>
+          )}
+        </nav>
       )}
     </Popover>
   )
@@ -235,21 +261,19 @@ const TopNav = memo(function TopNav() {
           <NimbusLogo size={26} decorative />
           <span>Nimbus</span>
         </Link>
-        <nav className="nav-links" aria-label="Main">
-          {NAV.map((n) => (
-            <NavLink key={n.to} to={n.to} end={n.end} className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>
-              {n.label}
-            </NavLink>
-          ))}
-        </nav>
       </div>
+      <nav className="nav-links" aria-label="Main">
+        {NAV.map((n) => (
+          <NavLink key={n.to} to={n.to} end={n.end} className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>
+            {n.label}
+          </NavLink>
+        ))}
+      </nav>
       <div className="topnav-end">
-        <Link to="/search" className={`search-trigger${loc.pathname === '/search' ? ' active' : ''}`} aria-keyshortcuts="Control+K" title="Search (Ctrl K)">
-          <Icon.Search />
-          <span className="kbd">Ctrl K</span>
-          <span className="sr-only">Search</span>
-        </Link>
         <Notifications />
+        <Link to="/search" className={`icon-btn round glass${loc.pathname === '/search' ? ' open' : ''}`} aria-keyshortcuts="Control+K" aria-label="Search" title="Search (Ctrl K)">
+          <Icon.Search />
+        </Link>
         <AccountMenu />
       </div>
     </header>
@@ -285,6 +309,8 @@ const RoutesView = memo(function RoutesView() {
     <Routes>
       <Route path="/" element={<HomePage />} />
       <Route path="/discover" element={<DiscoverPage />} />
+      <Route path="/series" element={<DiscoverPage only="series" key="series" />} />
+      <Route path="/movies" element={<DiscoverPage only="movie" key="movies" />} />
       <Route path="/search" element={<SearchPage />} />
       <Route path="/title/:type/:id" element={<DetailsPage />} />
       <Route path="/library" element={<LibraryPage />} />

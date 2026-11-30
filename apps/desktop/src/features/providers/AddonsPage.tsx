@@ -281,7 +281,8 @@ function BackupCard({ providers, onRestored }: { providers: ProviderInfo[]; onRe
   )
 }
 
-export function AddonsPage() {
+/** `part` splits the page for Settings: managing add-ons, or backing up the list. */
+export function AddonsPage({ part = 'all' }: { part?: 'all' | 'manage' | 'backup' } = {}) {
   const list = useAsync(() => api.providers(), [])
   const toast = useToast()
   const [cinemetaBusy, setCinemetaBusy] = useState(false)
@@ -291,6 +292,7 @@ export function AddonsPage() {
 
   return (
     <>
+      {part !== 'backup' && (<>
       <section className="section">
         <Installer onInstalled={list.reload} />
       </section>
@@ -335,10 +337,13 @@ export function AddonsPage() {
           {providers.map((p, i) => <ProviderRow key={p.manifest.id} p={p} first={i === 0} last={i === providers.length - 1} onChange={list.reload} />)}
         </div>
       </section>
+      </>)}
+      {part !== 'manage' && (
       <section className="section">
         <div className="section-title"><h2>Backup and restore</h2></div>
         <BackupCard providers={providers} onRestored={list.reload} />
       </section>
+      )}
     </>
   )
 }

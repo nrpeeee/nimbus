@@ -16,6 +16,7 @@ import { CastPicker } from './CastPicker'
 import { castAvailable, stopCasting, useCast } from './cast'
 import { SubtitleDelay, VolumeControl } from './PlayerControls'
 import { StatsPanel } from './StatsPanel'
+import { EpisodeDrawer } from './EpisodeDrawer'
 import { useNextEpisode } from './useNextEpisode'
 import { skip, stateLabel, togglePause } from './controls'
 import { fileToBase64, packVobSub, planSubtitleFiles } from './subtitleFiles'
@@ -35,14 +36,12 @@ export function VideoOverlay() {
   const [stats, setStats] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
   const [fullscreen, setFullscreen] = useState(false)
-  const [menu, setMenu] = useState(false)
+  const [drawer, setDrawer] = useState(false)
   const timer = useRef<number | undefined>(undefined)
   const overControls = useRef(false)
   const clickTimer = useRef<number | undefined>(undefined)
   const panelBtn = useRef<HTMLButtonElement>(null)
-  const menuBtn = useRef<HTMLButtonElement>(null)
   const wasPanel = useRef(false)
-  const wasMenu = useRef(false)
 
   const s = view?.snapshot
   const np = view?.nowPlaying
@@ -63,20 +62,15 @@ export function VideoOverlay() {
     return () => window.clearTimeout(timer.current)
   }, [wake])
 
-  // Opening the track picker or the menu moves focus into it; closing it hands focus back to its button.
+  // Opening the track picker moves focus into it; closing it hands focus back to its button.
   useEffect(() => {
     if (panel) document.querySelector<HTMLElement>('.vo-pop button')?.focus()
     else if (wasPanel.current) panelBtn.current?.focus()
     wasPanel.current = panel
   }, [panel])
-  useEffect(() => {
-    if (menu) document.querySelector<HTMLElement>('.vo-menu button')?.focus()
-    else if (wasMenu.current) menuBtn.current?.focus()
-    wasMenu.current = menu
-  }, [menu])
 
   const playing = s?.state === 'playing'
-  const hidden = idle && playing && !panel && !quality && !castMenu
+  const hidden = idle && playing && !panel && !quality && !castMenu && !drawer
 
   const leave = useCallback(async () => {
     if (fullscreen) await api.fullscreen(false).catch(() => {})
@@ -84,6 +78,12 @@ export function VideoOverlay() {
     await stopCasting(false)
     await api.stop().catch(() => {})
     nav(backHref.current ?? '/', { replace: true })
+  }, [fullscreen, nav])
+
+  // Back to the title while playback carries on in the mini player at the bottom of the app.
+  const miniPlayer = useCallback(async () => {
+    if (fullscreen) await api.fullscreen(false).catch(() => {})
+    nav(backHref.current ?? '/')
   }, [fullscreen, nav])
 
   const toggleFullscreen = useCallback(() => {
@@ -94,11 +94,11 @@ export function VideoOverlay() {
   // A pending single-click pause must not fire after the player is gone.
   useEffect(() => () => window.clearTimeout(clickTimer.current), [])
 
-  const keyState = useRef({ s, panel, quality, castMenu, menu, fullscreen, hasNext, goNext, wake, fail, toggleFullscreen, leave })
-  keyState.current = { s, panel, quality, castMenu, menu, fullscreen, hasNext, goNext, wake, fail, toggleFullscreen, leave }
+  const keyState = useRef({ s, panel, quality, castMenu, drawer, fullscreen, hasNext, goNext, wake, fail, toggleFullscreen, leave })
+  keyState.current = { s, panel, quality, castMenu, drawer, fullscreen, hasNext, goNext, wake, fail, toggleFullscreen, leave }
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      const { s, panel, quality, castMenu, menu, fullscreen, hasNext, goNext, wake, fail, toggleFullscreen, leave } = keyState.current
+      const { s, panel, quality, castMenu, drawer, fullscreen, hasNext, goNext, wake, fail, toggleFullscreen, leave } = keyState.current
       if (!s) return
       const target = e.target as HTMLElement | null
       if (target?.closest('input,select,textarea')) return
@@ -143,7 +143,7 @@ export function VideoOverlay() {
           toggleFullscreen()
           break
         case 'Escape':
-          if (menu) setMenu(false)
+          if (drawer) setDrawer(false)
           else if (panel) setPanel(false)
           else if (quality) setQuality(false)
           else if (castMenu) setCastMenu(false)
@@ -166,8 +166,8 @@ export function VideoOverlay() {
   // Single click toggles pause; double click toggles fullscreen.
   const onSurfaceClick = () => {
     // A click on the picture while something is open closes that, rather than pausing the video.
-    if (menu || panel || quality || castMenu) {
-      setMenu(false)
+    if (panel || quality || castMenu || drawer) {
+      setDrawer(false)
       setPanel(false)
       setQuality(false)
       setCastMenu(false)
@@ -217,38 +217,26 @@ export function VideoOverlay() {
     // The app shell (with its <main>) isn't drawn in video mode, so the player is the page's main landmark itself.
     <main className={`vo${hidden ? ' idle' : ''}`} aria-label="Video player" onMouseMove={wake} onClick={onSurfaceClick} onDoubleClick={onSurfaceDouble}>
       <div className="vo-top" {...controlsProps}>
-        <button className="icon-btn" onClick={leave} aria-label="Back"><Icon.ChevronLeft /></button>
-        {!fullscreen && (
-          <button ref={menuBtn} className={`icon-btn${menu ? ' on' : ''}`} onClick={() => setMenu((m) => !m)} aria-label="Menu" aria-expanded={menu} title="Menu">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
-          </button>
-        )}
+        <button className="icon-btn vo-back" onClick={leave} aria-label="Back" title="Back (Esc)"><Icon.ChevronLeft /></button>
         <div className="vo-title">
           <div className="t">{np.summary.name}</div>
-          <div className="s">{[np.videoTitle, np.streamLabel, np.providerName].filter(Boolean).join(' · ')}</div>
+          <div className="s">
+            {np.summary.mediaType === 'series'
+              ? [np.videoTitle, np.streamLabel].filter(Boolean).join(' • ')
+              : [np.streamLabel, np.providerName].filter(Boolean).join(' • ')}
+          </div>
+        </div>
+        <div className="vo-top-end">
+          <button className={`vo-pill${drawer ? ' on' : ''}`} onClick={() => { setPanel(false); setQuality(false); setCastMenu(false); setDrawer((d) => !d) }} aria-expanded={drawer}>
+            <Icon.List /> {np.summary.mediaType === 'series' ? 'Episodes' : 'Sources'}
+          </button>
+          <button className="icon-btn" onClick={toggleFullscreen} aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'} title={fullscreen ? 'Exit fullscreen (F)' : 'Fullscreen (F)'}>
+            {fullscreen ? <Icon.Shrink /> : <Icon.Expand />}
+          </button>
         </div>
       </div>
+      {drawer && np && <EpisodeDrawer np={np} onClose={() => setDrawer(false)} controlsProps={controlsProps} />}
 
-      {menu && !fullscreen && (
-        <nav className="vo-menu" aria-label="Menu" {...controlsProps} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
-          {[
-            ['/', 'Home', Icon.Home],
-            ['/discover', 'Discover', Icon.Compass],
-            ['/library', 'Library', Icon.Library],
-            ['/addons', 'Add-ons', Icon.Puzzle],
-            ['/settings', 'Settings', Icon.Gear],
-          ].map(([to, label, Ico]) => {
-            const I = Ico as typeof Icon.Home
-            return (
-              <button key={to as string} className="nav-item" onClick={() => nav(to as string)}>
-                <I />
-                <span>{label as string}</span>
-              </button>
-            )
-          })}
-          <p className="faint">Playback keeps going in the mini player.</p>
-        </nav>
-      )}
 
       <div className="vo-center">
         {busy && <Spinner />}
@@ -267,7 +255,7 @@ export function VideoOverlay() {
 
       {stats && <StatsPanel s={s} />}
 
-      {view && !panel && <UpNext view={view} />}
+      {view && !panel && !drawer && <UpNext view={view} />}
 
       {quality && np && <QualityPicker np={np} positionMs={s.positionMs} onClose={() => setQuality(false)} fail={fail} controlsProps={controlsProps} />}
 
@@ -345,11 +333,11 @@ export function VideoOverlay() {
             {np && castAvailable && (
               <button className={`icon-btn${castMenu || casting ? ' on' : ''}`} onClick={() => { setPanel(false); setQuality(false); setCastMenu((c) => !c) }} aria-label="Cast" aria-expanded={castMenu} title={casting ? `Casting to ${casting.device.friendlyName}` : 'Cast to a device'}><Icon.Cast /></button>
             )}
-            <button ref={panelBtn} className={`icon-btn${panel ? ' on' : ''}`} onClick={() => { setQuality(false); setCastMenu(false); setPanel((p) => !p) }} aria-label="Audio and subtitles" aria-expanded={panel}><Icon.Captions /></button>
-            <button className="icon-btn" onClick={toggleFullscreen} aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}>
+            <button ref={panelBtn} className={`icon-btn${panel ? ' on' : ''}`} onClick={() => { setQuality(false); setCastMenu(false); setDrawer(false); setPanel((p) => !p) }} aria-label="Audio and subtitles" aria-expanded={panel}><Icon.Captions /></button>
+            <button className="icon-btn" onClick={miniPlayer} aria-label="Keep playing in the mini player" title="Mini player: keep playing while you browse"><Icon.PiP /></button>
+            <button className="icon-btn" onClick={toggleFullscreen} aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'} title={fullscreen ? 'Exit fullscreen (F)' : 'Fullscreen (F)'}>
               {fullscreen ? <Icon.Shrink /> : <Icon.Expand />}
             </button>
-            <button className="icon-btn" onClick={leave} aria-label="Stop"><Icon.Stop /></button>
           </div>
         </div>
       </div>

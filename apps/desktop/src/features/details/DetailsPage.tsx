@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, isAppError } from '../../services/api'
 import { episodeLabel, fmtDate, fmtTime, pct } from '../../services/format'
 import type { MediaType, PlayableRef, Video } from '../../services/types'
 import { useAppEvents, useAsync, usePlaybackSession, usePlayerActions, useSettings, useBusyToast, useToast } from '../../app/state'
-import { Art, DetailsSkeleton, ErrorNotice, Spinner } from '../../components/ui'
+import { Art, DetailsSkeleton, ErrorNotice, Row, Spinner } from '../../components/ui'
 import { CollectionButton, RateButton } from '../../components/TitleActions'
-import { TitleMeta } from '../home/Hero'
-import { onTabKeys } from '../../components/a11y'
+import { ClearLogo, HeroGenres, HeroKicker, HeroMeta, HeroSide } from '../home/heroParts'
+import { Popover } from '../../components/Popover'
+import { WideCard } from '../../components/Cards'
 import * as Icon from '../../components/Icons'
 import { SourcesDrawer } from './SourcesDrawer'
 import { artUrl, useArtwork } from '../../services/artwork'
@@ -31,12 +32,13 @@ export function DetailsPage() {
   const [quickBusy, setQuickBusy] = useState(false)
   useBusyToast(quickBusy, 'Finding a working source… slow providers can take up to 40 seconds.')
   const [favBusy, setFavBusy] = useState(false)
-  const [moreText, setMoreText] = useState(false)
   const autoPlayed = useRef(false)
 
   useAppEvents((e) => {
     if (e.kind === 'libraryChanged') view.reload()
   })
+  // "More like this" for movies: titles from your Home catalogs that share a genre (the core caches these rows).
+  const relatedRows = useAsync(() => (mediaType === 'movie' ? api.home().then((h) => h.rows) : Promise.resolve([])), [mediaType])
 
   const d = view.data?.details
   // Tint the page with the backdrop's color, and show the backdrop once it has loaded (it fades in whole).
@@ -113,6 +115,16 @@ export function DetailsPage() {
     if (t) quickPlay(t)
   }, [d, id]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // ?sources=1 (the hero's Sources button) opens the Sources window for what Watch now would play.
+  useEffect(() => {
+    if (!d || d.id !== id || params.get('sources') !== '1') return
+    const next = new URLSearchParams(params)
+    next.delete('sources')
+    setParams(next, { replace: true })
+    const t = mainTarget()
+    if (t) setDrawer(t)
+  }, [d, id]) // eslint-disable-line react-hooks/exhaustive-deps
+
   if (view.loading && !view.data) return <DetailsSkeleton />
   if (view.error) return <div style={{ padding: '20px 32px' }}><ErrorNotice error={view.error} onRetry={view.reload} /></div>
   if (!d) return null
@@ -146,28 +158,27 @@ export function DetailsPage() {
       ? { pos: resume.positionMs, dur: resume.durationMs, what: resume.label }
       : null
   const credits = [...d.directors.map((n) => ({ name: n, role: 'Director' })), ...d.cast.slice(0, 12).map((n) => ({ name: n, role: 'Cast' }))]
-  const longText = (d.description?.length ?? 0) > 140
+  const watchedAll = isSeries && d.videos.length > 0 && d.videos.every((v) => progressByVideo.get(v.id)?.completed)
+  const status = watchedAll || movieProgress?.completed ? 'Watched' : meter ? 'In progress' : view.data!.favorite ? 'In your library' : null
+  const length = isSeries ? `${d.videos.length} episode${d.videos.length > 1 ? 's' : ''}` : d.runtime
+  const similar = (relatedRows.data ?? [])
+    .flatMap((r) => r.items)
+    .filter((m, i, all) => m.id !== d.id && m.mediaType === d.mediaType && m.genres.some((g) => d.genres.includes(g)) && all.findIndex((x) => x.id === m.id) === i)
+    .slice(0, 8)
 
   return (
     <div className="details">
       <section className="details-hero">
         {backdrop && art.ready && <div className="details-backdrop" style={{ backgroundImage: `url("${artUrl(backdrop).replace(/["\\]/g, encodeURIComponent)}")` }} />}
         <div className="details-info">
-          <TitleMeta
-            type={d.mediaType}
-            year={d.releaseInfo}
-            runtime={d.runtime}
+          <HeroKicker type={d.mediaType} />
+          <ClearLogo name={d.name} logo={d.logo} />
+          <HeroMeta
             rating={d.rating}
-            extra={view.data!.offline ? <span className="chip warn"><Icon.Wifi /> Offline</span> : undefined}
+            items={[d.releaseInfo, length]}
+            status={view.data!.offline ? <><Icon.Wifi /> Offline copy</> : status}
           />
-          <h1>{d.name}</h1>
-          {d.genres.length > 0 && (
-            <div className="genre-pills">{d.genres.slice(0, 5).map((g) => <span key={g} className="genre-pill">{g}</span>)}</div>
-          )}
-          {d.description && <p className={`synopsis${moreText ? ' open' : ''}`}>{d.description}</p>}
-          {longText && (
-            <button className="more-link" onClick={() => setMoreText((v) => !v)} aria-expanded={moreText}>{moreText ? 'Less' : 'More'}</button>
-          )}
+          {d.description && <p className="synopsis">{d.description}</p>}
           {meter && (
             <div className="resume-meter">
               <div className="bar" role="progressbar" aria-label="Watched" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct(meter.pos, meter.dur))}>
@@ -179,25 +190,114 @@ export function DetailsPage() {
               </span>
             </div>
           )}
-          <div className="details-actions">
+        </div>
+        <div className="hero-bar">
+          <div className="hero-actions details-actions">
+            {main && (
+              <button className="icon-btn round glass" onClick={() => setDrawer(main)} aria-label="Sources" title="Sources">
+                <Icon.Download />
+              </button>
+            )}
             {main && (
               <button className="btn cta" onClick={() => quickPlay(main)} disabled={quickBusy}>
-                {quickBusy ? <Spinner small /> : <Icon.Play className="play-glyph" />} {nowPlayingHere ? 'Playing now' : playLabel}
+                {quickBusy ? <Spinner small /> : <Icon.Play className="play-glyph" />} {nowPlayingHere ? 'Playing now' : resume ? playLabel : 'Watch now'}
               </button>
             )}
-            {main && (
-              <button className="btn glass" onClick={() => setDrawer(main)}>
-                <Icon.Layers /> Sources
-              </button>
-            )}
-            <button className={`btn glass${view.data!.favorite ? ' on' : ''}`} onClick={toggleFavorite} disabled={favBusy} aria-pressed={view.data!.favorite}>
-              {view.data!.favorite ? <Icon.Check /> : <Icon.Plus />} {view.data!.favorite ? 'In library' : 'Add to library'}
+            <RateButton item={d} />
+            <button
+              className={`icon-btn round glass${view.data!.favorite ? ' on' : ''}`}
+              onClick={toggleFavorite}
+              disabled={favBusy}
+              aria-pressed={view.data!.favorite}
+              aria-label={view.data!.favorite ? 'Remove from your library' : 'Add to your library'}
+              title={view.data!.favorite ? 'In your library' : 'Add to library'}
+            >
+              {view.data!.favorite ? <Icon.Check /> : <Icon.Plus />}
             </button>
-            <RateButton item={d} pill />
-            <CollectionButton item={d} pill />
+            <CollectionButton item={d} />
           </div>
+          <HeroSide />
         </div>
+        <HeroGenres genres={d.genres} />
       </section>
+
+      {isSeries && (
+        <section className="details-section" aria-labelledby="episodes-h">
+          <div className="section-title">
+            <h2 id="episodes-h">Episodes</h2>
+            <span className="grow" />
+            {seasons.length > 1 && (
+              <span className="fb-select season-select">
+                <select aria-label="Season" value={season ?? ''} onChange={(e) => setSeason(Number(e.target.value))}>
+                  {seasons.map(([n]) => <option key={n} value={n}>{n === 0 ? 'Specials' : `Season ${n}`}</option>)}
+                </select>
+                <Icon.ChevronDown />
+              </span>
+            )}
+          </div>
+          <div className="episode-grid">
+            {episodes.map((v) => {
+              const p = progressByVideo.get(v.id)
+              const current = resume?.videoId === v.id
+              const label = episodeLabel(v.season, v.episode)
+              const upcoming = !!v.released && Date.parse(v.released) > Date.now()
+              const started = !!p && !p.completed && p.positionMs > 0
+              const open = () => setDrawer({ target: { mediaType: 'series', id: d.id, videoId: v.id }, title: d.name, subtitle: `${label ?? ''} · ${v.title}` })
+              return (
+                <article key={v.id} className={`episode${current ? ' current' : ''}`}>
+                  <button className="ep-thumb" onClick={open} aria-label={`${label ?? 'Episode'}: ${v.title}. Choose a source`}>
+                    <Art src={v.thumbnail ?? d.background} alt="" fallback={label ?? ''} />
+                    {p?.completed ? (
+                      <span className="ep-badge done"><Icon.Check /> Watched</span>
+                    ) : started || current ? (
+                      <span className="ep-badge cont"><Icon.Play /> Continue watching</span>
+                    ) : upcoming ? (
+                      <span className="ep-badge"><Icon.Clock /> {`Airs ${fmtDate(v.released!)}`}</span>
+                    ) : null}
+                    {started && <div className="progress-track"><div className="progress-fill" style={{ width: `${pct(p.positionMs, p.durationMs)}%` }} /></div>}
+                    <span className="ep-play" aria-hidden="true"><span><Icon.Play /></span></span>
+                  </button>
+                  <div className="ep-num">{v.episode != null ? `Episode ${v.episode}` : 'Special'}</div>
+                  <div className="ep-head">
+                    <h3 className="ep-title">{v.title}</h3>
+                    <Popover label={`More for ${v.title}`} triggerClass="icon-btn round ep-more" className="ep-menu" trigger={<Icon.More />}>
+                      {(close) => (
+                        <div className="pop-menu">
+                          <button className="pop-row" onClick={() => (close(), open())}><Icon.Layers /><span className="grow">Choose a source</span></button>
+                          <button
+                            className="pop-row"
+                            onClick={() => {
+                              close()
+                              api.setWatched('series', d.id, v.id, !p?.completed).then(
+                                () => (toast('ok', p?.completed ? 'Marked as not watched' : 'Marked as watched'), view.reload()),
+                                (e) => toast('error', isAppError(e) ? e.message : 'Could not update'),
+                              )
+                            }}
+                          >
+                            <Icon.Check /><span className="grow">{p?.completed ? 'Mark as not watched' : 'Mark as watched'}</span>
+                          </button>
+                        </div>
+                      )}
+                    </Popover>
+                  </div>
+                  <p className="ep-overview">{v.overview || 'No synopsis from your add-ons yet.'}</p>
+                </article>
+              )
+            })}
+          </div>
+        </section>
+      )}
+
+      {!isSeries && similar.length > 0 && (
+        <section className="details-section" aria-labelledby="more-h">
+          <div className="section-title">
+            <h2 id="more-h">More like this</h2>
+            <span className="grow" />
+            <Link className="see-all" to={`/discover?type=${d.mediaType}${d.genres[0] ? `&genre=${encodeURIComponent(d.genres[0])}` : ''}`}>Explore All <Icon.ChevronRight /></Link>
+          </div>
+          <Row className="wide-row">{similar.map((m) => <WideCard key={m.id} item={m} />)}</Row>
+        </section>
+      )}
 
       {credits.length > 0 && (
         <section className="details-section" aria-labelledby="credits-h">
@@ -211,67 +311,6 @@ export function DetailsPage() {
               </li>
             ))}
           </ul>
-        </section>
-      )}
-
-      {isSeries && (
-        <section className="details-section" aria-labelledby="episodes-h">
-          <div className="section-title"><h2 id="episodes-h">Episodes</h2><span className="sub">{d.videos.length} total</span></div>
-          {seasons.length > 1 && (
-            <div className="seg season-tabs" role="tablist" aria-label="Seasons" onKeyDown={onTabKeys}>
-              {seasons.map(([n]) => (
-                <button key={n} role="tab" tabIndex={season === n ? 0 : -1} aria-selected={season === n} className={season === n ? 'active' : ''} onClick={() => setSeason(n)}>
-                  {n === 0 ? 'Specials' : `Season ${n}`}
-                </button>
-              ))}
-            </div>
-          )}
-          <div className="episode-grid">
-            {episodes.map((v) => {
-              const p = progressByVideo.get(v.id)
-              const current = resume?.videoId === v.id
-              const label = episodeLabel(v.season, v.episode)
-              const upcoming = !!v.released && Date.parse(v.released) > Date.now()
-              const started = !!p && !p.completed && p.positionMs > 0
-              return (
-                <button
-                  key={v.id}
-                  className={`episode${current ? ' current' : ''}`}
-                  onClick={() => setDrawer({ target: { mediaType: 'series', id: d.id, videoId: v.id }, title: d.name, subtitle: `${label ?? ''} · ${v.title}` })}
-                  aria-label={`${label ?? 'Episode'}: ${v.title}. Choose a source`}
-                >
-                  <div className="ep-head">
-                    <span className="ep-num">{v.episode != null ? `E${v.episode}` : '•'}</span>
-                    <span className="ep-title">{v.title}</span>
-                  </div>
-                  <div className="ep-thumb">
-                    <Art src={v.thumbnail ?? d.background} alt="" fallback={label ?? ''} />
-                    {started && <div className="progress-track"><div className="progress-fill" style={{ width: `${pct(p.positionMs, p.durationMs)}%` }} /></div>}
-                    <span className="ep-play" aria-hidden="true"><span><Icon.Play /></span></span>
-                  </div>
-                  <p className="ep-overview">{v.overview || 'No synopsis from your add-ons yet.'}</p>
-                  <div className="ep-foot">
-                    <span>
-                      {p && p.durationMs > 0 ? `${Math.round(p.durationMs / 60000)} min` : null}
-                      {p && p.durationMs > 0 && v.released ? ' · ' : null}
-                      {v.released ? (upcoming ? `Airs ${fmtDate(v.released)}` : fmtDate(v.released)) : null}
-                    </span>
-                    {p?.completed ? (
-                      <span className="ep-status done"><Icon.Check /> Watched</span>
-                    ) : current ? (
-                      <span className="ep-status next"><Icon.Play /> Up next</span>
-                    ) : started ? (
-                      <span className="ep-status part">{fmtTime(Math.max(0, p.durationMs - p.positionMs))} left</span>
-                    ) : upcoming ? (
-                      <span className="ep-status"><Icon.Clock /> Not out yet</span>
-                    ) : (
-                      <span className="ep-status"><Icon.Layers /> Sources</span>
-                    )}
-                  </div>
-                </button>
-              )
-            })}
-          </div>
         </section>
       )}
 
