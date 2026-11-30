@@ -50,3 +50,8 @@ export const Expand = I(<><path d="M4 9V4h5" /><path d="M20 9V4h-5" /><path d="M
 export const Shrink = I(<><path d="M9 4v5H4" /><path d="M15 4v5h5" /><path d="M9 20v-5H4" /><path d="M15 20v-5h5" /></>)
 export const User = I(<><circle cx="12" cy="8" r="4" /><path d="M4 20.5c1.4-3.7 4.4-5.5 8-5.5s6.6 1.8 8 5.5" /></>)
 export const Contrast = I(<><circle cx="12" cy="12" r="8.5" /><path d="M12 3.5v17a8.5 8.5 0 0 0 0-17Z" fill="currentColor" stroke="none" /></>)
+export const Bell = I(<><path d="M6 9.5a6 6 0 0 1 12 0c0 5 2 6.5 2 6.5H4s2-1.5 2-6.5Z" /><path d="M10 19.5a2 2 0 0 0 4 0" /></>)
+export const Help = I(<><circle cx="12" cy="12" r="9" /><path d="M9.6 9.3a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.2-2.4 3.6M12 17h.01" /></>)
+export const ListPlus = I(<><path d="M4 6h12M4 11h12M4 16h7" /><path d="M18 13v7M14.5 16.5h7" /></>)
+export const SkipFwd = I(<><path d="m5 6 7 6-7 6z" /><path d="m12 6 7 6-7 6z" /></>)
+export const ArrowRight = I(<><path d="M5 12h14" /><path d="m13 6 6 6-6 6" /></>)

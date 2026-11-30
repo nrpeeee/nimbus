@@ -1,7 +1,7 @@
 import { inTauri } from './api'
 
 /**
- * Interface size: zooms the whole app (text, controls, artwork) like browser zoom, so the layout reflows (the sidebar
+ * Interface size: zooms the whole app (text, controls, artwork) like browser zoom, so the layout reflows (the top bar
  * collapses to icons when the zoomed window gets narrow) instead of overflowing. Up to 200% (WCAG 1.4.4). Kept on this
  * device only, because it describes this screen and how far away people sit from it.
  */

@@ -145,13 +145,11 @@ export function DetailsSkeleton() {
   return (
     <div className="details" aria-hidden="true">
       <LoadingStatus />
-      <div className="details-body">
-        <div className="skel details-poster" />
+      <div className="details-hero">
         <div className="details-info">
           <div className="skel skel-line short" />
           <div className="skel skel-h1" />
           <div className="skel-pills"><div className="skel skel-pill" /><div className="skel skel-pill" /></div>
-          <div className="skel skel-text" />
           <div className="skel skel-text" />
           <div className="skel skel-text short" />
           <div className="skel-pills"><div className="skel skel-cta" /><div className="skel skel-cta ghost" /></div>

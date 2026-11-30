@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, isAppError } from '../../services/api'
-import { episodeLabel, fmtDate, fmtTime, pct, typeLabel } from '../../services/format'
+import { episodeLabel, fmtDate, fmtTime, pct } from '../../services/format'
 import type { MediaType, PlayableRef, Video } from '../../services/types'
 import { useAppEvents, useAsync, usePlaybackSession, usePlayerActions, useSettings, useBusyToast, useToast } from '../../app/state'
-import { Art, DetailsSkeleton, ErrorNotice, MetaLine, Rating, Spinner } from '../../components/ui'
+import { Art, DetailsSkeleton, ErrorNotice, Spinner } from '../../components/ui'
+import { CollectionButton, RateButton } from '../../components/TitleActions'
+import { TitleMeta } from '../home/Hero'
 import { onTabKeys } from '../../components/a11y'
 import * as Icon from '../../components/Icons'
 import { SourcesDrawer } from './SourcesDrawer'
@@ -29,6 +31,7 @@ export function DetailsPage() {
   const [quickBusy, setQuickBusy] = useState(false)
   useBusyToast(quickBusy, 'Finding a working source… slow providers can take up to 40 seconds.')
   const [favBusy, setFavBusy] = useState(false)
+  const [moreText, setMoreText] = useState(false)
   const autoPlayed = useRef(false)
 
   useAppEvents((e) => {
@@ -134,57 +137,86 @@ export function DetailsPage() {
   const playLabel = resume?.label ?? (isSeries ? `Play ${episodeLabel(seasons[0]?.[1][0]?.season, seasons[0]?.[1][0]?.episode) ?? ''}`.trim() : 'Play')
   const episodes = seasons.find(([n]) => n === season)?.[1] ?? []
 
+  // The bar above the actions: how far into the title (or the episode to resume) you are.
+  const meter = !isSeries
+    ? movieProgress && !movieProgress.completed && movieProgress.positionMs > 0
+      ? { pos: movieProgress.positionMs, dur: movieProgress.durationMs, what: null as string | null }
+      : null
+    : resume && resume.positionMs > 0 && resume.durationMs > 0
+      ? { pos: resume.positionMs, dur: resume.durationMs, what: resume.label }
+      : null
+  const credits = [...d.directors.map((n) => ({ name: n, role: 'Director' })), ...d.cast.slice(0, 12).map((n) => ({ name: n, role: 'Cast' }))]
+  const longText = (d.description?.length ?? 0) > 140
+
   return (
     <div className="details">
-      {backdrop && art.ready && <div className="details-backdrop" style={{ backgroundImage: `url("${artUrl(backdrop).replace(/["\\]/g, encodeURIComponent)}")` }} />}
-      <div className="details-body">
-        <div className={`details-poster ${d.posterShape ?? 'poster'}`}><Art src={d.poster} alt={d.name} /></div>
+      <section className="details-hero">
+        {backdrop && art.ready && <div className="details-backdrop" style={{ backgroundImage: `url("${artUrl(backdrop).replace(/["\\]/g, encodeURIComponent)}")` }} />}
         <div className="details-info">
-          <MetaLine
-            items={[
-              <span key="t" className="chip">{typeLabel(d.mediaType)}</span>,
-              d.releaseInfo,
-              d.runtime,
-              <Rating key="r" value={d.rating} />,
-              view.data!.offline ? <span key="o" className="chip warn"><Icon.Wifi /> Offline</span> : null,
-            ]}
+          <TitleMeta
+            type={d.mediaType}
+            year={d.releaseInfo}
+            runtime={d.runtime}
+            rating={d.rating}
+            extra={view.data!.offline ? <span className="chip warn"><Icon.Wifi /> Offline</span> : undefined}
           />
           <h1>{d.name}</h1>
-          {d.genres.length > 0 && <div className="meta-line">{d.genres.map((g) => <span key={g} className="chip">{g}</span>)}</div>}
-          {d.description && <p className="desc">{d.description}</p>}
+          {d.genres.length > 0 && (
+            <div className="genre-pills">{d.genres.slice(0, 5).map((g) => <span key={g} className="genre-pill">{g}</span>)}</div>
+          )}
+          {d.description && <p className={`synopsis${moreText ? ' open' : ''}`}>{d.description}</p>}
+          {longText && (
+            <button className="more-link" onClick={() => setMoreText((v) => !v)} aria-expanded={moreText}>{moreText ? 'Less' : 'More'}</button>
+          )}
+          {meter && (
+            <div className="resume-meter">
+              <div className="bar" role="progressbar" aria-label="Watched" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct(meter.pos, meter.dur))}>
+                <span style={{ width: `${pct(meter.pos, meter.dur)}%` }} />
+              </div>
+              <span>
+                {meter.what && <span className="what">{meter.what} · </span>}
+                {fmtTime(Math.max(0, meter.dur - meter.pos))} left
+              </span>
+            </div>
+          )}
           <div className="details-actions">
             {main && (
-              <button className="btn primary lg" onClick={() => quickPlay(main)} disabled={quickBusy}>
-                {quickBusy ? <Spinner small /> : <Icon.Play />} {nowPlayingHere ? 'Playing now' : playLabel}
+              <button className="btn cta" onClick={() => quickPlay(main)} disabled={quickBusy}>
+                {quickBusy ? <Spinner small /> : <Icon.Play className="play-glyph" />} {nowPlayingHere ? 'Playing now' : playLabel}
               </button>
             )}
             {main && (
-              <button className="btn lg" onClick={() => setDrawer(main)}>
+              <button className="btn glass" onClick={() => setDrawer(main)}>
                 <Icon.Layers /> Sources
               </button>
             )}
-            <button className={`btn lg fav${view.data!.favorite ? ' on' : ''}`} onClick={toggleFavorite} disabled={favBusy} aria-pressed={view.data!.favorite}>
-              <Icon.Heart /> {view.data!.favorite ? 'In library' : 'Add to library'}
+            <button className={`btn glass${view.data!.favorite ? ' on' : ''}`} onClick={toggleFavorite} disabled={favBusy} aria-pressed={view.data!.favorite}>
+              {view.data!.favorite ? <Icon.Check /> : <Icon.Plus />} {view.data!.favorite ? 'In library' : 'Add to library'}
             </button>
+            <RateButton item={d} pill />
+            <CollectionButton item={d} pill />
           </div>
-          {!isSeries && movieProgress && !movieProgress.completed && movieProgress.positionMs > 0 && (
-            <div className="resume-meter">
-              <div className="bar"><span style={{ width: `${pct(movieProgress.positionMs, movieProgress.durationMs)}%` }} /></div>
-              {fmtTime(movieProgress.durationMs - movieProgress.positionMs)} left
-            </div>
-          )}
-          {(d.cast.length > 0 || d.directors.length > 0) && (
-            <dl className="credits">
-              {d.directors.length > 0 && (<><dt>Director</dt><dd>{d.directors.join(', ')}</dd></>)}
-              {d.cast.length > 0 && (<><dt>Cast</dt><dd>{d.cast.slice(0, 8).join(', ')}</dd></>)}
-            </dl>
-          )}
         </div>
-      </div>
+      </section>
+
+      {credits.length > 0 && (
+        <section className="details-section" aria-labelledby="credits-h">
+          <div className="section-title"><h2 id="credits-h">Cast & crew</h2></div>
+          <ul className="credits-row" role="list">
+            {credits.map((c) => (
+              <li key={`${c.role}:${c.name}`} className="credit">
+                <span className="portrait" style={{ background: portraitColor(c.name) }} aria-hidden="true">{initials(c.name)}</span>
+                <span className="credit-name">{c.name}</span>
+                <span className="credit-role">{c.role}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {isSeries && (
-        <section className="episodes">
-          <div className="section-title"><h2>Episodes</h2><span className="sub">{d.videos.length} total</span></div>
+        <section className="details-section" aria-labelledby="episodes-h">
+          <div className="section-title"><h2 id="episodes-h">Episodes</h2><span className="sub">{d.videos.length} total</span></div>
           {seasons.length > 1 && (
             <div className="seg season-tabs" role="tablist" aria-label="Seasons" onKeyDown={onTabKeys}>
               {seasons.map(([n]) => (
@@ -194,27 +226,47 @@ export function DetailsPage() {
               ))}
             </div>
           )}
-          <div className="episode-list">
+          <div className="episode-grid">
             {episodes.map((v) => {
               const p = progressByVideo.get(v.id)
               const current = resume?.videoId === v.id
               const label = episodeLabel(v.season, v.episode)
+              const upcoming = !!v.released && Date.parse(v.released) > Date.now()
+              const started = !!p && !p.completed && p.positionMs > 0
               return (
                 <button
                   key={v.id}
                   className={`episode${current ? ' current' : ''}`}
                   onClick={() => setDrawer({ target: { mediaType: 'series', id: d.id, videoId: v.id }, title: d.name, subtitle: `${label ?? ''} · ${v.title}` })}
+                  aria-label={`${label ?? 'Episode'}: ${v.title}. Choose a source`}
                 >
-                  <div className={`ep-num${p?.completed ? ' watched' : ''}`}>{p?.completed ? <Icon.Check /> : v.episode ?? '•'}</div>
-                  <div style={{ minWidth: 0 }}>
-                    <div className="ep-title">{v.title}</div>
-                    {v.overview && <div className="ep-overview">{v.overview}</div>}
-                    {p && !p.completed && p.positionMs > 0 && <div className="ep-progress"><span style={{ width: `${pct(p.positionMs, p.durationMs)}%` }} /></div>}
+                  <div className="ep-head">
+                    <span className="ep-num">{v.episode != null ? `E${v.episode}` : '•'}</span>
+                    <span className="ep-title">{v.title}</span>
                   </div>
-                  <div className="ep-side">
-                    {current && <span className="chip accent">Up next</span>}
-                    {v.released && <span>{fmtDate(v.released)}</span>}
-                    <Icon.ChevronRight width={18} />
+                  <div className="ep-thumb">
+                    <Art src={v.thumbnail ?? d.background} alt="" fallback={label ?? ''} />
+                    {started && <div className="progress-track"><div className="progress-fill" style={{ width: `${pct(p.positionMs, p.durationMs)}%` }} /></div>}
+                    <span className="ep-play" aria-hidden="true"><span><Icon.Play /></span></span>
+                  </div>
+                  <p className="ep-overview">{v.overview || 'No synopsis from your add-ons yet.'}</p>
+                  <div className="ep-foot">
+                    <span>
+                      {p && p.durationMs > 0 ? `${Math.round(p.durationMs / 60000)} min` : null}
+                      {p && p.durationMs > 0 && v.released ? ' · ' : null}
+                      {v.released ? (upcoming ? `Airs ${fmtDate(v.released)}` : fmtDate(v.released)) : null}
+                    </span>
+                    {p?.completed ? (
+                      <span className="ep-status done"><Icon.Check /> Watched</span>
+                    ) : current ? (
+                      <span className="ep-status next"><Icon.Play /> Up next</span>
+                    ) : started ? (
+                      <span className="ep-status part">{fmtTime(Math.max(0, p.durationMs - p.positionMs))} left</span>
+                    ) : upcoming ? (
+                      <span className="ep-status"><Icon.Clock /> Not out yet</span>
+                    ) : (
+                      <span className="ep-status"><Icon.Layers /> Sources</span>
+                    )}
                   </div>
                 </button>
               )
@@ -234,4 +286,17 @@ export function DetailsPage() {
       )}
     </div>
   )
+}
+
+/** Up to two initials for a portrait placeholder (add-ons send names, not photos). */
+function initials(name: string) {
+  const parts = name.trim().split(/\s+/).filter(Boolean)
+  return ((parts[0]?.[0] ?? '') + (parts.length > 1 ? parts[parts.length - 1]![0] : '')).toUpperCase()
+}
+
+/** A muted, stable color per person, so the same name always gets the same portrait. */
+function portraitColor(name: string) {
+  let h = 0
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 360
+  return `linear-gradient(145deg, hsl(${h} 28% 26%), hsl(${(h + 40) % 360} 24% 16%))`
 }

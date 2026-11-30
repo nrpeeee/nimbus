@@ -169,7 +169,7 @@ export function ProfilesSection() {
         <div className="set-row">
           <div>
             <div className="label">Ask who's watching when Nimbus starts</div>
-            <div className="help">Off: Nimbus opens straight to whoever used it last (unless that profile has a PIN). You can always switch from the sidebar.</div>
+            <div className="help">Off: Nimbus opens straight to whoever used it last (unless that profile has a PIN). You can always switch from the account menu in the top bar.</div>
           </div>
           <div className="ctl">
             <input className="switch" type="checkbox" checked={view.askAtLaunch} onChange={(e) => run(() => api.setAskAtLaunch(e.target.checked))} aria-label="Ask who's watching at start-up" />

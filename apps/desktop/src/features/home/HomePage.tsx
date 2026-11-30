@@ -2,14 +2,15 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, isAppError } from '../../services/api'
 import { episodeLine, fmtTime, pct, titleHref, typeLabel } from '../../services/format'
-import type { CatalogRow, WatchEntry } from '../../services/types'
+import type { CatalogRow, MediaSummary, WatchEntry } from '../../services/types'
 import { useAppEvents, useAsync, useSettings, useToast } from '../../app/state'
 import { arrangeRows, moveRow, pickFeatured, rowKey } from './layout'
 import { Hero } from './Hero'
 import { useDetails } from '../../services/detailsCache'
+import { isSkipped, skipFeatured, useUserLists } from '../../services/userLists'
 import { addTitles } from '../../services/titleIndex'
 import { NimbusLogo } from '../../components/NimbusLogo'
-import { Art, ErrorNotice, HomeSkeleton, PosterCard, Row, isWide } from '../../components/ui'
+import { Art, ErrorNotice, HomeSkeleton, PosterCard, Rating, Row, isWide } from '../../components/ui'
 import * as Icon from '../../components/Icons'
 
 export const CINEMETA_URL = 'https://v3-cinemeta.strem.io/manifest.json'
@@ -46,6 +47,26 @@ function ContinueCard({ entry, onHide }: { entry: WatchEntry; onHide: () => void
         {p.durationMs > 0 && <span className="cw-left">{fmtTime(Math.max(0, p.durationMs - p.positionMs))} left</span>}
       </div>
       <div className="progress-track"><div className="progress-fill" style={{ width: `${pct(p.positionMs, p.durationMs)}%` }} /></div>
+    </Link>
+  )
+}
+
+/** A widescreen card for one title: its backdrop, name and a short synopsis. Breaks up the rhythm of poster rows. */
+function Spotlight({ item, from }: { item: MediaSummary; from: string }) {
+  const details = useDetails(item)
+  const d = details.data?.details
+  const image = details.settled ? (d?.background ?? item.poster) : undefined
+  const description = d?.description ?? item.description
+  return (
+    <Link className="spotlight" to={titleHref(item.mediaType, item.id, item.providerId)}>
+      <div className="spot-art">{details.settled ? <Art src={image} alt="" fallback="" /> : <div className="skel cw-skel" aria-hidden="true" />}</div>
+      <div className="spot-kicker">From {from}</div>
+      <div className="spot-title">{item.name}</div>
+      {description && <p className="spot-desc">{description}</p>}
+      <div className="spot-meta">
+        <span>{[typeLabel(item.mediaType), item.releaseInfo, d?.runtime].filter(Boolean).join(' • ')}</span>
+        <Rating value={item.rating} />
+      </div>
     </Link>
   )
 }
@@ -144,6 +165,7 @@ function Customize({ rows, onDone }: { rows: CatalogRow[]; onDone: () => void })
 
 export function HomePage() {
   const { settings } = useSettings()
+  const lists = useUserLists()
   const [editing, setEditing] = useState(false)
   const home = useAsync(() => api.home(), [])
   const providers = useAsync(() => api.providers(), [])
@@ -168,18 +190,22 @@ export function HomePage() {
   if (providers.data && providers.data.length === 0) return <Welcome onInstalled={() => { providers.reload(); home.reload() }} />
   const data = home.data!
   const layout = arrangeRows(data.rows, settings?.homeRowOrder ?? [], settings?.homeRowsHidden ?? [])
-  const featured = settings?.homeShowFeatured === false ? [] : pickFeatured(layout.shown)
+  // Titles skipped from Featured stay out of it for a week.
+  const featured = settings?.homeShowFeatured === false ? [] : pickFeatured(layout.shown.map((r) => ({ ...r, items: r.items.filter((m) => !isSkipped(lists, m)) })))
+  const featuredKeys = new Set(featured.map((m) => `${m.mediaType}/${m.id}`))
+  /** Two widescreen cards drawn from a row, skipping what the hero already shows. */
+  const spotlightFor = (r: CatalogRow) => r.items.filter((m) => !featuredKeys.has(`${m.mediaType}/${m.id}`)).slice(0, 2)
 
   return (
     <>
-      {featured.length > 0 && <Hero items={featured} />}
-      <div className="home-tools">
-        <button className="btn ghost sm" onClick={() => setEditing((v) => !v)} aria-expanded={editing}>{editing ? 'Close' : 'Customize Home'}</button>
-      </div>
-      {editing && <Customize rows={data.rows} onDone={() => setEditing(false)} />}
+      {featured.length > 0 && <Hero items={featured} onSkip={skipFeatured} />}
       {settings?.homeShowContinue !== false && data.continueWatching.length > 0 && (
         <section className="section">
-          <div className="section-title"><h2>Continue watching</h2></div>
+          <div className="section-title">
+            <h2>Continue watching</h2>
+            <span className="grow" />
+            <Link className="see-all" to="/library">Library <Icon.ChevronRight /></Link>
+          </div>
           <Row className="cw-scroll">
             {data.continueWatching.map((e) => (
               <ContinueCard
@@ -191,15 +217,20 @@ export function HomePage() {
           </Row>
         </section>
       )}
-      {layout.shown.map((r) => (
-        <section className="section" key={`${r.providerId}/${r.mediaType}/${r.catalogId}`}>
+      {layout.shown.map((r, i) => {
+        // After every second row, a pair of widescreen spotlight cards from the next row breaks up the poster rhythm.
+        const spot = i % 2 === 1 && !r.error ? spotlightFor(layout.shown[i + 1] ?? r) : []
+        const rowKeyStr = `${r.providerId}/${r.mediaType}/${r.catalogId}`
+        return (
+        <div key={rowKeyStr}>
+        <section className="section">
           <div className="section-title">
             <h2>{r.title}</h2>
             <span className="sub">{r.providerName} · {typeLabel(r.mediaType, true)}</span>
             {r.stale && <span className="chip warn"><Icon.Wifi /> Offline copy</span>}
-            <span style={{ flex: 1 }} />
+            <span className="grow" />
             {!r.error && (
-              <Link className="btn ghost sm" to={`/discover?provider=${encodeURIComponent(r.providerId)}&catalog=${encodeURIComponent(r.catalogId)}&type=${r.mediaType}`}>
+              <Link className="see-all" to={`/discover?provider=${encodeURIComponent(r.providerId)}&catalog=${encodeURIComponent(r.catalogId)}&type=${r.mediaType}`}>
                 See all <Icon.ChevronRight />
               </Link>
             )}
@@ -214,7 +245,21 @@ export function HomePage() {
             </Row>
           )}
         </section>
-      ))}
+        {spot.length === 2 && (
+          <section className="spotlights" aria-label={`Spotlight from ${(layout.shown[i + 1] ?? r).title}`}>
+            {spot.map((m) => <Spotlight key={m.id} item={m} from={(layout.shown[i + 1] ?? r).title} />)}
+          </section>
+        )}
+        </div>
+        )
+      })}
+      {/* Layout controls close the feed, grouped with the editor they open */}
+      {editing && <Customize rows={data.rows} onDone={() => setEditing(false)} />}
+      <div className="home-tools">
+        <button className="btn ghost sm pill" onClick={() => setEditing((v) => !v)} aria-expanded={editing}>
+          <Icon.Layers /> {editing ? 'Close layout editor' : 'Customize Home'}
+        </button>
+      </div>
     </>
   )
 }

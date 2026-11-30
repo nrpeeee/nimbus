@@ -48,13 +48,15 @@ const NAV_TARGETS = [
   '.poster',
   '.cw-card',
   '.hero-actions .btn',
+  '.hero-actions .icon-btn',
   '.hero-dots button',
   '.home-tools .btn',
   '.section-title .btn',
   '.details-actions .btn',
+  '.spotlight',
+  '.filter-bar .chip',
   '.season-tabs button',
   '.episode',
-  '.genre-chips .chip',
   '.history-item',
   '.load-more .btn',
 ].join(', ')
@@ -85,8 +87,8 @@ export function useSpatialNav() {
       if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return
       if (loc.pathname === '/player') return
       const active = document.activeElement
-      if (editable(active) || active?.closest('[role="dialog"], .drawer, .modal-scrim, .palette-scrim')) return
-      if (document.querySelector('.palette-scrim, .modal-scrim, .drawer')) return
+      if (editable(active) || active?.closest('[role="dialog"], .modal-scrim, .palette-scrim')) return
+      if (document.querySelector('.palette-scrim, .modal-scrim')) return
 
       if (e.key === 'Backspace' && !e.shiftKey) {
         if (loc.pathname !== '/') {

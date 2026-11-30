@@ -64,7 +64,7 @@ export function onTabKeys(e: KeyboardEvent<HTMLElement>) {
   tabs[next]?.click()
 }
 
-/** The first thing Tab reaches: jumps past the sidebar to the page itself. */
+/** The first thing Tab reaches: jumps past the top bar to the page itself. */
 export function SkipLink({ target }: { target: string }): ReactNode {
   return (
     <a

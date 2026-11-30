@@ -1,7 +1,7 @@
 /**
  * The one Nimbus logo, pure vector (no raster assets): an amber rounded-square badge holding a
  * geometric cloud with a play triangle cut out of it. Used wherever the app shows its brand
- * (sidebar header, home hero, empty states). The window / taskbar icons in src-tauri/icons and
+ * (top bar wordmark, footer, empty states). The window / taskbar icons in src-tauri/icons and
  * public/favicon.svg and src-tauri/icons/logo.svg are generated from this exact geometry by scripts/gen-icons.py, which reads
  * the constants below, so edit the logo here and re-run that script.
  */

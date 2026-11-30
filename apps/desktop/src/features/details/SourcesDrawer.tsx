@@ -91,7 +91,7 @@ export function SourcesDrawer({ target, title, subtitle, progress, onClose }: {
   const [fromStart, setFromStart] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
   const [showOther, setShowOther] = useState(false)
-  const drawer = useRef<HTMLElement>(null)
+  const drawer = useRef<HTMLDivElement>(null)
   useFocusTrap(drawer)
 
   useEffect(() => {
@@ -118,17 +118,17 @@ export function SourcesDrawer({ target, title, subtitle, progress, onClose }: {
 
   return (
     <>
-      <div className="drawer-scrim" onClick={onClose} aria-hidden="true" />
-      <aside ref={drawer} className="drawer" role="dialog" aria-modal="true" aria-label={`Sources for ${title}`}>
-        <div className="drawer-head">
+      <div className="modal-scrim sources-scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div ref={drawer} className="modal sources-modal" role="dialog" aria-modal="true" aria-label={`Sources for ${title}`}>
+        <div className="sources-head">
           <div className="grow">
-            <div className="faint" style={{ fontSize: 12, fontWeight: 650, letterSpacing: '.06em', textTransform: 'uppercase' }}>Sources</div>
+            <div className="kicker">Sources</div>
             <h2>{title}</h2>
-            {subtitle && <div className="muted" style={{ fontSize: 13 }}>{subtitle}</div>}
+            {subtitle && <div className="sub">{subtitle}</div>}
           </div>
-          <button className="icon-btn" onClick={onClose} aria-label="Close"><Icon.X /></button>
+          <button className="icon-btn round glass" onClick={onClose} aria-label="Close"><Icon.X /></button>
         </div>
-        <div className="drawer-body">
+        <div className="sources-body">
           {canResume && (
             <div className="resume-choice">
               <div className="grow">
@@ -164,7 +164,8 @@ export function SourcesDrawer({ target, title, subtitle, progress, onClose }: {
             </>
           )}
         </div>
-      </aside>
+      </div>
+      </div>
     </>
   )
 }

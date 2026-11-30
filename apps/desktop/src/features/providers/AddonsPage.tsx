@@ -44,6 +44,9 @@ function Capabilities({ m }: { m: ProviderManifest }) {
   )
 }
 
+/** Shown inside Settings: the section heading there says what add-ons are. */
+export const ADDONS_ABOUT = "Catalogs, details, sources and subtitles come from add-ons. Order sets priority when several answer. Stream-only add-ons appear under Sources on a title; they don't add rows to Home or Discover."
+
 /** Host and port of a URL the user typed, for the "allow local add-on" prompt. */
 function hostOf(raw: string): string | null {
   try {
@@ -288,12 +291,6 @@ export function AddonsPage() {
 
   return (
     <>
-      <div className="page-head">
-        <div>
-          <h1>Add-ons</h1>
-          <p>Catalogs, details, sources and subtitles come from add-ons. Order sets priority when several answer. Stream-only add-ons appear under Sources on a title; they don't add catalog rows to Home or Discover.</p>
-        </div>
-      </div>
       <section className="section">
         <Installer onInstalled={list.reload} />
       </section>

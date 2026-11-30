@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { titleHref } from '../../services/format'
+import { titleHref, typeLabel } from '../../services/format'
 import type { MediaSummary } from '../../services/types'
 import { detailsKey, getDetails, useDetails } from '../../services/detailsCache'
 import { artUrl, preloadArtwork, useArtwork } from '../../services/artwork'
 import { useAmbient } from '../../services/ambient'
 import { Rating } from '../../components/ui'
+import { RateButton, useSaved } from '../../components/TitleActions'
 import * as Icon from '../../components/Icons'
 
 /** How long each featured title stays before the next one. */
@@ -32,7 +33,7 @@ function usePrefersReducedMotion() {
  * while the window is hidden, and by default when the system asks for reduced motion; the pause button and the dots
  * give manual control.
  */
-export function Hero({ items }: { items: MediaSummary[] }) {
+export function Hero({ items, onSkip }: { items: MediaSummary[]; onSkip?: (item: MediaSummary) => void }) {
   const count = items.length
   const [index, setIndex] = useState(0)
   const at = count > 0 ? index % count : 0
@@ -49,6 +50,7 @@ export function Hero({ items }: { items: MediaSummary[] }) {
 
   // ── what to show: wait for the details before choosing the image, so the poster never flashes before the backdrop
   const details = useDetails(item)
+  const saved = useSaved(item, details.data?.favorite)
   const d = details.data?.details
   const bg = details.settled ? (d?.background ?? item.poster ?? null) : null
   const art = useArtwork(bg, true)
@@ -108,7 +110,7 @@ export function Hero({ items }: { items: MediaSummary[] }) {
   // A dialog, the sources drawer or the command palette is open over the page: nobody is looking at the hero.
   const [overlayOpen, setOverlayOpen] = useState(false)
   useEffect(() => {
-    const check = () => setOverlayOpen(!!document.querySelector('.palette-scrim, .modal-scrim, .drawer'))
+    const check = () => setOverlayOpen(!!document.querySelector('.palette-scrim, .modal-scrim, .pop'))
     document.addEventListener('focusin', check)
     document.addEventListener('focusout', check)
     return () => {
@@ -134,9 +136,10 @@ export function Hero({ items }: { items: MediaSummary[] }) {
   }, [running, at, count])
 
   if (!item) return null
-  const pills = [item.releaseInfo, d?.runtime, ...item.genres.slice(0, 3)].filter((x): x is string => typeof x === 'string' && x.trim() !== '')
   const description = d?.description ?? item.description
   const href = titleHref(item.mediaType, item.id, item.providerId)
+  const resume = details.data?.resume
+  const playHref = `${href}${item.providerId ? '&' : '?'}play=1`
 
   return (
     <section
@@ -165,49 +168,76 @@ export function Hero({ items }: { items: MediaSummary[] }) {
         aria-roledescription="slide"
         aria-label={count > 1 ? `${at + 1} of ${count}: ${item.name}` : item.name}
       >
-        <div className="hero-kicker"><Icon.Sparkle width={14} /> Featured</div>
+        <TitleMeta type={item.mediaType} year={item.releaseInfo} runtime={d?.runtime} rating={item.rating} />
         <h1>{item.name}</h1>
-        {(pills.length > 0 || item.rating != null) && (
-          <div className="hero-meta">
-            <Rating value={item.rating} />
-            {pills.map((p) => <span className="hero-tag" key={p}>{p}</span>)}
+        {description && <p className="synopsis">{description}</p>}
+      </div>
+      <div className="hero-bar">
+        <div className="hero-actions">
+          <Link className="btn cta" to={playHref}>
+            <Icon.Play className="play-glyph" /> {resume ? 'Resume' : 'Play'}
+          </Link>
+          <Link className="btn glass" to={href}>
+            <Icon.Info /> More info
+          </Link>
+          <span className="sep" aria-hidden="true" />
+          <button
+            className={`icon-btn round glass${saved.saved ? ' on' : ''}`}
+            onClick={saved.toggle}
+            disabled={saved.busy}
+            aria-pressed={saved.saved}
+            aria-label={saved.saved ? `Remove ${item.name} from your library` : `Add ${item.name} to your library`}
+            title={saved.saved ? 'In your library' : 'Add to library'}
+          >
+            {saved.saved ? <Icon.Check /> : <Icon.Plus />}
+          </button>
+          <RateButton item={item} />
+          {onSkip && (
+            <button className="icon-btn round glass" onClick={() => onSkip(item)} aria-label={`Skip ${item.name} and hide it from Featured for a week`} title="Skip featured">
+              <Icon.SkipFwd />
+            </button>
+          )}
+        </div>
+        {count > 1 && (
+          <div className="hero-side">
+            <div className="hero-dots glass" role="group" aria-label="Featured titles">
+              {items.map((it, i) => (
+                <button
+                  key={detailsKey(it)}
+                  className={i === at ? 'on' : undefined}
+                  aria-label={`${i + 1} of ${count}: ${it.name}`}
+                  aria-current={i === at ? 'true' : undefined}
+                  onClick={() => setIndex(i)}
+                >
+                  <span className="dot" aria-hidden="true">
+                    {i === at && <span key={at} className="fill" style={{ animationDuration: `${ROTATE_MS}ms`, animationPlayState: running ? 'running' : 'paused' }} />}
+                  </span>
+                </button>
+              ))}
+              <button
+                className="hero-pause"
+                aria-label={userPaused ? 'Resume rotating featured titles' : 'Pause rotating featured titles'}
+                aria-pressed={userPaused}
+                onClick={() => setUserPaused((p) => !p)}
+              >
+                {userPaused ? <Icon.Play /> : <Icon.Pause />}
+              </button>
+            </div>
           </div>
         )}
-        {description && <p>{description}</p>}
-        <div className="hero-actions">
-          <Link className="btn primary lg" to={`${href}${item.providerId ? '&' : '?'}play=1`}>
-            <Icon.Play className="play-glyph" /> Play
-          </Link>
-          <Link className="btn lg" to={href}>
-            <Icon.Info /> Details
-          </Link>
-        </div>
       </div>
-      {count > 1 && (
-        <div className="hero-dots" role="group" aria-label="Featured titles">
-          {items.map((it, i) => (
-            <button
-              key={detailsKey(it)}
-              className={i === at ? 'on' : undefined}
-              aria-label={`${i + 1} of ${count}: ${it.name}`}
-              aria-current={i === at ? 'true' : undefined}
-              onClick={() => setIndex(i)}
-            >
-              <span className="dot" aria-hidden="true">
-                {i === at && <span key={at} className="fill" style={{ animationDuration: `${ROTATE_MS}ms`, animationPlayState: running ? 'running' : 'paused' }} />}
-              </span>
-            </button>
-          ))}
-          <button
-            className="hero-pause"
-            aria-label={userPaused ? 'Resume rotating featured titles' : 'Pause rotating featured titles'}
-            aria-pressed={userPaused}
-            onClick={() => setUserPaused((p) => !p)}
-          >
-            {userPaused ? <Icon.Play /> : <Icon.Pause />}
-          </button>
-        </div>
-      )}
     </section>
+  )
+}
+
+/** `Movie • 2017 • 164 min • ★ 8.0`: the compact line above a title on the hero and the title page. */
+export function TitleMeta({ type, year, runtime, rating, extra }: { type: string; year?: string | null; runtime?: string | null; rating?: number | null; extra?: ReactNode }) {
+  const parts = [typeLabel(type as MediaSummary['mediaType']), year, runtime].filter((x): x is string => typeof x === 'string' && x.trim() !== '')
+  return (
+    <div className="title-meta">
+      {parts.map((p) => <span key={p}>{p}</span>)}
+      {typeof rating === 'number' && Number.isFinite(rating) && rating > 0 && <span><Rating value={rating} /></span>}
+      {extra && <span>{extra}</span>}
+    </div>
   )
 }

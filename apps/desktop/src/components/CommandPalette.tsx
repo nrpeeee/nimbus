@@ -13,7 +13,7 @@ import * as Icon from './Icons'
 
 const ReportDialog = lazy(() => import('../app/ReportDialog').then((m) => ({ default: m.ReportDialog })))
 
-/** Open the palette from anywhere (the search pill in the header uses this). */
+/** Open the palette from anywhere (Ctrl+Shift+P does the same). */
 export const openPalette = () => window.dispatchEvent(new Event('nimbus:palette'))
 
 interface Item {
@@ -60,7 +60,8 @@ export function CommandPalette() {
   useEffect(() => {
     const show = () => setOpen(true)
     const onKey = (e: globalThis.KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
+      // Ctrl+K belongs to the Search page; the palette of pages, settings and actions is Ctrl+Shift+P.
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
         e.preventDefault()
         setOpen((o) => !o)
       }
@@ -305,7 +306,7 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
         <div className="palette-foot" aria-hidden="true">
           <span><span className="kbd">↑</span><span className="kbd">↓</span> move</span>
           <span><span className="kbd">Enter</span> open</span>
-          <span><span className="kbd">Ctrl K</span> close</span>
+          <span><span className="kbd">Ctrl Shift P</span> close</span>
         </div>
       </div>
     </div>
