@@ -58,10 +58,11 @@ pub async fn get_cast_devices(
 pub async fn cast_load_media(
     app: tauri::AppHandle,
     state: tauri::State<'_, crate::casting::CastState>,
+    core: Core<'_>,
     device_id: String,
     request: crate::casting::CastMediaRequest,
 ) -> Result<(), crate::casting::CastError> {
-    crate::casting::commands::cast_load_media(app, state, device_id, request).await
+    crate::casting::commands::cast_load_media(app, state, &core, device_id, request).await
 }
 
 #[tauri::command]
@@ -78,9 +79,10 @@ pub async fn cast_pause(state: tauri::State<'_, crate::casting::CastState>) -> R
 pub async fn cast_seek(
     app: tauri::AppHandle,
     state: tauri::State<'_, crate::casting::CastState>,
+    core: Core<'_>,
     position_secs: f64,
 ) -> Result<(), crate::casting::CastError> {
-    crate::casting::commands::cast_seek(app, state, position_secs).await
+    crate::casting::commands::cast_seek(app, state, &core, position_secs).await
 }
 
 #[tauri::command]
@@ -403,6 +405,33 @@ pub async fn sync_sign_in(core: Core<'_>, method: String) -> R<LoginView> {
 pub async fn sync_cancel_sign_in(core: Core<'_>) -> R<SyncStatusView> {
     core.sync_cancel_sign_in();
     core.sync_status().await
+}
+
+/// Open the page the current sign-in is waiting on. It takes no URL: the app opens only what the identity
+/// provider's own discovery document gave it, and only while a sign-in is under way.
+#[tauri::command]
+pub async fn sync_open_login_page(core: Core<'_>) -> R<()> {
+    let url = core.sync_login_url().ok_or_else(|| AppError::not_found("No sign-in is under way"))?;
+    off_main_thread(move || open::that_detached(&url))
+        .await?
+        .map_err(|e| AppError::new(ErrorCode::Storage, format!("couldn't open the browser: {e}")))
+}
+
+/// Play a link or magnet pasted into the command palette.
+#[tauri::command]
+pub async fn play_direct(core: Core<'_>, source: String) -> R<PlayerView> {
+    core.play_direct(&source).await
+}
+
+/// The active profile's ratings and collections (kept in its own database, behind its PIN).
+#[tauri::command]
+pub async fn user_lists_get(core: Core<'_>) -> R<Option<serde_json::Value>> {
+    core.user_lists_get().await
+}
+
+#[tauri::command]
+pub async fn user_lists_set(core: Core<'_>, lists: serde_json::Value) -> R<()> {
+    core.user_lists_set(lists).await
 }
 
 #[tauri::command]

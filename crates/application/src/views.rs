@@ -143,6 +143,19 @@ pub struct CastTarget {
     pub file_name: Option<String>,
 }
 
+/// What a cast may fetch for the video playing now, checked by the core just before the hand-over.
+#[derive(Debug, Clone)]
+pub struct CastMedia {
+    /// Where the link ended up after its redirects, each hop checked against the network policy. For a torrent, the
+    /// local engine's loopback address.
+    pub url: String,
+    /// The headers that may go to `url`.
+    pub headers: Vec<(String, String)>,
+    /// `url` is the local torrent engine's.
+    pub torrent: bool,
+    pub file_name: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NextVideo {

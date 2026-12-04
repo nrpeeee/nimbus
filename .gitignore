@@ -44,3 +44,7 @@ apps/desktop/src-tauri/tauri.updater-test.conf.json
 
 # Generated per release by scripts/third-party-notices.sh
 THIRD_PARTY_LICENSES.md
+
+# Leftovers from template migrations
+*.pre-template-backup
+*.pre-template-backup/

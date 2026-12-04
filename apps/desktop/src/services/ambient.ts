@@ -5,6 +5,9 @@ import { useEffect, useRef } from 'react'
  * One page owns it at a time; when that page goes away the color fades back to the plain canvas.
  */
 let owner: symbol | null = null
+/** What the page itself asked for, and what a hovered poster is borrowing on top of it. */
+let base: string | null = null
+let hover: string | null = null
 
 function apply(color: string | null) {
   if (typeof document === 'undefined') return
@@ -18,15 +21,26 @@ export function useAmbient(color: string | null | undefined) {
   const me = useRef(Symbol('ambient'))
   useEffect(() => {
     owner = me.current
-    apply(color ?? null)
+    base = color ?? null
+    apply(hover ?? base)
   }, [color])
   useEffect(() => {
     const id = me.current
     return () => {
       if (owner === id) {
         owner = null
-        apply(null)
+        base = null
+        apply(hover)
       }
     }
   }, [])
+}
+
+/**
+ * Lets a hovered poster cast its own color over the page's light, and hands the light back when the pointer leaves.
+ * Pass the poster's tint on enter and null on leave.
+ */
+export function hoverAmbient(color: string | null) {
+  hover = color
+  apply(hover ?? base)
 }

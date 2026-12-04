@@ -67,6 +67,13 @@ const ALLOWED: &[Algorithm] = &[
 /// Refetch the key set at most this often when a token names an unknown key.
 const REFRESH_COOLDOWN: Duration = Duration::from_secs(60);
 
+/// After a failed fetch, requests that need keys fail at once for this long instead of each trying (and waiting out
+/// the 10 s time-out) one behind another while the identity provider is down.
+const FAILURE_COOLDOWN: Duration = Duration::from_secs(5);
+
+/// The most an identity-provider document (discovery, key set) may be.
+const MAX_PROVIDER_JSON: usize = 1024 * 1024;
+
 #[derive(Deserialize)]
 struct Discovery {
     issuer: String,
@@ -104,6 +111,9 @@ pub struct OidcVerifier {
     /// Held while fetching keys, so concurrent requests that need new keys share one fetch instead of each making one.
     fetching: tokio::sync::Mutex<()>,
     refresh_cooldown: Duration,
+    /// When the last key fetch failed, until the next success.
+    last_failure: std::sync::Mutex<Option<Instant>>,
+    failure_cooldown: Duration,
 }
 
 impl OidcVerifier {
@@ -117,7 +127,11 @@ impl OidcVerifier {
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("nimbus-sync-server/", env!("CARGO_PKG_VERSION")))
             .build()?;
-        Ok(Self { settings, http, keys: RwLock::new(None), fetching: tokio::sync::Mutex::new(()), refresh_cooldown: REFRESH_COOLDOWN })
+        Ok(Self { settings, http, keys: RwLock::new(None), fetching: tokio::sync::Mutex::new(()),
+            refresh_cooldown: REFRESH_COOLDOWN,
+            last_failure: std::sync::Mutex::new(None),
+            failure_cooldown: FAILURE_COOLDOWN,
+        })
     }
 
     async fn get_json<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T, AuthError> {
@@ -125,7 +139,19 @@ impl OidcVerifier {
         if !res.status().is_success() {
             return Err(AuthError::Provider(format!("{url} answered {}", res.status())));
         }
-        res.json().await.map_err(|e| AuthError::Provider(format!("bad response from {url}: {}", e.without_url())))
+        // Read at most MAX_PROVIDER_JSON: a provider (or whatever answers in its place) can't make the server buffer more.
+        if res.content_length().is_some_and(|n| n > MAX_PROVIDER_JSON as u64) {
+            return Err(AuthError::Provider(format!("{url} answered with too much data")));
+        }
+        let mut res = res;
+        let mut body = Vec::new();
+        while let Some(chunk) = res.chunk().await.map_err(|e| AuthError::Provider(format!("bad response from {url}: {}", e.without_url())))? {
+            if body.len() + chunk.len() > MAX_PROVIDER_JSON {
+                return Err(AuthError::Provider(format!("{url} answered with too much data")));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&body).map_err(|e| AuthError::Provider(format!("bad response from {url}: {e}")))
     }
 
     fn current(&self) -> Option<Arc<Keys>> {
@@ -142,7 +168,19 @@ impl OidcVerifier {
         {
             return Ok(k.clone()); // fetched by someone else meanwhile
         }
-        let keys = Arc::new(self.fetch(current.as_deref()).await?);
+        // The provider failed a moment ago: say so at once rather than make this request wait on it too.
+        let recently_failed = self.last_failure.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < self.failure_cooldown);
+        if recently_failed {
+            return Err(AuthError::Provider("the identity provider isn't answering; try again in a few seconds".into()));
+        }
+        let keys = match self.fetch(current.as_deref()).await {
+            Ok(k) => Arc::new(k),
+            Err(e) => {
+                *self.last_failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+                return Err(e);
+            }
+        };
+        *self.last_failure.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.keys.write().unwrap_or_else(|e| e.into_inner()) = Some(keys.clone());
         Ok(keys)
     }
@@ -394,5 +432,20 @@ mod tests {
             assert!(v.verify(&unknown_key_token(&p)).await.is_err());
         }
         assert_eq!(p.jwks_fetches.load(Ordering::SeqCst), 1, "a flood of made-up key ids can't hammer the provider");
+    }
+
+    #[tokio::test]
+    async fn an_outage_at_startup_fails_requests_at_once_after_the_first_try() {
+        // Nothing listens at the issuer, so every fetch would fail.
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let v = OidcVerifier::new(OidcSettings { issuer: format!("http://{dead}"), audience: TEST_AUDIENCE.into(), allow_http: true }).unwrap();
+        let token = format!("{}.{}.sig", URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256","kid":"k"}"#), URL_SAFE_NO_PAD.encode("{}"));
+        assert!(matches!(v.verify(&token).await, Err(AuthError::Provider(_))));
+        let began = Instant::now();
+        for _ in 0..20 {
+            let Err(AuthError::Provider(m)) = v.verify(&token).await else { panic!("expected a provider error") };
+            assert!(m.contains("isn't answering"), "{m}");
+        }
+        assert!(began.elapsed() < Duration::from_millis(500), "the 20 later requests each tried the provider again");
     }
 }

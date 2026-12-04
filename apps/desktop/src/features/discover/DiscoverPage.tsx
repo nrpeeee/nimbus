@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api, isAppError } from '../../services/api'
 import type { AppError, MediaSummary, MediaType } from '../../services/types'
 import { useAsync } from '../../app/state'
 import { typeLabel } from '../../services/format'
-import { Empty, ErrorNotice, isWide, SkeletonGrid, Spinner } from '../../components/ui'
+import { Empty, ErrorNotice, SkeletonGrid, Spinner } from '../../components/ui'
 import { applyFilters, FilterBar, isFiltered, type Filters } from '../../components/FilterBar'
-import { Bento, PosterTile } from '../../components/Cards'
+import { WideCard } from '../../components/Cards'
 
 export { releaseYear } from '../../components/FilterBar'
 
@@ -124,21 +124,20 @@ export function DiscoverPage({ only }: { only?: MediaType } = {}) {
     setParams(next, { replace: true })
   }
 
-  const [title, about] = TITLES[only ?? 'all']!
-  const head = (
-    <div className="page-head">
-      <div>
-        <h1>{title}</h1>
-        <p>{about}</p>
-      </div>
+  const [title] = TITLES[only ?? 'all']!
+  // The title bar of the Browse frame: the page name on the left, the filters on the right of the same line.
+  const head = (bar?: ReactNode) => (
+    <div className="browse-head">
+      <h1>{title}</h1>
+      {bar}
     </div>
   )
-  if (catalogs.loading) return <>{head}<SkeletonGrid /></>
+  if (catalogs.loading) return <>{head()}<SkeletonGrid /></>
   if (catalogs.error) return <ErrorNotice error={catalogs.error} onRetry={catalogs.reload} />
   if (list.length === 0)
     return (
       <>
-        {head}
+        {head()}
         <Empty title={only ? `No ${typeLabel(only, true).toLowerCase()} catalogs yet` : 'No catalogs yet'} action={<Link className="btn pill primary" to="/addons">Add an add-on</Link>}>
           Install an add-on that provides catalogs to browse here.
         </Empty>
@@ -147,12 +146,10 @@ export function DiscoverPage({ only }: { only?: MediaType } = {}) {
 
   const shown = applyFilters(items, filters, false)
   const hasMore = Object.values(cursor).some((c) => c.more)
-  const bento = shown.length >= 8 ? shown.slice(0, 4) : []
-  const rest = bento.length ? shown.slice(4) : shown
 
   return (
     <>
-      {head}
+      {head(
       <FilterBar
         value={filters}
         onApply={apply}
@@ -171,7 +168,8 @@ export function DiscoverPage({ only }: { only?: MediaType } = {}) {
             return { value: key(x.providerId, x.catalog.id, x.catalog.mediaType), label: twin ? `${base} (${x.providerName})` : base }
           }),
         }}
-      />
+      />,
+      )}
       {isFiltered(filters) && (
         <div className="filter-summary">
           <span>{shown.length} title{shown.length === 1 ? '' : 's'}{items.length > shown.length ? ` of ${items.length} loaded` : ''}</span>
@@ -187,12 +185,9 @@ export function DiscoverPage({ only }: { only?: MediaType } = {}) {
       {loading && items.length === 0 ? (
         <SkeletonGrid />
       ) : (
-        <>
-          {bento.length > 0 && <Bento items={bento} saved={saved} />}
-          <div className={`tile-grid${isWide(rest) ? ' wide' : ''}`}>
-            {rest.map((m) => <PosterTile key={`${m.mediaType}/${m.id}`} item={m} saved={saved?.has(m.id)} />)}
-          </div>
-        </>
+        <div className="browse-grid">
+          {shown.map((m) => <WideCard key={`${m.mediaType}/${m.id}`} item={m} saved={saved?.has(m.id)} />)}
+        </div>
       )}
       <div className="load-more">
         {loading ? items.length > 0 && <Spinner /> : hasMore && <button className="btn pill" onClick={() => load(false)}>Load more</button>}

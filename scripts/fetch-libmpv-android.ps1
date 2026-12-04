@@ -16,7 +16,7 @@ if (Test-Path $aar) {
   return
 }
 
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+[Net.ServicePointManager]::SecurityProtocol = ([Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13)
 New-Item -ItemType Directory -Force $dest | Out-Null
 try {
   Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile "$aar.part"

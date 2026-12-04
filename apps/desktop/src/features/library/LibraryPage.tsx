@@ -1,13 +1,14 @@
 import { useMemo, useState, type ComponentType, type ReactNode, type SVGProps } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, Navigate, useSearchParams } from 'react-router-dom'
 import { api } from '../../services/api'
 import { fmtDate, fmtTime, titleHref } from '../../services/format'
 import type { MediaSummary, WatchEntry } from '../../services/types'
 import { useAppEvents, useAsync, useToast } from '../../app/state'
-import { createCollection, deleteCollection, titleKey, useUserLists } from '../../services/userLists'
-import { Art, Empty, ErrorNotice, Row, SkeletonRow } from '../../components/ui'
+import { deleteCollection, titleKey, useUserLists } from '../../services/userLists'
+import { Art, Empty, ErrorNotice, SkeletonRow } from '../../components/ui'
 import { applyFilters, FilterBar, isFiltered, NO_FILTERS, type Filters } from '../../components/FilterBar'
 import { WideCard } from '../../components/Cards'
+import { LibraryBrowser } from './LibraryBrowser'
 import * as Icon from '../../components/Icons'
 
 type Kind = 'all' | 'movie' | 'series'
@@ -37,7 +38,6 @@ export function LibraryPage() {
   const open = params.get('shelf')
   const [filters, setFilters] = useState<Filters>(NO_FILTERS)
   const [status, setStatus] = useState<Status>('watched')
-  const [newName, setNewName] = useState('')
   const toast = useToast()
   const run = (f: () => Promise<unknown>, ok: string) =>
     f().then(
@@ -54,7 +54,6 @@ export function LibraryPage() {
     <div className="page-head">
       <div>
         <h1>Library</h1>
-        <p>Your shelves, stored on this device. Works offline.</p>
       </div>
       {tools}
     </div>
@@ -71,6 +70,9 @@ export function LibraryPage() {
   if (lib.loading && !lib.data) return <>{head(null)}<SkeletonRow wide count={4} /><SkeletonRow /></>
   if (lib.error) return <ErrorNotice error={lib.error} onRetry={lib.reload} />
   const d = lib.data!
+  // The new Library is the grid; the shelves below remain for opening one in full (collections, watched history).
+  if (open === 'continue') return <Navigate to="/watching" replace />
+  if (!open) return <LibraryBrowser data={d} />
 
   const keep = (m: MediaSummary) => applyFilters([m], filters).length > 0
   const started = new Set(d.history.map((e) => titleKey(e.summary)))
@@ -166,43 +168,8 @@ export function LibraryPage() {
     )
   }
 
-  return (
-    <>
-      {head(null)}
-      {tools}
-      {shelves.map((s) => {
-        const items = s.items.filter(keep)
-        if (filtered && items.length === 0) return null
-        return (
-          <section className="section" key={s.id} aria-labelledby={`shelf-${s.id}`}>
-            {shelfHead(
-              s,
-              items.length,
-              <button className="see-all" onClick={() => setOpen(s.id)} aria-label={`Explore all of ${s.title}`}>Explore All <Icon.ChevronRight /></button>,
-            )}
-            {items.length === 0 ? <div className="shelf-empty">{s.empty}</div> : <Row className="wide-row">{cards(s, items.slice(0, 12))}</Row>}
-          </section>
-        )
-      })}
-      {filtered && shelves.every((s) => s.items.filter(keep).length === 0) && <Empty title="Nothing in your library matches">Try another name, or clear the filters.</Empty>}
-      <section className="section">
-        <div className="shelf-head"><h2>New collection</h2><span className="hint">Group titles your way</span></div>
-        <form
-          className="new-collection"
-          onSubmit={(e) => {
-            e.preventDefault()
-            if (!newName.trim()) return
-            createCollection(newName)
-            toast('ok', `Created “${newName.trim()}”`)
-            setNewName('')
-          }}
-        >
-          <input className="input" value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Collection name, like Sunday movies" aria-label="Collection name" maxLength={60} />
-          <button className="btn pill primary" disabled={!newName.trim()}><Icon.Plus /> Create</button>
-        </form>
-      </section>
-    </>
-  )
+  // An id that matches no shelf (a deleted collection): back to the Library.
+  return <Navigate to="/library" replace />
 
   // A plain function, not a component: a component declared here would remount (and drop focus) on every keystroke.
   function renderHistory(entries: WatchEntry[]) {

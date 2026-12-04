@@ -1,7 +1,8 @@
 use crate::casting::cast_client::{CastSessionHandle, StandardLoadParams};
 use crate::casting::discovery::{DiscoveryController, sorted_devices};
-use crate::casting::media_bridge::StreamSession;
+use crate::casting::media_bridge::{RemuxSession, StreamSession, convert_to_webvtt};
 use crate::casting::{CastDevice, CastError, CastMediaRequest, CastSource, CastState};
+use nimbus_application::AppCore;
 use std::collections::HashMap;
 use tauri::{AppHandle, State};
 
@@ -31,6 +32,7 @@ pub async fn get_cast_devices(state: State<'_, CastState>) -> Result<Vec<CastDev
 pub async fn cast_load_media(
     app: AppHandle,
     state: State<'_, CastState>,
+    core: &AppCore,
     device_id: String,
     request: CastMediaRequest,
 ) -> Result<(), CastError> {
@@ -40,7 +42,7 @@ pub async fn cast_load_media(
         guard.get(&device_id).cloned().ok_or_else(|| CastError::DeviceNotFound(device_id.clone()))?
     };
 
-    tracing::info!(device = %device.friendly_name, source = match &request.source { CastSource::DirectUrl { .. } => "direct url", CastSource::LocalTorrentStream { .. } => "torrent stream", CastSource::YouTube { .. } => "youtube" }, title = ?request.title, "cast: load requested");
+    tracing::info!(device = %device.friendly_name, source = match &request.source { CastSource::Current => "current video", CastSource::YouTube { .. } => "youtube" }, title = ?request.title, "cast: load requested");
 
     // Reuse existing session if already connected to the same device; otherwise connect fresh
     let mut session_guard = state.active_session.lock().await;
@@ -54,6 +56,8 @@ pub async fn cast_load_media(
 
     let session = session_guard.as_ref().ok_or(CastError::NoActiveSession)?;
     state.bridge.clear_sessions().await;
+    // The bridge answers this TV and nothing else on the network.
+    state.bridge.listen_for(device.ip).await?;
     *state.active_remux.lock().await = None;
     let ffmpeg_available = state.bridge.is_ffmpeg_available();
     session.set_time_offset(0.0).await;
@@ -62,62 +66,18 @@ pub async fn cast_load_media(
         CastSource::YouTube { video_id } => {
             session.load_youtube(&app, &video_id).await?;
         }
-        CastSource::LocalTorrentStream { local_stream_url } => {
-            let should_remux =
-                request.use_ffmpeg_remux || ((request.prefer_ffmpeg_remux || is_mkv_url(&local_stream_url)) && ffmpeg_available);
+        CastSource::Current => {
+            // The address and headers come from the core, checked just now; the page supplied neither.
+            let media = core.cast_media().await.map_err(|e| CastError::MediaBridge(e.message))?;
+            let name = media.file_name.clone().unwrap_or_else(|| media.url.clone());
+            let should_remux = request.use_ffmpeg_remux || ((request.prefer_ffmpeg_remux || is_mkv_url(&name)) && ffmpeg_available);
+            let headers: HashMap<String, String> = media.headers.iter().cloned().collect();
 
             let (playback_url, content_type, start_time) = if should_remux {
                 let remux_id = state
                     .bridge
-                    .register_remux(crate::casting::media_bridge::RemuxSession {
-                        upstream_url: local_stream_url,
-                        headers: HashMap::new(),
-                        transcode_video_to_h264: request.transcode_video_to_h264,
-                        start_position_secs: request.start_position_secs,
-                    })
-                    .await?;
-                *state.active_remux.lock().await =
-                    Some(crate::casting::ActiveRemuxContext { device_id: device.id.clone(), request: original_request });
-                // The TV counts from where FFmpeg starts, so show its time from there.
-                session.set_time_offset(request.start_position_secs.unwrap_or(0.0)).await;
-                // FFmpeg already applied `-ss` on its input, so the receiver starts at 0.
-                (state.bridge.remux_url_for(device.ip, &remux_id)?, "video/mp4".to_string(), None)
-            } else {
-                let ct = request.content_type.unwrap_or_else(|| infer_mime_type(&local_stream_url));
-                let stream_session_id = state
-                    .bridge
-                    .register_stream(StreamSession {
-                        upstream_url: local_stream_url,
-                        headers: HashMap::new(),
-                        content_type: Some(ct.clone()),
-                    })
-                    .await;
-                (state.bridge.stream_url_for(device.ip, &stream_session_id)?, ct, request.start_position_secs)
-            };
-
-            let (subtitle_url, subtitle_lang, subtitle_label) = prepare_subtitle_url(&state, device.ip, request.subtitle).await?;
-
-            session
-                .load_standard_media(StandardLoadParams {
-                    content_url: playback_url,
-                    content_type,
-                    title: request.title,
-                    poster_url: request.poster_url,
-                    subtitle_url,
-                    subtitle_lang,
-                    subtitle_label,
-                    start_time,
-                })
-                .await?;
-        }
-        CastSource::DirectUrl { url, headers, force_proxy } => {
-            let should_remux = request.use_ffmpeg_remux || ((request.prefer_ffmpeg_remux || is_mkv_url(&url)) && ffmpeg_available);
-
-            let (playback_url, content_type, start_time) = if should_remux {
-                let remux_id = state
-                    .bridge
-                    .register_remux(crate::casting::media_bridge::RemuxSession {
-                        upstream_url: url,
+                    .register_remux(RemuxSession {
+                        upstream_url: media.url,
                         headers,
                         transcode_video_to_h264: request.transcode_video_to_h264,
                         start_position_secs: request.start_position_secs,
@@ -127,20 +87,25 @@ pub async fn cast_load_media(
                     Some(crate::casting::ActiveRemuxContext { device_id: device.id.clone(), request: original_request });
                 // The TV counts from where FFmpeg starts, so show its time from there.
                 session.set_time_offset(request.start_position_secs.unwrap_or(0.0)).await;
-                (state.bridge.remux_url_for(device.ip, &remux_id)?, "video/mp4".to_string(), None)
+                // FFmpeg already applied `-ss` on its input, so the receiver starts at 0.
+                (state.bridge.remux_url(&remux_id)?, "video/mp4".to_string(), None)
             } else {
-                let ct = request.content_type.unwrap_or_else(|| infer_mime_type(&url));
-                let resolved_url = if force_proxy || !headers.is_empty() || is_loopback_url(&url) {
-                    let stream_session_id =
-                        state.bridge.register_stream(StreamSession { upstream_url: url, headers, content_type: Some(ct.clone()) }).await;
-                    state.bridge.stream_url_for(device.ip, &stream_session_id)?
+                let ct = request.content_type.unwrap_or_else(|| infer_mime_type(&name));
+                // A torrent's address is only reachable from this computer, and headers can't be given to the TV:
+                // both go through the bridge. A plain link with no headers goes to the TV as it is.
+                let resolved_url = if media.torrent || !headers.is_empty() {
+                    let id = state
+                        .bridge
+                        .register_stream(StreamSession { upstream_url: media.url, headers, content_type: Some(ct.clone()), local: media.torrent })
+                        .await?;
+                    state.bridge.stream_url(&id)?
                 } else {
-                    url
+                    media.url
                 };
                 (resolved_url, ct, request.start_position_secs)
             };
 
-            let (subtitle_url, subtitle_lang, subtitle_label) = prepare_subtitle_url(&state, device.ip, request.subtitle).await?;
+            let (subtitle_url, subtitle_lang, subtitle_label) = prepare_subtitle_url(&state, core, request.subtitle).await;
 
             session
                 .load_standard_media(StandardLoadParams {
@@ -174,12 +139,12 @@ pub async fn cast_pause(state: State<'_, CastState>) -> Result<(), CastError> {
     session.pause().await
 }
 
-pub async fn cast_seek(app: AppHandle, state: State<'_, CastState>, position_secs: f64) -> Result<(), CastError> {
+pub async fn cast_seek(app: AppHandle, state: State<'_, CastState>, core: &AppCore, position_secs: f64) -> Result<(), CastError> {
     // A remuxed stream can't be scrubbed on the TV: start FFmpeg again at the new position.
     let remux_ctx = state.active_remux.lock().await.clone();
     if let Some(mut ctx) = remux_ctx {
         ctx.request.start_position_secs = Some(position_secs);
-        return cast_load_media(app, state, ctx.device_id, ctx.request).await;
+        return cast_load_media(app, state, core, ctx.device_id, ctx.request).await;
     }
 
     let guard = state.active_session.lock().await;
@@ -201,29 +166,35 @@ pub async fn cast_stop(state: State<'_, CastState>) -> Result<(), CastError> {
     if let Some(session) = guard.take() {
         let _ = session.stop().await;
     }
-    state.bridge.clear_sessions().await;
+    // Stopping ends the FFmpeg processes, forgets every session and closes the bridge.
+    *state.active_remux.lock().await = None;
+    state.bridge.shutdown().await;
     Ok(())
 }
 
+/// A subtitle the player loaded, converted to WebVTT for the TV. The core reads it (and refuses any file or address
+/// the player didn't load, or one over the size limit); when it can't, the cast goes ahead without subtitles.
 async fn prepare_subtitle_url(
     state: &CastState,
-    device_ip: std::net::Ipv4Addr,
+    core: &AppCore,
     subtitle: Option<crate::casting::SubtitleTrackRequest>,
-) -> Result<(Option<String>, String, String), CastError> {
+) -> (Option<String>, String, String) {
     let Some(track) = subtitle else {
-        return Ok((None, "en".to_string(), "Subtitles".to_string()));
+        return (None, "en".to_string(), "Subtitles".to_string());
     };
-
-    let lang = track.language.clone();
-    let label = track.label.clone();
-    let sub_id = state.bridge.register_subtitle(track).await;
-    let url = state.bridge.subtitle_url_for(device_ip, &sub_id)?;
-
-    Ok((Some(url), lang, label))
-}
-
-fn is_loopback_url(url: &str) -> bool {
-    url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost")
+    let none = || (None, track.language.clone(), track.label.clone());
+    let text = match core.cast_subtitle(&track.source).await {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::warn!(reason = %e.message, "cast: subtitle skipped");
+            return none();
+        }
+    };
+    let id = state.bridge.register_subtitle(convert_to_webvtt(&text)).await;
+    match state.bridge.subtitle_url(&id) {
+        Ok(url) => (Some(url), track.language.clone(), track.label.clone()),
+        Err(_) => none(),
+    }
 }
 
 fn is_mkv_url(url: &str) -> bool {

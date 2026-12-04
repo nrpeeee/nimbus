@@ -5,6 +5,7 @@ import type { CompatEntry, Settings } from '../../services/types'
 import * as Icon from '../../components/Icons'
 import { CACHE_SIZES, RESUME_WAITS, TIMEOUTS } from './choices'
 import { hdrStatus, hdrWarning } from './hdr'
+import { Select } from '../../components/Select'
 
 export function AdvancedTab({ settings, update, compat }: {
   settings: Settings
@@ -30,9 +31,7 @@ export function AdvancedTab({ settings, update, compat }: {
             <div className="help">How your graphics card decodes video. “Copy-back” variants are slower but work on more setups. Needs “Hardware decoding” (Playback tab) to be on.</div>
           </div>
           <div className="ctl">
-            <select className="input" value={settings.videoDecoder} onChange={(e) => update({ videoDecoder: e.target.value })} aria-label="Hardware decoder">
-              {(videoChoices.data?.decoders ?? [{ value: 'auto-safe', label: 'Automatic (recommended)' }]).map((d) => <option key={d.value} value={d.value}>{d.label}</option>)}
-            </select>
+            <Select value={settings.videoDecoder} onChange={(v) => update({ videoDecoder: v })} ariaLabel="Hardware decoder" options={videoChoices.data?.decoders ?? [{ value: 'auto-safe', label: 'Automatic (recommended)' }]} />
           </div>
         </div>
         <div className="set-row">
@@ -41,9 +40,7 @@ export function AdvancedTab({ settings, update, compat }: {
             <div className="help">What draws the picture. gpu-next is the newer one; gpu is the classic fallback.</div>
           </div>
           <div className="ctl">
-            <select className="input" value={settings.videoRenderer} onChange={(e) => update({ videoRenderer: e.target.value })} aria-label="Video renderer">
-              {(videoChoices.data?.renderers ?? [{ value: 'auto', label: 'Automatic' }]).map((d) => <option key={d.value} value={d.value}>{d.label}</option>)}
-            </select>
+            <Select value={settings.videoRenderer} onChange={(v) => update({ videoRenderer: v })} ariaLabel="Video renderer" options={videoChoices.data?.renderers ?? [{ value: 'auto', label: 'Automatic' }]} />
           </div>
         </div>
         <div className="set-row">
@@ -52,9 +49,7 @@ export function AdvancedTab({ settings, update, compat }: {
             <div className="help">The graphics interface the renderer uses. Leave on Automatic unless a driver problem sends you here.</div>
           </div>
           <div className="ctl">
-            <select className="input" value={settings.videoGraphicsApi} onChange={(e) => update({ videoGraphicsApi: e.target.value })} aria-label="Graphics API">
-              {(videoChoices.data?.graphicsApis ?? [{ value: 'auto', label: 'Automatic' }]).map((d) => <option key={d.value} value={d.value}>{d.label}</option>)}
-            </select>
+            <Select value={settings.videoGraphicsApi} onChange={(v) => update({ videoGraphicsApi: v })} ariaLabel="Graphics API" options={videoChoices.data?.graphicsApis ?? [{ value: 'auto', label: 'Automatic' }]} />
           </div>
         </div>
         <div className="set-row">
@@ -76,9 +71,7 @@ export function AdvancedTab({ settings, update, compat }: {
             <div className="help">How bright HDR highlights are squeezed when your screen can't show HDR. Automatic is fine; try Mobius or BT.2390 if highlights look blown out or dull.</div>
           </div>
           <div className="ctl">
-            <select className="input" value={settings.videoToneMapping} onChange={(e) => update({ videoToneMapping: e.target.value })} aria-label="HDR tone-mapping">
-              {(videoChoices.data?.toneMappings ?? [{ value: 'auto', label: 'Automatic' }]).map((d) => <option key={d.value} value={d.value}>{d.label}</option>)}
-            </select>
+            <Select value={settings.videoToneMapping} onChange={(v) => update({ videoToneMapping: v })} ariaLabel="HDR tone-mapping" options={videoChoices.data?.toneMappings ?? [{ value: 'auto', label: 'Automatic' }]} />
           </div>
         </div>
         <div className="set-row">

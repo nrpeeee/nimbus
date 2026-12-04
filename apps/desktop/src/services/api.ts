@@ -150,6 +150,10 @@ export const api = {
 
   /** `startMs` replaces the saved resume point (switching source mid-title). */
   play: (streamId: string, fromStart: boolean, startMs?: number) => call<T.PlayerView>('play', { streamId, fromStart, startMs: startMs ?? null }),
+  /** Plays a pasted stream address or magnet link that no add-on supplied. */
+  userListsGet: () => call<unknown | null>('user_lists_get'),
+  userListsSet: (lists: unknown) => call<void>('user_lists_set', { lists }),
+  playDirect: (source: string) => call<T.PlayerView>('play_direct', { source }),
   playerState: () => call<T.PlayerView>('player_state'),
   /** Where the video that is playing now comes from, for casting. */
   castTarget: () => call<T.CastTarget>('player_cast_target'),
@@ -226,6 +230,7 @@ export const api = {
   syncSetServer: (url: string) => call<T.SyncStatus>('sync_set_server', { url }),
   /** In the app, `browser` also opens the system browser. */
   syncSignIn: (method: 'browser' | 'device') => call<T.LoginView>('sync_sign_in', { method }),
+  syncOpenLoginPage: () => call<void>('sync_open_login_page'),
   syncCancelSignIn: () => call<T.SyncStatus>('sync_cancel_sign_in'),
   syncNow: () => call<T.SyncStatus>('sync_now'),
   syncSignOut: () => call<T.SyncStatus>('sync_sign_out'),

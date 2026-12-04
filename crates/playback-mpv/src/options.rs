@@ -5,28 +5,30 @@ use super::*;
 
 const NETWORK_PROTOCOLS: &str = "protocol_whitelist=[http,https,tcp,tls,crypto,hls,data,httpproxy]";
 
+/// What every mpv instance Nimbus creates starts with, the playing one and the throwaway one that lists audio devices:
+/// no user config or scripts, no youtube-dl hook, no terminal, no IPC socket, nothing found next to the media, and
+/// only network protocols. One list, so a new instance can't be made without it.
+pub(crate) const HARDENED: &[(&str, &str)] = &[
+    ("config", "no"),
+    ("load-scripts", "no"),
+    ("ytdl", "no"),
+    ("terminal", "no"),
+    ("input-ipc-server", ""),
+    ("sub-auto", "no"),
+    ("audio-file-auto", "no"),
+    ("cover-art-auto", "no"),
+    ("load-unsafe-playlists", "no"),
+    ("stream-lavf-o", NETWORK_PROTOCOLS),
+    ("demuxer-lavf-o", NETWORK_PROTOCOLS),
+];
+
 /// Options applied before `mpv_initialize`.
 pub fn base_options(config: &MpvConfig, source: &MediaSource) -> Vec<(String, String)> {
-    let mut o: Vec<(String, String)> = vec![
-        ("config", "no"),
-        ("load-scripts", "no"),
-        ("ytdl", "no"),
-        ("terminal", "no"),
-        ("input-ipc-server", ""),
-        ("sub-auto", "no"),
-        ("audio-file-auto", "no"),
-        ("cover-art-auto", "no"),
-        ("load-unsafe-playlists", "no"),
-        ("stream-lavf-o", NETWORK_PROTOCOLS),
-        ("demuxer-lavf-o", NETWORK_PROTOCOLS),
-        ("idle", "yes"),
-        ("keep-open", "no"),
-        ("cache", "yes"),
-        ("sid", "no"),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_owned(), v.to_owned()))
-    .collect();
+    let mut o: Vec<(String, String)> = HARDENED
+        .iter()
+        .chain(&[("idle", "yes"), ("keep-open", "no"), ("cache", "yes"), ("sid", "no")])
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
     // After running dry, wait for a few seconds of video before resuming, so a slow server
     // gives one longer pause instead of a stutter every few seconds. All three are user
     // settings (Settings → Playback → Advanced); the values are forced into safe ranges here.
@@ -172,6 +174,15 @@ mod tests {
         assert_eq!(get("http-header-fields"), vec!["%16%Cookie: a=1, b=2"]);
         assert_eq!(get("title"), vec!["Film (rm -rf) — Nimbus"], "property expansion stripped");
         assert_eq!(get("alang"), vec!["en,eng"]);
+    }
+
+    #[test]
+    fn every_hardening_option_is_in_the_playing_options_too() {
+        let o = base_options(&MpvConfig::default(), &source());
+        for (k, v) in HARDENED {
+            assert!(o.iter().any(|(ok, ov)| ok == k && ov == v), "{k}");
+        }
+        assert!(HARDENED.iter().any(|(k, v)| *k == "ytdl" && *v == "no"));
     }
 
     #[test]

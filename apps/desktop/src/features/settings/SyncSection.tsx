@@ -32,7 +32,7 @@ function QrCode({ rows, size = 168 }: { rows: string[]; size?: number }) {
   )
 }
 
-function LoginPanel({ login, onCancel }: { login: LoginView; onCancel: () => void }) {
+function LoginPanel({ login, onCancel, onOpen }: { login: LoginView; onCancel: () => void; onOpen: () => void }) {
   if (login.kind === 'browser') {
     return (
       <div className="sync-login">
@@ -41,14 +41,13 @@ function LoginPanel({ login, onCancel }: { login: LoginView; onCancel: () => voi
           <div className="label">Finish signing in in your browser</div>
           <div className="help">
             Your identity provider opened in the browser. Nimbus is waiting for it on this computer.{' '}
-            <a href={login.url} target="_blank" rel="noreferrer noopener" className="link">Open it again</a>
+            <button type="button" className="link" onClick={onOpen}>Open it again</button>
           </div>
         </div>
         <button className="btn ghost sm" onClick={onCancel}>Cancel</button>
       </div>
     )
   }
-  const link = login.verificationUriComplete ?? login.verificationUri
   return (
     <div className="sync-login device">
       <QrCode rows={login.qr} />
@@ -56,7 +55,7 @@ function LoginPanel({ login, onCancel }: { login: LoginView; onCancel: () => voi
         <div className="label">Sign in on your phone</div>
         <div className="help">Scan the code, or open <span className="mono">{login.verificationUri}</span> and enter:</div>
         <div className="user-code">{login.userCode}</div>
-        <div className="help">The code works until {fmtClock(login.expiresAt)}. <a href={link} target="_blank" rel="noreferrer noopener" className="link">Open here instead</a></div>
+        <div className="help">The code works until {fmtClock(login.expiresAt)}. <button type="button" className="link" onClick={onOpen}>Open here instead</button></div>
       </div>
       <button className="btn ghost sm" onClick={onCancel}>Cancel</button>
     </div>
@@ -183,7 +182,12 @@ export function SyncSection() {
               </div>
             </div>
           )}
-          {s.login && <LoginPanel login={s.login} onCancel={() => run(() => api.syncCancelSignIn())} />}
+          {s.login && <LoginPanel login={s.login} onCancel={() => run(() => api.syncCancelSignIn())} onOpen={() => run(async () => {
+            if (inTauri) return api.syncOpenLoginPage()
+            // In dev there is no shell to ask: the page opens it.
+            const l = s.login!
+            window.open(l.kind === 'browser' ? l.url : (l.verificationUriComplete ?? l.verificationUri), '_blank', 'noopener')
+          })} />}
           {s.lastError && <p className="sync-error"><Icon.Alert width={15} /> {s.lastError}</p>}
         </>
       ) : (

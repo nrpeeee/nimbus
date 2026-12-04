@@ -1,10 +1,12 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { api } from '../services/api'
+import { Link2, Magnet, Play as PlayIcon, Puzzle as PuzzleIcon, Star } from 'lucide-react'
+import { api, isAppError } from '../services/api'
+import { detectInput, formatBytes, SLASH_COMMANDS, type SmartInput } from '../services/smartInput'
 import { titleHref, typeLabel } from '../services/format'
 import type { MediaSummary } from '../services/types'
 import { addTitles, findTitles, matchScore } from '../services/titleIndex'
-import { usePlayer, useSettings } from '../app/state'
+import { usePlayer, useSettings, useToast } from '../app/state'
 import { useProfiles } from '../app/profiles'
 import { togglePause } from '../features/player/controls'
 import { useFocusTrap } from './a11y'
@@ -23,6 +25,7 @@ interface Item {
   hint?: string
   icon?: ReactNode
   thumb?: MediaSummary
+  rating?: number | null
   /** Extra words the item answers to ("captions" finds Subtitles). */
   keywords?: string
   run: () => void
@@ -45,12 +48,13 @@ function titleItem(m: MediaSummary, group: string, go: (to: string) => void, hin
     label: m.name,
     hint: hint ?? [typeLabel(m.mediaType), m.releaseInfo].filter(Boolean).join(' · '),
     thumb: m,
+    rating: m.rating,
     run: () => go(titleHref(m.mediaType, m.id, m.providerId)),
   }
 }
 
 /**
- * Ctrl+K: one box for everything. Finds titles (instantly from what the app has already shown, then from the add-ons),
+ * Ctrl+K: one box for everything (a Raycast-style launcher). Finds titles (instantly from what the app has already shown, then from the add-ons),
  * pages, settings sections and actions such as play/pause or switching profile. Arrow keys move, Enter runs, Escape
  * closes; the first row with a query is always "search all add-ons", so Enter behaves like the old search box.
  */
@@ -60,8 +64,9 @@ export function CommandPalette() {
   useEffect(() => {
     const show = () => setOpen(true)
     const onKey = (e: globalThis.KeyboardEvent) => {
-      // Ctrl+K belongs to the Search page; the palette of pages, settings and actions is Ctrl+Shift+P.
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
+      // Ctrl+K (or Ctrl+Shift+P) opens and closes the launcher.
+      const k = e.key.toLowerCase()
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && ((k === 'k' && !e.shiftKey) || (k === 'p' && e.shiftKey))) {
         e.preventDefault()
         setOpen((o) => !o)
       }
@@ -90,8 +95,12 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
   const { view: player } = usePlayer()
   const { settings, save } = useSettings()
   const { view: profiles, openPicker } = useProfiles()
+  const toast = useToast()
   const [q, setQ] = useState('')
   const [active, setActive] = useState(0)
+  const [busy, setBusy] = useState(false)
+  const parsed: SmartInput = useMemo(() => detectInput(q), [q])
+  const ready = parsed.kind === 'magnet' || parsed.kind === 'stream' || parsed.kind === 'addon' ? parsed : null
   const panel = useRef<HTMLDivElement>(null)
   useFocusTrap(panel)
 
@@ -117,7 +126,7 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
   // Asking the add-ons is slow and costs requests: wait until typing pauses.
   const [remote, setRemote] = useState<{ q: string; items: MediaSummary[]; loading: boolean }>({ q: '', items: [], loading: false })
   useEffect(() => {
-    const query = q.trim()
+    const query = parsed.kind === 'text' ? parsed.text : ''
     if (query.length < 2) return setRemote({ q: query, items: [], loading: false })
     setRemote((r) => ({ ...r, loading: true }))
     let live = true
@@ -136,7 +145,7 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
       live = false
       window.clearTimeout(t)
     }
-  }, [q])
+  }, [parsed])
 
   const snap = player?.snapshot
   const playing = !!player?.nowPlaying && !!snap
@@ -190,8 +199,30 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing, snap?.state, settings, profiles])
 
+  const resume = () => {
+    onClose()
+    if (playing) return nav('/player')
+    const m = continuing[0]
+    if (!m) return nav('/watching')
+    const href = titleHref(m.mediaType, m.id, m.providerId)
+    nav(`${href}${href.includes('?') ? '&' : '?'}play=1`)
+  }
   const items: Item[] = useMemo(() => {
     const query = q.trim()
+    if (ready) return []
+    if (parsed.kind === 'slash') {
+      const run: Record<string, () => void> = {
+        home: () => go('/'), movies: () => go('/movies'), series: () => go('/series'), library: () => go('/library'),
+        watching: () => go('/watching'), resume, addons: () => go('/addons'), settings: () => go('/settings'),
+        search: () => go(parsed.arg ? `/search?q=${encodeURIComponent(parsed.arg)}` : '/search'),
+        theme: () => commands.find((c) => c.id === 'act:theme')?.run(),
+        profile: () => (onClose(), openPicker()),
+      }
+      const icons: Record<string, ReactNode> = { home: <Icon.Compass />, movies: <Icon.Library />, series: <Icon.Library />, library: <Icon.Library />, watching: <Icon.Play />, resume: <Icon.Play />, addons: <Icon.Puzzle />, settings: <Icon.Gear />, search: <Icon.Search />, theme: <Icon.Contrast />, profile: <Icon.User /> }
+      return SLASH_COMMANDS
+        .filter((c) => c.name.startsWith(parsed.name) || (parsed.name.length > 1 && (c.keywords ?? '').includes(parsed.name)))
+        .map((c) => ({ id: `slash:${c.name}`, group: parsed.name ? '' : 'Commands', label: `/${c.name}`, hint: c.hint, icon: icons[c.name], run: run[c.name] ?? (() => {}) }))
+    }
     if (!query) {
       return [
         ...continuing.map((m) => titleItem(m, 'Continue watching', go)),
@@ -221,7 +252,7 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
       ...rest,
     ]
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, continuing, remote, commands])
+  }, [q, continuing, remote, commands, ready, parsed, playing])
 
   useEffect(() => setActive(0), [q])
   const current = Math.min(active, Math.max(0, items.length - 1))
@@ -244,7 +275,8 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
       setActive(items.length - 1)
     } else if (e.key === 'Enter') {
       e.preventDefault()
-      items[current]?.run()
+      if (ready) void primary()
+      else items[current]?.run()
     } else if (e.key === 'Escape') {
       e.preventDefault()
       e.stopPropagation()
@@ -252,29 +284,45 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
     }
   }
 
-  const searching = remote.loading && q.trim().length >= 2
+  const primary = async () => {
+    if (!ready || busy) return
+    if (ready.kind === 'addon') return go(`/addons?url=${encodeURIComponent(ready.raw)}`)
+    setBusy(true)
+    try {
+      await api.playDirect(ready.raw)
+      onClose()
+      nav('/player')
+    } catch (e) {
+      setBusy(false)
+      toast('error', isAppError(e) && e.message ? `Could not start playback: ${e.message}` : 'Could not start playback')
+    }
+  }
+
+  const searching = remote.loading && parsed.kind === 'text'
   let lastGroup: string | null = null
   return (
     <div className="palette-scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div ref={panel} className="palette" role="dialog" aria-modal="true" aria-label="Command palette" onKeyDown={onKey}>
-        <div className="palette-input">
-          <Icon.Search />
+        <div className={`palette-input${ready ? ' morphed' : ''}`}>
+          {ready?.kind === 'magnet' ? <Magnet className="palette-morph" /> : ready?.kind === 'stream' ? <Link2 className="palette-morph" /> : ready?.kind === 'addon' ? <PuzzleIcon className="palette-morph" /> : <Icon.Search />}
           <input
             autoFocus
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Search titles, pages, settings and actions"
+            placeholder="Search, paste a stream URL or magnet, or type /"
             role="combobox"
             aria-expanded="true"
             aria-controls="palette-list"
             aria-activedescendant={items.length ? `pal-${current}` : undefined}
             aria-autocomplete="list"
-            maxLength={200}
+            maxLength={4000}
             spellCheck={false}
           />
+          {ready && <span className="palette-chip">{ready.kind === 'magnet' ? 'Magnet link' : ready.kind === 'stream' ? 'Stream URL' : 'Add-on'}</span>}
           {searching ? <Spinner small /> : <span className="kbd">Esc</span>}
         </div>
-        <ul id="palette-list" className="palette-list" role="listbox" aria-label="Results">
+        {ready && <ReadyCard src={ready} busy={busy} onPlay={() => void primary()} />}
+        <ul id="palette-list" hidden={!!ready} className="palette-list" role="listbox" aria-label="Results">
           {items.map((it, i) => {
             const header = it.group && it.group !== lastGroup ? it.group : null
             lastGroup = it.group
@@ -295,6 +343,7 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
                     <span className="palette-icon">{it.icon}</span>
                   )}
                   <span className="palette-label">{it.label}</span>
+                  {it.rating ? <span className="palette-rating num"><Star aria-hidden="true" />{it.rating.toFixed(1)}</span> : null}
                   {it.hint && <span className="palette-hint">{it.hint}</span>}
                   {i === current && <Icon.ChevronRight className="palette-go" />}
                 </div>
@@ -305,10 +354,38 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
         </ul>
         <div className="palette-foot" aria-hidden="true">
           <span><span className="kbd">↑</span><span className="kbd">↓</span> move</span>
-          <span><span className="kbd">Enter</span> open</span>
-          <span><span className="kbd">Ctrl Shift P</span> close</span>
+          <span><span className="kbd">Enter</span> {ready ? (ready.kind === 'addon' ? 'install' : 'play') : 'open'}</span>
+          <span><span className="kbd">/</span> commands</span>
+          <span><span className="kbd">Ctrl K</span> close</span>
         </div>
       </div>
+    </div>
+  )
+}
+
+/** What a pasted stream address or magnet link turned out to be, with a one-click way to act on it. */
+function ReadyCard({ src, busy, onPlay }: { src: Extract<SmartInput, { kind: 'magnet' | 'stream' | 'addon' }>; busy: boolean; onPlay: () => void }) {
+  const isAddon = src.kind === 'addon'
+  const title = src.kind === 'magnet' ? (src.name ?? 'Unnamed torrent') : src.kind === 'stream' ? (src.file ?? src.host) : src.host
+  const facts: [string, string][] =
+    src.kind === 'magnet'
+      ? [['Source', 'Magnet'], ['Info hash', `${(src.hash ?? '').slice(0, 8)}…`], ['Trackers', String(src.trackers)], ...(src.size ? ([['Size', formatBytes(src.size)]] as [string, string][]) : [])]
+      : src.kind === 'stream'
+        ? [['Host', src.host], ['Format', src.ext ? src.ext.toUpperCase() : 'Unknown'], ['Connection', src.secure ? 'Secure (https)' : 'Not encrypted']]
+        : [['Host', src.host], ['Type', 'Add-on manifest']]
+  return (
+    <div className="palette-ready" role="group" aria-label={isAddon ? 'Ready to install' : 'Ready to stream'}>
+      <div className="palette-ready-art" aria-hidden="true">{src.kind === 'magnet' ? <Magnet /> : isAddon ? <PuzzleIcon /> : <PlayIcon />}</div>
+      <div className="palette-ready-body">
+        <p className="palette-ready-eyebrow"><span className="palette-ready-dot" aria-hidden="true" />{isAddon ? 'Ready to install' : 'Ready to stream'}</p>
+        <h3 className="palette-ready-title">{title}</h3>
+        {src.kind !== 'addon' && src.quality.length > 0 && <p className="palette-ready-tags">{src.quality.map((t) => <span key={t}>{t}</span>)}</p>}
+        <dl className="palette-ready-facts">{facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd className="num">{v}</dd></div>)}</dl>
+      </div>
+      <button type="button" className="palette-ready-play" onClick={onPlay} disabled={busy}>
+        {busy ? <Spinner small /> : isAddon ? <PuzzleIcon aria-hidden="true" /> : <PlayIcon aria-hidden="true" />}
+        {isAddon ? 'Install' : 'Play'}
+      </button>
     </div>
   )
 }

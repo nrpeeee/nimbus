@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { Link } from 'react-router-dom'
 import type { MediaSummary } from '../services/types'
 import { useDetails } from '../services/detailsCache'
@@ -8,7 +9,7 @@ import { Art } from './ui'
 import * as Icon from './Icons'
 
 /** The + on a card: adds the title to the library (or takes it out), without opening it. */
-function QuickAdd({ item, known, lazy = false }: { item: MediaSummary; known?: boolean; lazy?: boolean }) {
+export function QuickAdd({ item, known, lazy = false }: { item: MediaSummary; known?: boolean; lazy?: boolean }) {
   const saved = useSaved(item, known, lazy)
   return (
     <button
@@ -28,6 +29,19 @@ function QuickAdd({ item, known, lazy = false }: { item: MediaSummary; known?: b
   )
 }
 
+/** True once the element has come within reach of the window (and stays true). */
+function useNear(ref: RefObject<HTMLElement | null>) {
+  const [near, setNear] = useState(() => typeof IntersectionObserver === 'undefined')
+  useEffect(() => {
+    const el = ref.current
+    if (near || !el) return
+    const io = new IntersectionObserver((es) => es.some((e) => e.isIntersecting) && setNear(true), { rootMargin: '300px 600px' })
+    io.observe(el)
+    return () => io.disconnect()
+  }, [near, ref])
+  return near
+}
+
 /** How long a title is: the runtime of a movie, the number of seasons (or episodes) of a series. */
 function lengthOf(d?: { runtime?: string | null; videos: { season?: number | null }[] }) {
   if (!d) return null
@@ -40,20 +54,25 @@ function lengthOf(d?: { runtime?: string | null; videos: { season?: number | nul
  * A 16:9 card with everything on the artwork: the title and a + along the bottom, the IMDb score, year and length (and
  * time left, when started) under the title, and a progress bar on the bottom edge.
  */
-export function WideCard({ item, progress }: { item: MediaSummary; progress?: { positionMs: number; durationMs: number } | null }) {
-  const details = useDetails(item)
+export function WideCard({ item, progress, saved }: { item: MediaSummary; progress?: { positionMs: number; durationMs: number } | null; saved?: boolean }) {
+  // Summaries carry no wide artwork, so each card asks for the title's details: only once it is near the screen, so a
+  // Home of many long rows doesn't fetch hundreds of titles up front.
+  const box = useRef<HTMLDivElement>(null)
+  const near = useNear(box)
+  const details = useDetails(near ? item : null)
   const d = details.data?.details
-  const image = details.settled ? (d?.background ?? item.poster) : undefined
+  const ready = near && details.settled
+  const image = ready ? (d?.background ?? item.poster) : undefined
   return (
-    <div className="wide-card">
+    <div className="wide-card" ref={box}>
       <div className="wide-art">
         <Link to={titleHref(item.mediaType, item.id, item.providerId)} className="wide-link" aria-label={item.name}>
-          {details.settled ? <Art src={image} alt="" fallback={item.name} /> : <div className="skel cw-skel" aria-hidden="true" />}
+          {ready ? <Art src={image} alt="" fallback={item.name} /> : <div className="skel cw-skel" aria-hidden="true" />}
         </Link>
         <div className="wide-over">
           <div className="wide-row1">
             <span className="wide-title">{item.name}</span>
-            <QuickAdd item={item} known={details.data?.favorite} />
+            <QuickAdd item={item} known={saved ?? details.data?.favorite} />
           </div>
           <div className="wide-meta">
             <ImdbBadge rating={item.rating} compact />
@@ -92,7 +111,7 @@ function BentoCard({ item, shape, saved }: { item: MediaSummary; shape: 'big' | 
 }
 
 /** The compact line under a card's title: IMDb score and year. */
-function TileMeta({ item }: { item: MediaSummary }) {
+export function TileMeta({ item }: { item: MediaSummary }) {
   if (!item.rating && !item.releaseInfo) return null
   return (
     <span className="tile-meta">
@@ -137,5 +156,18 @@ export function Bento({ items, saved }: { items: MediaSummary[]; saved?: Set<str
       <BentoCard item={c} shape="wide" saved={saved?.has(c.id)} />
       <BentoCard item={d} shape="wide" saved={saved?.has(d.id)} />
     </section>
+  )
+}
+
+/**
+ * A ranked card: a large outlined number with the poster beside it, for a catalog that is already in popularity order.
+ * The poster carries the same overlay as every other card.
+ */
+export function RankCard({ item, rank }: { item: MediaSummary; rank: number }) {
+  return (
+    <div className="rank-card">
+      <span className="rank-num" aria-hidden="true">{rank}</span>
+      <PosterTile item={item} />
+    </div>
   )
 }

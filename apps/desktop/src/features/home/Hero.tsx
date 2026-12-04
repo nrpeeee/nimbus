@@ -5,7 +5,7 @@ import type { MediaSummary } from '../../services/types'
 import { detailsKey, getDetails, useDetails } from '../../services/detailsCache'
 import { artUrl, preloadArtwork, useArtwork } from '../../services/artwork'
 import { useAmbient } from '../../services/ambient'
-import { ClearLogo, HeroGenres, HeroKicker, HeroMeta, HeroSide } from './heroParts'
+import { ClearLogo, HeroKicker, HeroMeta } from './heroParts'
 import { RateButton, useSaved } from '../../components/TitleActions'
 import * as Icon from '../../components/Icons'
 
@@ -30,8 +30,7 @@ function usePrefersReducedMotion() {
 /**
  * The Home hero: rotates through a few featured titles, crossfading their backdrops and tinting the page with each
  * one's color. Rotation pauses while the pointer or keyboard focus is on it, while it is mostly scrolled out of view,
- * while the window is hidden, and by default when the system asks for reduced motion; the pause button and the dots
- * give manual control.
+ * while the window is hidden, and when the system asks for reduced motion (then it doesn't rotate at all).
  */
 export function Hero({ items, onSkip }: { items: MediaSummary[]; onSkip?: (item: MediaSummary) => void }) {
   const count = items.length
@@ -89,8 +88,6 @@ export function Hero({ items, onSkip }: { items: MediaSummary[]; onSkip?: (item:
 
   // ── rotation
   const reduced = usePrefersReducedMotion()
-  const [userPaused, setUserPaused] = useState(reduced)
-  useEffect(() => setUserPaused(reduced), [reduced])
   const [engaged, setEngaged] = useState(false) // pointer over it or focus inside it
   const [inView, setInView] = useState(true)
   const [pageVisible, setPageVisible] = useState(() => document.visibilityState !== 'hidden')
@@ -118,9 +115,9 @@ export function Hero({ items, onSkip }: { items: MediaSummary[]; onSkip?: (item:
       document.removeEventListener('focusout', check)
     }
   }, [])
-  const running = count > 1 && !userPaused && !engaged && inView && pageVisible && !overlayOpen
+  const running = count > 1 && !reduced && !engaged && inView && pageVisible && !overlayOpen
 
-  // A pause keeps the time already spent on the current title, so the dot's progress and the switch stay in step.
+  // A pause keeps the time already spent on the current title, so resuming doesn't restart its full turn.
   const remaining = useRef(ROTATE_MS)
   useEffect(() => {
     remaining.current = ROTATE_MS
@@ -170,20 +167,22 @@ export function Hero({ items, onSkip }: { items: MediaSummary[]; onSkip?: (item:
         aria-roledescription="slide"
         aria-label={count > 1 ? `${at + 1} of ${count}: ${item.name}` : item.name}
       >
-        <HeroKicker type={item.mediaType} />
+        <HeroKicker type={item.mediaType} genre={d?.genres[0]} />
         <ClearLogo name={item.name} logo={d?.logo} />
         <HeroMeta rating={item.rating} items={[item.releaseInfo, episodes ?? d?.runtime]} status={status} />
         {description && <p className="synopsis">{description}</p>}
       </div>
       <div className="hero-bar">
         <div className="hero-actions">
+          <Link className="btn cta" to={`${href}${join}play=1`}>
+            <Icon.Play className="play-glyph" /> {resume ? 'Resume' : 'Play'}
+          </Link>
+          <Link className="btn hero-info" to={href}>
+            <Icon.Info /> More info
+          </Link>
           <Link className="icon-btn round glass" to={`${href}${join}sources=1`} aria-label={`Sources for ${item.name}`} title="Sources">
             <Icon.Download />
           </Link>
-          <Link className="btn cta" to={`${href}${join}play=1`}>
-            <Icon.Play className="play-glyph" /> {resume ? 'Resume' : 'Watch now'}
-          </Link>
-          <RateButton item={item} />
           <button
             className={`icon-btn round glass${saved.saved ? ' on' : ''}`}
             onClick={saved.toggle}
@@ -194,44 +193,14 @@ export function Hero({ items, onSkip }: { items: MediaSummary[]; onSkip?: (item:
           >
             {saved.saved ? <Icon.Check /> : <Icon.Plus />}
           </button>
-          <Link className="icon-btn round glass" to={href} aria-label={`More info about ${item.name}`} title="More info">
-            <Icon.Info />
-          </Link>
+          <RateButton item={item} />
           {onSkip && (
             <button className="icon-btn round glass" onClick={() => onSkip(item)} aria-label={`Skip ${item.name} and hide it from Featured for a week`} title="Skip featured">
               <Icon.SkipNext />
             </button>
           )}
         </div>
-        <HeroSide>
-          {count > 1 && (
-            <div className="hero-dots" role="group" aria-label="Featured titles">
-              {items.map((it, i) => (
-                <button
-                  key={detailsKey(it)}
-                  className={i === at ? 'on' : undefined}
-                  aria-label={`${i + 1} of ${count}: ${it.name}`}
-                  aria-current={i === at ? 'true' : undefined}
-                  onClick={() => setIndex(i)}
-                >
-                  <span className="dot" aria-hidden="true">
-                    {i === at && <span key={at} className="fill" style={{ animationDuration: `${ROTATE_MS}ms`, animationPlayState: running ? 'running' : 'paused' }} />}
-                  </span>
-                </button>
-              ))}
-              <button
-                className="hero-pause"
-                aria-label={userPaused ? 'Resume rotating featured titles' : 'Pause rotating featured titles'}
-                aria-pressed={userPaused}
-                onClick={() => setUserPaused((p) => !p)}
-              >
-                {userPaused ? <Icon.Play /> : <Icon.Pause />}
-              </button>
-            </div>
-          )}
-        </HeroSide>
       </div>
-      <HeroGenres genres={item.genres} />
     </section>
   )
 }

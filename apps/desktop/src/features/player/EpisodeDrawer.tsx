@@ -6,6 +6,7 @@ import type { DetailsView, NowPlayingInfo, StreamsView, Video } from '../../serv
 import { usePlayerActions, useToast } from '../../app/state'
 import { Art, Spinner } from '../../components/ui'
 import * as Icon from '../../components/Icons'
+import { Select } from '../../components/Select'
 
 /**
  * The player's right-hand drawer: the season's episodes for a series (pick one to play it, from the same release
@@ -72,12 +73,13 @@ export function EpisodeDrawer({ np, onClose, controlsProps }: { np: NowPlayingIn
     <aside className="vo-drawer" role="dialog" aria-label={series ? 'Episodes' : 'Sources'} {...controlsProps}>
       <div className="vo-drawer-head">
         {series && seasons.length > 1 ? (
-          <span className="fb-select">
-            <select aria-label="Season" value={shownSeason ?? ''} onChange={(e) => setSeason(Number(e.target.value))}>
-              {seasons.map(([n]) => <option key={n} value={n}>{n === 0 ? 'Specials' : `Season ${n}`}</option>)}
-            </select>
-            <Icon.ChevronDown />
-          </span>
+          <Select
+            className="season-select"
+            ariaLabel="Season"
+            value={String(shownSeason ?? '')}
+            onChange={(v) => setSeason(Number(v))}
+            options={seasons.map(([n]) => ({ value: String(n), label: n === 0 ? 'Specials' : `Season ${n}` }))}
+          />
         ) : (
           <h2>{series ? (shownSeason ? `Season ${shownSeason}` : 'Episodes') : 'Sources'}</h2>
         )}

@@ -14,7 +14,7 @@ $Sha256 = @{
   aarch64 = 'ebfd0e1f571f87e6a577da95ed6a58d90cc3ad2fe17c9af34ffcc4f75343bdd9'
 }
 
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+[Net.ServicePointManager]::SecurityProtocol = ([Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13)
 $root = Split-Path -Parent $PSScriptRoot
 $name = "mpv-dev-$Arch-$Build.7z"
 $archive = Join-Path ([IO.Path]::GetTempPath()) "$name.$([Guid]::NewGuid().ToString('N')).part"

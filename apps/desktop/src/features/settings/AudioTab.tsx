@@ -2,6 +2,7 @@ import type { Settings } from '../../services/types'
 import { useAsync } from '../../app/state'
 import { api } from '../../services/api'
 import { AUDIO_PROCESSING } from './choices'
+import { Select } from '../../components/Select'
 
 export function AudioTab({ settings, update }: { settings: Settings; update: (patch: Partial<Settings>) => Promise<void> }) {
   // Asking the audio system for its devices starts a short-lived player, so it's only done while this tab is open.
@@ -16,11 +17,16 @@ export function AudioTab({ settings, update }: { settings: Settings; update: (pa
             <div className="help">Where sound goes. “System default” follows your system default. These audio settings stay on this device and apply to the next video (most also to what's playing).</div>
           </div>
           <div className="ctl">
-            <select className="input" value={settings.audioDevice} onChange={(e) => update({ audioDevice: e.target.value })} aria-label="Audio output device">
-              <option value="">System default</option>
-              {settings.audioDevice && !(audioDevices.data ?? []).some((d) => d.name === settings.audioDevice) && <option value={settings.audioDevice}>Saved device (not found right now)</option>}
-              {(audioDevices.data ?? []).map((d) => <option key={d.name} value={d.name}>{d.description}</option>)}
-            </select>
+            <Select
+              value={settings.audioDevice}
+              onChange={(v) => update({ audioDevice: v })}
+              ariaLabel="Audio output device"
+              options={[
+                { value: '', label: 'System default' },
+                ...(settings.audioDevice && !(audioDevices.data ?? []).some((d) => d.name === settings.audioDevice) ? [{ value: settings.audioDevice, label: 'Saved device (not found right now)' }] : []),
+                ...(audioDevices.data ?? []).map((d) => ({ value: d.name, label: d.description })),
+              ]}
+            />
           </div>
         </div>
         <div className="set-row">

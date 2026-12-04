@@ -335,6 +335,17 @@ impl AppCore {
         Ok(view)
     }
 
+    /// The page a sign-in under way is waiting on: the identity provider (browser) or the approval page (device).
+    /// The UI asks to open this instead of passing a URL, so it can't make the app open anything else.
+    pub fn sync_login_url(&self) -> Option<String> {
+        match self.rt().login.as_ref().map(|(v, _)| v)? {
+            LoginView::Browser { url } => Some(url.clone()),
+            LoginView::Device { verification_uri, verification_uri_complete, .. } => {
+                Some(verification_uri_complete.clone().unwrap_or_else(|| verification_uri.clone()))
+            }
+        }
+    }
+
     pub fn sync_cancel_sign_in(&self) {
         let had = {
             let mut rt = self.rt();

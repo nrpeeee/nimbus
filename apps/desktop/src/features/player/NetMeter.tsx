@@ -3,7 +3,7 @@ import * as Icon from '../../components/Icons'
 
 /**
  * Download speed and how much video is buffered ahead, from the player engine. With `always` off it only appears
- * as a warning badge when the buffer runs low, so the player controls stay free of raw telemetry.
+ * as a warning badge when playback actually stalls, so the player controls stay free of raw telemetry.
  */
 export function NetMeter({ s, always = true }: { s: PlayerSnapshot; always?: boolean }) {
   if (!['playing', 'paused', 'buffering'].includes(s.state)) return null
@@ -12,7 +12,9 @@ export function NetMeter({ s, always = true }: { s: PlayerSnapshot; always?: boo
   const mbit = (bytes * 8) / 1_000_000
   // Under a few seconds of buffer a hiccup is close; flag it.
   const low = buffered < 4
-  if (!always && !low) return null
+  // Outside the stats view it shows only for a real stall: buffering, or playing with the buffer nearly empty.
+  const stalled = s.state === 'buffering' || (s.state === 'playing' && low)
+  if (!always && !stalled) return null
   const speed = bytes < 1000 ? 'idle' : `${mbit >= 10 ? mbit.toFixed(0) : mbit.toFixed(1)} Mbit/s`
   return (
     <div

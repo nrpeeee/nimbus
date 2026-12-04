@@ -17,6 +17,7 @@ path = "src/main.rs"
 nimbus-security.workspace = true
 nimbus-sync-protocol.workspace = true
 axum.workspace = true
+tower-http.workspace = true
 tokio = { workspace = true, features = ["signal"] }
 sqlx.workspace = true
 jsonwebtoken.workspace = true

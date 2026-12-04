@@ -49,8 +49,8 @@ export function useFocusTrap(root: RefObject<HTMLElement | null>) {
 }
 
 /** Arrow / Home / End move between the tabs of a tab list, and the focused tab becomes the selected one. */
-export function onTabKeys(e: KeyboardEvent<HTMLElement>) {
-  const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End']
+export function onTabKeys(e: KeyboardEvent<HTMLElement>, vertical = false) {
+  const keys = vertical ? ['ArrowUp', 'ArrowDown', 'Home', 'End'] : ['ArrowLeft', 'ArrowRight', 'Home', 'End']
   if (!keys.includes(e.key)) return
   const tabs = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')).filter(
     (t) => !t.matches(':disabled') && t.getAttribute('aria-disabled') !== 'true',
@@ -59,7 +59,7 @@ export function onTabKeys(e: KeyboardEvent<HTMLElement>) {
   if (at < 0) return
   e.preventDefault()
   const next =
-    e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (at + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length
+    e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (at + (e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1) + tabs.length) % tabs.length
   tabs[next]?.focus()
   tabs[next]?.click()
 }

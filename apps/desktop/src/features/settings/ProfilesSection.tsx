@@ -112,6 +112,7 @@ export function ProfilesSection() {
                 <button className="btn sm" onClick={() => (editing === p.id ? setEditing(null) : beginEdit(p))}>Edit</button>
                 <button className="btn sm" onClick={() => openPin(p, 'set')}>{p.hasPin ? 'Change PIN' : 'Set PIN'}</button>
                 {p.hasPin && <button className="btn sm ghost" onClick={() => openPin(p, 'remove')}>Remove PIN</button>}
+                {p.isDefault && <span className="icon-btn acts-slot" aria-hidden="true" />}
                 {!p.isDefault && (
                   <button className="icon-btn" disabled={active} title={active ? 'Switch to another profile first' : `Delete ${p.name}`} aria-label={`Delete ${p.name}`} onClick={() => openPin(p, 'delete')}>
                     <Icon.Trash />
@@ -149,15 +150,15 @@ export function ProfilesSection() {
       </div>
 
       {view.profiles.length < 8 ? (
-        <form className="set-row" style={{ alignItems: 'flex-start', flexWrap: 'wrap' }} onSubmit={(e) => (e.preventDefault(), addName.trim() && add())}>
+        <form className="set-row profile-add" onSubmit={(e) => (e.preventDefault(), addName.trim() && add())}>
           <div>
             <div className="label">Add a profile</div>
             <div className="help">It starts with a copy of the main profile's settings. A PIN is optional.</div>
           </div>
-          <div className="ctl">
-            <input className="input" placeholder="Name" value={addName} maxLength={24} onChange={(e) => setAddName(e.target.value)} aria-label="New profile name" style={{ width: 150 }} />
+          <div className="profile-add-fields">
+            <input className="input profile-add-name" placeholder="Name" value={addName} maxLength={24} onChange={(e) => setAddName(e.target.value)} aria-label="New profile name" />
             <Swatches value={addColor} onPick={setAddColor} />
-            <input className="input" type="password" inputMode="numeric" autoComplete="off" placeholder="PIN (optional)" value={addPin} onChange={(e) => setAddPin(digits(e.target.value))} aria-label="PIN for the new profile" style={{ width: 130 }} />
+            <input className="input profile-add-pin" type="password" inputMode="numeric" autoComplete="off" placeholder="PIN (optional)" value={addPin} onChange={(e) => setAddPin(digits(e.target.value))} aria-label="PIN for the new profile" />
             <button className="btn primary" disabled={busy || !addName.trim() || (addPin.length > 0 && addPin.length < 4)}><Icon.Plus /> Add</button>
           </div>
         </form>
@@ -165,17 +166,6 @@ export function ProfilesSection() {
         <div className="set-row"><div className="help">That's the most profiles (8).</div></div>
       )}
 
-      {view.profiles.length > 1 && (
-        <div className="set-row">
-          <div>
-            <div className="label">Ask who's watching when Nimbus starts</div>
-            <div className="help">Off: Nimbus opens straight to whoever used it last (unless that profile has a PIN). You can always switch from the account menu in the top bar.</div>
-          </div>
-          <div className="ctl">
-            <input className="switch" type="checkbox" checked={view.askAtLaunch} onChange={(e) => run(() => api.setAskAtLaunch(e.target.checked))} aria-label="Ask who's watching at start-up" />
-          </div>
-        </div>
-      )}
     </div>
   )
 }

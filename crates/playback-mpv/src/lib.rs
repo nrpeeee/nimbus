@@ -474,15 +474,7 @@ impl Player for MpvPlayer {
             return Vec::new();
         }
         let h = Handle(raw);
-        for (k, v) in [
-            ("config", "no"),
-            ("load-scripts", "no"),
-            ("ytdl", "no"),
-            ("terminal", "no"),
-            ("idle", "yes"),
-            ("vo", "null"),
-            ("force-window", "no"),
-        ] {
+        for &(k, v) in options::HARDENED.iter().chain(&[("idle", "yes"), ("vo", "null"), ("force-window", "no")]) {
             let (kc, vc) = (cstr(k), cstr(v));
             // SAFETY: valid handle, NUL-terminated strings.
             unsafe { (lib.set_option_string)(h.0, kc.as_ptr(), vc.as_ptr()) };

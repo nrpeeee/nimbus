@@ -192,7 +192,7 @@ pub fn run() {
                     None => tracing::info!("Discord Rich Presence off: no Discord application id (NIMBUS_DISCORD_APP_ID) in this build"),
                 }
 
-                (core.settings().await, casting::CastState::new().await)
+                (core.settings().await, casting::CastState::new(core.safe_http()).await)
             });
             let cast_state = cast_state.map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
 
@@ -342,6 +342,10 @@ pub fn run() {
             commands::sync_set_server,
             commands::sync_sign_in,
             commands::sync_cancel_sign_in,
+            commands::sync_open_login_page,
+            commands::play_direct,
+            commands::user_lists_get,
+            commands::user_lists_set,
             commands::sync_now,
             commands::sync_sign_out,
             commands::sync_devices,

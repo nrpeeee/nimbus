@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sync-open-login-page"
+description = "Enables the sync_open_login_page command without any pre-configured scope."
+commands.allow = ["sync_open_login_page"]
+
+[[permission]]
+identifier = "deny-sync-open-login-page"
+description = "Denies the sync_open_login_page command without any pre-configured scope."
+commands.deny = ["sync_open_login_page"]

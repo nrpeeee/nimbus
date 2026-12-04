@@ -15,6 +15,7 @@ const DESKTOP_ONLY: &[&str] = &[
     "display_hdr",
     "window_fullscreen",
     "diagnostics_open",
+    "sync_open_login_page",
     // Casting talks to Chromecasts on the local network from the desktop shell.
     "start_cast_discovery",
     "stop_cast_discovery",

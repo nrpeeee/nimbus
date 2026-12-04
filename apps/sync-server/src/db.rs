@@ -4,7 +4,7 @@
 use chrono::{DateTime, Utc};
 use nimbus_sync_protocol::{
     AccountInfo, ChangesPage, DEFAULT_PROFILE, DeviceInfo, MAX_ACCOUNT_PROFILES, OpResult, OpStatus, Operation, PushOp, PushResponse,
-    Record, Stamp, SyncMedia, clamp_at, encode_cursor, still_hidden, valid_profile_id,
+    Record, Stamp, SyncMedia, clamp_at, encode_cursor, valid_profile_id,
 };
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -219,6 +219,10 @@ impl Seq {
         self.0 += 1;
         self.0
     }
+    /// Give back the number just taken, when the change it was for wasn't applied: sequence numbers stay gap-free.
+    fn back(&mut self) {
+        self.0 -= 1;
+    }
 }
 
 fn status_str(s: OpStatus) -> &'static str {
@@ -333,23 +337,13 @@ async fn apply(tx: &mut Tx<'_>, user: Uuid, device: Uuid, profile: &str, op: &Op
     match op {
         Operation::Favorite { media, favorite, at } => {
             let id = media.id.to_string();
-            let stored: Option<(DateTime<Utc>, Uuid, i64)> =
-                sqlx::query_as("SELECT at, device_id, revision FROM favorites WHERE user_id = $1 AND profile_id = $3 AND media_id = $2")
-                    .bind(user)
-                    .bind(&id)
-                    .bind(profile)
-                    .fetch_optional(&mut **tx)
-                    .await?;
-            if let Some((sat, sdev, rev)) = stored
-                && !incoming.beats(&Stamp::new(sat, sdev))
-            {
-                return Ok((OpStatus::Superseded, Some(rev)));
-            }
-            let rev: i64 = sqlx::query_scalar(
+            // One statement: the row is only replaced when this change is newer than the stored one.
+            let rev: Option<i64> = sqlx::query_scalar(
                 "INSERT INTO favorites (user_id, media_id, media, favorite, at, device_id, revision, seq, profile_id)
                  VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8)
                  ON CONFLICT (user_id, profile_id, media_id) DO UPDATE SET media = EXCLUDED.media, favorite = EXCLUDED.favorite, at = EXCLUDED.at,
                    device_id = EXCLUDED.device_id, revision = favorites.revision + 1, seq = EXCLUDED.seq, updated_at = now()
+                 WHERE (favorites.at, favorites.device_id) < (EXCLUDED.at, EXCLUDED.device_id)
                  RETURNING revision",
             )
             .bind(user)
@@ -360,42 +354,35 @@ async fn apply(tx: &mut Tx<'_>, user: Uuid, device: Uuid, profile: &str, op: &Op
             .bind(device)
             .bind(seq.next())
             .bind(profile)
-            .fetch_one(&mut **tx)
+            .fetch_optional(&mut **tx)
             .await?;
+            let Some(rev) = rev else {
+                seq.back();
+                let rev: i64 = sqlx::query_scalar("SELECT revision FROM favorites WHERE user_id = $1 AND profile_id = $3 AND media_id = $2")
+                    .bind(user)
+                    .bind(&id)
+                    .bind(profile)
+                    .fetch_one(&mut **tx)
+                    .await?;
+                return Ok((OpStatus::Superseded, Some(rev)));
+            };
             Ok((OpStatus::Applied, Some(rev)))
         }
         Operation::Progress { media, video_id, video_title, position_ms, duration_ms, completed, at } => {
             let id = media.id.to_string();
-            let stored: Option<(DateTime<Utc>, Uuid, i64)> = sqlx::query_as(
-                "SELECT at, device_id, revision FROM playback_progress WHERE user_id = $1 AND profile_id = $4 AND media_id = $2 AND video_id = $3",
-            )
-            .bind(user)
-            .bind(&id)
-            .bind(video_id)
-            .bind(profile)
-            .fetch_optional(&mut **tx)
-            .await?;
-            if let Some((sat, sdev, rev)) = stored
-                && !incoming.beats(&Stamp::new(sat, sdev))
-            {
-                return Ok((OpStatus::Superseded, Some(rev)));
-            }
-            let hide: Option<DateTime<Utc>> =
-                sqlx::query_scalar("SELECT at FROM progress_hides WHERE user_id = $1 AND profile_id = $3 AND media_id = $2")
-                    .bind(user)
-                    .bind(&id)
-                    .bind(profile)
-                    .fetch_optional(&mut **tx)
-                    .await?;
-            let hidden_at = hide.filter(|h| still_hidden(Some(*h), *at));
-            let rev: i64 = sqlx::query_scalar(
+            // One statement: whether the title was hidden at or after this change comes from a subquery, and the row is
+            // only replaced when this change is newer than the stored one.
+            let rev: Option<i64> = sqlx::query_scalar(
                 "INSERT INTO playback_progress (user_id, media_id, video_id, media, video_title, position_ms, duration_ms, completed, at, device_id, hidden_at, revision, seq, profile_id)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, $12, $13)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+                   (SELECT h.at FROM progress_hides h WHERE h.user_id = $1 AND h.profile_id = $13 AND h.media_id = $2 AND h.at >= $9),
+                   1, $11, $12)
                  ON CONFLICT (user_id, profile_id, media_id, video_id) DO UPDATE SET media = EXCLUDED.media,
                    video_title = COALESCE(EXCLUDED.video_title, playback_progress.video_title),
                    position_ms = EXCLUDED.position_ms, duration_ms = EXCLUDED.duration_ms, completed = EXCLUDED.completed,
                    at = EXCLUDED.at, device_id = EXCLUDED.device_id, hidden_at = EXCLUDED.hidden_at,
                    revision = playback_progress.revision + 1, seq = EXCLUDED.seq, updated_at = now()
+                 WHERE (playback_progress.at, playback_progress.device_id) < (EXCLUDED.at, EXCLUDED.device_id)
                  RETURNING revision",
             )
             .bind(user)
@@ -408,11 +395,24 @@ async fn apply(tx: &mut Tx<'_>, user: Uuid, device: Uuid, profile: &str, op: &Op
             .bind(completed)
             .bind(at)
             .bind(device)
-            .bind(hidden_at)
             .bind(seq.next())
             .bind(profile)
-            .fetch_one(&mut **tx)
+            .bind(profile)
+            .fetch_optional(&mut **tx)
             .await?;
+            let Some(rev) = rev else {
+                seq.back();
+                let rev: i64 = sqlx::query_scalar(
+                    "SELECT revision FROM playback_progress WHERE user_id = $1 AND profile_id = $4 AND media_id = $2 AND video_id = $3",
+                )
+                .bind(user)
+                .bind(&id)
+                .bind(video_id)
+                .bind(profile)
+                .fetch_one(&mut **tx)
+                .await?;
+                return Ok((OpStatus::Superseded, Some(rev)));
+            };
             Ok((OpStatus::Applied, Some(rev)))
         }
         Operation::HideProgress { media_id, at } => {
@@ -468,22 +468,11 @@ async fn apply(tx: &mut Tx<'_>, user: Uuid, device: Uuid, profile: &str, op: &Op
             Ok((OpStatus::Applied, None))
         }
         Operation::Preference { key, value, at } => {
-            let stored: Option<(DateTime<Utc>, Uuid, i64)> =
-                sqlx::query_as("SELECT at, device_id, revision FROM user_preferences WHERE user_id = $1 AND profile_id = $3 AND key = $2")
-                    .bind(user)
-                    .bind(key)
-                    .bind(profile)
-                    .fetch_optional(&mut **tx)
-                    .await?;
-            if let Some((sat, sdev, rev)) = stored
-                && !incoming.beats(&Stamp::new(sat, sdev))
-            {
-                return Ok((OpStatus::Superseded, Some(rev)));
-            }
-            let rev: i64 = sqlx::query_scalar(
+            let rev: Option<i64> = sqlx::query_scalar(
                 "INSERT INTO user_preferences (user_id, key, value, at, device_id, revision, seq, profile_id) VALUES ($1, $2, $3, $4, $5, 1, $6, $7)
                  ON CONFLICT (user_id, profile_id, key) DO UPDATE SET value = EXCLUDED.value, at = EXCLUDED.at, device_id = EXCLUDED.device_id,
                    revision = user_preferences.revision + 1, seq = EXCLUDED.seq, updated_at = now()
+                 WHERE (user_preferences.at, user_preferences.device_id) < (EXCLUDED.at, EXCLUDED.device_id)
                  RETURNING revision",
             )
             .bind(user)
@@ -493,8 +482,18 @@ async fn apply(tx: &mut Tx<'_>, user: Uuid, device: Uuid, profile: &str, op: &Op
             .bind(device)
             .bind(seq.next())
             .bind(profile)
-            .fetch_one(&mut **tx)
+            .fetch_optional(&mut **tx)
             .await?;
+            let Some(rev) = rev else {
+                seq.back();
+                let rev: i64 = sqlx::query_scalar("SELECT revision FROM user_preferences WHERE user_id = $1 AND profile_id = $3 AND key = $2")
+                    .bind(user)
+                    .bind(key)
+                    .bind(profile)
+                    .fetch_one(&mut **tx)
+                    .await?;
+                return Ok((OpStatus::Superseded, Some(rev)));
+            };
             Ok((OpStatus::Applied, Some(rev)))
         }
         Operation::Profile { profile_id, name, color, deleted, at } => {

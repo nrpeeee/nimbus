@@ -118,6 +118,75 @@ pub(crate) struct NowPlaying {
     pub cast: crate::CastTarget,
 }
 
+/// The id namespace of a link or magnet played straight from the palette.
+const DIRECT_NAMESPACE: &str = "direct";
+
+/// Turn what was pasted into a source: an http(s) link, or a magnet with a valid info hash. Returns a name to show.
+fn parse_direct(raw: &str) -> AppResult<(nimbus_domain::StreamDescriptor, String)> {
+    let bad = || AppError::invalid("Paste a web link (http or https) or a magnet link");
+    if raw.len() > 4096 {
+        return Err(bad());
+    }
+    let u = url::Url::parse(raw).map_err(|_| bad())?;
+    let (source, name) = match u.scheme() {
+        "http" | "https" if u.host_str().is_some() => {
+            let file = u.path_segments().and_then(|mut s| s.rfind(|p| !p.is_empty())).map(|p| p.to_owned());
+            (StreamSource::Url { url: u.to_string() }, file.unwrap_or_else(|| u.host_str().unwrap_or("Link").to_owned()))
+        }
+        "magnet" => {
+            let mut hash = None;
+            let mut trackers = Vec::new();
+            let mut dn = None;
+            for (k, v) in u.query_pairs() {
+                match k.as_ref() {
+                    "xt" if hash.is_none() => hash = v.strip_prefix("urn:btih:").map(str::to_owned),
+                    "tr" if trackers.len() < 20 => trackers.push(v.into_owned()),
+                    "dn" if dn.is_none() => dn = Some(v.into_owned()),
+                    _ => {}
+                }
+            }
+            let hash = hash.ok_or_else(bad)?;
+            let hex = hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit());
+            let b32 = hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_alphanumeric());
+            if !hex && !b32 {
+                return Err(bad());
+            }
+            (StreamSource::Torrent { info_hash: hash.to_ascii_lowercase(), file_idx: None, trackers }, dn.unwrap_or_else(|| "Magnet link".into()))
+        }
+        _ => return Err(bad()),
+    };
+    let name: String = name.chars().filter(|c| !c.is_control()).take(200).collect();
+    let descriptor = nimbus_domain::StreamDescriptor {
+        provider_id: DIRECT_NAMESPACE.into(),
+        provider_name: "Pasted link".into(),
+        source,
+        name: Some(name.clone()),
+        description: None,
+        filename: Some(name.clone()),
+        size_bytes: None,
+        binge_group: None,
+        headers: Vec::new(),
+        expires: false,
+        subtitles: Vec::new(),
+    };
+    Ok((descriptor, name))
+}
+
+fn direct_summary(target: &nimbus_domain::PlayableRef, ranked: &RankedStream) -> MediaSummary {
+    MediaSummary {
+        id: target.id.clone(),
+        media_type: target.media_type,
+        name: ranked.stream.name.clone().unwrap_or_else(|| "Pasted link".into()),
+        poster: None,
+        poster_shape: Default::default(),
+        release_info: None,
+        rating: None,
+        genres: Vec::new(),
+        description: None,
+        provider_id: DIRECT_NAMESPACE.into(),
+    }
+}
+
 fn stream_label(r: &RankedStream) -> String {
     let mut parts = Vec::new();
     if let Some(res) = r.quality.resolution {
@@ -256,9 +325,11 @@ impl AppCore {
             })
             .collect();
 
-        let summary = self
-            .summary_for(if target.video_id.is_some() { nimbus_domain::MediaType::Series } else { target.media_type }, &target.id)
-            .await?;
+        let summary = if target.id.namespace() == DIRECT_NAMESPACE {
+            direct_summary(&target, &ranked)
+        } else {
+            self.summary_for(if target.video_id.is_some() { nimbus_domain::MediaType::Series } else { target.media_type }, &target.id).await?
+        };
         let key = ProgressKey { media_id: target.id.clone(), video_id: target.video_id.clone().unwrap_or_default() };
         let start_ms = if from_start {
             None
@@ -365,9 +436,99 @@ impl AppCore {
         Ok(self.player_view())
     }
 
+    /// Play a link or magnet the user pasted (the command palette). It goes through the same checks as any source:
+    /// only http(s) links and magnets are accepted, the link is resolved through the network policy when playback starts,
+    /// and torrents need the engine to be on. It has no title behind it, so no progress or history is saved.
+    pub async fn play_direct(&self, source: &str) -> AppResult<PlayerView> {
+        let source = source.trim();
+        let (descriptor, name) = parse_direct(source)?;
+        let settings = self.settings().await?;
+        let ranked = nimbus_stream_resolver::rank_streams(vec![descriptor], &settings.ranking())
+            .into_iter()
+            .next()
+            .ok_or_else(|| AppError::invalid("That can't be played"))?;
+        let value = match &ranked.stream.source {
+            StreamSource::Torrent { info_hash, .. } => info_hash.clone(),
+            _ => {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                source.hash(&mut h);
+                format!("{:016x}", h.finish())
+            }
+        };
+        let target = nimbus_domain::PlayableRef {
+            media_type: nimbus_domain::MediaType::Movie,
+            id: nimbus_domain::MediaId::new(DIRECT_NAMESPACE, &value).map_err(|e| AppError::invalid(e.to_string()))?,
+            video_id: None,
+        };
+        let id = ranked.id.clone();
+        self.streams.lock().insert(
+            id.clone(),
+            StreamCacheEntry { target, ranked: Arc::new(ranked), extra_subtitles: Arc::new(Vec::new()), video_title: Some(name) },
+        );
+        self.play_from(&id, true, None).await
+    }
+
     /// Where the current video comes from, for casting it to another device.
     pub fn cast_target(&self) -> AppResult<crate::CastTarget> {
         self.now_playing.lock().as_ref().map(|n| n.cast.clone()).ok_or_else(|| AppError::not_found("Nothing is playing"))
+    }
+
+    /// The playing video's address for casting, checked again now: through the network policy, redirects included, so
+    /// the page can't point a cast at anything the player itself couldn't open. A torrent's own loopback address is
+    /// the one thing allowed to stay local.
+    pub async fn cast_media(&self) -> AppResult<crate::CastMedia> {
+        let target = self.cast_target()?;
+        if target.torrent {
+            let local = url::Url::parse(&target.url)
+                .ok()
+                .filter(|u| matches!(u.scheme(), "http") && matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")));
+            if local.is_none() {
+                return Err(AppError::new(ErrorCode::Player, "That torrent address isn't local"));
+            }
+            return Ok(crate::CastMedia { url: target.url, headers: Vec::new(), torrent: true, file_name: target.file_name });
+        }
+        let headers: Vec<(String, String)> = target.headers.into_iter().collect();
+        let resolved =
+            self.http.resolve_playback(&target.url, &headers, Some(Duration::from_secs(15))).await.map_err(|e| link_error(&target.url, e))?;
+        Ok(crate::CastMedia { url: resolved.url.to_string(), headers: resolved.headers, torrent: false, file_name: target.file_name })
+    }
+
+    /// The text of a subtitle to cast. Only one the player itself loaded (a file or link it was handed, as the track
+    /// list shows) is read, and at most `MAX_CAST_SUBTITLE` bytes of it: a request for any other path or address is
+    /// refused, so the page can't use a cast to read files or reach the network.
+    pub async fn cast_subtitle(&self, source: &str) -> AppResult<String> {
+        const MAX_CAST_SUBTITLE: usize = 2 * 1024 * 1024;
+        let loaded = self
+            .player
+            .snapshot()
+            .tracks
+            .iter()
+            .any(|t| matches!(t.kind, TrackKind::Subtitle) && t.external && t.source.as_deref() == Some(source));
+        if !loaded {
+            return Err(AppError::new(ErrorCode::Player, "That subtitle isn't one the player loaded"));
+        }
+        let bytes = if source.starts_with("http://") || source.starts_with("https://") {
+            self.http.fetch(source, MAX_CAST_SUBTITLE).await.map_err(|e| link_error(source, e))?.bytes
+        } else {
+            use tokio::io::AsyncReadExt;
+            let file = tokio::fs::File::open(source).await.map_err(|e| AppError::new(ErrorCode::Player, format!("Couldn't read the subtitle file: {e}")))?;
+            let mut buf = Vec::new();
+            file.take(MAX_CAST_SUBTITLE as u64 + 1)
+                .read_to_end(&mut buf)
+                .await
+                .map_err(|e| AppError::new(ErrorCode::Player, format!("Couldn't read the subtitle file: {e}")))?;
+            if buf.len() > MAX_CAST_SUBTITLE {
+                return Err(AppError::new(ErrorCode::Player, "That subtitle file is too large to cast"));
+            }
+            buf
+        };
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// The checked HTTP client, for the cast bridge to relay a video through.
+    pub fn safe_http(&self) -> nimbus_security::SafeHttpClient {
+        self.http.clone()
     }
 
     pub fn player_view(&self) -> PlayerView {
@@ -387,6 +548,10 @@ impl AppCore {
     /// Persist the current position. `ended` marks the item finished.
     pub(crate) async fn flush_progress(&self, ended: bool) {
         let job = self.now_playing.lock().as_mut().and_then(|n| {
+            // A link or magnet pasted into the palette isn't a title: nothing of it goes into the library or history.
+            if n.target.id.namespace() == DIRECT_NAMESPACE {
+                return None;
+            }
             let (pos, dur) = if ended && n.duration_ms > 0 {
                 (n.duration_ms, n.duration_ms)
             } else {
@@ -516,5 +681,27 @@ mod tests {
         assert_eq!(runtime_minutes("1h"), Some(60));
         assert_eq!(runtime_minutes("45"), Some(45));
         assert_eq!(runtime_minutes("soon"), None);
+    }
+
+    #[test]
+    fn direct_links_accept_only_web_links_and_valid_magnets() {
+        use super::parse_direct;
+        use nimbus_domain::StreamSource;
+        let (d, name) = parse_direct("https://cdn.example.com/a/Movie.2020.mkv?x=1").unwrap();
+        assert!(matches!(d.source, StreamSource::Url { .. }));
+        assert_eq!(name, "Movie.2020.mkv");
+        let hash = "0123456789abcdef0123456789ABCDEF01234567";
+        let (d, name) = parse_direct(&format!("magnet:?xt=urn:btih:{hash}&dn=Some+Film&tr=udp%3A%2F%2Ft.example%3A80")).unwrap();
+        match d.source {
+            StreamSource::Torrent { info_hash, trackers, .. } => {
+                assert_eq!(info_hash, hash.to_ascii_lowercase());
+                assert_eq!(trackers.len(), 1);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(name, "Some Film");
+        for bad in ["file:///etc/passwd", "javascript:alert(1)", "ftp://x/y", "magnet:?xt=urn:btih:zz", "magnet:?dn=x", "not a url", ""] {
+            assert!(parse_direct(bad).is_err(), "{bad}");
+        }
     }
 }

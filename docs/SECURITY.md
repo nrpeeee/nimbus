@@ -24,6 +24,7 @@ Responses are size-capped while streaming (manifest 512 KB, catalog 4 MB, meta 8
 
 - **The player's own requests.** mpv opens the final URL itself, resolving its name again, and fetches HLS/DASH variant playlists and segments, which can name other hosts. These are plain GETs whose responses go to the decoder (nothing comes back to the add-on), but a provider could still point them at a local address, or answer mpv's second DNS lookup differently. Closing this would take a filtering proxy between mpv and the network.
 - **Tracker DNS later on.** The engine resolves tracker names again when it announces; a name that answered with a public address at check time could answer with a private one then.
+- **The cast bridge.** Casting hands the TV either the checked URL itself or, when headers or remuxing are needed, a loopback-resolved relay that fetches through the checked client. The relay listens only after a cast starts, on the LAN address facing that TV, and refuses every other peer. FFmpeg is limited to http(s) and HLS protocols, but an HLS playlist's segments can still name other hosts, and FFmpeg resolves those names itself: the same gap as the player's own requests above.
 - **Peers.** BitTorrent peers come from trackers, the DHT and other peers, and can be any address, including on the local network. That is how BitTorrent works; turn torrents off (Settings) if that matters on your network.
 
 ## Playback

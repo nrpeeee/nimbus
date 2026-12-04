@@ -96,6 +96,7 @@ async fn dispatch(ctx: &Ctx, cmd: &str, a: &Value) -> Result<Value, AppError> {
         "install_info" => Ok(json!({"kind": "other", "canSelfUpdate": false})),
         "display_hdr" => Ok(Value::Null),
         "diagnostics_open" => Ok(Value::Null),
+        "sync_open_login_page" => Ok(Value::Null),
         // No casting from a browser dev session: no devices, and nothing to control.
         "start_cast_discovery" => Ok(Value::Null),
         "stop_cast_discovery" => Ok(Value::Null),

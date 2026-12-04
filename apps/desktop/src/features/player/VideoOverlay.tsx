@@ -17,6 +17,7 @@ import { castAvailable, stopCasting, useCast } from './cast'
 import { SubtitleDelay, VolumeControl } from './PlayerControls'
 import { StatsPanel } from './StatsPanel'
 import { EpisodeDrawer } from './EpisodeDrawer'
+import { PausedInfo } from './PausedInfo'
 import { useNextEpisode } from './useNextEpisode'
 import { skip, stateLabel, togglePause } from './controls'
 import { fileToBase64, packVobSub, planSubtitleFiles } from './subtitleFiles'
@@ -71,6 +72,8 @@ export function VideoOverlay() {
 
   const playing = s?.state === 'playing'
   const hidden = idle && playing && !panel && !quality && !castMenu && !drawer
+  // The paused overlay steps aside whenever a panel or the right-hand drawer is open, so they never overlap.
+  const pausedIdle = s?.state === 'paused' && !panel && !quality && !castMenu && !drawer
 
   const leave = useCallback(async () => {
     if (fullscreen) await api.fullscreen(false).catch(() => {})
@@ -101,7 +104,7 @@ export function VideoOverlay() {
       const { s, panel, quality, castMenu, drawer, fullscreen, hasNext, goNext, wake, fail, toggleFullscreen, leave } = keyState.current
       if (!s) return
       const target = e.target as HTMLElement | null
-      if (target?.closest('input,select,textarea')) return
+      if (target?.closest('input,select,textarea,.select')) return
       wake()
       // Space on a focused button presses that button instead of pausing the video.
       if ((e.key === ' ' || e.key === 'k') && target?.closest('button,a,[role="slider"],[role="tab"]')) return
@@ -215,7 +218,7 @@ export function VideoOverlay() {
 
   return (
     // The app shell (with its <main>) isn't drawn in video mode, so the player is the page's main landmark itself.
-    <main className={`vo${hidden ? ' idle' : ''}`} aria-label="Video player" onMouseMove={wake} onClick={onSurfaceClick} onDoubleClick={onSurfaceDouble}>
+    <main className={`vo${hidden ? ' idle' : ''}${pausedIdle ? ' paused-idle' : ''}${drawer ? ' drawer-open' : ''}`} aria-label="Video player" onMouseMove={wake} onClick={onSurfaceClick} onDoubleClick={onSurfaceDouble}>
       <div className="vo-top" {...controlsProps}>
         <button className="icon-btn vo-back" onClick={leave} aria-label="Back" title="Back (Esc)"><Icon.ChevronLeft /></button>
         <div className="vo-title">
@@ -230,17 +233,18 @@ export function VideoOverlay() {
           <button className={`vo-pill${drawer ? ' on' : ''}`} onClick={() => { setPanel(false); setQuality(false); setCastMenu(false); setDrawer((d) => !d) }} aria-expanded={drawer}>
             <Icon.List /> {np.summary.mediaType === 'series' ? 'Episodes' : 'Sources'}
           </button>
-          <button className="icon-btn" onClick={toggleFullscreen} aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'} title={fullscreen ? 'Exit fullscreen (F)' : 'Fullscreen (F)'}>
-            {fullscreen ? <Icon.Shrink /> : <Icon.Expand />}
-          </button>
         </div>
       </div>
       {drawer && np && <EpisodeDrawer np={np} onClose={() => setDrawer(false)} controlsProps={controlsProps} />}
 
 
+      <div className="vo-dim" aria-hidden="true" />
+      {pausedIdle && np && <PausedInfo np={np} />}
+      {pausedIdle && <div className="vo-paused-tag" aria-hidden="true">Paused</div>}
+
       <div className="vo-center">
         {busy && <Spinner />}
-        {!busy && s.state === 'paused' && (
+        {!busy && s.state === 'paused' && !pausedIdle && (
           <div className="vo-bigplay"><Icon.Play /></div>
         )}
         {s.state === 'failed' && (
@@ -326,7 +330,7 @@ export function VideoOverlay() {
           <div className="vo-group">
             <NetMeter s={s} always={stats} />
             <button className={`icon-btn${stats ? ' on' : ''}`} onClick={() => setStats((v) => !v)} aria-label="Playback stats" aria-pressed={stats} title="Playback stats (I)"><Icon.Info /></button>
-            <span className="vo-state" aria-live="polite">{s.state !== 'playing' && stateLabel(s.state)}</span>
+            <span className="vo-state" aria-live="polite">{s.state !== 'playing' && s.state !== 'paused' && stateLabel(s.state)}</span>
             {np && (
               <button className={`icon-btn${quality ? ' on' : ''}`} onClick={() => { setPanel(false); setCastMenu(false); setQuality((q) => !q) }} aria-label="Video quality" aria-expanded={quality} title="Video quality"><Icon.Quality /></button>
             )}

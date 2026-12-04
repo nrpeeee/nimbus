@@ -1,9 +1,10 @@
-use crate::casting::{CastError, SubtitleTrackRequest};
+use crate::casting::CastError;
 use axum::{
     Router,
     body::Body,
-    extract::{Path, State},
+    extract::{ConnectInfo, Path, Request, State},
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
+    middleware::Next,
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -11,7 +12,8 @@ use bytes::{Bytes, BytesMut};
 use futures::stream;
 use if_addrs::{IfAddr, get_if_addrs};
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, SocketAddr};
+use nimbus_security::SafeHttpClient;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -19,16 +21,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 use tokio::process::Command;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock, oneshot};
 use tower_http::cors::{Any, CorsLayer};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
+/// A video the TV may read through the bridge. The address comes from the core, already checked.
 #[derive(Clone)]
 pub struct StreamSession {
     pub upstream_url: String,
     pub headers: HashMap<String, String>,
     pub content_type: Option<String>,
+    /// The torrent engine's loopback address (the only local address a session may use); everything else goes through
+    /// the network policy.
+    pub local: bool,
 }
 
 #[derive(Clone)]
@@ -42,28 +48,37 @@ pub struct RemuxSession {
 }
 
 #[derive(Clone)]
-pub struct SubtitleSession {
-    pub track: SubtitleTrackRequest,
-}
-
-#[derive(Clone)]
 struct BridgeAppState {
     streams: Arc<RwLock<HashMap<String, StreamSession>>>,
     remuxes: Arc<RwLock<HashMap<String, RemuxSession>>>,
-    subtitles: Arc<RwLock<HashMap<String, SubtitleSession>>>,
-    http_client: reqwest::Client,
+    /// Subtitles already converted to WebVTT by the core's checked read: nothing is fetched when the TV asks.
+    subtitles: Arc<RwLock<HashMap<String, String>>>,
+    /// Relays an add-on's link: every redirect hop is checked against the network policy.
+    http: SafeHttpClient,
+    /// For the torrent engine's loopback address only: no redirects, no proxy.
+    local_client: reqwest::Client,
     ffmpeg_path: Option<PathBuf>,
+    /// The only machine the bridge answers: the TV being cast to.
+    peer: Arc<std::sync::RwLock<Option<Ipv4Addr>>>,
+    /// The running FFmpeg of each remux session, so a new request for the same session ends the old process.
+    ffmpeg_jobs: Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>,
 }
 
 pub struct MediaBridge {
-    port: u16,
     state: BridgeAppState,
+    /// Where the bridge listens: the computer's address on the TV's network, and the port.
+    addr: std::sync::Mutex<Option<(Ipv4Addr, u16)>>,
+    server: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl MediaBridge {
-    pub async fn start() -> Result<Self, CastError> {
-        let http_client =
-            reqwest::Client::builder().build().map_err(|e| CastError::MediaBridge(format!("Failed to build HTTP client: {e}")))?;
+    /// Nothing listens until a cast starts ([`Self::listen_for`]).
+    pub async fn start(http: SafeHttpClient) -> Result<Self, CastError> {
+        let local_client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .build()
+            .map_err(|e| CastError::MediaBridge(format!("Failed to build HTTP client: {}", e.without_url())))?;
 
         let ffmpeg_path = resolve_ffmpeg_binary();
         if let Some(ref path) = ffmpeg_path {
@@ -76,10 +91,29 @@ impl MediaBridge {
             streams: Arc::new(RwLock::new(HashMap::new())),
             remuxes: Arc::new(RwLock::new(HashMap::new())),
             subtitles: Arc::new(RwLock::new(HashMap::new())),
-            http_client,
+            http,
+            local_client,
             ffmpeg_path,
+            peer: Arc::new(std::sync::RwLock::new(None)),
+            ffmpeg_jobs: Arc::new(Mutex::new(HashMap::new())),
         };
+        Ok(Self { state, addr: std::sync::Mutex::new(None), server: Mutex::new(None) })
+    }
 
+    /// Start answering on this computer's address on the TV's network, and only to the TV. Called before every load;
+    /// a bridge already listening there keeps its port.
+    pub async fn listen_for(&self, device_ip: Ipv4Addr) -> Result<(), CastError> {
+        let lan_ip = resolve_lan_ipv4_for_target(device_ip)?;
+        *self.state.peer.write().unwrap_or_else(|e| e.into_inner()) = Some(device_ip);
+        let mut server = self.server.lock().await;
+        if server.is_some() && self.addr.lock().map(|a| a.is_some_and(|(ip, _)| ip == lan_ip)).unwrap_or(false) {
+            return Ok(());
+        }
+        if let Some(old) = server.take() {
+            old.abort();
+        }
+
+        let state = self.state.clone();
         let cors = CorsLayer::new()
             .allow_origin(Any)
             .allow_methods([Method::GET, Method::HEAD, Method::OPTIONS])
@@ -90,69 +124,108 @@ impl MediaBridge {
             .route("/stream/{session_id}", get(proxy_stream_handler).head(proxy_stream_handler))
             .route("/remux/{file}", get(remux_stream_handler).head(remux_stream_handler))
             .route("/subtitles/{file}", get(subtitle_handler))
+            .layer(axum::middleware::from_fn_with_state(state.clone(), only_the_cast_device))
             .layer(cors)
-            .with_state(state.clone());
+            .with_state(state);
 
-        let listener = TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], 0)))
+        // The LAN address only: not reachable from other interfaces, and not from loopback.
+        let listener = TcpListener::bind(SocketAddr::from((lan_ip, 0)))
             .await
             .map_err(|e| CastError::MediaBridge(format!("Failed to bind media bridge: {e}")))?;
 
         let port = listener.local_addr()?.port();
-        info!(port, "Chromecast LAN media bridge listening");
+        info!(%lan_ip, port, "Chromecast LAN media bridge listening");
 
-        tokio::spawn(async move {
-            if let Err(err) = axum::serve(listener, router).await {
+        *server = Some(tokio::spawn(async move {
+            if let Err(err) = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await {
                 warn!(error = %err, "Chromecast LAN media bridge exited with error");
             }
-        });
+        }));
+        *self.addr.lock().unwrap_or_else(|e| e.into_inner()) = Some((lan_ip, port));
+        Ok(())
+    }
 
-        Ok(Self { port, state })
+    /// Stop listening and forget which device was allowed.
+    pub async fn shutdown(&self) {
+        self.clear_sessions().await;
+        if let Some(task) = self.server.lock().await.take() {
+            task.abort();
+        }
+        *self.addr.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.state.peer.write().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    fn base_url(&self) -> Result<String, CastError> {
+        let (ip, port) = (*self.addr.lock().unwrap_or_else(|e| e.into_inner())).ok_or_else(|| CastError::MediaBridge("The media bridge isn't listening".into()))?;
+        Ok(format!("http://{ip}:{port}"))
     }
 
     pub fn is_ffmpeg_available(&self) -> bool {
         self.state.ffmpeg_path.is_some()
     }
 
-    pub async fn register_stream(&self, session: StreamSession) -> String {
+    pub async fn register_stream(&self, session: StreamSession) -> Result<String, CastError> {
+        check_upstream(&session.upstream_url)?;
         let session_id = Uuid::new_v4().to_string();
         self.state.streams.write().await.insert(session_id.clone(), session);
-        session_id
+        Ok(session_id)
     }
 
     pub async fn register_remux(&self, session: RemuxSession) -> Result<String, CastError> {
         if self.state.ffmpeg_path.is_none() {
             return Err(CastError::MediaBridge("FFmpeg binary not found (set NIMBUS_FFMPEG or place ffmpeg in PATH)".into()));
         }
+        check_upstream(&session.upstream_url)?;
         let session_id = Uuid::new_v4().to_string();
         self.state.remuxes.write().await.insert(session_id.clone(), session);
         Ok(session_id)
     }
 
-    pub async fn register_subtitle(&self, track: SubtitleTrackRequest) -> String {
+    /// Keep a subtitle, already converted to WebVTT, for the TV to fetch.
+    pub async fn register_subtitle(&self, vtt: String) -> String {
         let session_id = Uuid::new_v4().to_string();
-        self.state.subtitles.write().await.insert(session_id.clone(), SubtitleSession { track });
+        self.state.subtitles.write().await.insert(session_id.clone(), vtt);
         session_id
     }
 
-    pub fn stream_url_for(&self, target_device_ip: Ipv4Addr, session_id: &str) -> Result<String, CastError> {
-        let lan_ip = resolve_lan_ipv4_for_target(target_device_ip)?;
-        Ok(format!("http://{}:{}/stream/{}", lan_ip, self.port, session_id))
+    pub fn stream_url(&self, session_id: &str) -> Result<String, CastError> {
+        Ok(format!("{}/stream/{}", self.base_url()?, session_id))
     }
 
-    pub fn remux_url_for(&self, target_device_ip: Ipv4Addr, session_id: &str) -> Result<String, CastError> {
-        let lan_ip = resolve_lan_ipv4_for_target(target_device_ip)?;
-        Ok(format!("http://{}:{}/remux/{}.mp4", lan_ip, self.port, session_id))
+    pub fn remux_url(&self, session_id: &str) -> Result<String, CastError> {
+        Ok(format!("{}/remux/{}.mp4", self.base_url()?, session_id))
     }
 
-    pub fn subtitle_url_for(&self, target_device_ip: Ipv4Addr, session_id: &str) -> Result<String, CastError> {
-        let lan_ip = resolve_lan_ipv4_for_target(target_device_ip)?;
-        Ok(format!("http://{}:{}/subtitles/{}.vtt", lan_ip, self.port, session_id))
+    pub fn subtitle_url(&self, session_id: &str) -> Result<String, CastError> {
+        Ok(format!("{}/subtitles/{}.vtt", self.base_url()?, session_id))
     }
 
+    /// Forget every session and end the FFmpeg processes still running for them.
     pub async fn clear_sessions(&self) {
         self.state.streams.write().await.clear();
         self.state.remuxes.write().await.clear();
         self.state.subtitles.write().await.clear();
+        for (_, stop) in self.state.ffmpeg_jobs.lock().await.drain() {
+            let _ = stop.send(());
+        }
+    }
+}
+
+/// Only http(s) addresses may be relayed or handed to FFmpeg: no `file:`, `concat:` or other inputs.
+fn check_upstream(url: &str) -> Result<(), CastError> {
+    let ok = url::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
+    if ok { Ok(()) } else { Err(CastError::MediaBridge("Only http and https links can be cast".into())) }
+}
+
+/// Answers only the TV that is being cast to; anything else on the network gets 403.
+async fn only_the_cast_device(State(state): State<BridgeAppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request, next: Next) -> Response {
+    let allowed = *state.peer.read().unwrap_or_else(|e| e.into_inner());
+    match (allowed, peer.ip()) {
+        (Some(a), IpAddr::V4(p)) if a == p => next.run(req).await,
+        _ => {
+            debug!(%peer, "media bridge refused a request from another machine");
+            StatusCode::FORBIDDEN.into_response()
+        }
     }
 }
 
@@ -250,7 +323,7 @@ async fn remux_stream_handler(Path(file): Path<String>, State(state): State<Brid
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    if !session.headers.is_empty() && (session.upstream_url.starts_with("http://") || session.upstream_url.starts_with("https://")) {
+    if !session.headers.is_empty() {
         let mut raw_headers = String::new();
         for (k, v) in &session.headers {
             raw_headers.push_str(k);
@@ -265,6 +338,8 @@ async fn remux_stream_handler(Path(file): Path<String>, State(state): State<Brid
         cmd.args(["-ss", &format!("{pos:.3}")]);
     }
 
+    // Only network inputs: FFmpeg also reads local files and `concat:`/`file:` inputs, and a playlist can name them.
+    cmd.args(["-protocol_whitelist", "http,https,tcp,tls,crypto,hls"]);
     cmd.args(["-i", &session.upstream_url]);
 
     // Map primary video + optional primary audio; drop embedded PGS/ASS tracks that break MP4 muxing
@@ -286,7 +361,7 @@ async fn remux_stream_handler(Path(file): Path<String>, State(state): State<Brid
         Ok(c) => c,
         Err(e) => {
             warn!(%session_id, error = %e, "Failed to spawn FFmpeg remux process");
-            return (StatusCode::BAD_GATEWAY, format!("Failed to start FFmpeg remux: {e}")).into_response();
+            return (StatusCode::BAD_GATEWAY, "Failed to start FFmpeg remux").into_response();
         }
     };
 
@@ -300,21 +375,38 @@ async fn remux_stream_handler(Path(file): Path<String>, State(state): State<Brid
     let hung_up = Arc::new(AtomicBool::new(false));
     let at_eof = Arc::new(AtomicBool::new(false));
     let hang_up_guard = HangUpGuard { hung_up: hung_up.clone(), at_eof: at_eof.clone() };
+    // One FFmpeg per session: a new request for it (the TV re-probing, a seek) ends the one still running, and so does
+    // stopping the cast. Dropping `child` kills the process (kill_on_drop).
+    let (stop_tx, stop_rx) = oneshot::channel::<()>();
+    if let Some(old) = state.ffmpeg_jobs.lock().await.insert(session_id.to_string(), stop_tx) {
+        let _ = old.send(());
+    }
     tokio::spawn(async move {
-        let mut err_buf = Vec::new();
-        if let Some(mut se) = stderr {
-            let _ = se.read_to_end(&mut err_buf).await;
-        }
-        if let Ok(status) = child.wait().await
-            && !status.success()
-        {
-            let msg = String::from_utf8_lossy(&err_buf);
-            let trimmed = msg.trim();
-            if hung_up.load(Ordering::Relaxed) {
-                // FFmpeg can't write once the TV has closed the stream, which is how every stop and seek ends.
-                info!(session_id = %sid_log, "Chromecast closed the remux stream");
-            } else if !trimmed.is_empty() {
-                warn!(session_id = %sid_log, %status, stderr = trimmed, "FFmpeg remux exited with error");
+        let run = async move {
+            let mut err_buf = Vec::new();
+            if let Some(mut se) = stderr {
+                let _ = se.read_to_end(&mut err_buf).await;
+            }
+            (child.wait().await, err_buf)
+        };
+        tokio::select! {
+            (status, err_buf) = run => {
+                if let Ok(status) = status
+                    && !status.success()
+                {
+                    let msg = String::from_utf8_lossy(&err_buf);
+                    let trimmed = msg.trim();
+                    if hung_up.load(Ordering::Relaxed) {
+                        // FFmpeg can't write once the TV has closed the stream, which is how every stop and seek ends.
+                        info!(session_id = %sid_log, "Chromecast closed the remux stream");
+                    } else if !trimmed.is_empty() {
+                        // FFmpeg's own message can quote the input address, token included.
+                        warn!(session_id = %sid_log, %status, stderr = %redact_urls(trimmed), "FFmpeg remux exited with error");
+                    }
+                }
+            }
+            _ = stop_rx => {
+                info!(session_id = %sid_log, "Ended the FFmpeg remux of a cast that was replaced or stopped");
             }
         }
     });
@@ -366,31 +458,32 @@ async fn proxy_stream_handler(
         return (StatusCode::NOT_FOUND, "Unknown stream session").into_response();
     };
 
-    let reqwest_method = if method == Method::HEAD { reqwest::Method::HEAD } else { reqwest::Method::GET };
-
-    let mut upstream_req = state.http_client.request(reqwest_method, &session.upstream_url);
-
-    for (k, v) in &session.headers {
-        upstream_req = upstream_req.header(k, v);
+    let range = req_headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    let if_range = req_headers.get(header::IF_RANGE).and_then(|v| v.to_str().ok());
+    if let Some(r) = range {
+        debug!(%session_id, range = r, "Forwarding Range request to upstream stream");
     }
 
-    if let Some(range) = req_headers.get(header::RANGE)
-        && let Ok(range_str) = range.to_str()
-    {
-        debug!(%session_id, range = range_str, "Forwarding Range request to upstream stream");
-        upstream_req = upstream_req.header(reqwest::header::RANGE, range_str);
-    }
-    if let Some(if_range) = req_headers.get(header::IF_RANGE)
-        && let Ok(val_str) = if_range.to_str()
-    {
-        upstream_req = upstream_req.header(reqwest::header::IF_RANGE, val_str);
-    }
-
-    let upstream_resp = match upstream_req.send().await {
+    // A HEAD is answered from a GET whose body is dropped: the checked client only issues GETs.
+    let upstream_resp = if session.local {
+        let mut req = state.local_client.get(&session.upstream_url);
+        if let Some(r) = range {
+            req = req.header(reqwest::header::RANGE, r);
+        }
+        if let Some(r) = if_range {
+            req = req.header(reqwest::header::IF_RANGE, r);
+        }
+        req.send().await.map_err(|e| e.without_url().to_string())
+    } else {
+        let headers: Vec<(String, String)> = session.headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        state.http.open_stream(&session.upstream_url, &headers, range, if_range).await.map(|(_, r)| r).map_err(|e| e.to_string())
+    };
+    let upstream_resp = match upstream_resp {
         Ok(resp) => resp,
         Err(e) => {
-            warn!(%session_id, error = %e, "Upstream stream request failed");
-            return (StatusCode::BAD_GATEWAY, format!("Upstream stream error: {e}")).into_response();
+            // Neither the log nor the answer to the LAN carries the link: its path or query can hold an access token.
+            warn!(%session_id, error = %redact_urls(&e), "Upstream stream request failed");
+            return (StatusCode::BAD_GATEWAY, "Upstream stream error").into_response();
         }
     };
 
@@ -423,21 +516,14 @@ async fn proxy_stream_handler(
 async fn subtitle_handler(Path(file): Path<String>, State(state): State<BridgeAppState>) -> Response {
     let session_id = file.strip_suffix(".vtt").unwrap_or(&file);
 
-    let sub_session = {
+    let vtt = {
         let guard = state.subtitles.read().await;
         guard.get(session_id).cloned()
     };
 
-    let Some(sub_session) = sub_session else {
+    let Some(vtt) = vtt else {
         return (StatusCode::NOT_FOUND, "Unknown subtitle session").into_response();
     };
-
-    let raw_text = match load_subtitle_raw(&state.http_client, &sub_session.track.source).await {
-        Ok(txt) => txt,
-        Err(e) => return (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
-    };
-
-    let vtt = convert_to_webvtt(&raw_text);
 
     let mut headers = HeaderMap::new();
     headers.insert(HeaderName::from_static("content-type"), HeaderValue::from_static("text/vtt; charset=utf-8"));
@@ -445,14 +531,12 @@ async fn subtitle_handler(Path(file): Path<String>, State(state): State<BridgeAp
     (StatusCode::OK, headers, vtt).into_response()
 }
 
-async fn load_subtitle_raw(client: &reqwest::Client, source: &str) -> Result<String, CastError> {
-    if source.starts_with("http://") || source.starts_with("https://") {
-        let resp = client.get(source).send().await.map_err(|e| CastError::Subtitle(format!("Failed to download subtitle: {e}")))?;
-        resp.text().await.map_err(|e| CastError::Subtitle(format!("Failed to decode subtitle body: {e}")))
-    } else {
-        let path = PathBuf::from(source);
-        tokio::fs::read_to_string(&path).await.map_err(|e| CastError::Subtitle(format!("Failed to read subtitle file: {e}")))
-    }
+/// `text` with every http(s) address in it reduced to its host, for logs.
+fn redact_urls(text: &str) -> String {
+    text.split_whitespace()
+        .map(|w| if w.starts_with("http://") || w.starts_with("https://") { nimbus_security::redact_url(w.trim_end_matches([',', ';', ')', '"', '\''])) } else { w.to_string() })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub fn convert_to_webvtt(input: &str) -> String {

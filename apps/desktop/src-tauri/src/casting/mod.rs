@@ -86,21 +86,13 @@ pub struct CastDevice {
     pub port: u16,
 }
 
+/// What to cast. The page never names an address: `Current` means the video the player has open, whose link the core
+/// checks and hands over itself (`AppCore::cast_media`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-// `rename_all` alone renames only the variants; the fields inside them (`local_stream_url`, `force_proxy`,
-// `video_id`) need `rename_all_fields`, or the page's `localStreamUrl` is rejected as a missing field.
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum CastSource {
-    /// Public HTTP/HTTPS, HLS (.m3u8), or DASH (.mpd) URL
-    DirectUrl {
-        url: String,
-        #[serde(default)]
-        headers: HashMap<String, String>,
-        #[serde(default)]
-        force_proxy: bool,
-    },
-    /// Local HTTP stream URL exposed by librqbit (e.g. http://127.0.0.1:3030/torrents/0/stream/0)
-    LocalTorrentStream { local_stream_url: String },
+    /// The video that is playing now.
+    Current,
     /// YouTube video ID (cast directly to receiver app 233637DE)
     YouTube { video_id: String },
 }
@@ -108,7 +100,8 @@ pub enum CastSource {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubtitleTrackRequest {
-    /// Local filesystem path (.srt, .vtt, .ass) or remote HTTP(S) URL
+    /// The file or link of an external subtitle the player has loaded (as its track list shows). The core refuses
+    /// anything else, so this can't be used to read other files or addresses.
     pub source: String,
     #[serde(default = "default_sub_lang")]
     pub language: String,
@@ -179,13 +172,13 @@ pub struct CastState {
 }
 
 impl CastState {
-    pub async fn new() -> Result<Self, CastError> {
+    pub async fn new(http: nimbus_security::SafeHttpClient) -> Result<Self, CastError> {
         // Install rustls ring CryptoProvider once for the entire process
         let _ = rustls::crypto::ring::default_provider().install_default();
 
         let trust_anchors = Arc::new(device_auth::AuthTrustAnchors::from_pem_bytes(include_bytes!("../../certs/cast_root_cas.pem"))?);
 
-        let bridge = MediaBridge::start().await?;
+        let bridge = MediaBridge::start(http).await?;
         Ok(Self {
             devices: Arc::new(RwLock::new(HashMap::new())),
             discovery: Mutex::new(None),

@@ -16,6 +16,8 @@ const MAX_REDIRECTS: usize = 5;
 #[derive(Clone)]
 pub struct SafeHttpClient {
     inner: reqwest::Client,
+    /// The same restrictions, without a limit on the whole request: for a video that is read for hours.
+    stream: reqwest::Client,
     policy: SharedPolicy,
 }
 
@@ -70,18 +72,24 @@ impl SafeHttpClient {
     }
 
     pub fn with_timeouts(policy: SharedPolicy, connect: Duration, total: Duration) -> Self {
-        let inner = reqwest::Client::builder()
-            // Redirects are followed by hand so each hop is validated.
-            .redirect(reqwest::redirect::Policy::none())
-            // A proxy would resolve names itself and defeat the DNS check.
-            .no_proxy()
-            .dns_resolver(Arc::new(PolicyResolver { policy: policy.clone() }))
-            .connect_timeout(connect)
-            .timeout(total)
-            .user_agent(concat!("nimbus-media/", env!("CARGO_PKG_VERSION")))
+        let build = |total: Option<Duration>| {
+            let b = reqwest::Client::builder()
+                // Redirects are followed by hand so each hop is validated.
+                .redirect(reqwest::redirect::Policy::none())
+                // A proxy would resolve names itself and defeat the DNS check.
+                .no_proxy()
+                .dns_resolver(Arc::new(PolicyResolver { policy: policy.clone() }))
+                .connect_timeout(connect)
+                .user_agent(concat!("nimbus-media/", env!("CARGO_PKG_VERSION")));
+            match total {
+                Some(t) => b.timeout(t),
+                // A stalled connection still ends: no data for this long.
+                None => b.read_timeout(Duration::from_secs(30)),
+            }
             .build()
-            .expect("reqwest client builds with static configuration");
-        Self { inner, policy }
+            .expect("reqwest client builds with static configuration")
+        };
+        Self { inner: build(Some(total)), stream: build(None), policy }
     }
 
     pub fn policy(&self) -> &SharedPolicy {
@@ -102,6 +110,33 @@ impl SafeHttpClient {
         let content_type = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_owned);
         let bytes = read_limited(resp, max_bytes, &final_url).await?;
         Ok(FetchedBytes { final_url, content_type, bytes })
+    }
+
+    /// Open a long download (a video being relayed to another device): follows redirects like [`Self::fetch`], checking
+    /// every hop, but has no limit on the whole transfer and hands back the response to read as it arrives. `headers`
+    /// get the usual provider-header checks; `range` and `if_range` are passed on as given.
+    pub async fn open_stream(
+        &self,
+        raw: &str,
+        headers: &[(String, String)],
+        range: Option<&str>,
+        if_range: Option<&str>,
+    ) -> Result<(Url, reqwest::Response), SecurityError> {
+        let mut map = HeaderMap::new();
+        for (k, v) in headers {
+            let (name, value) = crate::validate_header(k, v)?;
+            let hname = HeaderName::from_bytes(name.as_bytes()).map_err(|_| SecurityError::InvalidHeader(k.clone()))?;
+            let hvalue = HeaderValue::from_str(&value).map_err(|_| SecurityError::InvalidHeader(k.clone()))?;
+            map.insert(hname, hvalue);
+        }
+        if let Some(r) = range {
+            map.insert(RANGE, HeaderValue::from_str(r).map_err(|_| SecurityError::InvalidHeader("range".into()))?);
+        }
+        if let Some(r) = if_range {
+            map.insert(reqwest::header::IF_RANGE, HeaderValue::from_str(r).map_err(|_| SecurityError::InvalidHeader("if-range".into()))?);
+        }
+        let (url, resp, _) = self.send_following_on(&self.stream, raw, map, None).await?;
+        Ok((url, resp))
     }
 
     pub async fn get_json<T: DeserializeOwned>(&self, raw: &str, max_bytes: usize) -> Result<(Url, T), SecurityError> {
@@ -203,6 +238,16 @@ impl SafeHttpClient {
     async fn send_following(
         &self,
         raw: &str,
+        headers: HeaderMap,
+        timeout: Option<Duration>,
+    ) -> Result<(Url, reqwest::Response, HeaderMap), SecurityError> {
+        self.send_following_on(&self.inner, raw, headers, timeout).await
+    }
+
+    async fn send_following_on(
+        &self,
+        client: &reqwest::Client,
+        raw: &str,
         mut headers: HeaderMap,
         timeout: Option<Duration>,
     ) -> Result<(Url, reqwest::Response, HeaderMap), SecurityError> {
@@ -211,7 +256,7 @@ impl SafeHttpClient {
         let began = std::time::Instant::now();
         for _ in 0..=MAX_REDIRECTS {
             tracing::debug!(url = %redact_url(url.as_str()), "GET");
-            let mut request = self.inner.get(url.clone()).headers(headers.clone());
+            let mut request = client.get(url.clone()).headers(headers.clone());
             if let Some(total) = timeout {
                 // What is left of the whole budget, not a fresh allowance for every hop.
                 let left = total.checked_sub(began.elapsed()).filter(|d| !d.is_zero());

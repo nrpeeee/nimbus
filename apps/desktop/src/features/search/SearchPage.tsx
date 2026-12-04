@@ -13,7 +13,6 @@ import * as Icon from '../../components/Icons'
 /** Settings sections the search can jump to, with the words each answers to. */
 const SETTINGS: [tab: string, label: string, keywords: string][] = [
   ['general', 'General', 'theme appearance dark light profiles interface size'],
-  ['previews', 'Previews', 'trailer autoplay muted sound preview'],
   ['playback', 'Playback', 'quality resolution autoplay next episode watched quick play sources torrent'],
   ['subtitles', 'Subtitles', 'captions font size color outline delay'],
   ['audio', 'Audio', 'sound language downmix stereo device output leveling'],
@@ -151,6 +150,7 @@ export function SearchPage() {
       {results && (
         <>
           <span className="sr-only" role="status">{searching ? 'Searching your add-ons' : nothing ? 'No matches' : 'Results updated'}</span>
+          {titles.length > 0 && <div className="section-title search-titles"><h2>Movies & series</h2><span className="sub">{titles.length} result{titles.length === 1 ? '' : 's'}</span></div>}
           {searching && titles.length === 0 ? <SkeletonGrid count={12} /> : grid}
           {results.addons.length > 0 && (
             <section className="section search-more">

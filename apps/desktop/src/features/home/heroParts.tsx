@@ -1,21 +1,17 @@
 import { useState, type ReactNode } from 'react'
 import type { MediaType } from '../../services/types'
 import { artUrl } from '../../services/artwork'
-import { setPreviews, useUserLists } from '../../services/userLists'
-import * as Icon from '../../components/Icons'
 
 /** Pieces shared by the Home hero and the title page, so both read the same top to bottom. */
 
 const KIND: Partial<Record<MediaType, string>> = { movie: 'Movie', series: 'Series', channel: 'Channel', tv: 'TV' }
 
-/** The small label above the logo: "Nimbus series". */
-export function HeroKicker({ type }: { type: MediaType }) {
-  return (
-    <div className="hero-kicker">
-      <span className="kicker-mark" aria-hidden="true" />
-      Nimbus {(KIND[type] ?? 'Title').toLowerCase()}
-    </div>
-  )
+/** The small label above the logo, from the title's own metadata: "Series · Drama". */
+export function HeroKicker({ type, genre }: { type: MediaType; genre?: string | null }) {
+  const kind = KIND[type]
+  const parts = [kind, genre].filter((x): x is string => !!x && x.trim() !== '')
+  if (parts.length === 0) return null
+  return <div className="hero-kicker">{parts.join(' · ')}</div>
 }
 
 /**
@@ -61,27 +57,4 @@ export function HeroMeta({ rating, items, status }: { rating?: number | null; it
 export function HeroGenres({ genres }: { genres: string[] }) {
   if (genres.length === 0) return null
   return <div className="hero-genres">{genres.slice(0, 4).join(' · ')}</div>
-}
-
-/**
- * The right edge of a hero: the preview sound toggle (it sets "Start previews muted", which trailer previews follow
- * when an add-on supplies one) and the age rating when the metadata has it.
- */
-export function HeroSide({ age, children }: { age?: string | null; children?: ReactNode }) {
-  const { previews } = useUserLists()
-  return (
-    <div className="hero-side">
-      {children}
-      <button
-        className="icon-btn round glass"
-        aria-pressed={!previews.muted}
-        aria-label={previews.muted ? 'Previews start muted. Turn preview sound on' : 'Preview sound is on. Mute previews'}
-        title={previews.muted ? 'Previews muted' : 'Preview sound on'}
-        onClick={() => setPreviews({ muted: !previews.muted })}
-      >
-        {previews.muted ? <Icon.VolumeX /> : <Icon.Volume />}
-      </button>
-      {age && <span className="age-badge">{age}</span>}
-    </div>
-  )
 }

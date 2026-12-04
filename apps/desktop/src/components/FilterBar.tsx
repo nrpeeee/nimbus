@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { MediaSummary } from '../services/types'
 import { Popover } from './Popover'
 import * as Icon from './Icons'
+import { Select } from './Select'
 
 export interface Filters {
   text: string
@@ -103,13 +104,13 @@ export function FilterBar({
 
   const year = (
       <Field label="Year" htmlFor={`${inputId}-year`}>
-        <span className="fb-select">
-          <select id={`${inputId}-year`} value={draft.year ?? ''} onChange={(e) => set({ year: e.target.value || null })}>
-            <option value="">{order === 'library' ? 'Choose year' : 'Year'}</option>
-            {DECADES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-          </select>
-          <Icon.ChevronDown />
-        </span>
+        <Select
+          id={`${inputId}-year`}
+          className={`fb-select${draft.year ? ' set' : ''}`}
+          value={draft.year ?? ''}
+          onChange={(v) => set({ year: v || null })}
+          options={[{ value: '', label: 'Any year' }, ...DECADES.map(([id, label]) => ({ value: id, label }))]}
+        />
       </Field>
   )
   const genre = (
@@ -146,13 +147,13 @@ export function FilterBar({
   )
   const rating = (
       <Field label="IMDb rating" htmlFor={`${inputId}-rating`}>
-        <span className="fb-select">
-          <select id={`${inputId}-rating`} value={draft.rating ?? ''} onChange={(e) => set({ rating: e.target.value ? Number(e.target.value) : null })}>
-            <option value="">IMDb rating</option>
-            {RATINGS.map((r) => <option key={r} value={r}>{r}+</option>)}
-          </select>
-          <Icon.ChevronDown />
-        </span>
+        <Select
+          id={`${inputId}-rating`}
+          className={`fb-select${draft.rating !== null ? ' set' : ''}`}
+          value={draft.rating === null ? '' : String(draft.rating)}
+          onChange={(v) => set({ rating: v ? Number(v) : null })}
+          options={[{ value: '', label: 'Any rating' }, ...RATINGS.map((r) => ({ value: String(r), label: `IMDb ${r}+` }))]}
+        />
       </Field>
   )
 
@@ -184,12 +185,7 @@ export function FilterBar({
       </Field>
       {catalog && catalog.options.length > 1 && (
         <Field label="Catalog" htmlFor={`${inputId}-catalog`}>
-          <span className="fb-select fb-catalog">
-            <select id={`${inputId}-catalog`} value={catalog.value} onChange={(e) => catalog.onChange(e.target.value)}>
-              {catalog.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </select>
-            <Icon.ChevronDown />
-          </span>
+          <Select id={`${inputId}-catalog`} className="fb-select fb-catalog" value={catalog.value} onChange={catalog.onChange} options={catalog.options} />
         </Field>
       )}
       {year}

@@ -70,9 +70,8 @@ export function stopDiscovery(): void {
 export async function castTo(device: CastDevice, np: NowPlayingInfo, positionMs: number): Promise<void> {
   attach()
   const target = await api.castTarget()
-  const source: CastSource = target.torrent
-    ? { localTorrentStream: { localStreamUrl: target.url } }
-    : { directUrl: { url: target.url, headers: target.headers } }
+  // No address is sent: the app resolves the playing video's link and headers itself and checks them.
+  const source: CastSource = 'current'
   const title = np.videoTitle ? `${np.summary.name} — ${np.videoTitle}` : np.summary.name
   const poster = np.summary.poster && /^https?:/i.test(np.summary.poster) ? np.summary.poster : undefined
   // The subtitle on screen, if it came from a file or link (those the TV can be handed; ones inside the video can't be).

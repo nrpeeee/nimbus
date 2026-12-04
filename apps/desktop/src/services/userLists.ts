@@ -1,9 +1,10 @@
 import { useSyncExternalStore } from 'react'
+import { api } from './api'
 import type { MediaSummary } from './types'
 
 /**
- * Things the core doesn't store yet, kept per profile on this device: your own star ratings, named collections,
- * featured titles you skipped on Home, and how trailer previews behave. Everything the core does store (saved titles,
+ * Things the core doesn't store yet, kept per profile in the core (in the profile's own database, behind its PIN): your own star ratings, named collections,
+ * featured titles you skipped on Home. Everything the core does store (saved titles,
  * progress, history) still comes from the API; this only adds to it.
  */
 export interface RatedTitle { stars: number; at: number; summary: MediaSummary }
@@ -13,55 +14,95 @@ export interface UserLists {
   collections: Collection[]
   /** Featured titles skipped on Home, with when, so they come back after a while. */
   skipped: Record<string, number>
-  previews: { autoplay: boolean; muted: boolean }
 }
 
-const EMPTY: UserLists = { ratings: {}, collections: [], skipped: {}, previews: { autoplay: false, muted: true } }
+const EMPTY: UserLists = { ratings: {}, collections: [], skipped: {} }
 const SKIP_FOR_MS = 7 * 24 * 3600_000
 
 export const titleKey = (t: Pick<MediaSummary, 'mediaType' | 'id'>) => `${t.mediaType}/${t.id}`
 
 let profile = 'default'
-let state: UserLists = load(profile)
+let state: UserLists = EMPTY
 const listeners = new Set<() => void>()
+/** Moves on with every profile change, so a slow load or save for the profile left behind is dropped. */
+let epoch = 0
 
-function storageKey(p: string) {
-  return `nimbus.lists.${p}`
+/** Where these lived before the core kept them (this browser only, readable without the profile's PIN). */
+const legacyKey = (p: string) => `nimbus.lists.${p}`
+
+function parse(raw: unknown): UserLists {
+  const v = (raw && typeof raw === 'object' ? raw : {}) as Partial<UserLists>
+  return {
+    ratings: v.ratings ?? {},
+    collections: Array.isArray(v.collections) ? v.collections : [],
+    skipped: v.skipped ?? {},
+  }
 }
 
-function load(p: string): UserLists {
+function readLegacy(p: string): UserLists | null {
   try {
-    const raw = localStorage.getItem(storageKey(p))
-    if (!raw) return EMPTY
-    const v = JSON.parse(raw) as Partial<UserLists>
-    return {
-      ratings: v.ratings ?? {},
-      collections: Array.isArray(v.collections) ? v.collections : [],
-      skipped: v.skipped ?? {},
-      previews: { ...EMPTY.previews, ...(v.previews ?? {}) },
-    }
+    const raw = localStorage.getItem(legacyKey(p))
+    return raw ? parse(JSON.parse(raw)) : null
   } catch {
-    return EMPTY
+    return null
   }
+}
+
+function dropLegacy(p: string) {
+  try {
+    localStorage.removeItem(legacyKey(p))
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function notify() {
+  listeners.forEach((l) => l())
+}
+
+/** Saved at once through the core, into the active profile's own database (so its PIN protects them). A change is a
+ * click, not a stream, so there is nothing to batch, and nothing waits around to land in the wrong profile after a switch. */
+function save() {
+  api.userListsSet(state).catch((e) => console.warn('lists not saved', e))
 }
 
 function commit(next: UserLists) {
   state = next
+  notify()
+  save()
+}
+
+async function loadFor(p: string, mine: number) {
   try {
-    localStorage.setItem(storageKey(profile), JSON.stringify(next))
-  } catch {
-    /* storage full or unavailable: keep it for this session */
+    const stored = await api.userListsGet()
+    if (mine !== epoch) return
+    if (stored) {
+      state = parse(stored)
+      dropLegacy(p)
+    } else {
+      // First run since they moved to the core: bring over what this browser kept, then forget that copy.
+      const old = readLegacy(p)
+      if (old) {
+        state = old
+        await api.userListsSet(old)
+        dropLegacy(p)
+      }
+    }
+    if (mine === epoch) notify()
+  } catch (e) {
+    console.warn('lists not loaded', e)
   }
-  listeners.forEach((l) => l())
 }
 
 /** Called when the active profile is known or changes. */
 export function setListsProfile(id: string | null | undefined) {
   const p = id || 'default'
-  if (p === profile) return
+  if (p === profile && epoch > 0) return
   profile = p
-  state = load(p)
-  listeners.forEach((l) => l())
+  epoch += 1
+  state = EMPTY
+  notify()
+  void loadFor(p, epoch)
 }
 
 const subscribe = (l: () => void) => {
@@ -90,10 +131,6 @@ export function skipFeatured(m: MediaSummary) {
 export function isSkipped(lists: UserLists, m: Pick<MediaSummary, 'mediaType' | 'id'>) {
   const at = lists.skipped[titleKey(m)]
   return at !== undefined && Date.now() - at < SKIP_FOR_MS
-}
-
-export function setPreviews(patch: Partial<UserLists['previews']>) {
-  commit({ ...state, previews: { ...state.previews, ...patch } })
 }
 
 export function createCollection(name: string): string {

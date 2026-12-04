@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-play-direct"
+description = "Enables the play_direct command without any pre-configured scope."
+commands.allow = ["play_direct"]
+
+[[permission]]
+identifier = "deny-play-direct"
+description = "Denies the play_direct command without any pre-configured scope."
+commands.deny = ["play_direct"]

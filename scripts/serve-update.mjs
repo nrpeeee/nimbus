@@ -11,7 +11,12 @@ const port = Number(process.argv[3] ?? 8765)
 
 http
   .createServer((req, res) => {
-    const name = decodeURIComponent((req.url ?? '').split('?')[0]).replace(/^\/+/, '')
+    let name
+    try {
+      name = decodeURIComponent((req.url ?? '').split('?')[0]).replace(/^\/+/, '')
+    } catch {
+      return void res.writeHead(400).end() // a stray "%" in the path
+    }
     if (!name || name.includes('..') || name.includes('/') || name.includes('\\')) return void res.writeHead(400).end()
     const file = join(dir, name)
     console.log(new Date().toISOString(), req.method, req.url)

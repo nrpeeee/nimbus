@@ -4,9 +4,9 @@ import { api, isAppError } from '../../services/api'
 import { episodeLabel, fmtDate, fmtTime, pct } from '../../services/format'
 import type { MediaType, PlayableRef, Video } from '../../services/types'
 import { useAppEvents, useAsync, usePlaybackSession, usePlayerActions, useSettings, useBusyToast, useToast } from '../../app/state'
-import { Art, DetailsSkeleton, ErrorNotice, Row, Spinner } from '../../components/ui'
+import { Art, DetailsSkeleton, ErrorNotice, Spinner } from '../../components/ui'
 import { CollectionButton, RateButton } from '../../components/TitleActions'
-import { ClearLogo, HeroGenres, HeroKicker, HeroMeta, HeroSide } from '../home/heroParts'
+import { ClearLogo, HeroKicker, HeroMeta } from '../home/heroParts'
 import { Popover } from '../../components/Popover'
 import { WideCard } from '../../components/Cards'
 import * as Icon from '../../components/Icons'
@@ -14,6 +14,7 @@ import { SourcesDrawer } from './SourcesDrawer'
 import { artUrl, useArtwork } from '../../services/artwork'
 import { useAmbient } from '../../services/ambient'
 import { addTitles } from '../../services/titleIndex'
+import { Select } from '../../components/Select'
 
 interface DrawerState { target: PlayableRef; title: string; subtitle?: string | null }
 
@@ -110,8 +111,13 @@ export function DetailsPage() {
     autoPlayed.current = true
     const next = new URLSearchParams(params)
     next.delete('play')
+    next.delete('v')
     setParams(next, { replace: true })
-    const t = mainTarget()
+    // ?v=<videoId> (a Continue Watching card's "Next episode") plays that episode instead of the resume point.
+    const want = d.videos.find((x) => x.id === params.get('v'))
+    const t: DrawerState | null = want
+      ? { target: { mediaType: 'series', id: d.id, videoId: want.id }, title: d.name, subtitle: `${episodeLabel(want.season, want.episode) ?? ''} · ${want.title}` }
+      : mainTarget()
     if (t) quickPlay(t)
   }, [d, id]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -164,155 +170,184 @@ export function DetailsPage() {
   const similar = (relatedRows.data ?? [])
     .flatMap((r) => r.items)
     .filter((m, i, all) => m.id !== d.id && m.mediaType === d.mediaType && m.genres.some((g) => d.genres.includes(g)) && all.findIndex((x) => x.id === m.id) === i)
-    .slice(0, 8)
+    .slice(0, 9)
+
+  const castShort = d.cast.slice(0, 3)
+  const jumpTo = (id: string) => () => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  const bgStyle = backdrop ? { backgroundImage: `url("${artUrl(backdrop).replace(/["\\]/g, encodeURIComponent)}")` } : undefined
 
   return (
     <div className="details">
-      <section className="details-hero">
-        {backdrop && art.ready && <div className="details-backdrop" style={{ backgroundImage: `url("${artUrl(backdrop).replace(/["\\]/g, encodeURIComponent)}")` }} />}
-        <div className="details-info">
-          <HeroKicker type={d.mediaType} />
-          <ClearLogo name={d.name} logo={d.logo} />
-          <HeroMeta
-            rating={d.rating}
-            items={[d.releaseInfo, length]}
-            status={view.data!.offline ? <><Icon.Wifi /> Offline copy</> : status}
-          />
-          {d.description && <p className="synopsis">{d.description}</p>}
+      {/* The title's own backdrop, dimmed, behind the centred panel */}
+      {backdrop && art.ready && <div className="details-scene" aria-hidden="true" style={bgStyle} />}
+      <article className="details-panel" aria-labelledby="details-title">
+        <section className="dp-hero">
+          {backdrop && art.ready && <div className="dp-art" style={bgStyle} />}
+          <button className="dp-close" onClick={() => nav(-1)} aria-label="Back" title="Back"><Icon.X /></button>
+          <div className="dp-title" id="details-title">
+            <HeroKicker type={d.mediaType} genre={d.genres[0]} />
+            <ClearLogo name={d.name} logo={d.logo} />
+          </div>
           {meter && (
-            <div className="resume-meter">
+            <div className="resume-meter dp-meter">
               <div className="bar" role="progressbar" aria-label="Watched" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct(meter.pos, meter.dur))}>
                 <span style={{ width: `${pct(meter.pos, meter.dur)}%` }} />
               </div>
               <span>
-                {meter.what && <span className="what">{meter.what} · </span>}
+                {meter.what && <span className="what">{meter.what}, </span>}
                 {fmtTime(Math.max(0, meter.dur - meter.pos))} left
               </span>
             </div>
           )}
-        </div>
-        <div className="hero-bar">
-          <div className="hero-actions details-actions">
-            {main && (
-              <button className="icon-btn round glass" onClick={() => setDrawer(main)} aria-label="Sources" title="Sources">
-                <Icon.Download />
+          <div className="dp-bar">
+            <div className="hero-actions details-actions">
+              {main && (
+                <button className="btn cta" onClick={() => quickPlay(main)} disabled={quickBusy}>
+                  {quickBusy ? <Spinner small /> : <Icon.Play className="play-glyph" />} {nowPlayingHere ? 'Playing now' : resume ? playLabel : 'Play'}
+                </button>
+              )}
+              {main && (
+                <button className="icon-btn round glass" onClick={() => setDrawer(main)} aria-label="Sources" title="Sources">
+                  <Icon.Download />
+                </button>
+              )}
+              <button
+                className={`icon-btn round glass${view.data!.favorite ? ' on' : ''}`}
+                onClick={toggleFavorite}
+                disabled={favBusy}
+                aria-pressed={view.data!.favorite}
+                aria-label={view.data!.favorite ? 'Remove from your library' : 'Add to your library'}
+                title={view.data!.favorite ? 'In your library' : 'Add to library'}
+              >
+                {view.data!.favorite ? <Icon.Check /> : <Icon.Plus />}
               </button>
-            )}
-            {main && (
-              <button className="btn cta" onClick={() => quickPlay(main)} disabled={quickBusy}>
-                {quickBusy ? <Spinner small /> : <Icon.Play className="play-glyph" />} {nowPlayingHere ? 'Playing now' : resume ? playLabel : 'Watch now'}
-              </button>
-            )}
-            <RateButton item={d} />
-            <button
-              className={`icon-btn round glass${view.data!.favorite ? ' on' : ''}`}
-              onClick={toggleFavorite}
-              disabled={favBusy}
-              aria-pressed={view.data!.favorite}
-              aria-label={view.data!.favorite ? 'Remove from your library' : 'Add to your library'}
-              title={view.data!.favorite ? 'In your library' : 'Add to library'}
-            >
-              {view.data!.favorite ? <Icon.Check /> : <Icon.Plus />}
-            </button>
-            <CollectionButton item={d} />
+              <RateButton item={d} />
+              <CollectionButton item={d} />
+            </div>
           </div>
-          <HeroSide />
+        </section>
+
+        <div className="dp-body">
+          <div className="dp-info">
+            <div className="dp-main">
+              <HeroMeta rating={d.rating} items={[d.releaseInfo, length]} status={view.data!.offline ? <><Icon.Wifi /> Offline copy</> : status} />
+              {d.description && <p className="dp-synopsis">{d.description}</p>}
+            </div>
+            <dl className="dp-facts">
+              {castShort.length > 0 && (
+                <div>
+                  <dt>Cast:</dt>
+                  <dd>
+                    {castShort.join(', ')}
+                    {d.cast.length > castShort.length && <>, <button className="dp-more" onClick={jumpTo('about-h')}>more</button></>}
+                  </dd>
+                </div>
+              )}
+              {d.genres.length > 0 && <div><dt>Genres:</dt><dd>{d.genres.join(', ')}</dd></div>}
+              {d.directors.length > 0 && <div><dt>Director:</dt><dd>{d.directors.join(', ')}</dd></div>}
+            </dl>
+          </div>
+
+          {isSeries && (
+            <section className="dp-section" aria-labelledby="episodes-h">
+              <div className="dp-head">
+                <h2 id="episodes-h">Episodes</h2>
+                {seasons.length > 1 ? (
+                  <Select
+                    className="season-select"
+                    ariaLabel="Season"
+                    value={String(season ?? '')}
+                    onChange={(v) => setSeason(Number(v))}
+                    options={seasons.map(([n]) => ({ value: String(n), label: n === 0 ? 'Specials' : `Season ${n}` }))}
+                  />
+                ) : null}
+              </div>
+              <div className="episode-grid">
+                {episodes.map((v) => {
+                  const p = progressByVideo.get(v.id)
+                  const current = resume?.videoId === v.id
+                  const label = episodeLabel(v.season, v.episode)
+                  const upcoming = !!v.released && Date.parse(v.released) > Date.now()
+                  const started = !!p && !p.completed && p.positionMs > 0
+                  const open = () => setDrawer({ target: { mediaType: 'series', id: d.id, videoId: v.id }, title: d.name, subtitle: `${label ?? ''} · ${v.title}` })
+                  return (
+                    <article key={v.id} className={`episode${current ? ' current' : ''}`}>
+                      <button className="ep-thumb" onClick={open} aria-label={`${label ?? 'Episode'}: ${v.title}. Choose a source`}>
+                        <Art src={v.thumbnail ?? d.background} alt="" fallback={label ?? ''} />
+                        {p?.completed ? (
+                          <span className="ep-badge done"><Icon.Check /> Watched</span>
+                        ) : started || current ? (
+                          <span className="ep-badge cont"><Icon.Play /> Continue watching</span>
+                        ) : upcoming ? (
+                          <span className="ep-badge"><Icon.Clock /> {`Airs ${fmtDate(v.released!)}`}</span>
+                        ) : null}
+                        {started && <div className="progress-track"><div className="progress-fill" style={{ width: `${pct(p.positionMs, p.durationMs)}%` }} /></div>}
+                        <span className="ep-play" aria-hidden="true"><span><Icon.Play /></span></span>
+                      </button>
+                      <div className="ep-num">{v.episode != null ? `Episode ${v.episode}` : 'Special'}</div>
+                      <div className="ep-head">
+                        <h3 className="ep-title">{v.title}</h3>
+                        <Popover label={`More for ${v.title}`} triggerClass="icon-btn round ep-more" className="ep-menu" trigger={<Icon.More />}>
+                          {(close) => (
+                            <div className="pop-menu">
+                              <button className="pop-row" onClick={() => (close(), open())}><Icon.Layers /><span className="grow">Choose a source</span></button>
+                              <button
+                                className="pop-row"
+                                onClick={() => {
+                                  close()
+                                  api.setWatched('series', d.id, v.id, !p?.completed).then(
+                                    () => (toast('ok', p?.completed ? 'Marked as not watched' : 'Marked as watched'), view.reload()),
+                                    (e) => toast('error', isAppError(e) ? e.message : 'Could not update'),
+                                  )
+                                }}
+                              >
+                                <Icon.Check /><span className="grow">{p?.completed ? 'Mark as not watched' : 'Mark as watched'}</span>
+                              </button>
+                            </div>
+                          )}
+                        </Popover>
+                      </div>
+                      <p className="ep-overview">{v.overview || 'No synopsis from your add-ons yet.'}</p>
+                    </article>
+                  )
+                })}
+              </div>
+            </section>
+          )}
+
+          {similar.length > 0 && (
+            <section className="dp-section" aria-labelledby="more-h">
+              <div className="dp-head">
+                <h2 id="more-h">More like this</h2>
+                <Link className="see-all" to={`/discover?type=${d.mediaType}${d.genres[0] ? `&genre=${encodeURIComponent(d.genres[0])}` : ''}`}>Explore all <Icon.ChevronRight /></Link>
+              </div>
+              <div className="dp-more-grid">{similar.slice(0, similar.length >= 3 ? similar.length - (similar.length % 3) : similar.length).map((m) => <WideCard key={m.id} item={m} />)}</div>
+            </section>
+          )}
+
+          <section className="dp-section dp-about" aria-labelledby="about-h">
+            <h2 id="about-h">About <strong>{d.name}</strong></h2>
+            {credits.length > 0 && (
+              <ul className="credits-row" role="list" aria-label="Cast and crew">
+                {credits.map((c) => (
+                  <li key={`${c.role}:${c.name}`} className="credit">
+                    <span className="portrait" aria-hidden="true">{initials(c.name)}</span>
+                    <span className="credit-name">{c.name}</span>
+                    <span className="credit-role">{c.role}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <dl className="dp-lines">
+              {credits.length === 0 && d.cast.length > 0 && <div><dt>Cast:</dt><dd>{d.cast.join(', ')}</dd></div>}
+              {d.genres.length > 0 && <div><dt>Genres:</dt><dd>{d.genres.join(', ')}</dd></div>}
+              {d.releaseInfo && <div><dt>Released:</dt><dd>{d.releaseInfo}</dd></div>}
+              {length && <div><dt>{isSeries ? 'Episodes:' : 'Runtime:'}</dt><dd>{isSeries ? d.videos.length : length}</dd></div>}
+              {d.rating ? <div><dt>IMDb rating:</dt><dd>{d.rating.toFixed(1)}</dd></div> : null}
+            </dl>
+          </section>
         </div>
-        <HeroGenres genres={d.genres} />
-      </section>
-
-      {isSeries && (
-        <section className="details-section" aria-labelledby="episodes-h">
-          <div className="section-title">
-            <h2 id="episodes-h">Episodes</h2>
-            <span className="grow" />
-            {seasons.length > 1 && (
-              <span className="fb-select season-select">
-                <select aria-label="Season" value={season ?? ''} onChange={(e) => setSeason(Number(e.target.value))}>
-                  {seasons.map(([n]) => <option key={n} value={n}>{n === 0 ? 'Specials' : `Season ${n}`}</option>)}
-                </select>
-                <Icon.ChevronDown />
-              </span>
-            )}
-          </div>
-          <div className="episode-grid">
-            {episodes.map((v) => {
-              const p = progressByVideo.get(v.id)
-              const current = resume?.videoId === v.id
-              const label = episodeLabel(v.season, v.episode)
-              const upcoming = !!v.released && Date.parse(v.released) > Date.now()
-              const started = !!p && !p.completed && p.positionMs > 0
-              const open = () => setDrawer({ target: { mediaType: 'series', id: d.id, videoId: v.id }, title: d.name, subtitle: `${label ?? ''} · ${v.title}` })
-              return (
-                <article key={v.id} className={`episode${current ? ' current' : ''}`}>
-                  <button className="ep-thumb" onClick={open} aria-label={`${label ?? 'Episode'}: ${v.title}. Choose a source`}>
-                    <Art src={v.thumbnail ?? d.background} alt="" fallback={label ?? ''} />
-                    {p?.completed ? (
-                      <span className="ep-badge done"><Icon.Check /> Watched</span>
-                    ) : started || current ? (
-                      <span className="ep-badge cont"><Icon.Play /> Continue watching</span>
-                    ) : upcoming ? (
-                      <span className="ep-badge"><Icon.Clock /> {`Airs ${fmtDate(v.released!)}`}</span>
-                    ) : null}
-                    {started && <div className="progress-track"><div className="progress-fill" style={{ width: `${pct(p.positionMs, p.durationMs)}%` }} /></div>}
-                    <span className="ep-play" aria-hidden="true"><span><Icon.Play /></span></span>
-                  </button>
-                  <div className="ep-num">{v.episode != null ? `Episode ${v.episode}` : 'Special'}</div>
-                  <div className="ep-head">
-                    <h3 className="ep-title">{v.title}</h3>
-                    <Popover label={`More for ${v.title}`} triggerClass="icon-btn round ep-more" className="ep-menu" trigger={<Icon.More />}>
-                      {(close) => (
-                        <div className="pop-menu">
-                          <button className="pop-row" onClick={() => (close(), open())}><Icon.Layers /><span className="grow">Choose a source</span></button>
-                          <button
-                            className="pop-row"
-                            onClick={() => {
-                              close()
-                              api.setWatched('series', d.id, v.id, !p?.completed).then(
-                                () => (toast('ok', p?.completed ? 'Marked as not watched' : 'Marked as watched'), view.reload()),
-                                (e) => toast('error', isAppError(e) ? e.message : 'Could not update'),
-                              )
-                            }}
-                          >
-                            <Icon.Check /><span className="grow">{p?.completed ? 'Mark as not watched' : 'Mark as watched'}</span>
-                          </button>
-                        </div>
-                      )}
-                    </Popover>
-                  </div>
-                  <p className="ep-overview">{v.overview || 'No synopsis from your add-ons yet.'}</p>
-                </article>
-              )
-            })}
-          </div>
-        </section>
-      )}
-
-      {!isSeries && similar.length > 0 && (
-        <section className="details-section" aria-labelledby="more-h">
-          <div className="section-title">
-            <h2 id="more-h">More like this</h2>
-            <span className="grow" />
-            <Link className="see-all" to={`/discover?type=${d.mediaType}${d.genres[0] ? `&genre=${encodeURIComponent(d.genres[0])}` : ''}`}>Explore All <Icon.ChevronRight /></Link>
-          </div>
-          <Row className="wide-row">{similar.map((m) => <WideCard key={m.id} item={m} />)}</Row>
-        </section>
-      )}
-
-      {credits.length > 0 && (
-        <section className="details-section" aria-labelledby="credits-h">
-          <div className="section-title"><h2 id="credits-h">Cast & crew</h2></div>
-          <ul className="credits-row" role="list">
-            {credits.map((c) => (
-              <li key={`${c.role}:${c.name}`} className="credit">
-                <span className="portrait" style={{ background: portraitColor(c.name) }} aria-hidden="true">{initials(c.name)}</span>
-                <span className="credit-name">{c.name}</span>
-                <span className="credit-role">{c.role}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+      </article>
 
       {drawer && (
         <SourcesDrawer
@@ -333,9 +368,3 @@ function initials(name: string) {
   return ((parts[0]?.[0] ?? '') + (parts.length > 1 ? parts[parts.length - 1]![0] : '')).toUpperCase()
 }
 
-/** A muted, stable color per person, so the same name always gets the same portrait. */
-function portraitColor(name: string) {
-  let h = 0
-  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 360
-  return `linear-gradient(145deg, hsl(${h} 28% 26%), hsl(${(h + 40) % 360} 24% 16%))`
-}

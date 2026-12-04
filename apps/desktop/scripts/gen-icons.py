@@ -9,18 +9,28 @@ from PIL import Image
 
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 icons = os.path.join(root, 'src-tauri', 'icons')
-PATH = re.search(r"NIMBUS_MARK_PATH =\s*'([^']+)'", open(os.path.join(root, 'src/components/NimbusLogo.tsx')).read()).group(1)
-_src = open(os.path.join(root, 'src/components/NimbusLogo.tsx')).read()
-AMBER = re.search(r"NIMBUS_AMBER = '([^']+)'", _src).group(1)
-INK = re.search(r"NIMBUS_INK = '([^']+)'", _src).group(1)
-TRANSFORM = re.search(r"NIMBUS_MARK_TRANSFORM = '([^']+)'", open(os.path.join(root, 'src/components/NimbusLogo.tsx')).read()).group(1)
-cloud = lambda t='': f'<path {t} d="{PATH}" fill="{INK}" fill-rule="evenodd"/>'
+_src = open(os.path.join(root, 'src/components/NimbusLogo.tsx'), encoding='utf-8').read()
+const = lambda name: re.search(name + r" = '([^']+)'", _src).group(1)
+TILE, PEARL, CELESTE, PATH = const('NIMBUS_TILE'), const('NIMBUS_PEARL'), const('NIMBUS_CELESTE'), const('NIMBUS_CLOUD_PATH')
+BLADES = const('NIMBUS_APERTURE_BLADES')
+AMBER, INK = TILE, PEARL   # android launcher: background / foreground colors
+
+def mark(t=''):
+    """The cloud-aperture glyph, drawn like components/NimbusLogo.tsx: a glow underneath, then the gradient stroke."""
+    ring = '<circle cx="16" cy="18.2" r="3.7"/>'
+    glow = f'<g stroke="{CELESTE}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity=".7" filter="url(#b)"><path d="{PATH}"/>{ring}</g>'
+    line = f'<g stroke="url(#g)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="{PATH}"/>{ring}<path d="{BLADES}" stroke-width="1.1" opacity=".75"/></g><circle cx="16" cy="18.2" r="1" fill="{PEARL}"/>'
+    return f'<g {t}>{glow}{line}</g>'
+
+DEFS = (f'<defs><linearGradient id="g" x1="6" y1="8" x2="26" y2="26" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="{PEARL}"/><stop offset="1" stop-color="{CELESTE}"/></linearGradient>'
+        '<filter id="b" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="1.6"/></filter>'
+        f'<radialGradient id="t" cx=".3" cy=".2" r=".8"><stop offset="0" stop-color="{CELESTE}" stop-opacity=".3"/><stop offset=".62" stop-color="{CELESTE}" stop-opacity="0"/></radialGradient></defs>')
 
 def svg(kind):
-    h = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
-    if kind == 'tile':   return h + f'<rect width="32" height="32" rx="8" fill="{AMBER}"/>' + cloud(f'transform="{TRANSFORM}"') + '</svg>'
-    if kind == 'round':  return h + f'<circle cx="16" cy="16" r="16" fill="{AMBER}"/>' + cloud('transform="translate(1.6 1.6) scale(.9)"') + '</svg>'
-    return h + cloud('transform="translate(3.2 3.2) scale(.8)"') + '</svg>'  # android adaptive foreground
+    h = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">' + DEFS
+    if kind == 'tile':   return h + f'<rect width="32" height="32" rx="8" fill="{TILE}"/><rect width="32" height="32" rx="8" fill="url(#t)"/>' + mark() + '</svg>'
+    if kind == 'round':  return h + f'<circle cx="16" cy="16" r="16" fill="{TILE}"/><circle cx="16" cy="16" r="16" fill="url(#t)"/>' + mark('transform="translate(1.6 1.6) scale(.9)"') + '</svg>'
+    return h + mark('transform="translate(3.2 3.2) scale(.8)"') + '</svg>'  # android adaptive foreground
 
 def png(kind, size):
     return Image.open(io.BytesIO(cairosvg.svg2png(bytestring=svg(kind).encode(), output_width=size, output_height=size))).convert('RGBA')

@@ -1,6 +1,7 @@
 import type { Settings } from '../../services/types'
 import { ColorPicker, RangeField, SubtitlePreview } from './controls'
 import { SUBTITLE_FONTS } from './choices'
+import { Select } from '../../components/Select'
 
 export function SubtitlesTab({ settings, update }: { settings: Settings; update: (patch: Partial<Settings>) => Promise<void> }) {
   return (
@@ -38,11 +39,16 @@ export function SubtitlesTab({ settings, update }: { settings: Settings; update:
             <div className="help">If the font isn't installed on this device the player picks its own.</div>
           </div>
           <div className="ctl">
-            <select className="input" value={settings.subtitleFont} onChange={(e) => update({ subtitleFont: e.target.value })} aria-label="Subtitle font">
-              <option value="">Default</option>
-              {settings.subtitleFont && !SUBTITLE_FONTS.includes(settings.subtitleFont) && <option value={settings.subtitleFont}>{settings.subtitleFont}</option>}
-              {SUBTITLE_FONTS.map((f) => <option key={f} value={f}>{f}</option>)}
-            </select>
+            <Select
+              value={settings.subtitleFont}
+              onChange={(v) => update({ subtitleFont: v })}
+              ariaLabel="Subtitle font"
+              options={[
+                { value: '', label: 'Default' },
+                ...(settings.subtitleFont && !SUBTITLE_FONTS.includes(settings.subtitleFont) ? [{ value: settings.subtitleFont, label: settings.subtitleFont }] : []),
+                ...SUBTITLE_FONTS.map((f) => ({ value: f, label: f })),
+              ]}
+            />
           </div>
         </div>
         <div className="set-row">

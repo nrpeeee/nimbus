@@ -1,0 +1,33 @@
+/* Tailwind v4 entry for the template-based UI.
+   - No preflight: the app's own base rules in app.css stay in charge of resets.
+   - app.css is imported into its own layer *below* utilities, so a Tailwind class on a new component is never
+     overridden by a generic app.css rule such as `button { border: 0; padding: 0 }`.
+   - Colors come from the app's existing CSS variables (set per theme on :root[data-theme]), so new components follow
+     light/dark automatically and `dark:` variants are rarely needed. */
+@layer theme, base, components, app, utilities;
+
+@import "tailwindcss/theme.css" layer(theme);
+@import "./app.css" layer(app);
+@import "./template-theme.css" layer(app);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@utility font-editorial {
+  font-family: var(--font-serif);
+}
+
+@theme inline {
+  --color-canvas: var(--bg);
+  --color-chrome: var(--chrome);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-ink: var(--text);
+  --color-ink-2: var(--text-2);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-accent: var(--accent);
+  --color-hairline: var(--hairline);
+  --color-hairline-strong: var(--hairline-strong);
+  --font-mono: var(--font-mono);
+}

@@ -176,6 +176,22 @@ export function useArtwork(src: string | null | undefined, withTint = false): { 
 /** Whether a background image has loaded (see useArtwork). */
 export const useImageReady = (src?: string | null) => useArtwork(src).ready
 
+/** The tint of an image (loaded and cached on first ask); null when it can't be read. */
+export async function tintOf(src: string | null | undefined): Promise<string | null> {
+  if (!src) return null
+  const known = tints.get(src)
+  if (known !== undefined) return known
+  try {
+    const img = await load(src, true)
+    const t = sample(img)
+    rememberLoaded(src)
+    rememberTint(src, t)
+    return t
+  } catch {
+    return null
+  }
+}
+
 /** Fetch an image ahead of time (and work out its tint), so showing it later is instant. */
 export function preloadArtwork(src: string | null | undefined) {
   if (!src || (loadedImages.has(src) && tints.has(src))) return

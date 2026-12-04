@@ -108,6 +108,9 @@ pub async fn dispatch(core: &std::sync::Arc<AppCore>, cmd: &str, a: &Value) -> R
         "sync_status" => ok(core.sync_status().await?),
         "sync_set_server" => ok(core.sync_set_server(&arg::<String>(a, "url")?).await?),
         "sync_sign_in" => ok(core.sync_sign_in(&arg::<String>(a, "method")?).await?),
+        "user_lists_get" => ok(core.user_lists_get().await?),
+        "user_lists_set" => ok(core.user_lists_set(arg::<serde_json::Value>(a, "lists")?).await?),
+        "play_direct" => ok(core.play_direct(&arg::<String>(a, "source")?).await?),
         "sync_cancel_sign_in" => {
             core.sync_cancel_sign_in();
             ok(core.sync_status().await?)

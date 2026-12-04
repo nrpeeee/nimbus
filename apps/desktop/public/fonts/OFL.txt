@@ -91,3 +91,12 @@ INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
 DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
+
+----------------------------------------------------------------------------
+Also bundled here, each under the SIL Open Font License 1.1:
+  Plus Jakarta Sans (Tokotype), Outfit (Outfit Project Authors), JetBrains Mono (JetBrains).
+  Packaged via the Fontsource project; license texts: https://github.com/fontsource/font-files
+
+--- Instrument Serif ---
+Copyright 2022 The Instrument Serif Project Authors (https://github.com/Instrument/instrument-serif)
+Licensed under the SIL Open Font License 1.1 (see above).

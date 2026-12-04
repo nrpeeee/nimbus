@@ -1,4 +1,4 @@
-import { MaskedUrl } from '../../components/Masked'
+import { Endpoint } from '../../components/Masked'
 import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api, isAppError } from '../../services/api'
@@ -10,7 +10,10 @@ import * as Icon from '../../components/Icons'
 import { CINEMETA_URL } from '../home/HomePage'
 import { typeLabel } from '../../services/format'
 
-const RES_LABEL: Record<string, string> = { catalog: 'Catalogs', meta: 'Details', stream: 'Streams', subtitles: 'Subtitles' }
+const RES_LABEL: Record<string, string> = { catalog: 'Catalog Source', meta: 'Metadata', stream: 'Stream Provider', subtitles: 'Subtitles' }
+
+/** Accepts stremio:// links silently by turning them into https:// ones. */
+const normalizeUrl = (v: string) => v.replace(/^(\s*)stremio:\/\//i, '$1https://')
 
 function Logo({ m, off }: { m: ProviderManifest; off?: boolean }) {
   // The address that failed, so a different logo (a refreshed manifest, another add-on previewed) gets its chance.
@@ -28,8 +31,7 @@ function Capabilities({ m }: { m: ProviderManifest }) {
   return (
     <>
     <div className="cap-row">
-      <span className={`chip ${m.protocol === 'stremio' ? 'accent' : 'violet'}`}>{m.protocol === 'stremio' ? 'Stremio add-on' : 'Nimbus provider'}</span>
-      {resources.map((r) => <span key={r} className="chip">{RES_LABEL[r] ?? r}</span>)}
+      {resources.map((r) => <span key={r} className="chip accent">{RES_LABEL[r] ?? r}</span>)}
       {m.types.length > 0 && <span className="chip">{m.types.map((t) => typeLabel(t, true)).join(' · ')}</span>}
       {m.catalogs.length > 0 && <span className="chip">{m.catalogs.length} catalog{m.catalogs.length > 1 ? 's' : ''}</span>}
       {m.expiringUrls && <span className="chip"><Icon.Clock />Expiring links</span>}
@@ -44,9 +46,6 @@ function Capabilities({ m }: { m: ProviderManifest }) {
   )
 }
 
-/** Shown inside Settings: the section heading there says what add-ons are. */
-export const ADDONS_ABOUT = "Catalogs, details, sources and subtitles come from add-ons. Order sets priority when several answer. Stream-only add-ons appear under Sources on a title; they don't add rows to Home or Discover."
-
 /** Host and port of a URL the user typed, for the "allow local add-on" prompt. */
 function hostOf(raw: string): string | null {
   try {
@@ -59,7 +58,7 @@ function hostOf(raw: string): string | null {
 
 function Installer({ onInstalled }: { onInstalled: () => void }) {
   const [params] = useSearchParams()
-  const [url, setUrl] = useState(params.get('url') ?? '')
+  const [url, setUrl] = useState(normalizeUrl(params.get('url') ?? ''))
   const [busy, setBusy] = useState<'preview' | 'install' | 'approve' | null>(null)
   const [preview, setPreview] = useState<ProviderPreview | null>(null)
   const [error, setError] = useState<AppError | null>(null)
@@ -108,8 +107,8 @@ function Installer({ onInstalled }: { onInstalled: () => void }) {
   return (
     <div className="card install">
       <form className="install-row" onSubmit={(e) => (e.preventDefault(), url.trim() && doPreview())}>
-        <input className="input" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.com/manifest.json or stremio://…" aria-label="Add-on URL" spellCheck={false} />
-        <button className="btn primary" disabled={!url.trim() || busy !== null}>{busy === 'preview' ? <Spinner small /> : <Icon.Search />} Check</button>
+        <input className="input" value={url} onChange={(e) => setUrl(normalizeUrl(e.target.value))} placeholder="Paste extension manifest URL (https://... or manifest.json)" aria-label="Extension manifest URL" spellCheck={false} />
+        <button className={`btn check-btn${url.trim() ? ' ready' : ''}`} disabled={!url.trim() || busy !== null}>{busy === 'preview' ? <Spinner small /> : <Icon.Search />} Check</button>
       </form>
       {error?.code === 'localNeedsApproval' ? (
         <Notice
@@ -132,7 +131,7 @@ function Installer({ onInstalled }: { onInstalled: () => void }) {
             <div style={{ fontWeight: 750, fontSize: 16 }}>{preview.manifest.name} <span className="faint" style={{ fontWeight: 500, fontSize: 13 }}>v{preview.manifest.version}</span></div>
             {preview.manifest.description && <p className="muted" style={{ margin: '4px 0 10px', fontSize: 13.5 }}>{preview.manifest.description}</p>}
             <Capabilities m={preview.manifest} />
-            <div className="url-line" style={{ marginTop: 10 }}><MaskedUrl url={preview.manifestUrl} /></div>
+            <div className="url-line" style={{ marginTop: 10 }}><Endpoint url={preview.manifestUrl} /></div>
             <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
               <button className="btn primary" onClick={install} disabled={busy !== null}>
                 {busy === 'install' ? <Spinner small /> : <Icon.Plus />} {preview.alreadyInstalled ? 'Update' : 'Install'}
@@ -186,7 +185,7 @@ function ProviderRow({ p, first, last, onChange }: { p: ProviderInfo; first: boo
         {m.description && <div className="desc">{m.description}</div>}
         <Capabilities m={m} />
         <Health h={p.health} />
-        <div className="url-line" style={{ marginTop: 8 }}><MaskedUrl url={p.manifestUrl} /></div>
+        <div className="url-line" style={{ marginTop: 8 }}><Endpoint url={p.manifestUrl} /></div>
       </div>
       <div className="actions">
         <input className="switch" type="checkbox" checked={p.enabled} disabled={busy} onChange={(e) => act(() => api.setProviderEnabled(m.id, e.target.checked))} aria-label={`${p.enabled ? 'Disable' : 'Enable'} ${m.name}`} />
@@ -257,12 +256,12 @@ function BackupCard({ providers, onRestored }: { providers: ProviderInfo[]; onRe
       <p className="muted" style={{ marginTop: 0 }}>
         Keep your add-on list safe, or move it to another PC. The links can contain private tokens, so treat the backup like a password. Add-ons on your own network still ask for approval.
       </p>
-      <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+      <div style={{ display: 'flex', gap: 8, marginTop: 16, marginBottom: 12 }}>
         <button className="btn sm" onClick={copy} disabled={providers.length === 0}>Copy backup</button>
       </div>
       <textarea
         className="input"
-        style={{ width: '100%', minHeight: 90, fontFamily: 'var(--mono, monospace)' }}
+        style={{ width: '100%', minHeight: 90 }}
         placeholder="Paste a backup here to restore it"
         aria-label="Add-on backup to restore"
         value={text}
@@ -303,7 +302,7 @@ export function AddonsPage({ part = 'all' }: { part?: 'all' | 'manage' | 'backup
             <div className="provider-logo">C</div>
             <div>
               <div className="name">Cinemeta <span className="chip accent">Official</span></div>
-              <div className="desc">Stremio's metadata add-on: popular movies and series, search and details. Provides no streams.</div>
+              <div className="desc">Official metadata add-on: popular movies and series, search and details. Provides no streams.</div>
             </div>
             <div className="actions">
               <button
@@ -340,7 +339,7 @@ export function AddonsPage({ part = 'all' }: { part?: 'all' | 'manage' | 'backup
       </>)}
       {part !== 'manage' && (
       <section className="section">
-        <div className="section-title"><h2>Backup and restore</h2></div>
+        {part === 'all' && <div className="section-title"><h2>Backup and restore</h2></div>}
         <BackupCard providers={providers} onRestored={list.reload} />
       </section>
       )}

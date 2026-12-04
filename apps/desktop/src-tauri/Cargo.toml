@@ -34,6 +34,8 @@ nimbus-domain.workspace = true
 nimbus-playback.workspace = true
 nimbus-playback-mpv.workspace = true
 nimbus-provider-api.workspace = true
+nimbus-security.workspace = true
+percent-encoding = "2"
 nimbus-sync-protocol.workspace = true
 nimbus-torrent = { workspace = true, optional = true }
 serde.workspace = true

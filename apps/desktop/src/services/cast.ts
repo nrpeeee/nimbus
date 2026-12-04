@@ -10,16 +10,15 @@ export interface CastDevice {
   port: number
 }
 
-export type CastSource =
-  | { directUrl: { url: string; headers?: Record<string, string>; forceProxy?: boolean } }
-  | { localTorrentStream: { localStreamUrl: string } }
-  | { youTube: { videoId: string } }
+/** `'current'` is the video the player has open: the app resolves and checks its address itself, the page never sends one. */
+export type CastSource = 'current' | { youTube: { videoId: string } }
 
 export interface CastMediaRequest {
   source: CastSource
   title?: string
   posterUrl?: string
   contentType?: string
+  /** An external subtitle the player has loaded (the `source` of its track); anything else is refused. */
   subtitle?: { source: string; language?: string; label?: string }
   startPositionSecs?: number
   /** Send the video through FFmpeg (fragmented MP4, AAC audio). Links ending in .mkv do this by themselves when FFmpeg is found. */
