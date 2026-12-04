@@ -8,6 +8,7 @@ import { titleHref } from '../../services/format'
 import { usePlayer, useToast } from '../../app/state'
 import { Spinner } from '../../components/ui'
 import { BTN_GLASS_SM } from '../../components/glass'
+import { WindowControls } from '../../components/WindowControls'
 import { UpNext } from './UpNext'
 import { NetMeter } from './NetMeter'
 import { QualityPicker } from './QualityPicker'
@@ -151,6 +152,7 @@ export function VideoOverlay() {
       {/* The header doubles as the title bar on Windows: its empty space drags the window. */}
       <header
         {...controlsProps}
+        data-tauri-drag-region
         className={`absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-4 bg-gradient-to-b from-black/80 via-black/35 to-transparent px-6 pb-12 pt-6 sm:px-8 ${fade} ${hidden ? '-translate-y-3' : ''}`}
       >
         <div className="relative flex flex-1 basis-0 items-center gap-2">
@@ -201,6 +203,7 @@ export function VideoOverlay() {
             </button>
           )}
           {/* Fullscreen hides them: the picture should have nothing pinned over it. */}
+          {!fullscreen && <WindowControls />}
         </div>
       </header>
 

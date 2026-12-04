@@ -16,6 +16,7 @@ import { SearchPage } from '../features/search/SearchPage'
 import { TitleModal } from '../features/details/TitleModal'
 import { PlayerPage } from '../features/player/PlayerPage'
 import { VideoOverlay } from '../features/player/VideoOverlay'
+import { WindowFrame } from '../components/WindowControls'
 import { Loading } from '../components/ui'
 
 // The rail and the shell both want the engine info; ask the backend once.
@@ -189,6 +190,7 @@ export function App() {
   return (
     <HashRouter>
       <AppProviders>
+        <WindowFrame />
         <ProfileGate>
           <Shell />
         </ProfileGate>

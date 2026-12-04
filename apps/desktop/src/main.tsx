@@ -2,6 +2,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './app/App'
 import { inTauri } from './services/api'
+import { customFrame } from './components/WindowControls'
 import { initUiScale } from './services/uiScale'
 import './styles/index.css'
 
@@ -12,6 +13,7 @@ const ua = navigator.userAgent
 const isLinuxDesktop = /Linux/.test(ua) && (inTauri || !/Android/.test(ua))
 if (isLinuxDesktop) document.documentElement.dataset.platform = 'linux'
 // On Windows the app draws its own title bar (the window has no system frame there; see tauri.windows.conf.json).
+else if (customFrame) document.documentElement.dataset.platform = 'windows'
 initUiScale()
 
 const root = document.getElementById('root')

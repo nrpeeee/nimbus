@@ -23,7 +23,8 @@ export const TopActions = memo(function TopActions({ overlay }: { overlay: boole
     // The empty space between the buttons moves the window (Windows, where the app draws its own frame); the search
     // pill keeps clear of the window buttons pinned top-right.
     <div
-      className={`z-30 flex items-center justify-between gap-4 ${
+      data-tauri-drag-region
+      className={`z-30 flex items-center justify-between gap-4 in-data-[platform=windows]:pr-[136px]! ${
         overlay ? 'absolute left-5 right-5 top-4 px-4 pt-4 sm:px-6 lg:right-10' : 'relative mb-4'
       }`}
     >

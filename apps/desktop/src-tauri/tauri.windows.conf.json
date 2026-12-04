@@ -1,5 +1,21 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Nimbus",
+        "width": 1360,
+        "height": 860,
+        "minWidth": 960,
+        "minHeight": 620,
+        "backgroundColor": "#090B10",
+        "decorations": false,
+        "shadow": true,
+        "transparent": false
+      }
+    ]
+  },
   "bundle": {
     "resources": {
       "libmpv/x86_64/libmpv-2.dll": "libmpv-2.dll"
