@@ -68,7 +68,7 @@ export function onTabKeys(e: KeyboardEvent<HTMLElement>) {
 export function SkipLink({ target }: { target: string }): ReactNode {
   return (
     <a
-      className="skip-link"
+      className="fixed left-2 top-2 z-[1000] -translate-y-[200%] rounded-lg bg-celeste px-3.5 py-2 text-sm font-semibold text-canvas focus:translate-y-0"
       href={`#${target}`}
       onClick={(e) => {
         // The app routes on the URL hash, so move focus by hand instead of letting the link change the route.

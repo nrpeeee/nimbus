@@ -7,7 +7,8 @@ import { episodeLabel } from '../../services/format'
 import type { PlayerView } from '../../services/types'
 import { usePlayerActions, useSettings, useToast } from '../../app/state'
 import { Spinner } from '../../components/ui'
-import * as Icon from '../../components/Icons'
+import { Play } from 'lucide-react'
+import { BTN_GHOST_SM, BTN_PRIMARY_SM } from '../../components/glass'
 import { prefetchNextEpisode, startNextEpisode } from './useNextEpisode'
 
 const COUNTDOWN_S = 10
@@ -18,7 +19,7 @@ function showAt(durationMs: number): number {
   return durationMs > 10 * 60_000 ? 40 : 20
 }
 
-export function UpNext({ view }: { view: PlayerView }) {
+export function UpNext({ view, className = '' }: { view: PlayerView; className?: string }) {
   const { settings } = useSettings()
   const { play } = usePlayerActions()
   const toast = useToast()
@@ -92,16 +93,29 @@ export function UpNext({ view }: { view: PlayerView }) {
   if (!visible || !next) return null
   const label = episodeLabel(next.season, next.episode)
   return (
-    <div className="upnext" role="dialog" aria-label="Up next" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
-      <div className="k">Up next{s.state === 'paused' ? '' : ` in ${Math.max(0, left)}s`}</div>
-      <div className="t">{label ? `${label} · ` : ''}{next.title}</div>
-      <div className="s">{np?.summary.name}</div>
-      <div className="bar"><span style={{ width: `${((COUNTDOWN_S - left) / COUNTDOWN_S) * 100}%` }} /></div>
-      <div className="actions">
-        <button className="btn primary sm" onClick={playNext} disabled={busy}>
-          {busy ? <Spinner small /> : <Icon.Play />} Play now
+    <div
+      role="dialog"
+      aria-label="Up next"
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      className={`w-80 overflow-hidden rounded-[18px] p-4 nimbus-glass-elevated animate-[nimbus-rise_240ms_ease-out] ${className}`}
+    >
+      <div className="text-[11px] font-semibold uppercase tracking-wider text-celeste-soft">Up next{s.state === 'paused' ? '' : ` in ${Math.max(0, left)}s`}</div>
+      <div className="mt-1 truncate font-display text-sm font-bold text-pearl">
+        {label ? `${label} · ` : ''}
+        {next.title}
+      </div>
+      <div className="truncate text-xs text-muted">{np?.summary.name}</div>
+      <div className="mt-3 h-1 overflow-hidden rounded-full bg-white/15">
+        <span className="block h-full bg-celeste transition-[width] duration-1000 ease-linear" style={{ width: `${((COUNTDOWN_S - left) / COUNTDOWN_S) * 100}%` }} />
+      </div>
+      <div className="mt-3 flex items-center gap-2">
+        <button type="button" className={BTN_PRIMARY_SM} onClick={playNext} disabled={busy}>
+          {busy ? <Spinner small /> : <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />} Play now
         </button>
-        <button className="btn ghost sm" onClick={() => setDismissedFor(currentVideo)} disabled={busy}>Cancel</button>
+        <button type="button" className={BTN_GHOST_SM} onClick={() => setDismissedFor(currentVideo)} disabled={busy}>
+          Cancel
+        </button>
       </div>
     </div>
   )

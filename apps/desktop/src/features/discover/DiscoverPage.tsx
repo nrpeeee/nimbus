@@ -1,133 +1,124 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
-import { api, isAppError } from '../../services/api'
-import type { AppError, MediaSummary } from '../../services/types'
-import { useAsync } from '../../app/state'
-import { typeLabel } from '../../services/format'
-import { Empty, ErrorNotice, isWide, PosterCard, SkeletonGrid, Spinner } from '../../components/ui'
 import { Link } from 'react-router-dom'
+import { api } from '../../services/api'
+import type { DiscoverCatalog } from '../../services/types'
+import { useAppEvents, useAsync } from '../../app/state'
+import { Empty, ErrorNotice, GRID, PosterCard, SkeletonGrid, listShape } from '../../components/ui'
+import { BTN_PRIMARY_SM, PAGE_SUB, PAGE_TITLE, SEGMENT, SEGMENTS, SEGMENT_IDLE, SEGMENT_ON } from '../../components/glass'
+import { CatalogSelect, GenreChips, LoadMore } from './CatalogControls'
+import { catalogKey, isLiveType, useCatalogBrowser } from './useCatalog'
+
+type Kind = 'all' | 'movie' | 'series' | 'live'
+const KINDS: { kind: Kind; label: string }[] = [
+  { kind: 'all', label: 'All' },
+  { kind: 'movie', label: 'Movies' },
+  { kind: 'series', label: 'Series' },
+  { kind: 'live', label: 'Live' },
+]
+const kindOf = (x: DiscoverCatalog): Kind =>
+  isLiveType(x.catalog.mediaType) ? 'live' : x.catalog.mediaType === 'movie' || x.catalog.mediaType === 'series' ? x.catalog.mediaType : 'all'
+
+function Header() {
+  return (
+    <div>
+      <h1 className={PAGE_TITLE}>Discover</h1>
+      <p className={PAGE_SUB}>Browse every catalog your add-ons provide.</p>
+    </div>
+  )
+}
 
 export function DiscoverPage() {
-  const [params, setParams] = useSearchParams()
   const catalogs = useAsync(() => api.discoverCatalogs(), [])
+  useAppEvents((e) => {
+    if (e.kind === 'providersChanged') catalogs.reload()
+  })
   const list = catalogs.data ?? []
+  const b = useCatalogBrowser(list)
 
-  const key = (p: string, c: string, t: string) => `${p}|${c}|${t}`
-  const selectedKey = useMemo(() => {
-    const p = params.get('provider'), c = params.get('catalog'), t = params.get('type')
-    if (p && c && t && list.some((x) => key(x.providerId, x.catalog.id, x.catalog.mediaType) === key(p, c, t))) return key(p, c, t)
-    const first = list[0]
-    return first ? key(first.providerId, first.catalog.id, first.catalog.mediaType) : null
-  }, [params, list])
-  const selected = list.find((x) => key(x.providerId, x.catalog.id, x.catalog.mediaType) === selectedKey)
-  const genre = params.get('genre') ?? (selected?.catalog.genreRequired ? selected.catalog.genres[0] : null)
-
-  const [items, setItems] = useState<MediaSummary[]>([])
-  const [hasMore, setHasMore] = useState(false)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<AppError | null>(null)
-
-  // Only the newest request may change the list: a slow answer for an earlier catalog or genre is dropped.
-  const reqSeq = useRef(0)
-  const load = async (skip: number) => {
-    if (!selected) return
-    const seq = ++reqSeq.current
-    setLoading(true)
-    setError(null)
-    try {
-      const page = await api.catalogPage({ providerId: selected.providerId, catalogId: selected.catalog.id, mediaType: selected.catalog.mediaType, genre, skip })
-      if (seq !== reqSeq.current) return
-      setItems((prev) => {
-        const merged = skip === 0 ? page.items : [...prev, ...page.items]
-        const seen = new Set<string>()
-        return merged.filter((m) => {
-          const k = `${m.mediaType}/${m.id}`
-          return seen.has(k) ? false : (seen.add(k), true)
-        })
-      })
-      setHasMore(page.hasMore)
-    } catch (e) {
-      if (seq === reqSeq.current) setError(isAppError(e) ? e : { code: 'invalid', message: String(e) })
-    } finally {
-      if (seq === reqSeq.current) setLoading(false)
-    }
+  // The type filter narrows the catalog list; with none chosen it follows the catalog being shown.
+  const present = new Set(list.map(kindOf))
+  const kinds = KINDS.filter((k) => k.kind === 'all' || present.has(k.kind))
+  const param = b.params.get('kind') as Kind | null
+  const kind: Kind = param && kinds.some((k) => k.kind === param) ? param : 'all'
+  const shown = kind === 'all' ? list : list.filter((x) => kindOf(x) === kind)
+  const pickKind = (k: Kind) => {
+    const first = k === 'all' ? undefined : list.find((x) => kindOf(x) === k)
+    if (first && (!b.selected || kindOf(b.selected) !== k))
+      b.update({ kind: k, provider: first.providerId, catalog: first.catalog.id, type: first.catalog.mediaType, genre: null })
+    else b.update({ kind: k === 'all' ? null : k })
   }
 
-  useEffect(() => {
-    setItems([])
-    load(0)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedKey, genre])
-
-  const update = (patch: Record<string, string | null>) => {
-    const next = new URLSearchParams(params)
-    for (const [k, v] of Object.entries(patch)) v == null ? next.delete(k) : next.set(k, v)
-    setParams(next, { replace: true })
-  }
-
-  if (catalogs.loading)
+  if (catalogs.loading && !catalogs.data)
     return (
-      <>
-        <div className="page-head"><div><h1>Discover</h1><p>Browse every catalog your add-ons provide.</p></div></div>
+      <div className="space-y-7 pb-14">
+        <Header />
         <SkeletonGrid />
-      </>
+      </div>
     )
   if (catalogs.error) return <ErrorNotice error={catalogs.error} onRetry={catalogs.reload} />
   if (list.length === 0)
     return (
-      <>
-        <div className="page-head"><div><h1>Discover</h1><p>Browse every catalog your add-ons provide.</p></div></div>
-        <Empty title="No catalogs yet" action={<Link className="btn primary" to="/addons">Add an add-on</Link>}>Install an add-on that provides catalogs to browse here.</Empty>
-      </>
+      <div className="space-y-7 pb-14">
+        <Header />
+        <Empty
+          title="No catalogs yet"
+          action={
+            <Link className={BTN_PRIMARY_SM} to="/addons">
+              Add an extension
+            </Link>
+          }
+        >
+          Install an add-on that provides catalogs to browse here.
+        </Empty>
+      </div>
     )
 
+  const shape = listShape(b.items)
   return (
-    <>
-      <div className="page-head">
-        <div>
-          <h1>Discover</h1>
-          <p>Browse every catalog your add-ons provide.</p>
-        </div>
-      </div>
-      <div className="filters">
-        <select
-          className="input"
-          aria-label="Catalog"
-          value={selectedKey ?? ''}
-          onChange={(e) => {
-            const [p, c, t] = e.target.value.split('|')
-            update({ provider: p ?? null, catalog: c ?? null, type: t ?? null, genre: null })
-          }}
-        >
-          {list.map((x) => (
-            <option key={key(x.providerId, x.catalog.id, x.catalog.mediaType)} value={key(x.providerId, x.catalog.id, x.catalog.mediaType)}>
-              {x.catalog.name} · {typeLabel(x.catalog.mediaType, true)} — {x.providerName}
-            </option>
-          ))}
-        </select>
-      </div>
-      {selected && selected.catalog.genres.length > 0 && (
-        <div className="genre-chips" role="group" aria-label="Genre">
-          {!selected.catalog.genreRequired && (
-            <button className={`chip${!genre ? ' selected' : ''}`} onClick={() => update({ genre: null })}>All</button>
+    <div className="space-y-7 pb-14">
+      <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <Header />
+        <div className="flex flex-wrap items-center gap-3">
+          {kinds.length > 2 && (
+            <div role="group" aria-label="Type" className={SEGMENTS}>
+              {kinds.map((k) => (
+                <button
+                  key={k.kind}
+                  type="button"
+                  aria-pressed={kind === k.kind}
+                  onClick={() => pickKind(k.kind)}
+                  className={`${SEGMENT} ${kind === k.kind ? SEGMENT_ON : SEGMENT_IDLE}`}
+                >
+                  {k.label}
+                </button>
+              ))}
+            </div>
           )}
-          {selected.catalog.genres.map((g) => (
-            <button key={g} className={`chip${genre === g ? ' selected' : ''}`} onClick={() => update({ genre: g })}>{g}</button>
-          ))}
+          <CatalogSelect
+            catalogs={shown}
+            value={b.selected && shown.includes(b.selected) ? catalogKey(b.selected) : null}
+            onChange={b.select}
+          />
         </div>
+      </header>
+
+      <GenreChips selected={b.selected} genre={b.genre} onChange={b.setGenre} />
+
+      {b.error && <ErrorNotice error={b.error} onRetry={b.reload} />}
+      {!b.error && b.items.length === 0 && !b.loading && (
+        <Empty title="Nothing in this catalog">Try another genre or catalog, or enable more extensions.</Empty>
       )}
-      {error && <ErrorNotice error={error} onRetry={() => load(0)} />}
-      {!error && items.length === 0 && !loading && <Empty title="Nothing in this catalog">Try another genre or catalog.</Empty>}
-      {loading && items.length === 0 ? (
+      {b.loading && b.items.length === 0 ? (
         <SkeletonGrid />
       ) : (
-        <div className={`grid${isWide(items) ? ' wide' : ''}`}>
-          {items.map((m) => <PosterCard key={m.id} item={m} />)}
-        </div>
+        b.items.length > 0 && (
+          <div className={GRID[shape]}>
+            {b.items.map((m) => (
+              <PosterCard key={`${m.mediaType}/${m.id}`} item={m} shape={shape} fill withRating />
+            ))}
+          </div>
+        )
       )}
-      <div className="load-more">
-        {loading ? items.length > 0 && <Spinner /> : hasMore && <button className="btn" onClick={() => load(items.length)}>Load more</button>}
-      </div>
-    </>
+      <LoadMore loading={b.loading} hasMore={b.hasMore} count={b.items.length} onMore={b.loadMore} />
+    </div>
   )
 }

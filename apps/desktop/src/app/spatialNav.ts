@@ -85,8 +85,8 @@ export function useSpatialNav() {
       if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return
       if (loc.pathname === '/player') return
       const active = document.activeElement
-      if (editable(active) || active?.closest('[role="dialog"], .drawer, .modal-scrim, .palette-scrim')) return
-      if (document.querySelector('.palette-scrim, .modal-scrim, .drawer')) return
+      if (editable(active) || active?.closest('[role="dialog"], [data-overlay]')) return
+      if (document.querySelector('[data-overlay]')) return
 
       if (e.key === 'Backspace' && !e.shiftKey) {
         if (loc.pathname !== '/') {

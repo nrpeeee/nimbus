@@ -11,12 +11,11 @@ type NextResult = 'started' | 'failed' | 'none'
 const PREFETCH_TTL_MS = 60_000
 const prefetched = new Map<string, { at: number; sources: Promise<StreamsView> }>()
 
-function nextEpisodeSources(np: NowPlayingInfo): Promise<StreamsView> {
-  const next = np.nextVideo!
-  const key = `${np.summary.id}|${next.id}`
+function episodeSources(np: NowPlayingInfo, videoId: string): Promise<StreamsView> {
+  const key = `${np.summary.id}|${videoId}`
   const hit = prefetched.get(key)
   if (hit && Date.now() - hit.at < PREFETCH_TTL_MS) return hit.sources
-  const sources = api.streams({ mediaType: 'series', id: np.summary.id, videoId: next.id })
+  const sources = api.streams({ mediaType: 'series', id: np.summary.id, videoId })
   prefetched.set(key, { at: Date.now(), sources })
   sources.catch(() => prefetched.delete(key)) // a failed fetch isn't kept
   return sources
@@ -24,7 +23,7 @@ function nextEpisodeSources(np: NowPlayingInfo): Promise<StreamsView> {
 
 /** Start fetching the next episode's sources in the background. */
 export function prefetchNextEpisode(np: NowPlayingInfo) {
-  if (np.nextVideo) nextEpisodeSources(np).catch(() => {})
+  if (np.nextVideo) episodeSources(np, np.nextVideo.id).catch(() => {})
 }
 
 /**
@@ -38,7 +37,16 @@ export async function startNextEpisode(
   play: (streamId: string, fromStart: boolean) => Promise<boolean>,
 ): Promise<NextResult> {
   if (!np.nextVideo) return 'none'
-  const res = await nextEpisodeSources(np)
+  return startEpisode(np, np.nextVideo.id, play)
+}
+
+/** Start any episode of the series that is playing, with the same preference for the current binge group. */
+export async function startEpisode(
+  np: NowPlayingInfo,
+  videoId: string,
+  play: (streamId: string, fromStart: boolean) => Promise<boolean>,
+): Promise<NextResult> {
+  const res = await episodeSources(np, videoId)
   const playable = res.streams.filter((x) => x.playable)
   const same = np.bingeGroup ? playable.find((x) => x.stream.bingeGroup === np.bingeGroup) : undefined
   const pick = same ?? playable[0]

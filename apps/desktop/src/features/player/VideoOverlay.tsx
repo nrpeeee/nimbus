@@ -1,26 +1,34 @@
-// Full-window player UI drawn over embedded video (Windows). The page itself
-// is transparent here, so mpv's video shows through everywhere except the
-// controls. Controls hide after a few idle seconds while playing.
-import { useCallback, useEffect, useRef, useState } from 'react'
+// Full-window player UI drawn over embedded video (Windows). The page itself is transparent here, so mpv's video
+// shows through everywhere except the controls. Controls hide after a few idle seconds while playing.
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { api, inTauri } from '../../services/api'
-import { fmtTime, titleHref } from '../../services/format'
+import { AlertTriangle, Bookmark, ChevronLeft, Compass, Home, ListVideo, Maximize2, Menu, Minimize2, Play, Puzzle, Settings, SlidersHorizontal } from 'lucide-react'
+import { api } from '../../services/api'
+import { titleHref } from '../../services/format'
 import { usePlayer, useToast } from '../../app/state'
 import { Spinner } from '../../components/ui'
-import * as Icon from '../../components/Icons'
-import { SeekBar, trackName } from './PlayerPage'
+import { BTN_GLASS_SM } from '../../components/glass'
 import { UpNext } from './UpNext'
 import { NetMeter } from './NetMeter'
 import { QualityPicker } from './QualityPicker'
 import { CastPicker } from './CastPicker'
 import { castAvailable, stopCasting, useCast } from './cast'
-import { SubtitleDelay, VolumeControl } from './PlayerControls'
-import { StatsPanel } from './StatsPanel'
+import { EpisodesPanel, InfoPanel, TracksPanel } from './panels'
+import { ControlBar, PlayerTitle, type PlayerPanel } from './ControlBar'
+import { PBTN, PCIRCLE, PICON, pill } from './parts'
 import { useNextEpisode } from './useNextEpisode'
-import { skip, stateLabel, togglePause } from './controls'
-import { fileToBase64, packVobSub, planSubtitleFiles } from './subtitleFiles'
+import { stateLabel, togglePause } from './controls'
+import { useHotkeys } from './useHotkeys'
 
 const IDLE_MS = 2800
+
+const MENU = [
+  { to: '/', label: 'Home', icon: Home },
+  { to: '/discover', label: 'Discover', icon: Compass },
+  { to: '/library', label: 'Library', icon: Bookmark },
+  { to: '/addons', label: 'Extensions', icon: Puzzle },
+  { to: '/settings', label: 'Settings', icon: Settings },
+] as const
 
 export function VideoOverlay() {
   const { view } = usePlayer()
@@ -28,27 +36,21 @@ export function VideoOverlay() {
   const toast = useToast()
   const fail = useCallback((e: unknown) => toast('error', (e as { message?: string })?.message ?? 'Player command failed'), [toast])
   const [idle, setIdle] = useState(false)
-  const [panel, setPanel] = useState(false)
-  const [quality, setQuality] = useState(false)
-  const [castMenu, setCastMenu] = useState(false)
+  const [panel, setPanel] = useState<PlayerPanel>(null)
   const casting = useCast().active
-  const [stats, setStats] = useState(false)
-  const fileInput = useRef<HTMLInputElement>(null)
   const [fullscreen, setFullscreen] = useState(false)
   const [menu, setMenu] = useState(false)
   const timer = useRef<number | undefined>(undefined)
   const overControls = useRef(false)
   const clickTimer = useRef<number | undefined>(undefined)
-  const panelBtn = useRef<HTMLButtonElement>(null)
   const menuBtn = useRef<HTMLButtonElement>(null)
-  const wasPanel = useRef(false)
   const wasMenu = useRef(false)
 
   const s = view?.snapshot
   const np = view?.nowPlaying
   const backHref = useRef<string | null>(null)
   if (np && !backHref.current) backHref.current = titleHref(np.summary.mediaType, np.summary.id, np.summary.providerId)
-  const { hasNext, busy: nexting, goNext } = useNextEpisode(np)
+  const next = useNextEpisode(np)
 
   // Show controls, then hide them again after a pause in mouse movement.
   const wake = useCallback(() => {
@@ -63,20 +65,15 @@ export function VideoOverlay() {
     return () => window.clearTimeout(timer.current)
   }, [wake])
 
-  // Opening the track picker or the menu moves focus into it; closing it hands focus back to its button.
+  // Opening the menu moves focus into it; closing it hands focus back to its button.
   useEffect(() => {
-    if (panel) document.querySelector<HTMLElement>('.vo-pop button')?.focus()
-    else if (wasPanel.current) panelBtn.current?.focus()
-    wasPanel.current = panel
-  }, [panel])
-  useEffect(() => {
-    if (menu) document.querySelector<HTMLElement>('.vo-menu button')?.focus()
+    if (menu) document.querySelector<HTMLElement>('[data-player-menu] button')?.focus()
     else if (wasMenu.current) menuBtn.current?.focus()
     wasMenu.current = menu
   }, [menu])
 
   const playing = s?.state === 'playing'
-  const hidden = idle && playing && !panel && !quality && !castMenu
+  const hidden = idle && playing && !panel && !menu
 
   const leave = useCallback(async () => {
     if (fullscreen) await api.fullscreen(false).catch(() => {})
@@ -90,87 +87,35 @@ export function VideoOverlay() {
     api.fullscreen().then(setFullscreen).catch(fail)
   }, [fail])
 
-  // Same as the player page: keep one listener and read the newest values from a ref.
   // A pending single-click pause must not fire after the player is gone.
   useEffect(() => () => window.clearTimeout(clickTimer.current), [])
 
-  const keyState = useRef({ s, panel, quality, castMenu, menu, fullscreen, hasNext, goNext, wake, fail, toggleFullscreen, leave })
-  keyState.current = { s, panel, quality, castMenu, menu, fullscreen, hasNext, goNext, wake, fail, toggleFullscreen, leave }
-  useEffect(() => {
-    const h = (e: KeyboardEvent) => {
-      const { s, panel, quality, castMenu, menu, fullscreen, hasNext, goNext, wake, fail, toggleFullscreen, leave } = keyState.current
-      if (!s) return
-      const target = e.target as HTMLElement | null
-      if (target?.closest('input,select,textarea')) return
-      wake()
-      // Space on a focused button presses that button instead of pausing the video.
-      if ((e.key === ' ' || e.key === 'k') && target?.closest('button,a,[role="slider"],[role="tab"]')) return
-      switch (e.key) {
-        case ' ':
-        case 'k':
-          e.preventDefault()
-          togglePause(s).catch(fail)
-          break
-        case 'ArrowLeft':
-          e.preventDefault()
-          skip(s, -10_000).catch(fail)
-          break
-        case 'ArrowRight':
-          e.preventDefault()
-          skip(s, 10_000).catch(fail)
-          break
-        case 'ArrowUp':
-          e.preventDefault()
-          api.setVolume(Math.min(130, s.volume + 5)).catch(fail)
-          break
-        case 'ArrowDown':
-          e.preventDefault()
-          api.setVolume(Math.max(0, s.volume - 5)).catch(fail)
-          break
-        case 'm':
-          api.setMuted(!s.muted).catch(fail)
-          break
-        case 'i':
-          setStats((v) => !v)
-          break
-        case 'N': // Shift+N
-          if (hasNext) {
-            e.preventDefault()
-            goNext()
-          }
-          break
-        case 'f':
-          toggleFullscreen()
-          break
-        case 'Escape':
-          if (menu) setMenu(false)
-          else if (panel) setPanel(false)
-          else if (quality) setQuality(false)
-          else if (castMenu) setCastMenu(false)
-          else if (fullscreen) api.fullscreen(false).then(setFullscreen).catch(fail)
-          else leave()
-          break
-      }
-    }
-    window.addEventListener('keydown', h)
-    return () => window.removeEventListener('keydown', h)
-  }, [])
+  useHotkeys({
+    s,
+    fail,
+    wake,
+    volumeKeys: true,
+    onInfo: () => setPanel((p) => (p === 'info' ? null : 'info')),
+    onNext: next.hasNext ? next.goNext : undefined,
+    onFullscreen: toggleFullscreen,
+    onEscape: () => {
+      if (menu) setMenu(false)
+      else if (fullscreen) api.fullscreen(false).then(setFullscreen).catch(fail)
+      else void leave()
+    },
+  })
 
-  if (!s || !np) return <div className="vo" />
+  if (!s || !np) return <main aria-label="Video player" className="fixed inset-0" />
 
-  const audio = s.tracks.filter((t) => t.kind === 'audio')
-  const subs = s.tracks.filter((t) => t.kind === 'subtitle')
-  const subsOff = !subs.some((t) => t.selected)
   const busy = s.state === 'buffering' || s.state === 'resolving' || (s.state === 'playing' && s.durationMs === 0)
+  const series = np.summary.mediaType === 'series' && !!np.videoId
 
   // Single click toggles pause; double click toggles fullscreen.
   const onSurfaceClick = () => {
     // A click on the picture while something is open closes that, rather than pausing the video.
-    if (menu || panel || quality || castMenu) {
+    if (menu || panel) {
       setMenu(false)
-      setPanel(false)
-      setQuality(false)
-      setCastMenu(false)
+      setPanel(null)
       return
     }
     window.clearTimeout(clickTimer.current)
@@ -180,179 +125,140 @@ export function VideoOverlay() {
     window.clearTimeout(clickTimer.current)
     toggleFullscreen()
   }
-  // A subtitle file from disk: read it here (the player can't be handed a path from the page) and send it over.
-  const pickSubtitleFile = async (file: File | undefined) => {
-    if (!file) return
-    try {
-      await api.addSubtitleFile(file.name, await fileToBase64(file))
-      toast('ok', `Loaded ${file.name}`)
-    } catch (e) {
-      fail(e)
-    }
-  }
-  // One text file goes as is; a VobSub .idx and .sub chosen together go as a pair.
-  const pickSubtitleFiles = async (list: FileList | null) => {
-    const files = list ? Array.from(list) : []
-    const plan = planSubtitleFiles(files)
-    if (plan.kind === 'error') return toast('error', plan.message)
-    if (plan.kind === 'single') return pickSubtitleFile(files[plan.index])
-    try {
-      const [idx, pics] = [files[plan.idx], files[plan.sub]]
-      if (!idx || !pics) return
-      if (inTauri) await api.addVobSubPacked(await packVobSub(idx, pics))
-      else await api.addVobSub(idx.name, await fileToBase64(idx), pics.name, await fileToBase64(pics))
-      toast('ok', `Loaded ${idx.name.replace(/\.idx$/i, '')} (VobSub)`)
-    } catch (e) {
-      fail(e)
-    }
-  }
   const controlsProps = {
     onMouseEnter: () => (overControls.current = true),
     onMouseLeave: () => (overControls.current = false),
-    onClick: (e: React.MouseEvent) => e.stopPropagation(),
-    onDoubleClick: (e: React.MouseEvent) => e.stopPropagation(),
+    onClick: (e: MouseEvent) => e.stopPropagation(),
+    onDoubleClick: (e: MouseEvent) => e.stopPropagation(),
   }
+  const toggle = (p: Exclude<PlayerPanel, null>) => {
+    setMenu(false)
+    setPanel((cur) => (cur === p ? null : p))
+  }
+  const fade = `transition-[opacity,translate] duration-300 ease-out ${hidden ? 'pointer-events-none opacity-0' : 'opacity-100'}`
+  const panelPos = 'absolute bottom-28 right-6 sm:right-8'
+  const close = () => setPanel(null)
 
   return (
     // The app shell (with its <main>) isn't drawn in video mode, so the player is the page's main landmark itself.
-    <main className={`vo${hidden ? ' idle' : ''}`} aria-label="Video player" onMouseMove={wake} onClick={onSurfaceClick} onDoubleClick={onSurfaceDouble}>
-      <div className="vo-top" {...controlsProps}>
-        <button className="icon-btn" onClick={leave} aria-label="Back"><Icon.ChevronLeft /></button>
-        {!fullscreen && (
-          <button ref={menuBtn} className={`icon-btn${menu ? ' on' : ''}`} onClick={() => setMenu((m) => !m)} aria-label="Menu" aria-expanded={menu} title="Menu">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+    <main
+      aria-label="Video player"
+      className={`fixed inset-0 z-50 select-none overflow-hidden text-pearl [color-scheme:dark] ${hidden ? 'cursor-none' : ''}`}
+      onMouseMove={wake}
+      onClick={onSurfaceClick}
+      onDoubleClick={onSurfaceDouble}
+    >
+      {/* The header doubles as the title bar on Windows: its empty space drags the window. */}
+      <header
+        {...controlsProps}
+        className={`absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-4 bg-gradient-to-b from-black/80 via-black/35 to-transparent px-6 pb-12 pt-6 sm:px-8 ${fade} ${hidden ? '-translate-y-3' : ''}`}
+      >
+        <div className="relative flex flex-1 basis-0 items-center gap-2">
+          <button type="button" onClick={leave} aria-label="Back" title="Back" className={PCIRCLE}>
+            <ChevronLeft className="h-5 w-5" aria-hidden="true" />
           </button>
-        )}
-        <div className="vo-title">
-          <div className="t">{np.summary.name}</div>
-          <div className="s">{[np.videoTitle, np.streamLabel, np.providerName].filter(Boolean).join(' · ')}</div>
+          {!fullscreen && (
+            <button
+              ref={menuBtn}
+              type="button"
+              onClick={() => (setPanel(null), setMenu((m) => !m))}
+              aria-label="Menu"
+              aria-expanded={menu}
+              title="Menu"
+              className={`${PCIRCLE} ${menu ? 'bg-white/[0.14]' : ''}`}
+            >
+              <Menu className="h-[18px] w-[18px]" aria-hidden="true" />
+            </button>
+          )}
+          {menu && !fullscreen && (
+            <nav data-player-menu aria-label="Menu" className="absolute left-0 top-12 z-30 w-56 space-y-0.5 rounded-[18px] p-2 nimbus-glass-elevated animate-[nimbus-pop_180ms_ease-out]">
+              {MENU.map(({ to, label, icon: I }) => (
+                <button
+                  key={to}
+                  type="button"
+                  onClick={() => nav(to)}
+                  className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-sm text-mist transition-colors hover:bg-white/[0.08] hover:text-pearl nimbus-focus"
+                >
+                  <I className="h-4 w-4" aria-hidden="true" />
+                  {label}
+                </button>
+              ))}
+              <p className="px-3 pb-1 pt-2 text-[11px] text-faint">Playback keeps going in the mini player.</p>
+            </nav>
+          )}
         </div>
-      </div>
 
-      {menu && !fullscreen && (
-        <nav className="vo-menu" aria-label="Menu" {...controlsProps} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
-          {[
-            ['/', 'Home', Icon.Home],
-            ['/discover', 'Discover', Icon.Compass],
-            ['/library', 'Library', Icon.Library],
-            ['/addons', 'Add-ons', Icon.Puzzle],
-            ['/settings', 'Settings', Icon.Gear],
-          ].map(([to, label, Ico]) => {
-            const I = Ico as typeof Icon.Home
-            return (
-              <button key={to as string} className="nav-item" onClick={() => nav(to as string)}>
-                <I />
-                <span>{label as string}</span>
-              </button>
-            )
-          })}
-          <p className="faint">Playback keeps going in the mini player.</p>
-        </nav>
-      )}
+        <PlayerTitle np={np} />
 
-      <div className="vo-center">
+        <div className="flex flex-1 basis-0 items-center justify-end gap-3">
+          {series ? (
+            <button type="button" onClick={() => toggle('episodes')} aria-expanded={panel === 'episodes'} className={pill(panel === 'episodes')}>
+              <ListVideo className="h-4 w-4" aria-hidden="true" /> Episodes
+            </button>
+          ) : (
+            <button type="button" onClick={() => toggle('sources')} aria-expanded={panel === 'sources'} className={pill(panel === 'sources')}>
+              <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" /> Sources
+            </button>
+          )}
+          {/* Fullscreen hides them: the picture should have nothing pinned over it. */}
+        </div>
+      </header>
+
+      <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
         {busy && <Spinner />}
         {!busy && s.state === 'paused' && (
-          <div className="vo-bigplay"><Icon.Play /></div>
+          <div className="flex h-20 w-20 items-center justify-center rounded-full nimbus-glass animate-[nimbus-pop_180ms_ease-out]">
+            <Play className="ml-1 h-8 w-8 fill-pearl text-pearl" aria-hidden="true" />
+          </div>
         )}
         {s.state === 'failed' && (
-          <div className="vo-error" {...controlsProps}>
-            <Icon.Alert />
-            <strong>Playback failed</strong>
-            <span>{s.error ?? 'The source could not be played.'}</span>
-            <button className="btn sm" onClick={leave}>Choose another source</button>
+          <div {...controlsProps} role="alert" className="pointer-events-auto flex max-w-sm flex-col items-center gap-2 rounded-[18px] p-6 text-center nimbus-glass-elevated">
+            <AlertTriangle className="h-6 w-6 text-danger" aria-hidden="true" />
+            <strong className="font-display text-base text-pearl">Playback failed</strong>
+            <span className="text-xs leading-relaxed text-muted">{s.error ?? 'The source could not be played.'}</span>
+            <button type="button" className={`${BTN_GLASS_SM} mt-2`} onClick={leave}>
+              Choose another source
+            </button>
           </div>
         )}
       </div>
 
-      {stats && <StatsPanel s={s} />}
+      {panel === 'info' && <InfoPanel np={np} s={s} onClose={close} controlsProps={controlsProps} className={panelPos} />}
+      {panel === 'sources' && <QualityPicker np={np} positionMs={s.positionMs} onClose={close} fail={fail} controlsProps={controlsProps} className={panelPos} />}
+      {panel === 'cast' && <CastPicker np={np} positionMs={s.positionMs} onClose={close} fail={fail} controlsProps={controlsProps} className={panelPos} />}
+      {panel === 'tracks' && <TracksPanel s={s} onClose={close} fail={fail} controlsProps={controlsProps} className={panelPos} />}
+      {panel === 'episodes' && <EpisodesPanel np={np} onClose={close} fail={fail} controlsProps={controlsProps} className={panelPos} />}
 
-      {view && !panel && <UpNext view={view} />}
+      {view && !panel && <UpNext view={view} className="absolute bottom-28 right-6 z-30 sm:right-8" />}
 
-      {quality && np && <QualityPicker np={np} positionMs={s.positionMs} onClose={() => setQuality(false)} fail={fail} controlsProps={controlsProps} />}
-
-      {castMenu && np && <CastPicker np={np} positionMs={s.positionMs} onClose={() => setCastMenu(false)} fail={fail} controlsProps={controlsProps} />}
-
-      {panel && (
-        <div className="vo-pop" {...controlsProps} role="dialog" aria-label="Audio and subtitles">
-          <h2><Icon.Audio aria-hidden="true" /> Audio</h2>
-          {audio.length === 0 && <p className="muted">No audio tracks yet.</p>}
-          {audio.map((t) => (
-            <button key={t.id} className={`track-opt${t.selected ? ' on' : ''}`} onClick={() => api.selectAudio(t.id).catch(fail)} aria-pressed={t.selected}>
-              <span className="radio" />
-              {trackName(t)}
+      <footer
+        {...controlsProps}
+        className={`absolute inset-x-0 bottom-0 z-20 space-y-3.5 bg-gradient-to-t from-black/90 via-black/60 to-transparent px-6 pb-5 pt-14 sm:px-8 ${fade} ${hidden ? 'translate-y-3' : ''}`}
+      >
+        <ControlBar
+          s={s}
+          np={np}
+          fail={fail}
+          next={next}
+          panel={panel}
+          onPanel={toggle}
+          castAvailable={castAvailable}
+          castLabel={casting ? `Casting to ${casting.device.friendlyName}` : undefined}
+          status={
+            <>
+              <NetMeter s={s} always={panel === 'info'} />
+              <span className="text-xs text-muted" aria-live="polite">
+                {s.state !== 'playing' && stateLabel(s.state)}
+              </span>
+            </>
+          }
+          extra={
+            <button type="button" onClick={toggleFullscreen} aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'} title={fullscreen ? 'Exit fullscreen (F)' : 'Fullscreen (F)'} className={PBTN}>
+              {fullscreen ? <Minimize2 className={PICON} aria-hidden="true" /> : <Maximize2 className={PICON} aria-hidden="true" />}
             </button>
-          ))}
-          <div className="delay">
-            <span className="muted">Audio delay</span>
-            <button className="btn sm" onClick={() => api.setAudioDelay((s.audioDelayMs ?? 0) - 50).catch(fail)}>−50ms<span className="sr-only"> audio earlier</span></button>
-            <span className="val">{Math.round(s.audioDelayMs ?? 0)} ms</span>
-            <button className="btn sm" onClick={() => api.setAudioDelay((s.audioDelayMs ?? 0) + 50).catch(fail)}>+50ms<span className="sr-only"> audio later</span></button>
-            {(s.audioDelayMs ?? 0) !== 0 && <button className="btn ghost sm" onClick={() => api.setAudioDelay(0).catch(fail)}>Reset</button>}
-          </div>
-          <h2><Icon.Captions aria-hidden="true" /> Subtitles</h2>
-          <button className={`track-opt${subsOff ? ' on' : ''}`} onClick={() => api.selectSubtitle(null).catch(fail)} aria-pressed={subsOff}>
-            <span className="radio" /> Off
-          </button>
-          {subs.map((t) => (
-            <button key={t.id} className={`track-opt${t.selected ? ' on' : ''}`} onClick={() => api.selectSubtitle(t.id).catch(fail)} aria-pressed={t.selected}>
-              <span className="radio" />
-              {trackName(t)}
-            </button>
-          ))}
-          <button className="track-opt" onClick={() => fileInput.current?.click()}>
-            <span className="radio" style={{ borderStyle: 'dashed' }} /> Add subtitle file…
-          </button>
-          <input
-            ref={fileInput}
-            type="file"
-            accept=".srt,.ass,.ssa,.vtt,.sub,.idx"
-            multiple
-            hidden
-            onChange={(e) => {
-              void pickSubtitleFiles(e.target.files)
-              e.target.value = ''
-            }}
-          />
-          <SubtitleDelay delayMs={s.subtitleDelayMs} fail={fail} />
-        </div>
-      )}
-
-      <div className="vo-bottom" {...controlsProps}>
-        <SeekBar s={s} />
-        <div className="vo-row">
-          <div className="vo-group">
-            <button className="icon-btn vo-main" onClick={() => togglePause(s).catch(fail)} aria-label={s.state === 'paused' ? 'Play' : 'Pause'}>
-              {s.state === 'paused' ? <Icon.Play /> : <Icon.Pause />}
-            </button>
-            {hasNext && (
-              <button className="icon-btn" onClick={goNext} disabled={nexting} aria-label="Next episode" title="Next episode (Shift+N)">
-                {nexting ? <Spinner small /> : <Icon.SkipNext />}
-              </button>
-            )}
-            <button className="icon-btn" onClick={() => skip(s, -10_000).catch(fail)} aria-label="Back 10 seconds"><Icon.Back10 /></button>
-            <button className="icon-btn" onClick={() => skip(s, 10_000).catch(fail)} aria-label="Forward 10 seconds"><Icon.Fwd10 /></button>
-            <VolumeControl volume={s.volume} muted={s.muted} fail={fail} />
-            <span className="vo-time">{fmtTime(s.positionMs)} / {fmtTime(s.durationMs)}</span>
-          </div>
-          <div className="vo-group">
-            <NetMeter s={s} always={stats} />
-            <button className={`icon-btn${stats ? ' on' : ''}`} onClick={() => setStats((v) => !v)} aria-label="Playback stats" aria-pressed={stats} title="Playback stats (I)"><Icon.Info /></button>
-            <span className="vo-state" aria-live="polite">{s.state !== 'playing' && stateLabel(s.state)}</span>
-            {np && (
-              <button className={`icon-btn${quality ? ' on' : ''}`} onClick={() => { setPanel(false); setCastMenu(false); setQuality((q) => !q) }} aria-label="Video quality" aria-expanded={quality} title="Video quality"><Icon.Quality /></button>
-            )}
-            {np && castAvailable && (
-              <button className={`icon-btn${castMenu || casting ? ' on' : ''}`} onClick={() => { setPanel(false); setQuality(false); setCastMenu((c) => !c) }} aria-label="Cast" aria-expanded={castMenu} title={casting ? `Casting to ${casting.device.friendlyName}` : 'Cast to a device'}><Icon.Cast /></button>
-            )}
-            <button ref={panelBtn} className={`icon-btn${panel ? ' on' : ''}`} onClick={() => { setQuality(false); setCastMenu(false); setPanel((p) => !p) }} aria-label="Audio and subtitles" aria-expanded={panel}><Icon.Captions /></button>
-            <button className="icon-btn" onClick={toggleFullscreen} aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}>
-              {fullscreen ? <Icon.Shrink /> : <Icon.Expand />}
-            </button>
-            <button className="icon-btn" onClick={leave} aria-label="Stop"><Icon.Stop /></button>
-          </div>
-        </div>
-      </div>
+          }
+        />
+      </footer>
     </main>
   )
 }

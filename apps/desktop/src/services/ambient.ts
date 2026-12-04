@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 
 /**
- * The page's ambient color: a wash of the current artwork's hue behind the top of the page (see --ambient in app.css).
+ * The page's ambient color: a wash of the current artwork's hue behind the top of the page (see --ambient in index.css).
  * One page owns it at a time; when that page goes away the color fades back to the plain canvas.
  */
 let owner: symbol | null = null

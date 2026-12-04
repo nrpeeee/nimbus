@@ -4,8 +4,11 @@ import { useEffect, useState } from 'react'
 import { api, inTauri, isAppError } from '../../services/api'
 import type { LoginView, SyncDevice, SyncStatus } from '../../services/types'
 import { useAppEvents, useAsync, useToast } from '../../app/state'
+import { AlertTriangle, Check, ExternalLink, RefreshCw, Trash2 } from 'lucide-react'
 import { Spinner } from '../../components/ui'
-import * as Icon from '../../components/Icons'
+import { TextField } from '../../components/controls'
+import { BTN_GHOST_SM, BTN_GLASS_SM, BTN_PRIMARY_SM } from '../../components/glass'
+import { BTN_DANGER_GLASS_SM, BTN_DANGER_SM, Group, Row, TAG_ACCENT } from './rows'
 import { fmtClock, fmtDate } from '../../services/format'
 
 function ago(iso?: string | null): string {
@@ -25,41 +28,53 @@ function QrCode({ rows, size = 168 }: { rows: string[]; size?: number }) {
     .flatMap((r, y) => [...r].map((c, x) => (c === '1' ? `M${x + 4} ${y + 4}h1v1h-1z` : '')))
     .join('')
   return (
-    <svg className="qr" width={size} height={size} viewBox={`0 0 ${n} ${n}`} shapeRendering="crispEdges" role="img" aria-label="QR code">
+    <svg className="flex-none rounded-lg" width={size} height={size} viewBox={`0 0 ${n} ${n}`} shapeRendering="crispEdges" role="img" aria-label="QR code">
       <rect width={n} height={n} fill="#fff" />
       <path d={path} fill="#070B16" />
     </svg>
   )
 }
 
+const LINK = 'font-medium text-celeste-soft underline-offset-2 hover:underline nimbus-focus rounded'
+
 function LoginPanel({ login, onCancel }: { login: LoginView; onCancel: () => void }) {
   if (login.kind === 'browser') {
     return (
-      <div className="sync-login">
+      <div className="flex flex-wrap items-center gap-4 p-5">
         <Spinner small />
-        <div>
-          <div className="label">Finish signing in in your browser</div>
-          <div className="help">
+        <div className="min-w-0 flex-1">
+          <h3 className="text-sm font-semibold text-pearl">Finish signing in in your browser</h3>
+          <p className="mt-0.5 text-xs leading-relaxed text-muted">
             Your identity provider opened in the browser. Nimbus is waiting for it on this computer.{' '}
-            <a href={login.url} target="_blank" rel="noreferrer noopener" className="link">Open it again</a>
-          </div>
+            <a href={login.url} target="_blank" rel="noreferrer noopener" className={LINK}>Open it again</a>
+          </p>
         </div>
-        <button className="btn ghost sm" onClick={onCancel}>Cancel</button>
+        <button type="button" className={BTN_GHOST_SM} onClick={onCancel}>Cancel</button>
       </div>
     )
   }
   const link = login.verificationUriComplete ?? login.verificationUri
   return (
-    <div className="sync-login device">
+    <div className="flex flex-wrap items-start gap-5 p-5">
       <QrCode rows={login.qr} />
-      <div>
-        <div className="label">Sign in on your phone</div>
-        <div className="help">Scan the code, or open <span className="mono">{login.verificationUri}</span> and enter:</div>
-        <div className="user-code">{login.userCode}</div>
-        <div className="help">The code works until {fmtClock(login.expiresAt)}. <a href={link} target="_blank" rel="noreferrer noopener" className="link">Open here instead</a></div>
+      <div className="min-w-0 flex-1">
+        <h3 className="text-sm font-semibold text-pearl">Sign in on your phone</h3>
+        <p className="mt-0.5 text-xs leading-relaxed text-muted">Scan the code, or open <span className="font-mono text-mist">{login.verificationUri}</span> and enter:</p>
+        <div className="my-3 inline-block rounded-xl px-4 py-2 font-mono text-2xl font-bold tracking-[0.25em] text-pearl nimbus-glass">{login.userCode}</div>
+        <p className="text-xs text-muted">
+          The code works until {fmtClock(login.expiresAt)}. <a href={link} target="_blank" rel="noreferrer noopener" className={LINK}>Open here instead</a>
+        </p>
       </div>
-      <button className="btn ghost sm" onClick={onCancel}>Cancel</button>
+      <button type="button" className={BTN_GHOST_SM} onClick={onCancel}>Cancel</button>
     </div>
+  )
+}
+
+function ErrorLine({ text }: { text: string }) {
+  return (
+    <p role="alert" className="mt-2 flex items-start gap-1.5 text-xs text-danger">
+      <AlertTriangle className="mt-px h-3.5 w-3.5 flex-none" aria-hidden="true" /> {text}
+    </p>
   )
 }
 
@@ -84,30 +99,38 @@ function Devices({ signedIn }: { signedIn: boolean }) {
   }
   const active = (devices.data ?? []).filter((d) => !d.revokedAt)
   return (
-    <div className="set-row" style={{ alignItems: 'flex-start' }}>
-      <div>
-        <div className="label">Devices</div>
-        <div className="help">Everything signed in to this account. Removing one signs it out; its own library stays on it.</div>
-      </div>
-      <div className="device-list">
+    <Row top label="Devices" help="Everything signed in to this account. Removing one signs it out; its own library stays on it.">
+      <div className="w-full sm:w-80">
         {devices.loading && !devices.data && <Spinner small />}
-        {active.map((d) => (
-          <div key={d.id} className="device">
-            <div>
-              <div className="name">
-                {d.name} {d.current && <span className="chip accent">This device</span>}
-              </div>
-              <div className="faint">{d.platform} · seen {ago(d.lastSeenAt)}</div>
-            </div>
-            {confirm === d.id ? (
-              <button className="btn danger sm" onClick={() => revoke(d)} onBlur={() => setConfirm(null)} autoFocus>Sign out?</button>
-            ) : (
-              <button className="icon-btn" onClick={() => revoke(d)} aria-label={`Remove ${d.name}`} title="Sign out this device"><Icon.Trash /></button>
-            )}
-          </div>
-        ))}
+        {active.length > 0 && (
+          <ul className="divide-y divide-white/[0.06] overflow-hidden rounded-xl border border-white/[0.08]">
+            {active.map((d) => (
+              <li key={d.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-pearl">
+                    {d.name} {d.current && <span className={TAG_ACCENT}>This device</span>}
+                  </div>
+                  <div className="text-xs text-faint">{d.platform} · seen {ago(d.lastSeenAt)}</div>
+                </div>
+                {confirm === d.id ? (
+                  <button type="button" className={BTN_DANGER_SM} onClick={() => revoke(d)} onBlur={() => setConfirm(null)} autoFocus>Sign out?</button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => revoke(d)}
+                    aria-label={`Remove ${d.name}`}
+                    title="Sign out this device"
+                    className="flex h-8 w-8 flex-none cursor-pointer items-center justify-center rounded-lg text-muted transition-colors hover:bg-white/[0.08] hover:text-danger nimbus-focus"
+                  >
+                    <Trash2 className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
-    </div>
+    </Row>
   )
 }
 
@@ -145,84 +168,85 @@ export function SyncSection() {
       if (view.kind === 'browser' && !inTauri) window.open(view.url, '_blank', 'noopener')
     })
 
-  if (!s) return <div className="card set-group"><h2>Sync</h2><Spinner small /></div>
+  if (!s)
+    return (
+      <Group title="Sync" id="sync">
+        <div className="p-5"><Spinner small /></div>
+      </Group>
+    )
+
+  const state = s.signedIn ? (
+    <span
+      className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+        s.phase === 'error' ? 'border-warn/40 bg-warn/10 text-warn' : s.phase === 'syncing' ? 'border-celeste/40 bg-celeste/15 text-celeste-soft' : 'border-ok/40 bg-ok/10 text-ok'
+      }`}
+    >
+      {s.phase === 'syncing' ? <><Spinner small /> Syncing</> : s.phase === 'error' ? <><AlertTriangle className="h-3 w-3" aria-hidden="true" /> Retrying</> : <><Check className="h-3 w-3" aria-hidden="true" /> Up to date</>}
+    </span>
+  ) : undefined
 
   return (
-    <div className="card set-group" id="sync">
-      <h2>
-        Sync
-        {s.signedIn && (
-          <span className={`sync-state ${s.phase}`}>
-            {s.phase === 'syncing' ? <><Spinner small /> Syncing</> : s.phase === 'error' ? <><Icon.Alert width={14} /> Retrying</> : <><Icon.Check width={14} /> Up to date</>}
-          </span>
-        )}
-      </h2>
+    <Group title="Sync" id="sync" extra={state}>
       {!s.available ? (
-        <p className="help">Sync isn't available in this build.</p>
+        <Row label="Sync isn't available in this build." />
       ) : !s.signedIn ? (
         <>
-          <div className="set-row">
-            <div>
-              <div className="label">Sync server</div>
-              <div className="help">Your own Nimbus sync server, e.g. <span className="mono">https://sync.example.com</span>. Favorites, progress and settings sync through it; add-ons, stream links and network approvals never leave this device.</div>
-            </div>
-            <form className="ctl" onSubmit={(e) => (e.preventDefault(), server.trim() && run(() => api.syncSetServer(server.trim()), 'Sync server found'))}>
-              <input className="input" value={server} onChange={(e) => setServer(e.target.value)} placeholder="https://sync.example.com" style={{ width: 260 }} aria-label="Sync server address" />
-              <button className="btn" disabled={busy || !server.trim() || server.trim() === s.serverUrl}>Connect</button>
+          <Row
+            label="Sync server"
+            help={<>Your own Nimbus sync server, e.g. <span className="font-mono text-mist">https://sync.example.com</span>. Favorites, progress and settings sync through it; extensions, stream links and network approvals never leave this device.</>}
+          >
+            <form className="flex items-center gap-2" onSubmit={(e) => (e.preventDefault(), server.trim() && run(() => api.syncSetServer(server.trim()), 'Sync server found'))}>
+              <TextField value={server} onChange={(e) => setServer(e.target.value)} placeholder="https://sync.example.com" aria-label="Sync server address" className="w-60 text-xs" />
+              <button className={BTN_GLASS_SM} disabled={busy || !server.trim() || server.trim() === s.serverUrl}>Connect</button>
             </form>
-          </div>
+          </Row>
           {s.serverUrl && !s.login && (
-            <div className="set-row">
-              <div>
-                <div className="label">Account</div>
-                <div className="help">Sign in with the identity provider your server uses. Your library on this computer is merged into the account.</div>
-              </div>
-              <div className="ctl">
-                {s.supportsBrowser && <button className="btn primary" disabled={busy} onClick={() => signIn('browser')}><Icon.External /> Sign in</button>}
-                {s.supportsDevice && <button className="btn" disabled={busy} onClick={() => signIn('device')}>Sign in with a code</button>}
-              </div>
-            </div>
+            <Row label="Account" help="Sign in with the identity provider your server uses. Your library on this computer is merged into the account.">
+              {s.supportsBrowser && (
+                <button type="button" className={BTN_PRIMARY_SM} disabled={busy} onClick={() => signIn('browser')}>
+                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" /> Sign in
+                </button>
+              )}
+              {s.supportsDevice && <button type="button" className={BTN_GLASS_SM} disabled={busy} onClick={() => signIn('device')}>Sign in with a code</button>}
+            </Row>
           )}
           {s.login && <LoginPanel login={s.login} onCancel={() => run(() => api.syncCancelSignIn())} />}
-          {s.lastError && <p className="sync-error"><Icon.Alert width={15} /> {s.lastError}</p>}
+          {s.lastError && <div className="px-5 pb-5"><ErrorLine text={s.lastError} /></div>}
         </>
       ) : (
         <>
-          <div className="set-row">
-            <div>
-              <div className="label">{s.accountName ?? 'Signed in'}</div>
-              <div className="help">
-                <span className="mono">{s.serverUrl}</span> · last synced {ago(s.lastSyncAt)}
+          <Row
+            label={s.accountName ?? 'Signed in'}
+            help={
+              <>
+                <span className="font-mono text-mist">{s.serverUrl}</span> · last synced {ago(s.lastSyncAt)}
                 {s.pending > 0 && <> · {s.pending} change{s.pending === 1 ? '' : 's'} waiting</>}
-              </div>
-              {s.lastError && <p className="sync-error"><Icon.Alert width={15} /> {s.lastError}</p>}
-            </div>
-            <div className="ctl">
-              <button className="btn" disabled={busy || s.phase === 'syncing'} onClick={() => run(() => api.syncNow())}><Icon.Refresh /> Sync now</button>
-              <button className="btn ghost" disabled={busy} onClick={() => run(() => api.syncSignOut(), 'Signed out of sync')}>Sign out</button>
-            </div>
-          </div>
+                {s.lastError && <ErrorLine text={s.lastError} />}
+              </>
+            }
+          >
+            <button type="button" className={BTN_GLASS_SM} disabled={busy || s.phase === 'syncing'} onClick={() => run(() => api.syncNow())}>
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Sync now
+            </button>
+            <button type="button" className={BTN_GHOST_SM} disabled={busy} onClick={() => run(() => api.syncSignOut(), 'Signed out of sync')}>Sign out</button>
+          </Row>
           <Devices signedIn={s.signedIn} />
-          <div className="set-row">
-            <div>
-              <div className="label">Delete cloud data</div>
-              <div className="help">Removes everything stored on the sync server for this account and signs every device out. Each device keeps its own library.</div>
-            </div>
-            <div className="ctl">
-              {armDelete ? (
-                <>
-                  <button className="btn danger" disabled={busy} onClick={() => (setArmDelete(false), run(() => api.syncDeleteCloudData(), 'Cloud data deleted'))}>
-                    <Icon.Trash /> Yes, delete it
-                  </button>
-                  <button className="btn ghost" onClick={() => setArmDelete(false)}>Keep it</button>
-                </>
-              ) : (
-                <button className="btn danger" disabled={busy} onClick={() => setArmDelete(true)}><Icon.Trash /> Delete…</button>
-              )}
-            </div>
-          </div>
+          <Row label="Delete cloud data" help="Removes everything stored on the sync server for this account and signs every device out. Each device keeps its own library.">
+            {armDelete ? (
+              <>
+                <button type="button" className={BTN_DANGER_SM} disabled={busy} onClick={() => (setArmDelete(false), run(() => api.syncDeleteCloudData(), 'Cloud data deleted'))}>
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Yes, delete it
+                </button>
+                <button type="button" className={BTN_GHOST_SM} onClick={() => setArmDelete(false)}>Keep it</button>
+              </>
+            ) : (
+              <button type="button" className={BTN_DANGER_GLASS_SM} disabled={busy} onClick={() => setArmDelete(true)}>
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Delete…
+              </button>
+            )}
+          </Row>
         </>
       )}
-    </div>
+    </Group>
   )
 }

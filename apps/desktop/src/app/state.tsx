@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, isAppError, onAppEvent } from '../services/api'
 import type { AppError, AppEvent, NowPlayingInfo, PlayerView, Settings } from '../services/types'
-import * as Icon from '../components/Icons'
+import { AlertTriangle, CheckCircle2, Info, X } from 'lucide-react'
 
 // ───────── async data hook ─────────
 export function useAsync<T>(fn: () => Promise<T>, deps: unknown[]) {
@@ -85,68 +85,54 @@ function Toasts({ children }: { children: ReactNode }) {
       <DismissCtx.Provider value={dismiss}>
       {children}
       {/* Present from the start: a live region added together with its content is often not announced. */}
-      <div className="toasts" aria-live="polite">
-        {list.map((t) => (
-          <div key={t.id} className={`toast ${t.kind}`} role={t.kind === 'error' ? 'alert' : 'status'}>
-            <span aria-hidden="true" style={{ display: 'contents' }}>{t.kind === 'error' || t.kind === 'warn' ? <Icon.Alert /> : t.kind === 'ok' ? <Icon.Check /> : <Icon.Info />}</span>
-            <span>{t.text}</span>
-            <button className="x" onClick={() => setList((l) => l.filter((x) => x.id !== t.id))} aria-label="Dismiss"><Icon.X width={15} /></button>
-          </div>
-        ))}
+      <div aria-live="polite" className="pointer-events-none fixed right-6 top-20 z-[300] flex w-[min(24rem,calc(100vw-3rem))] flex-col items-end gap-2">
+        {list.map((t) => {
+          const Glyph = t.kind === 'error' || t.kind === 'warn' ? AlertTriangle : t.kind === 'ok' ? CheckCircle2 : Info
+          const tone = t.kind === 'error' ? 'text-danger' : t.kind === 'warn' ? 'text-warn' : t.kind === 'ok' ? 'text-ok' : 'text-celeste-soft'
+          return (
+            <div
+              key={t.id}
+              role={t.kind === 'error' ? 'alert' : 'status'}
+              className="pointer-events-auto flex w-full items-start gap-3 rounded-2xl px-4 py-3 text-sm text-pearl nimbus-glass-elevated animate-[nimbus-pop_220ms_ease-out]"
+            >
+              <Glyph aria-hidden="true" className={`mt-0.5 h-4 w-4 flex-none ${tone}`} />
+              <span className="min-w-0 flex-1 leading-snug">{t.text}</span>
+              <button
+                type="button"
+                onClick={() => dismiss(t.id)}
+                aria-label="Dismiss"
+                className="-mr-1 flex h-6 w-6 flex-none cursor-pointer items-center justify-center rounded-md text-muted transition-colors hover:bg-white/[0.08] hover:text-pearl nimbus-focus"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )
+        })}
       </div>
       </DismissCtx.Provider>
     </ToastCtx.Provider>
   )
 }
 
-// ───────── settings + theme ─────────
+// ───────── settings ─────────
+// The app is dark only. The stored `theme` setting (synced, shared with other Nimbus apps) is kept but not read here.
 interface SettingsCtx { settings: Settings | null; save: (s: Settings) => Promise<void> }
 const SettingsContext = createContext<SettingsCtx>({ settings: null, save: async () => {} })
 export const useSettings = () => useContext(SettingsContext)
 
-function applyTheme(theme: Settings['theme']) {
-  const dark = theme === 'dark' || (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
-  document.documentElement.dataset.theme = dark ? 'dark' : 'light'
-  try {
-    localStorage.setItem('nimbus.theme', dark ? 'dark' : 'light')
-  } catch {
-    /* storage unavailable */
-  }
-}
-
 function SettingsProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<Settings | null>(null)
   useEffect(() => {
-    try {
-      const t = localStorage.getItem('nimbus.theme')
-      if (t) document.documentElement.dataset.theme = t
-    } catch {
-      /* storage unavailable */
-    }
-    api.settings().then((s) => {
-      setSettings(s)
-      applyTheme(s.theme)
-    }).catch(() => {})
+    document.documentElement.dataset.theme = 'dark'
+    api.settings().then(setSettings).catch(() => {})
   }, [])
-  useEffect(() => {
-    if (settings?.theme !== 'system') return
-    const mq = window.matchMedia('(prefers-color-scheme: dark)')
-    const h = () => applyTheme('system')
-    mq.addEventListener('change', h)
-    return () => mq.removeEventListener('change', h)
-  }, [settings?.theme])
   const save = useCallback(async (s: Settings) => {
-    const saved = await api.saveSettings(s)
-    setSettings(saved)
-    applyTheme(saved.theme)
+    setSettings(await api.saveSettings(s))
   }, [])
   // Settings changed on another device and arrived through sync.
   useAppEvents((e) => {
     if (e.kind !== 'settingsChanged') return
-    api.settings().then((s) => {
-      setSettings(s)
-      applyTheme(s.theme)
-    }).catch(() => {})
+    api.settings().then(setSettings).catch(() => {})
   })
   const value = useMemo(() => ({ settings, save }), [settings, save])
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>

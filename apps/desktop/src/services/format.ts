@@ -89,3 +89,12 @@ export function episodeLine(v: { season?: number | null; episode?: number | null
   const named = title && !/^episode\s*\d+$/i.test(title) ? title : null
   return [se || null, named].filter(Boolean).join(' · ') || null
 }
+
+/** "1h 12m left" / "23m left": the time remaining in the design's words (rounded to the minute, at least 1m). */
+export function fmtRemaining(positionMs: number, durationMs: number): string {
+  const minutes = Math.max(1, Math.round(Math.max(0, durationMs - positionMs) / 60000))
+  if (minutes < 60) return `${minutes}m left`
+  const h = Math.floor(minutes / 60)
+  const m = minutes % 60
+  return m > 0 ? `${h}h ${m}m left` : `${h}h left`
+}

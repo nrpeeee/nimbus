@@ -1,24 +1,24 @@
-import { Component, Suspense, lazy, memo, useEffect, useRef, useState, type ReactNode } from 'react'
-import { HashRouter, NavLink, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { Component, Suspense, lazy, memo, useEffect, useRef, type ReactNode } from 'react'
+import { HashRouter, Route, Routes, useLocation, useNavigate, type Location } from 'react-router-dom'
 import { SkipLink } from '../components/a11y'
 import { AppProviders, useAsync, usePlaybackSession } from './state'
-import { Avatar, ProfileGate, useProfiles } from './profiles'
+import { ProfileGate } from './profiles'
 import { api } from '../services/api'
-import { NimbusLogo } from '../components/NimbusLogo'
-import { CommandPalette, openPalette } from '../components/CommandPalette'
+import { CommandPalette } from '../components/CommandPalette'
+import { NavRail } from '../components/NavRail'
+import { TopActions } from '../components/TopActions'
 import { useSpatialNav } from './spatialNav'
 import { titleHref } from '../services/format'
-import * as Icon from '../components/Icons'
 import { NowPlayingBar } from '../features/player/NowPlayingBar'
 import { MediaKeyBridge } from '../features/player/MediaKeyBridge'
 import { HomePage } from '../features/home/HomePage'
 import { SearchPage } from '../features/search/SearchPage'
-import { DetailsPage } from '../features/details/DetailsPage'
+import { TitleModal } from '../features/details/TitleModal'
 import { PlayerPage } from '../features/player/PlayerPage'
 import { VideoOverlay } from '../features/player/VideoOverlay'
 import { Loading } from '../components/ui'
 
-// The sidebar and the shell both want the engine info; ask the backend once.
+// The rail and the shell both want the engine info; ask the backend once.
 let engineCall: ReturnType<typeof api.engine> | null = null
 const loadEngine = () =>
   (engineCall ??= api.engine().catch((e) => {
@@ -30,23 +30,25 @@ const loadEngine = () =>
 // The other pages load as separate chunks, fetched in the background once the app is idle (see prefetchPages), so
 // startup parses less code and the first visit to them is still instant.
 const loadDiscover = () => import('../features/discover/DiscoverPage')
+const loadLive = () => import('../features/discover/LivePage')
 const loadLibrary = () => import('../features/library/LibraryPage')
 const loadAddons = () => import('../features/providers/AddonsPage')
 const loadSettings = () => import('../features/settings/SettingsPage')
 const DiscoverPage = lazy(() => loadDiscover().then((m) => ({ default: m.DiscoverPage })))
+const LivePage = lazy(() => loadLive().then((m) => ({ default: m.LivePage })))
 const LibraryPage = lazy(() => loadLibrary().then((m) => ({ default: m.LibraryPage })))
 const AddonsPage = lazy(() => loadAddons().then((m) => ({ default: m.AddonsPage })))
 const SettingsPage = lazy(() => loadSettings().then((m) => ({ default: m.SettingsPage })))
 
 function prefetchPages() {
-  const run = () => [loadDiscover, loadLibrary, loadAddons, loadSettings].forEach((load) => load().catch(() => {}))
+  const run = () => [loadDiscover, loadLive, loadLibrary, loadAddons, loadSettings].forEach((load) => load().catch(() => {}))
   if ('requestIdleCallback' in window) window.requestIdleCallback(run, { timeout: 4000 })
   else setTimeout(run, 1500)
 }
 
 /**
  * If a page throws while rendering, React unmounts the whole tree and leaves a blank window.
- * Catch it here so the sidebar and top bar keep working and the user can retry or navigate away.
+ * Catch it here so the rail and top actions keep working and the user can retry or navigate away.
  */
 class RouteBoundary extends Component<{ resetKey: string; children: ReactNode }, { error: Error | null }> {
   state: { error: Error | null } = { error: null }
@@ -62,119 +64,39 @@ class RouteBoundary extends Component<{ resetKey: string; children: ReactNode },
   render() {
     if (!this.state.error) return this.props.children
     return (
-      <div role="alert" style={{ padding: '48px 32px', maxWidth: 560 }}>
-        <h1 style={{ fontSize: 24, fontWeight: 700 }}>This page hit a problem</h1>
-        <p className="muted" style={{ margin: '8px 0 18px' }}>
-          {this.state.error.message || 'Something went wrong while drawing this page.'}
-        </p>
-        <button className="btn primary" onClick={() => this.setState({ error: null })}>Try again</button>
+      <div role="alert" className="mt-6 max-w-[560px] rounded-2xl p-8 nimbus-glass">
+        <h1 className="font-display text-2xl font-bold text-pearl">This page hit a problem</h1>
+        <p className="mb-5 mt-2 text-sm text-muted">{this.state.error.message || 'Something went wrong while drawing this page.'}</p>
+        <button
+          type="button"
+          className="cursor-pointer rounded-xl bg-pearl px-4 py-2 text-sm font-semibold text-canvas transition-colors hover:bg-white nimbus-focus"
+          onClick={() => this.setState({ error: null })}
+        >
+          Try again
+        </button>
       </div>
     )
   }
 }
 
-const NAV = [
-  { to: '/', label: 'Home', icon: Icon.Home, end: true },
-  { to: '/discover', label: 'Discover', icon: Icon.Compass },
-  { to: '/library', label: 'Library', icon: Icon.Library },
-]
-
-const Sidebar = memo(function Sidebar() {
-  const engine = useAsync(loadEngine, [])
-  const { view, active, openPicker } = useProfiles()
-  return (
-    <aside className="sidebar">
-      <div className="brand">
-        <NimbusLogo size={28} className="brand-mark" decorative />
-        <div className="brand-text">
-          <span>Nimbus</span>
-        </div>
-      </div>
-      {NAV.map((n) => (
-        <NavLink key={n.to} to={n.to} end={n.end} className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
-          <n.icon />
-          <span>{n.label}</span>
-        </NavLink>
-      ))}
-      <div className="nav-label">Manage</div>
-      <NavLink to="/addons" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
-        <Icon.Puzzle />
-        <span>Add-ons</span>
-      </NavLink>
-      <NavLink to="/settings" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
-        <Icon.Gear />
-        <span>Settings</span>
-      </NavLink>
-      <div className="sidebar-spacer" />
-      {active && view && view.profiles.length > 1 && (
-        <button className="profile-chip" onClick={openPicker} title="Switch profile">
-          <Avatar profile={active} size={26} />
-          <span>{active.name}<span className="sr-only">, switch profile</span></span>
-        </button>
-      )}
-      <div className="sidebar-foot" title={engine.data?.detail}>
-        <i className={`dot${engine.data && !engine.data.available ? ' off' : ''}`} />
-        <span>{engine.data ? (engine.data.available ? 'Player ready' : 'libmpv missing') : 'Checking player…'}</span>
-      </div>
-    </aside>
-  )
-})
-
-const TopBar = memo(function TopBar() {
-  const nav = useNavigate()
-  const loc = useLocation()
-  const [params] = useSearchParams()
-  // Search belongs to browsing: Home, Discover, Library, the results page and title pages. Not Add-ons, Settings or the player.
-  // (Ctrl+K opens the same palette from anywhere.)
-  const showSearch = ['/', '/discover', '/library', '/search'].includes(loc.pathname) || loc.pathname.startsWith('/title/')
-  const query = loc.pathname === '/search' ? params.get('q') ?? '' : ''
-  // On Home, title pages and the player page the artwork runs edge to edge under this bar; once the page scrolls the bar
-  // frosts so it stays readable.
-  const onHome = loc.pathname === '/' || loc.pathname === '/player' || loc.pathname.startsWith('/title/')
-  const [scrolled, setScrolled] = useState(false)
-  useEffect(() => {
-    setScrolled(false)
-    if (!onHome) return
-    const el = document.getElementById('content')
-    if (!el) return
-    const h = () => setScrolled(el.scrollTop > 120)
-    el.addEventListener('scroll', h, { passive: true })
-    return () => el.removeEventListener('scroll', h)
-  }, [onHome, loc.pathname])
-  return (
-    <div className={`topbar${onHome ? ' overlay' : ''}${onHome && scrolled ? ' scrolled' : ''}`}>
-      <div className="nav-arrows">
-        <button className="icon-btn" onClick={() => nav(-1)} aria-label="Back"><Icon.ChevronLeft /></button>
-        <button className="icon-btn" onClick={() => nav(1)} aria-label="Forward"><Icon.ChevronRight /></button>
-      </div>
-      {showSearch && (
-        // Looks like a search field and opens the command palette, which searches titles and everything else.
-        <button className="searchbox" onClick={openPalette} aria-haspopup="dialog" aria-keyshortcuts="Control+K">
-          <Icon.Search />
-          <span className={`searchbox-text${query ? '' : ' placeholder'}`}>{query || 'Search movies, series, settings…'}</span>
-          <span className="kbd">Ctrl K</span>
-        </button>
-      )}
-    </div>
-  )
-})
-
 // Pages don't depend on the player: keep them out of the re-render that every position update (about twice a
 // second while playing) triggers here.
-const RoutesView = memo(function RoutesView() {
+// `location` is the page to draw: while a title dialog is open it is the page underneath, and the pages read it as
+// their own address (so Discover keeps its catalog while a title from it is open).
+const RoutesView = memo(function RoutesView({ location }: { location: Location }) {
   useEffect(prefetchPages, [])
   return (
     <Suspense fallback={<Loading />}>
-    <Routes>
-      <Route path="/" element={<HomePage />} />
-      <Route path="/discover" element={<DiscoverPage />} />
-      <Route path="/search" element={<SearchPage />} />
-      <Route path="/title/:type/:id" element={<DetailsPage />} />
-      <Route path="/library" element={<LibraryPage />} />
-      <Route path="/addons" element={<AddonsPage />} />
-      <Route path="/player" element={<PlayerPage />} />
-      <Route path="/settings" element={<SettingsPage />} />
-    </Routes>
+      <Routes location={location}>
+        <Route path="/" element={<HomePage />} />
+        <Route path="/discover" element={<DiscoverPage />} />
+        <Route path="/live" element={<LivePage />} />
+        <Route path="/search" element={<SearchPage />} />
+        <Route path="/library" element={<LibraryPage />} />
+        <Route path="/addons" element={<AddonsPage />} />
+        <Route path="/player" element={<PlayerPage />} />
+        <Route path="/settings" element={<SettingsPage />} />
+      </Routes>
     </Suspense>
   )
 })
@@ -205,12 +127,21 @@ function Shell() {
       nav(to, { replace: true })
     }
   }, [loaded, np, loc.pathname, engine.data, nav])
+  // A title opens as a dialog over the page it was opened from, which stays drawn (and scrolled) underneath. Opened
+  // directly (a deep link, or returning from the player), it opens over Home.
+  const titleOpen = loc.pathname.startsWith('/title/')
+  const under = useRef<Location | null>(null)
+  if (!titleOpen && loc.pathname !== '/player') under.current = loc
+  const page: Location = titleOpen ? (under.current ?? { ...loc, pathname: '/', search: '', hash: '', state: null, key: 'home' }) : loc
+
   const content = useRef<HTMLDivElement>(null)
   useEffect(() => {
     content.current?.scrollTo({ top: 0 })
-  }, [loc.pathname])
+  }, [page.pathname])
   useSpatialNav()
-  const flush = loc.pathname.startsWith('/title/')
+  const home = page.pathname === '/'
+  // Home and the player page run their artwork to the top, under the floating top actions.
+  const overlayTop = home || page.pathname === '/player'
   if (videoMode) {
     // The media keys and Ctrl+K keep working over the video.
     return (
@@ -222,16 +153,30 @@ function Shell() {
     )
   }
   return (
-    <div className="shell">
+    <div className="relative h-full bg-canvas text-pearl">
       <SkipLink target="content" />
-      <Sidebar />
-      <main className="main">
-        <TopBar />
-        <div ref={content} id="content" tabIndex={-1} className={`content${flush ? ' flush' : ''}${loc.pathname === '/' ? ' home' : ''}`}>
-          <RouteBoundary resetKey={loc.pathname}>
-            <RoutesView />
+      <NavRail engine={engine.data} />
+      <main className="flex h-full min-h-0 flex-col bg-canvas pl-[var(--rail-w)]">
+        <div
+          ref={content}
+          id="content"
+          tabIndex={-1}
+          className={`relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden scroll-smooth pb-28 focus:outline-none ${
+            `pl-5 pr-5 lg:pr-10 ${page.pathname === '/player' ? 'pt-0' : 'pt-4'}`
+          } ${home ? 'bg-[linear-gradient(180deg,var(--bg-tint)_0,var(--bg-tint)_660px,var(--color-canvas)_1200px)] bg-local' : ''}`}
+        >
+          <TopActions overlay={overlayTop} />
+          <RouteBoundary resetKey={page.pathname}>
+            <RoutesView location={page} />
           </RouteBoundary>
         </div>
+        {titleOpen && (
+          <RouteBoundary resetKey={loc.pathname + loc.search}>
+            <Routes>
+              <Route path="/title/:type/:id" element={<TitleModal />} />
+            </Routes>
+          </RouteBoundary>
+        )}
         {loc.pathname !== '/player' && <NowPlayingBar />}
         <MediaKeyBridge />
         <CommandPalette />

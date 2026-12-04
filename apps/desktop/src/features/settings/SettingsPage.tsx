@@ -14,6 +14,10 @@ import { PlaybackTab } from './PlaybackTab'
 import { SubtitlesTab } from './SubtitlesTab'
 import { useUpdater } from './updater'
 import { UI_SCALES, getUiScale, onUiScale, setUiScale } from '../../services/uiScale'
+import { PAGE_SUB, PAGE_TITLE, SEGMENT, SEGMENTS, SEGMENT_IDLE, SEGMENT_ON } from '../../components/glass'
+import { Choice, Group, Row } from './rows'
+
+const SCALE_OPTIONS = UI_SCALES.map((x) => ({ v: x, label: `${Math.round(x * 100)}%` }))
 
 const TABS = [
   { id: 'general', label: 'General' },
@@ -69,53 +73,39 @@ export function SettingsPage() {
 
 
   return (
-    <>
-      <div className="page-head">
-        <div>
-          <h1>Settings</h1>
-          <p>Playback and appearance settings sync with your account when you sign in to sync. Hardware decoding and network approvals stay on this device.</p>
-        </div>
+    <div className="mx-auto max-w-4xl space-y-6 pb-14">
+      <header>
+        <h1 className={PAGE_TITLE}>Settings</h1>
+        <p className={`${PAGE_SUB} max-w-2xl`}>
+          Playback and appearance settings sync with your account when you sign in to sync. Hardware decoding and network approvals stay on this device.
+        </p>
+      </header>
+      <div role="tablist" aria-label="Settings sections" onKeyDown={onTabKeys} className={`${SEGMENTS} no-scrollbar w-fit max-w-full overflow-x-auto`}>
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            id={`settings-tab-${t.id}`}
+            role="tab"
+            type="button"
+            tabIndex={tab === t.id ? 0 : -1}
+            aria-selected={tab === t.id}
+            aria-controls="settings-panel"
+            onClick={() => setTab(t.id)}
+            className={`${SEGMENT} shrink-0 ${tab === t.id ? SEGMENT_ON : SEGMENT_IDLE}`}
+          >
+            {t.label}
+          </button>
+        ))}
       </div>
-      <div className="settings">
-        <div className="tabs" role="tablist" aria-label="Settings sections" onKeyDown={onTabKeys}>
-          {TABS.map((t) => (
-            <button key={t.id} role="tab" tabIndex={tab === t.id ? 0 : -1} aria-selected={tab === t.id} className={`tab${tab === t.id ? ' active' : ''}`} onClick={() => setTab(t.id)}>
-              {t.label}
-            </button>
-          ))}
-        </div>
+      <div id="settings-panel" role="tabpanel" aria-labelledby={`settings-tab-${tab}`} className="space-y-6">
         {tab === 'general' && (
           <>
-        <div className="card set-group">
-          <h2>Appearance</h2>
-          <div className="set-row">
-            <div className="label">Theme</div>
-            <div className="ctl">
-              <div className="seg">
-                {(['dark', 'light', 'system'] as const).map((t) => (
-                  <button key={t} className={settings.theme === t ? 'active' : ''} aria-pressed={settings.theme === t} onClick={() => update({ theme: t })}>{t.charAt(0).toUpperCase() + t.slice(1)}</button>
-                ))}
-              </div>
-            </div>
-          </div>
-          <div className="set-row">
-            <div>
-              <div className="label" id="ui-scale-label">Interface size</div>
-              <div className="help">Makes text, controls and artwork bigger or smaller on this device. Ctrl + and Ctrl − do the same; Ctrl 0 resets.</div>
-            </div>
-            <div className="ctl">
-              <div className="seg" role="group" aria-labelledby="ui-scale-label">
-                {UI_SCALES.map((x) => (
-                  <button key={x} className={uiScale === x ? 'active' : ''} aria-pressed={uiScale === x} onClick={() => setUiScale(x)}>
-                    {Math.round(x * 100)}%
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <ProfilesSection />
+            <Group title="Appearance">
+              <Row labelId="ui-scale-label" label="Interface size" help="Makes text, controls and artwork bigger or smaller on this device. Ctrl + and Ctrl − do the same; Ctrl 0 resets.">
+                <Choice labelledBy="ui-scale-label" value={uiScale} options={SCALE_OPTIONS} onChange={setUiScale} />
+              </Row>
+            </Group>
+            <ProfilesSection />
           </>
         )}
         {tab === 'playback' && <PlaybackTab settings={settings} update={update} status={status} />}
@@ -125,6 +115,6 @@ export function SettingsPage() {
         {tab === 'network' && <NetworkTab network={network} host={host} setHost={setHost} />}
         {tab === 'about' && <AboutTab status={status} engine={engine} crashes={crashes} install={install} updater={updater} report={{ reportOpen, setReportOpen, reportFile, setReportFile }} />}
       </div>
-    </>
+    </div>
   )
 }

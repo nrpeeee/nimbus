@@ -1,10 +1,13 @@
 import { useSearchParams } from 'react-router-dom'
+import { AlertTriangle, Search } from 'lucide-react'
 import { api } from '../../services/api'
 import { useAsync } from '../../app/state'
 import { typeLabel } from '../../services/format'
-import { Empty, ErrorNotice, isWide, PosterCard, Row, SkeletonRow } from '../../components/ui'
-import * as Icon from '../../components/Icons'
+import { Carousel, Empty, ErrorNotice, PosterCard, SkeletonRow, listShape } from '../../components/ui'
+import { BTN_PRIMARY_SM, PAGE_SUB, PAGE_TITLE } from '../../components/glass'
+import { openPalette } from '../../components/CommandPalette'
 
+/** Every searchable add-on catalog's answer for `?q=`, one row per catalog. */
 export function SearchPage() {
   const [params] = useSearchParams()
   const q = (params.get('q') ?? '').trim()
@@ -13,25 +16,31 @@ export function SearchPage() {
 
   if (!q) {
     return (
-      <>
-        <div className="page-head">
-          <div>
-            <h1>Search</h1>
-            <p>Press Ctrl+K or use the search bar above to search across your add-ons.</p>
-          </div>
+      <div className="space-y-7 pb-14">
+        <div>
+          <h1 className={PAGE_TITLE}>Search</h1>
+          <p className={PAGE_SUB}>Search movies and series across every installed catalog.</p>
         </div>
-        <Empty title="Type a title to search">Search movies and series across every installed catalog.</Empty>
-      </>
+        <Empty
+          icon={<Search className="h-7 w-7 text-muted" aria-hidden="true" />}
+          title="Type a title to search"
+          action={
+            <button type="button" className={BTN_PRIMARY_SM} onClick={openPalette}>
+              Open search <kbd className="font-mono text-[10px]">Ctrl+K</kbd>
+            </button>
+          }
+        >
+          Press Ctrl+K or use the search button above.
+        </Empty>
+      </div>
     )
   }
 
   return (
-    <>
-      <div className="page-head">
-        <div>
-          <h1>Results for “{q}”</h1>
-          <p>Searched every add-on catalog that supports search.</p>
-        </div>
+    <div className="space-y-10 pb-14">
+      <div>
+        <h1 className={PAGE_TITLE}>Results for “{q}”</h1>
+        <p className={PAGE_SUB}>Searched every add-on catalog that supports search.</p>
       </div>
       {res.loading && (
         <>
@@ -41,20 +50,26 @@ export function SearchPage() {
         </>
       )}
       {res.error && <ErrorNotice error={res.error} onRetry={res.reload} />}
-      {res.data && res.data.length === 0 && <Empty title="No matches">Try a different title, or install an add-on with a searchable catalog.</Empty>}
-      {res.data?.map((g) => (
-        <section className="section" key={`${g.providerId}/${g.catalogName}/${g.mediaType}`}>
-          <div className="section-title">
-            <h2>{typeLabel(g.mediaType, true)}</h2>
-            <span className="sub">{g.catalogName} · {g.providerName}</span>
-          </div>
-          {g.error ? (
-            <div className="notice warn"><Icon.Alert /><div className="grow">{g.error}</div></div>
-          ) : (
-            <Row className={isWide(g.items) ? 'wide' : ''}>{g.items.map((m) => <PosterCard key={`${m.mediaType}/${m.id}`} item={m} />)}</Row>
-          )}
-        </section>
-      ))}
-    </>
+      {res.data && res.data.length === 0 && (
+        <Empty title="No matches">Try a different title, or install an extension with a searchable catalog.</Empty>
+      )}
+      {res.data?.map((g) => {
+        const shape = listShape(g.items)
+        return (
+          <Carousel key={`${g.providerId}/${g.catalogName}/${g.mediaType}`} title={typeLabel(g.mediaType, true)} meta={`${g.catalogName} · ${g.providerName}`}>
+            {g.error ? (
+              <div className="flex w-full items-start gap-3 rounded-2xl border border-warn/25 bg-warn/[0.08] p-4 text-sm text-mist">
+                <AlertTriangle className="mt-0.5 h-4 w-4 flex-none text-warn" aria-hidden="true" />
+                {g.error}
+              </div>
+            ) : g.items.length === 0 ? (
+              <p className="text-sm text-muted">No matches in this catalog.</p>
+            ) : (
+              g.items.map((m) => <PosterCard key={`${m.mediaType}/${m.id}`} item={m} shape={shape} withRating />)
+            )}
+          </Carousel>
+        )
+      })}
+    </div>
   )
 }

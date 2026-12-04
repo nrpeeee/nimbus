@@ -6,7 +6,7 @@ import { fmtSize, resolutionLabel } from '../../services/format'
 import type { NowPlayingInfo, RankedStream } from '../../services/types'
 import { useBusyToast } from '../../app/state'
 import { Spinner } from '../../components/ui'
-import * as Icon from '../../components/Icons'
+import { Panel, Option } from './parts'
 
 const ORDER = ['2160p', '1080p', '720p', '480p'] as const
 
@@ -39,12 +39,13 @@ export function choicesFor(streams: RankedStream[], currentId: string): Choice[]
   return out
 }
 
-export function QualityPicker({ np, positionMs, onClose, fail, controlsProps }: {
+export function QualityPicker({ np, positionMs, onClose, fail, controlsProps, className }: {
   np: NowPlayingInfo
   positionMs: number
   onClose: () => void
   fail: (e: unknown) => void
   controlsProps: HTMLAttributes<HTMLElement>
+  className?: string
 }) {
   const [streams, setStreams] = useState<RankedStream[] | null>(null)
   const [error, setError] = useState(false)
@@ -61,12 +62,6 @@ export function QualityPicker({ np, positionMs, onClose, fail, controlsProps }: 
       live = false
     }
   }, [np.summary.mediaType, np.summary.id, np.videoId])
-
-  useEffect(() => {
-    const h = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
-    window.addEventListener('keydown', h)
-    return () => window.removeEventListener('keydown', h)
-  }, [onClose])
 
   const choices = streams ? choicesFor(streams, np.streamId) : []
 
@@ -86,21 +81,23 @@ export function QualityPicker({ np, positionMs, onClose, fail, controlsProps }: 
   }
 
   return (
-    <div className="vo-pop" {...controlsProps} role="dialog" aria-label="Video quality">
-      <h2><Icon.Quality aria-hidden="true" /> Quality</h2>
-      {!streams && !error && <div className="center" style={{ padding: 16 }}><Spinner small /></div>}
-      {error && <p className="muted">Couldn't load the other sources.</p>}
-      {streams && choices.length === 0 && <p className="muted">No other sources for this title.</p>}
-      {choices.map((c) => (
-        <button key={c.key} className={`track-opt${c.current ? ' on' : ''}`} onClick={() => pick(c)} aria-pressed={c.current} disabled={!!busy && busy !== c.key}>
-          <span className="radio" />
-          <span className="grow" style={{ minWidth: 0 }}>
-            <strong>{c.label}</strong>
-            {c.detail && <span className="faint" style={{ display: 'block', fontSize: 12 }}>{c.detail}</span>}
-          </span>
-          {busy === c.key && <Spinner small />}
-        </button>
-      ))}
-    </div>
+    <Panel title="Quality & sources" label="Video quality" onClose={onClose} className={className} {...controlsProps}>
+      <p className="text-[11px] leading-relaxed text-muted">The best source for each resolution. Switching carries on from the same spot.</p>
+      {!streams && !error && (
+        <div className="flex justify-center p-4">
+          <Spinner small />
+        </div>
+      )}
+      {error && <p className="text-xs text-muted">Couldn't load the other sources.</p>}
+      {streams && choices.length === 0 && <p className="text-xs text-muted">No other sources for this title.</p>}
+      <div className="space-y-1.5">
+        {choices.map((c) => (
+          <Option key={c.key} on={c.current} onClick={() => pick(c)} disabled={!!busy && busy !== c.key} aside={busy === c.key ? <Spinner small /> : undefined}>
+            <span className="block text-xs font-semibold text-pearl">{c.label}</span>
+            {c.detail && <span className="block truncate text-[11px] text-muted">{c.detail}</span>}
+          </Option>
+        ))}
+      </div>
+    </Panel>
   )
 }

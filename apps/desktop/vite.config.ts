@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import tailwindcss from '@tailwindcss/vite'
 import { readFileSync } from 'node:fs'
 import { execSync } from 'node:child_process'
 
@@ -11,7 +12,7 @@ try { commit = execSync('git rev-parse --short HEAD', { stdio: ['ignore', 'pipe'
 // In the Tauri window the frontend talks to Rust over IPC. In a plain browser
 // (`pnpm dev:browser`) it talks to the dev bridge (apps/dev-bridge) via /api.
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
   clearScreen: false,
   server: {
     port: 5173,
