@@ -1,197 +1,124 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
-import { api, isAppError } from '../../services/api'
-import type { AppError, MediaSummary, MediaType } from '../../services/types'
-import { useAsync } from '../../app/state'
-import { typeLabel } from '../../services/format'
-import { Empty, ErrorNotice, SkeletonGrid, Spinner } from '../../components/ui'
-import { applyFilters, FilterBar, isFiltered, type Filters } from '../../components/FilterBar'
-import { WideCard } from '../../components/Cards'
+import { Link } from 'react-router-dom'
+import { api } from '../../services/api'
+import type { DiscoverCatalog } from '../../services/types'
+import { useAppEvents, useAsync } from '../../app/state'
+import { Empty, ErrorNotice, GRID, PosterCard, SkeletonGrid, listShape } from '../../components/ui'
+import { BTN_PRIMARY_SM, PAGE_SUB, PAGE_TITLE, SEGMENT, SEGMENTS, SEGMENT_IDLE, SEGMENT_ON } from '../../components/glass'
+import { CatalogSelect, GenreChips, LoadMore } from './CatalogControls'
+import { catalogKey, isLiveType, useCatalogBrowser } from './useCatalog'
 
-export { releaseYear } from '../../components/FilterBar'
+type Kind = 'all' | 'movie' | 'series' | 'live'
+const KINDS: { kind: Kind; label: string }[] = [
+  { kind: 'all', label: 'All' },
+  { kind: 'movie', label: 'Movies' },
+  { kind: 'series', label: 'Series' },
+  { kind: 'live', label: 'Live' },
+]
+const kindOf = (x: DiscoverCatalog): Kind =>
+  isLiveType(x.catalog.mediaType) ? 'live' : x.catalog.mediaType === 'movie' || x.catalog.mediaType === 'series' ? x.catalog.mediaType : 'all'
 
-const TITLES: Record<string, [string, string]> = {
-  all: ['Discover', 'Browse every catalog your add-ons provide.'],
-  movie: ['Movies', 'Every movie catalog from your add-ons.'],
-  series: ['Series', 'Every series catalog from your add-ons.'],
-}
-
-/** Discover, or the Movies / Series pages (`only`), which show just that kind of catalog. */
-export function DiscoverPage({ only }: { only?: MediaType } = {}) {
-  const [params, setParams] = useSearchParams()
-  const catalogs = useAsync(() => api.discoverCatalogs(), [])
-  const list = useMemo(() => (catalogs.data ?? []).filter((x) => !only || x.catalog.mediaType === only), [catalogs.data, only])
-
-  const key = (p: string, c: string, t: string) => `${p}|${c}|${t}`
-  const selectedKey = useMemo(() => {
-    const p = params.get('provider'), c = params.get('catalog'), t = params.get('type')
-    if (p && c && t && list.some((x) => key(x.providerId, x.catalog.id, x.catalog.mediaType) === key(p, c, t))) return key(p, c, t)
-    // A link that names only a kind (`?type=movie`) opens that kind's first catalog.
-    const first = list.find((x) => !t || x.catalog.mediaType === t) ?? list[0]
-    return first ? key(first.providerId, first.catalog.id, first.catalog.mediaType) : null
-  }, [params, list])
-  const selected = list.find((x) => key(x.providerId, x.catalog.id, x.catalog.mediaType) === selectedKey)
-  // What's already in the library, so every card's + shows the right state without asking per title.
-  const lib = useAsync(() => api.library().catch(() => null), [])
-  const saved = useMemo(() => (lib.data ? new Set(lib.data.favorites.map((m) => m.id)) : undefined), [lib.data])
-
-  // Filters live in the address, so Back and links keep them.
-  const qs = params.toString()
-  const filters: Filters = useMemo(() => {
-    const rating = params.get('rating')
-    return {
-      text: params.get('q') ?? '',
-      year: params.get('year'),
-      genres: params.getAll('genre').filter((g) => selected?.catalog.genres.includes(g)),
-      rating: rating ? Number(rating) : null,
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [qs, selected])
-  // A catalog that can only be browsed by genre starts on its first one.
-  const genres = filters.genres.length > 0 ? filters.genres : selected?.catalog.genreRequired && selected.catalog.genres[0] ? [selected.catalog.genres[0]] : []
-  const genresKey = genres.join('|')
-
-  const [items, setItems] = useState<MediaSummary[]>([])
-  // Each genre is its own list on the add-on's side: track how far into each one we are.
-  const [cursor, setCursor] = useState<Record<string, { skip: number; more: boolean }>>({})
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<AppError | null>(null)
-
-  // Only the newest request may change the list: a slow answer for an earlier catalog or genre is dropped.
-  const reqSeq = useRef(0)
-  const load = async (reset: boolean) => {
-    if (!selected) return
-    const seq = ++reqSeq.current
-    setLoading(true)
-    setError(null)
-    const streams = genres.length > 0 ? genres : ['']
-    const from = reset ? {} : cursor
-    try {
-      const pages = await Promise.all(
-        streams
-          .filter((g) => reset || from[g]?.more)
-          .map(async (g) => {
-            const skip = from[g]?.skip ?? 0
-            const page = await api.catalogPage({ providerId: selected.providerId, catalogId: selected.catalog.id, mediaType: selected.catalog.mediaType, genre: g || null, skip })
-            return [g, page, skip] as const
-          }),
-      )
-      if (seq !== reqSeq.current) return
-      setCursor((prev) => {
-        const next = reset ? {} : { ...prev }
-        for (const [g, page, skip] of pages) next[g] = { skip: skip + page.items.length, more: page.hasMore }
-        return next
-      })
-      setItems((prev) => {
-        const merged = [...(reset ? [] : prev), ...pages.flatMap(([, page]) => page.items)]
-        const seen = new Set<string>()
-        return merged.filter((m) => {
-          const k = `${m.mediaType}/${m.id}`
-          return seen.has(k) ? false : (seen.add(k), true)
-        })
-      })
-    } catch (e) {
-      if (seq === reqSeq.current) setError(isAppError(e) ? e : { code: 'invalid', message: String(e) })
-    } finally {
-      if (seq === reqSeq.current) setLoading(false)
-    }
-  }
-
-  useEffect(() => {
-    setItems([])
-    load(true)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedKey, genresKey])
-
-  const apply = (f: Filters) => {
-    const next = new URLSearchParams()
-    for (const k of ['provider', 'catalog', 'type']) {
-      const v = params.get(k)
-      if (v) next.set(k, v)
-    }
-    if (f.text.trim()) next.set('q', f.text.trim())
-    if (f.year) next.set('year', f.year)
-    if (f.rating !== null) next.set('rating', String(f.rating))
-    f.genres.forEach((g) => next.append('genre', g))
-    setParams(next, { replace: true })
-  }
-  const pickCatalog = (p: string, c: string, t: string) => {
-    const next = new URLSearchParams(params)
-    next.set('provider', p)
-    next.set('catalog', c)
-    next.set('type', t)
-    next.delete('genre')
-    setParams(next, { replace: true })
-  }
-
-  const [title] = TITLES[only ?? 'all']!
-  // The title bar of the Browse frame: the page name on the left, the filters on the right of the same line.
-  const head = (bar?: ReactNode) => (
-    <div className="browse-head">
-      <h1>{title}</h1>
-      {bar}
+function Header() {
+  return (
+    <div>
+      <h1 className={PAGE_TITLE}>Discover</h1>
+      <p className={PAGE_SUB}>Browse every catalog your add-ons provide.</p>
     </div>
   )
-  if (catalogs.loading) return <>{head()}<SkeletonGrid /></>
+}
+
+export function DiscoverPage() {
+  const catalogs = useAsync(() => api.discoverCatalogs(), [])
+  useAppEvents((e) => {
+    if (e.kind === 'providersChanged') catalogs.reload()
+  })
+  const list = catalogs.data ?? []
+  const b = useCatalogBrowser(list)
+
+  // The type filter narrows the catalog list; with none chosen it follows the catalog being shown.
+  const present = new Set(list.map(kindOf))
+  const kinds = KINDS.filter((k) => k.kind === 'all' || present.has(k.kind))
+  const param = b.params.get('kind') as Kind | null
+  const kind: Kind = param && kinds.some((k) => k.kind === param) ? param : 'all'
+  const shown = kind === 'all' ? list : list.filter((x) => kindOf(x) === kind)
+  const pickKind = (k: Kind) => {
+    const first = k === 'all' ? undefined : list.find((x) => kindOf(x) === k)
+    if (first && (!b.selected || kindOf(b.selected) !== k))
+      b.update({ kind: k, provider: first.providerId, catalog: first.catalog.id, type: first.catalog.mediaType, genre: null })
+    else b.update({ kind: k === 'all' ? null : k })
+  }
+
+  if (catalogs.loading && !catalogs.data)
+    return (
+      <div className="space-y-7 pb-14">
+        <Header />
+        <SkeletonGrid />
+      </div>
+    )
   if (catalogs.error) return <ErrorNotice error={catalogs.error} onRetry={catalogs.reload} />
   if (list.length === 0)
     return (
-      <>
-        {head()}
-        <Empty title={only ? `No ${typeLabel(only, true).toLowerCase()} catalogs yet` : 'No catalogs yet'} action={<Link className="btn pill primary" to="/addons">Add an add-on</Link>}>
+      <div className="space-y-7 pb-14">
+        <Header />
+        <Empty
+          title="No catalogs yet"
+          action={
+            <Link className={BTN_PRIMARY_SM} to="/addons">
+              Add an extension
+            </Link>
+          }
+        >
           Install an add-on that provides catalogs to browse here.
         </Empty>
-      </>
+      </div>
     )
 
-  const shown = applyFilters(items, filters, false)
-  const hasMore = Object.values(cursor).some((c) => c.more)
-
+  const shape = listShape(b.items)
   return (
-    <>
-      {head(
-      <FilterBar
-        value={filters}
-        onApply={apply}
-        genres={selected?.catalog.genres ?? []}
-        placeholder="Search"
-        catalog={{
-          value: selectedKey ?? '',
-          onChange: (v) => {
-            const [p, c, t] = v.split('|')
-            if (p && c && t) pickCatalog(p, c, t)
-          },
-          // Name the add-on only where two catalogs would otherwise read the same.
-          options: list.map((x) => {
-            const base = only ? x.catalog.name : `${x.catalog.name} · ${typeLabel(x.catalog.mediaType, true)}`
-            const twin = list.filter((y) => y.catalog.name === x.catalog.name && (only || y.catalog.mediaType === x.catalog.mediaType)).length > 1
-            return { value: key(x.providerId, x.catalog.id, x.catalog.mediaType), label: twin ? `${base} (${x.providerName})` : base }
-          }),
-        }}
-      />,
-      )}
-      {isFiltered(filters) && (
-        <div className="filter-summary">
-          <span>{shown.length} title{shown.length === 1 ? '' : 's'}{items.length > shown.length ? ` of ${items.length} loaded` : ''}</span>
-          <button className="btn ghost sm pill" onClick={() => apply({ text: '', year: null, genres: [], rating: null })}>Clear filters</button>
+    <div className="space-y-7 pb-14">
+      <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <Header />
+        <div className="flex flex-wrap items-center gap-3">
+          {kinds.length > 2 && (
+            <div role="group" aria-label="Type" className={SEGMENTS}>
+              {kinds.map((k) => (
+                <button
+                  key={k.kind}
+                  type="button"
+                  aria-pressed={kind === k.kind}
+                  onClick={() => pickKind(k.kind)}
+                  className={`${SEGMENT} ${kind === k.kind ? SEGMENT_ON : SEGMENT_IDLE}`}
+                >
+                  {k.label}
+                </button>
+              ))}
+            </div>
+          )}
+          <CatalogSelect
+            catalogs={shown}
+            value={b.selected && shown.includes(b.selected) ? catalogKey(b.selected) : null}
+            onChange={b.select}
+          />
         </div>
+      </header>
+
+      <GenreChips selected={b.selected} genre={b.genre} onChange={b.setGenre} />
+
+      {b.error && <ErrorNotice error={b.error} onRetry={b.reload} />}
+      {!b.error && b.items.length === 0 && !b.loading && (
+        <Empty title="Nothing in this catalog">Try another genre or catalog, or enable more extensions.</Empty>
       )}
-      {error && <ErrorNotice error={error} onRetry={() => load(true)} />}
-      {!error && shown.length === 0 && !loading && (
-        <Empty title={items.length > 0 ? 'Nothing matches these filters' : 'Nothing in this catalog'}>
-          {items.length > 0 && hasMore ? 'Load more titles, or loosen the filters.' : 'Try another genre or catalog.'}
-        </Empty>
-      )}
-      {loading && items.length === 0 ? (
+      {b.loading && b.items.length === 0 ? (
         <SkeletonGrid />
       ) : (
-        <div className="browse-grid">
-          {shown.map((m) => <WideCard key={`${m.mediaType}/${m.id}`} item={m} saved={saved?.has(m.id)} />)}
-        </div>
+        b.items.length > 0 && (
+          <div className={GRID[shape]}>
+            {b.items.map((m) => (
+              <PosterCard key={`${m.mediaType}/${m.id}`} item={m} shape={shape} fill withRating />
+            ))}
+          </div>
+        )
       )}
-      <div className="load-more">
-        {loading ? items.length > 0 && <Spinner /> : hasMore && <button className="btn pill" onClick={() => load(false)}>Load more</button>}
-      </div>
-    </>
+      <LoadMore loading={b.loading} hasMore={b.hasMore} count={b.items.length} onMore={b.loadMore} />
+    </div>
   )
 }

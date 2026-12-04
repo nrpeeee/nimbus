@@ -49,8 +49,8 @@ export function useFocusTrap(root: RefObject<HTMLElement | null>) {
 }
 
 /** Arrow / Home / End move between the tabs of a tab list, and the focused tab becomes the selected one. */
-export function onTabKeys(e: KeyboardEvent<HTMLElement>, vertical = false) {
-  const keys = vertical ? ['ArrowUp', 'ArrowDown', 'Home', 'End'] : ['ArrowLeft', 'ArrowRight', 'Home', 'End']
+export function onTabKeys(e: KeyboardEvent<HTMLElement>) {
+  const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End']
   if (!keys.includes(e.key)) return
   const tabs = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')).filter(
     (t) => !t.matches(':disabled') && t.getAttribute('aria-disabled') !== 'true',
@@ -59,16 +59,16 @@ export function onTabKeys(e: KeyboardEvent<HTMLElement>, vertical = false) {
   if (at < 0) return
   e.preventDefault()
   const next =
-    e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (at + (e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1) + tabs.length) % tabs.length
+    e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (at + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length
   tabs[next]?.focus()
   tabs[next]?.click()
 }
 
-/** The first thing Tab reaches: jumps past the top bar to the page itself. */
+/** The first thing Tab reaches: jumps past the sidebar to the page itself. */
 export function SkipLink({ target }: { target: string }): ReactNode {
   return (
     <a
-      className="skip-link"
+      className="fixed left-2 top-2 z-[1000] -translate-y-[200%] rounded-lg bg-celeste px-3.5 py-2 text-sm font-semibold text-canvas focus:translate-y-0"
       href={`#${target}`}
       onClick={(e) => {
         // The app routes on the URL hash, so move focus by hand instead of letting the link change the route.

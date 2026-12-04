@@ -1,43 +1,105 @@
-import { useMemo, useState, type ComponentType, type ReactNode, type SVGProps } from 'react'
-import { Link, Navigate, useSearchParams } from 'react-router-dom'
+import { useState, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
+import { Bookmark, Check, Clock, History, Play, Trash2, X } from 'lucide-react'
 import { api } from '../../services/api'
-import { fmtDate, fmtTime, titleHref } from '../../services/format'
-import type { MediaSummary, WatchEntry } from '../../services/types'
+import { episodeLine, fmtDate, fmtRemaining, fmtTime, pct, titleHref } from '../../services/format'
+import type { WatchEntry } from '../../services/types'
 import { useAppEvents, useAsync, useToast } from '../../app/state'
-import { deleteCollection, titleKey, useUserLists } from '../../services/userLists'
-import { Art, Empty, ErrorNotice, SkeletonRow } from '../../components/ui'
-import { applyFilters, FilterBar, isFiltered, NO_FILTERS, type Filters } from '../../components/FilterBar'
-import { WideCard } from '../../components/Cards'
-import { LibraryBrowser } from './LibraryBrowser'
-import * as Icon from '../../components/Icons'
+import { useDetails } from '../../services/detailsCache'
+import { Art, ErrorNotice, GRID, PosterCard, SkeletonGrid } from '../../components/ui'
+import { BTN_GHOST_SM, BTN_PRIMARY_SM, PAGE_SUB, PAGE_TITLE } from '../../components/glass'
+import { SearchField, Segmented, TextField } from '../../components/controls'
 
 type Kind = 'all' | 'movie' | 'series'
 type Status = 'all' | 'watched' | 'progress'
+type Sort = 'recent' | 'name'
 
 /** Narrow a list by what the user typed and the kind of title. Matching ignores case. */
 export function matches(name: string, mediaType: string, text: string, kind: Kind) {
   return (kind === 'all' || mediaType === kind) && (!text.trim() || name.toLowerCase().includes(text.trim().toLowerCase()))
 }
 
-interface Shelf {
-  id: string
-  icon: ComponentType<SVGProps<SVGSVGElement>>
-  title: string
-  hint: string
-  items: MediaSummary[]
-  /** Progress per title, for Continue Watching. */
-  progress?: Map<string, WatchEntry['progress']>
-  empty: string
-  collection?: boolean
+const ICON_BTN =
+  'flex h-8 w-8 flex-none cursor-pointer items-center justify-center rounded-lg text-muted transition-colors hover:bg-white/[0.08] hover:text-pearl nimbus-focus'
+
+function Section({ title, count, tools, children }: { title: string; count: number; tools?: ReactNode; children: ReactNode }) {
+  return (
+    <section aria-label={title} className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="font-display text-xl font-semibold text-pearl">
+          {title} <span className="text-sm font-normal tabular-nums text-muted">({count})</span>
+        </h2>
+        {tools}
+      </div>
+      {children}
+    </section>
+  )
+}
+
+function Quiet({ icon, title, children }: { icon?: ReactNode; title?: string; children: ReactNode }) {
+  return (
+    <div className="rounded-[18px] p-8 text-center nimbus-glass">
+      {icon && <div className="mx-auto mb-3 flex justify-center text-muted">{icon}</div>}
+      {title && <p className="font-display text-lg font-semibold text-pearl">{title}</p>}
+      <p className={`text-sm text-muted ${title ? 'mt-1' : ''}`}>{children}</p>
+    </div>
+  )
+}
+
+/** A Continue Watching entry as the design's progress row: still, title, time left, bar, resume and remove. */
+function ProgressRow({ entry, onHide }: { entry: WatchEntry; onHide: () => void }) {
+  const { summary: s, progress: p } = entry
+  // The episode's own still for a series, the backdrop for a movie, the poster when neither exists.
+  const details = useDetails(s)
+  const d = details.data?.details
+  const video = s.mediaType === 'series' ? d?.videos.find((v) => v.id === p.key.videoId) : undefined
+  const image = details.settled ? (video?.thumbnail ?? d?.background ?? s.poster ?? null) : undefined
+  const episode = episodeLine(video) ?? entry.videoTitle
+  const left = p.durationMs > 0 ? fmtRemaining(p.positionMs, p.durationMs) : null
+  const href = titleHref(s.mediaType, s.id, s.providerId)
+  return (
+    <div className="group flex items-center gap-4 rounded-[16px] p-3.5 nimbus-glass">
+      <Link to={href} tabIndex={-1} aria-hidden="true" className="relative aspect-video w-32 shrink-0 overflow-hidden rounded-lg border border-white/[0.08]">
+        {image === undefined ? <div className="absolute inset-0 animate-pulse bg-white/[0.05]" /> : <Art src={image} alt="" fallback="" seed={`${s.mediaType}/${s.id}`} position="object-[50%_22%]" />}
+      </Link>
+      <div className="min-w-0 flex-1">
+        <Link to={href} className="block truncate rounded font-display text-base font-semibold text-pearl hover:underline nimbus-focus">
+          {s.name}
+        </Link>
+        <p className="mt-0.5 truncate text-xs tabular-nums text-muted">{[episode, left].filter(Boolean).join(' · ') || ' '}</p>
+        <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-white/10" aria-hidden="true">
+          <div className="h-full bg-celeste" style={{ width: `${pct(p.positionMs, p.durationMs)}%` }} />
+        </div>
+      </div>
+      <button type="button" onClick={onHide} aria-label={`Remove ${s.name} from Continue Watching`} title="Remove from Continue Watching" className={ICON_BTN}>
+        <X className="h-4 w-4" aria-hidden="true" />
+      </button>
+      <Link
+        to={`${href}${s.providerId ? '&' : '?'}play=1`}
+        aria-label={`Resume ${s.name}${left ? `, ${left}` : ''}`}
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-pearl text-canvas transition-colors hover:bg-white nimbus-focus"
+      >
+        <Play className="ml-0.5 h-4 w-4 fill-canvas" aria-hidden="true" />
+      </Link>
+    </div>
+  )
+}
+
+/** `42:10`, `1:05:30` or a plain number of minutes, as milliseconds; null if it isn't a time. */
+function parseClock(text: string): number | null {
+  const parts = text.trim().split(':')
+  if (parts.length > 3 || parts.some((p) => !/^\d+$/.test(p))) return null
+  const [a = 0, b = 0, c = 0] = parts.map(Number)
+  const seconds = parts.length === 1 ? a * 60 : parts.length === 2 ? a * 60 + b : a * 3600 + b * 60 + c
+  return seconds * 1000
 }
 
 export function LibraryPage() {
   const lib = useAsync(() => api.library(), [])
-  const lists = useUserLists()
-  const [params, setParams] = useSearchParams()
-  const open = params.get('shelf')
-  const [filters, setFilters] = useState<Filters>(NO_FILTERS)
-  const [status, setStatus] = useState<Status>('watched')
+  const [text, setText] = useState('')
+  const [kind, setKind] = useState<Kind>('all')
+  const [status, setStatus] = useState<Status>('all')
+  const [sort, setSort] = useState<Sort>('recent')
   const toast = useToast()
   const run = (f: () => Promise<unknown>, ok: string) =>
     f().then(
@@ -48,213 +110,199 @@ export function LibraryPage() {
   // Correcting a saved position: which row is being edited, and what was typed.
   const [fixing, setFixing] = useState<string | null>(null)
   const [fixText, setFixText] = useState('')
-  const setOpen = (id: string | null) => setParams(id ? { shelf: id } : {})
 
-  const head = (tools: ReactNode) => (
-    <div className="page-head">
+  const header = (
+    <header className="flex flex-col justify-between gap-4 xl:flex-row xl:items-end">
       <div>
-        <h1>Library</h1>
+        <h1 className={PAGE_TITLE}>Library</h1>
+        <p className={PAGE_SUB}>Your watchlist, progress and history. Stored on this device and works offline.</p>
       </div>
-      {tools}
-    </div>
+      {lib.data && (
+        <div role="group" aria-label="Filter the library" className="flex flex-wrap items-center gap-3">
+          <SearchField value={text} onChange={setText} label="Filter by name" placeholder="Filter by name" className="w-56" />
+          <Segmented label="Kind" value={kind} onChange={setKind} options={[['all', 'All'], ['movie', 'Movies'], ['series', 'Series']] as const} />
+          {(text.trim() !== '' || kind !== 'all' || status !== 'all') && (
+            <button type="button" className={BTN_GHOST_SM} onClick={() => (setText(''), setKind('all'), setStatus('all'))}>
+              Clear filters
+            </button>
+          )}
+        </div>
+      )}
+    </header>
   )
 
-  // Genres to offer: whatever the titles in your library carry.
-  const genreChoices = useMemo(() => {
-    const d = lib.data
-    if (!d) return []
-    const all = [...d.favorites, ...d.continueWatching.map((e) => e.summary), ...d.history.map((e) => e.summary), ...Object.values(lists.ratings).map((r) => r.summary)]
-    return [...new Set(all.flatMap((m) => m.genres))].sort()
-  }, [lib.data, lists.ratings])
-
-  if (lib.loading && !lib.data) return <>{head(null)}<SkeletonRow wide count={4} /><SkeletonRow /></>
+  if (lib.loading && !lib.data)
+    return (
+      <div className="space-y-10 pb-14">
+        {header}
+        <SkeletonGrid count={10} />
+      </div>
+    )
   if (lib.error) return <ErrorNotice error={lib.error} onRetry={lib.reload} />
   const d = lib.data!
-  // The new Library is the grid; the shelves below remain for opening one in full (collections, watched history).
-  if (open === 'continue') return <Navigate to="/watching" replace />
-  if (!open) return <LibraryBrowser data={d} />
 
-  const keep = (m: MediaSummary) => applyFilters([m], filters).length > 0
-  const started = new Set(d.history.map((e) => titleKey(e.summary)))
-  const shelves: Shelf[] = [
-    {
-      id: 'continue',
-      icon: Icon.Clock,
-      title: 'Continue watching',
-      hint: 'Pick up where you left off',
-      items: d.continueWatching.map((e) => e.summary),
-      progress: new Map(d.continueWatching.map((e) => [titleKey(e.summary), e.progress])),
-      empty: 'Start something and it appears here.',
-    },
-    {
-      id: 'want',
-      icon: Icon.Bookmark,
-      title: 'Watch later',
-      hint: 'Saved, not started yet',
-      items: d.favorites.filter((m) => !started.has(titleKey(m))),
-      empty: 'Use Add to library (+) on any title to save it for later.',
-    },
-    {
-      id: 'favorites',
-      icon: Icon.Heart,
-      title: 'Favorites',
-      hint: 'Titles you rated 4 stars or more',
-      items: Object.values(lists.ratings).filter((r) => r.stars >= 4).sort((a, b) => b.at - a.at).map((r) => r.summary),
-      empty: 'Rate a title 4 or 5 stars and it lands here.',
-    },
-    {
-      id: 'watched',
-      icon: Icon.Check,
-      title: 'Watched',
-      hint: 'Finished titles and episodes',
-      items: d.history.filter((e) => e.progress.completed).map((e) => e.summary),
-      empty: 'Titles you finish are kept here.',
-    },
-    ...lists.collections.map((c) => ({ id: `c:${c.id}`, icon: Icon.List, title: c.name, hint: 'Your collection', items: c.items, empty: 'Add titles with the Collection button on a title page.', collection: true })),
-  ]
-  const filtered = isFiltered(filters)
+  const filtered = text.trim() !== '' || kind !== 'all'
+  const byName = <T extends { name: string }>(xs: T[]) => (sort === 'name' ? xs.slice().sort((a, b) => a.name.localeCompare(b.name)) : xs)
+  const cont = d.continueWatching.filter((e) => matches(e.summary.name, e.summary.mediaType, text, kind))
+  const saved = byName(d.favorites.filter((m) => matches(m.name, m.mediaType, text, kind)))
+  const hist = d.history
+    .filter((e) => matches(e.summary.name, e.summary.mediaType, text, kind))
+    .filter((e) => status === 'all' || (status === 'watched') === e.progress.completed)
+  const noMatch = <Quiet>Nothing here matches these filters.</Quiet>
 
-  const tools = <FilterBar value={filters} onApply={setFilters} genres={genreChoices} inputId="lib-search" placeholder="Search" order="library" />
+  return (
+    <div className="space-y-12 pb-14">
+      {header}
 
-  const cards = (s: Shelf, items: MediaSummary[]) => items.map((m) => <WideCard key={titleKey(m)} item={m} progress={s.progress?.get(titleKey(m))} />)
-  const shelfHead = (s: Shelf, count: number, action: ReactNode, expanded = false) => (
-    <div className="shelf-head">
-      <span className="shelf-ico" aria-hidden="true"><s.icon /></span>
-      <h2 id={`shelf-${s.id}`}>{s.title}</h2>
-      {expanded && <span className="count">{count}</span>}
-      {expanded && <span className="hint">{s.hint}</span>}
-      <span className="grow" />
-      {action}
+      <Section title="Continue Watching" count={cont.length}>
+        {cont.length === 0 ? (
+          filtered && d.continueWatching.length > 0 ? noMatch : <Quiet>Nothing in progress. Start something and it'll appear here so you can pick up where you left off.</Quiet>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+            {cont.map((e) => (
+              <ProgressRow
+                key={`${e.summary.mediaType}/${e.summary.id}`}
+                entry={e}
+                onHide={() => api.hideFromContinue(e.summary.id).then(lib.reload).catch(() => toast('error', 'Could not update'))}
+              />
+            ))}
+          </div>
+        )}
+      </Section>
+
+      <Section
+        title="Watchlist"
+        count={saved.length}
+        tools={d.favorites.length > 1 && <Segmented label="Sort" value={sort} onChange={setSort} options={[['recent', 'Newest first'], ['name', 'A–Z']] as const} />}
+      >
+        {saved.length === 0 ? (
+          filtered && d.favorites.length > 0 ? (
+            noMatch
+          ) : (
+            <Quiet icon={<Bookmark className="h-7 w-7" aria-hidden="true" />} title="Your Watchlist is empty">
+              Use “Add to Library” on any title to keep it ready here.
+            </Quiet>
+          )
+        ) : (
+          <div className={GRID.poster}>
+            {saved.map((m) => (
+              <PosterCard
+                key={`${m.mediaType}/${m.id}`}
+                item={m}
+                shape="poster"
+                fill
+                removeLabel="Remove from Watchlist"
+                onRemove={() => run(() => api.setFavorite(m.mediaType, m.id, false), `Removed ${m.name} from your Library`)}
+              />
+            ))}
+          </div>
+        )}
+      </Section>
+
+      <Section
+        title="History"
+        count={hist.length}
+        tools={d.history.length > 0 && <Segmented label="Watched status" value={status} onChange={setStatus} options={[['all', 'Any'], ['watched', 'Watched'], ['progress', 'In progress']] as const} />}
+      >
+        {hist.length === 0 ? (
+          (filtered || status !== 'all') && d.history.length > 0 ? (
+            noMatch
+          ) : (
+            <Quiet icon={<History className="h-7 w-7" aria-hidden="true" />}>No history yet. Titles you watch are listed here.</Quiet>
+          )
+        ) : (
+          <ul className="space-y-2.5">
+            {hist.map((e) => {
+              const videoId = e.progress.key.videoId || null
+              const what = videoId ? 'this episode' : e.summary.name
+              const rowKey = `${e.summary.id}|${videoId ?? ''}`
+              return (
+                <li key={`${e.summary.mediaType}/${e.summary.id}`} className="rounded-[16px] nimbus-glass">
+                  <div className="flex items-center gap-4 p-3">
+                    <Link
+                      to={titleHref(e.summary.mediaType, e.summary.id, e.summary.providerId)}
+                      data-nav
+                      className="flex min-w-0 flex-1 items-center gap-4 rounded-xl nimbus-focus"
+                    >
+                      <span className="relative aspect-[2/3] w-11 shrink-0 overflow-hidden rounded-lg border border-white/[0.08]">
+                        <Art src={e.summary.poster} alt="" fallback="" seed={`${e.summary.mediaType}/${e.summary.id}`} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-semibold text-pearl">{e.summary.name}</span>
+                        <span className="block truncate text-xs tabular-nums text-muted">
+                          {e.videoTitle ? `${e.videoTitle} · ` : ''}
+                          {e.progress.completed ? 'Watched' : `${fmtTime(e.progress.positionMs)} of ${fmtTime(e.progress.durationMs)}`}
+                        </span>
+                      </span>
+                      <span className="hidden shrink-0 items-center gap-2 text-xs text-faint sm:flex">
+                        {e.progress.completed && <Check className="h-4 w-4 text-ok" aria-label="Watched" />}
+                        {fmtDate(e.progress.updatedAt, false)}
+                      </span>
+                    </Link>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        className={ICON_BTN}
+                        title={`Correct where ${what} was left`}
+                        aria-label={`Correct where ${what} was left`}
+                        aria-expanded={fixing === rowKey}
+                        onClick={() => {
+                          setFixing(rowKey)
+                          setFixText(fmtTime(e.progress.positionMs))
+                        }}
+                      >
+                        <Clock className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className={ICON_BTN}
+                        title={e.progress.completed ? `Mark ${what} as not watched` : `Mark ${what} as watched`}
+                        aria-label={e.progress.completed ? `Mark ${what} as not watched` : `Mark ${what} as watched`}
+                        onClick={() =>
+                          run(
+                            () => api.setWatched(e.summary.mediaType, e.summary.id, videoId, !e.progress.completed),
+                            e.progress.completed ? 'Marked as not watched' : 'Marked as watched',
+                          )
+                        }
+                      >
+                        <Check className={`h-4 w-4 ${e.progress.completed ? 'text-ok' : ''}`} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className={`${ICON_BTN} hover:text-danger`}
+                        title={`Remove ${e.summary.name} from history`}
+                        aria-label={`Remove ${e.summary.name} from history`}
+                        onClick={() => run(() => api.removeFromHistory(e.summary.mediaType, e.summary.id, null), 'Removed from history')}
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                  {fixing === rowKey && (
+                    <form
+                      className="flex flex-wrap items-center gap-2.5 border-t border-white/[0.06] px-4 py-3 text-sm"
+                      onSubmit={(ev) => {
+                        ev.preventDefault()
+                        const ms = parseClock(fixText)
+                        if (ms === null) return toast('error', 'Enter a time like 42:10 or 1:05:30')
+                        setFixing(null)
+                        run(() => api.setPosition(e.summary.mediaType, e.summary.id, videoId, ms), 'Position corrected')
+                      }}
+                      onKeyDown={(ev) => ev.key === 'Escape' && setFixing(null)}
+                    >
+                      <label htmlFor="fix-position" className="text-muted">Left off at</label>
+                      <TextField id="fix-position" className="w-28 tabular-nums" value={fixText} onChange={(ev) => setFixText(ev.target.value)} autoFocus />
+                      <span className="text-faint">of {fmtTime(e.progress.durationMs)}</span>
+                      <button className={BTN_PRIMARY_SM}>Save</button>
+                      <button type="button" className={BTN_GHOST_SM} onClick={() => setFixing(null)}>Cancel</button>
+                    </form>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </Section>
     </div>
   )
-
-  // ── one shelf, opened in full
-  const shelf = open ? shelves.find((s) => s.id === open) : undefined
-  if (open && shelf) {
-    const items = shelf.items.filter(keep)
-    const hist = d.history
-      .filter((e) => keep(e.summary))
-      .filter((e) => status === 'all' || (status === 'watched') === e.progress.completed)
-    return (
-      <>
-        <button className="shelf-back" onClick={() => setOpen(null)}><Icon.ChevronLeft /> All shelves</button>
-        {head(null)}
-        {tools}
-        {shelfHead(
-          shelf,
-          shelf.id === 'watched' ? hist.length : items.length,
-          shelf.collection && (
-            <button className="btn sm ghost pill" onClick={() => { deleteCollection(shelf.id.slice(2)); setOpen(null); toast('ok', `Deleted “${shelf.title}”`) }}>
-              <Icon.Trash /> Delete collection
-            </button>
-          ),
-          true,
-        )}
-        {shelf.id === 'watched' ? (
-          <>
-            <div className="seg" role="group" aria-label="Watched status" style={{ marginBottom: 16 }}>
-              {([['watched', 'Finished'], ['progress', 'In progress'], ['all', 'All history']] as const).map(([v, l]) => (
-                <button key={v} className={status === v ? 'active' : ''} aria-pressed={status === v} onClick={() => setStatus(v)}>{l}</button>
-              ))}
-            </div>
-            {hist.length === 0 ? <Empty title={filtered ? 'Nothing matches these filters' : 'No history yet'} /> : renderHistory(hist)}
-          </>
-        ) : items.length === 0 ? (
-          <Empty title={filtered ? 'Nothing matches these filters' : `Nothing in ${shelf.title} yet`}>{!filtered && shelf.empty}</Empty>
-        ) : (
-          <div className="wide-grid">{cards(shelf, items)}</div>
-        )}
-      </>
-    )
-  }
-
-  // An id that matches no shelf (a deleted collection): back to the Library.
-  return <Navigate to="/library" replace />
-
-  // A plain function, not a component: a component declared here would remount (and drop focus) on every keystroke.
-  function renderHistory(entries: WatchEntry[]) {
-    return (
-      <div className="history-list">
-        {entries.map((e) => {
-          const videoId = e.progress.key.videoId || null
-          const what = videoId ? 'this episode' : e.summary.name
-          return (
-            <div key={`${e.summary.mediaType}/${e.summary.id}`} className="history-row">
-              <Link className="history-item" to={titleHref(e.summary.mediaType, e.summary.id, e.summary.providerId)}>
-                <div className="ph" style={{ overflow: 'hidden', position: 'relative' }}><Art src={e.summary.poster} alt="" fallback="" /></div>
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontWeight: 650 }}>{e.summary.name}</div>
-                  <div className="muted" style={{ fontSize: 12.5 }}>
-                    {e.videoTitle ? `${e.videoTitle} · ` : ''}
-                    {e.progress.completed ? 'Watched' : `${fmtTime(e.progress.positionMs)} of ${fmtTime(e.progress.durationMs)}`}
-                  </div>
-                </div>
-                <div className="faint" style={{ fontSize: 12.5, display: 'flex', gap: 8, alignItems: 'center' }}>
-                  {e.progress.completed && <Icon.Check width={16} style={{ color: 'var(--ok)' }} />}
-                  {fmtDate(e.progress.updatedAt, false)}
-                </div>
-              </Link>
-              <div className="row-actions">
-                <button
-                  className="icon-btn"
-                  title={`Correct where ${what} was left`}
-                  aria-label={`Correct where ${what} was left`}
-                  onClick={() => {
-                    setFixing(`${e.summary.id}|${videoId ?? ''}`)
-                    setFixText(fmtTime(e.progress.positionMs))
-                  }}
-                >
-                  <Icon.Clock />
-                </button>
-                <button
-                  className="icon-btn"
-                  title={e.progress.completed ? `Mark ${what} as not watched` : `Mark ${what} as watched`}
-                  aria-label={e.progress.completed ? `Mark ${what} as not watched` : `Mark ${what} as watched`}
-                  onClick={() => run(() => api.setWatched(e.summary.mediaType, e.summary.id, videoId, !e.progress.completed), e.progress.completed ? 'Marked as not watched' : 'Marked as watched')}
-                >
-                  <Icon.Check />
-                </button>
-                <button
-                  className="icon-btn"
-                  title={`Remove ${e.summary.name} from history`}
-                  aria-label={`Remove ${e.summary.name} from history`}
-                  onClick={() => run(() => api.removeFromHistory(e.summary.mediaType, e.summary.id, null), 'Removed from history')}
-                >
-                  <Icon.Trash />
-                </button>
-              </div>
-              {fixing === `${e.summary.id}|${videoId ?? ''}` && (
-                <form
-                  style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '8px 4px', flexWrap: 'wrap', flexBasis: '100%' }}
-                  onSubmit={(ev) => {
-                    ev.preventDefault()
-                    const ms = parseClock(fixText)
-                    if (ms === null) return toast('error', 'Enter a time like 42:10 or 1:05:30')
-                    setFixing(null)
-                    run(() => api.setPosition(e.summary.mediaType, e.summary.id, videoId, ms), 'Position corrected')
-                  }}
-                  onKeyDown={(ev) => ev.key === 'Escape' && setFixing(null)}
-                >
-                  <label htmlFor="fix-position" className="muted">Left off at</label>
-                  <input id="fix-position" className="input" style={{ width: 120 }} value={fixText} onChange={(ev) => setFixText(ev.target.value)} autoFocus />
-                  <span className="faint">of {fmtTime(e.progress.durationMs)}</span>
-                  <button className="btn sm primary">Save</button>
-                  <button type="button" className="btn sm ghost" onClick={() => setFixing(null)}>Cancel</button>
-                </form>
-              )}
-            </div>
-          )
-        })}
-      </div>
-    )
-  }
-}
-
-/** `42:10`, `1:05:30` or a plain number of minutes, as milliseconds; null if it isn't a time. */
-function parseClock(text: string): number | null {
-  const parts = text.trim().split(':')
-  if (parts.length > 3 || parts.some((p) => !/^\d+$/.test(p))) return null
-  const [a = 0, b = 0, c = 0] = parts.map(Number)
-  const seconds = parts.length === 1 ? a * 60 : parts.length === 2 ? a * 60 + b : a * 3600 + b * 60 + c
-  return seconds * 1000
 }

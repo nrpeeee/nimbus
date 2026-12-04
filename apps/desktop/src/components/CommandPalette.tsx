@@ -1,21 +1,35 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Link2, Magnet, Play as PlayIcon, Puzzle as PuzzleIcon, Star } from 'lucide-react'
-import { api, isAppError } from '../services/api'
-import { detectInput, formatBytes, SLASH_COMMANDS, type SmartInput } from '../services/smartInput'
+import { api } from '../services/api'
 import { titleHref, typeLabel } from '../services/format'
-import type { MediaSummary } from '../services/types'
+import type { MediaSummary, MediaType, ProviderInfo } from '../services/types'
 import { addTitles, findTitles, matchScore } from '../services/titleIndex'
-import { usePlayer, useSettings, useToast } from '../app/state'
+import { usePlayer } from '../app/state'
 import { useProfiles } from '../app/profiles'
 import { togglePause } from '../features/player/controls'
 import { useFocusTrap } from './a11y'
 import { Art, Spinner } from './ui'
-import * as Icon from './Icons'
+import { SEGMENT, SEGMENT_IDLE, SEGMENT_ON } from './glass'
+import {
+  AlertTriangle, Bookmark, ChevronRight, Compass, Home, Pause, Play, Puzzle, Radio, Search, Settings, Square, UserRound, X,
+} from 'lucide-react'
+
+const ICON = 'h-4 w-4'
+
+type Filter = 'all' | 'movie' | 'series' | 'live' | 'extension'
+const FILTERS: { f: Filter; label: string }[] = [
+  { f: 'all', label: 'All' },
+  { f: 'movie', label: 'Movies' },
+  { f: 'series', label: 'Series' },
+  { f: 'live', label: 'Live' },
+  { f: 'extension', label: 'Extensions' },
+]
+const isLive = (t: MediaType) => t === 'tv' || t === 'channel'
+const matchesFilter = (t: MediaType, f: Filter) => f === 'all' || (f === 'live' ? isLive(t) : t === f)
 
 const ReportDialog = lazy(() => import('../app/ReportDialog').then((m) => ({ default: m.ReportDialog })))
 
-/** Open the palette from anywhere (Ctrl+Shift+P does the same). */
+/** Open the palette from anywhere (the search pill in the header uses this). */
 export const openPalette = () => window.dispatchEvent(new Event('nimbus:palette'))
 
 interface Item {
@@ -25,14 +39,13 @@ interface Item {
   hint?: string
   icon?: ReactNode
   thumb?: MediaSummary
-  rating?: number | null
   /** Extra words the item answers to ("captions" finds Subtitles). */
   keywords?: string
   run: () => void
 }
 
 const SETTINGS_TABS: [id: string, label: string, keywords: string][] = [
-  ['general', 'General', 'theme appearance dark light profiles'],
+  ['general', 'General', 'appearance interface size profiles'],
   ['playback', 'Playback', 'quality resolution autoplay next episode watched quick play sources'],
   ['subtitles', 'Subtitles', 'captions font size color outline delay add-on subtitles'],
   ['audio', 'Audio', 'sound language downmix stereo device output leveling'],
@@ -46,15 +59,14 @@ function titleItem(m: MediaSummary, group: string, go: (to: string) => void, hin
     id: `t:${m.mediaType}/${m.id}`,
     group,
     label: m.name,
-    hint: hint ?? [typeLabel(m.mediaType), m.releaseInfo].filter(Boolean).join(' · '),
+    hint: hint ?? [typeLabel(m.mediaType), m.releaseInfo, m.genres.slice(0, 2).join(', ')].filter(Boolean).join(' · '),
     thumb: m,
-    rating: m.rating,
     run: () => go(titleHref(m.mediaType, m.id, m.providerId)),
   }
 }
 
 /**
- * Ctrl+K: one box for everything (a Raycast-style launcher). Finds titles (instantly from what the app has already shown, then from the add-ons),
+ * Ctrl+K: one box for everything. Finds titles (instantly from what the app has already shown, then from the add-ons),
  * pages, settings sections and actions such as play/pause or switching profile. Arrow keys move, Enter runs, Escape
  * closes; the first row with a query is always "search all add-ons", so Enter behaves like the old search box.
  */
@@ -64,9 +76,7 @@ export function CommandPalette() {
   useEffect(() => {
     const show = () => setOpen(true)
     const onKey = (e: globalThis.KeyboardEvent) => {
-      // Ctrl+K (or Ctrl+Shift+P) opens and closes the launcher.
-      const k = e.key.toLowerCase()
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && ((k === 'k' && !e.shiftKey) || (k === 'p' && e.shiftKey))) {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         setOpen((o) => !o)
       }
@@ -93,14 +103,10 @@ export function CommandPalette() {
 function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => void }) {
   const nav = useNavigate()
   const { view: player } = usePlayer()
-  const { settings, save } = useSettings()
   const { view: profiles, openPicker } = useProfiles()
-  const toast = useToast()
   const [q, setQ] = useState('')
+  const [filter, setFilter] = useState<Filter>('all')
   const [active, setActive] = useState(0)
-  const [busy, setBusy] = useState(false)
-  const parsed: SmartInput = useMemo(() => detectInput(q), [q])
-  const ready = parsed.kind === 'magnet' || parsed.kind === 'stream' || parsed.kind === 'addon' ? parsed : null
   const panel = useRef<HTMLDivElement>(null)
   useFocusTrap(panel)
 
@@ -123,10 +129,18 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
       .catch(() => {})
   }, [])
 
+  // Installed add-ons, for the Extensions filter and to know whether Live applies.
+  const [providers, setProviders] = useState<ProviderInfo[]>([])
+  useEffect(() => {
+    api.providers().then(setProviders).catch(() => {})
+  }, [])
+  const hasLive = providers.some((p) => p.enabled && p.manifest.types.some(isLive))
+  const filters = FILTERS.filter((x) => x.f !== 'live' || hasLive)
+
   // Asking the add-ons is slow and costs requests: wait until typing pauses.
   const [remote, setRemote] = useState<{ q: string; items: MediaSummary[]; loading: boolean }>({ q: '', items: [], loading: false })
   useEffect(() => {
-    const query = parsed.kind === 'text' ? parsed.text : ''
+    const query = q.trim()
     if (query.length < 2) return setRemote({ q: query, items: [], loading: false })
     setRemote((r) => ({ ...r, loading: true }))
     let live = true
@@ -145,83 +159,71 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
       live = false
       window.clearTimeout(t)
     }
-  }, [parsed])
+  }, [q])
 
   const snap = player?.snapshot
   const playing = !!player?.nowPlaying && !!snap
 
   const commands: Item[] = useMemo(() => {
     const list: Item[] = [
-      { id: 'go:home', group: 'Go to', label: 'Home', icon: <Icon.Home />, run: () => go('/') },
-      { id: 'go:discover', group: 'Go to', label: 'Discover', icon: <Icon.Compass />, keywords: 'browse catalogs genres', run: () => go('/discover') },
-      { id: 'go:library', group: 'Go to', label: 'Library', icon: <Icon.Library />, keywords: 'saved favorites history continue', run: () => go('/library') },
-      { id: 'go:addons', group: 'Go to', label: 'Add-ons', icon: <Icon.Puzzle />, keywords: 'providers sources plugins', run: () => go('/addons') },
-      { id: 'go:settings', group: 'Go to', label: 'Settings', icon: <Icon.Gear />, keywords: 'preferences options', run: () => go('/settings') },
+      { id: 'go:home', group: 'Go to', label: 'Home', icon: <Home className={ICON} />, run: () => go('/') },
+      { id: 'go:discover', group: 'Go to', label: 'Discover', icon: <Compass className={ICON} />, keywords: 'browse catalogs genres', run: () => go('/discover') },
+      ...(hasLive ? [{ id: 'go:live', group: 'Go to', label: 'Live', icon: <Radio className={ICON} />, keywords: 'channels tv broadcast', run: () => go('/live') }] : []),
+      { id: 'go:library', group: 'Go to', label: 'Library', icon: <Bookmark className={ICON} />, keywords: 'saved favorites history continue', run: () => go('/library') },
+      { id: 'go:addons', group: 'Go to', label: 'Extensions', icon: <Puzzle className={ICON} />, keywords: 'add-ons addons providers sources plugins', run: () => go('/addons') },
+      { id: 'go:settings', group: 'Go to', label: 'Settings', icon: <Settings className={ICON} />, keywords: 'preferences options', run: () => go('/settings') },
     ]
-    if (playing) list.push({ id: 'go:player', group: 'Go to', label: 'Player', icon: <Icon.Play />, hint: player?.nowPlaying?.summary.name, run: () => go('/player') })
+    if (playing) list.push({ id: 'go:player', group: 'Go to', label: 'Player', icon: <Play className={ICON} />, hint: player?.nowPlaying?.summary.name, run: () => go('/player') })
     for (const [id, label, keywords] of SETTINGS_TABS) {
-      list.push({ id: `set:${id}`, group: 'Settings', label: `Settings: ${label}`, icon: <Icon.Gear />, keywords, run: () => go(id === 'general' ? '/settings' : `/settings?tab=${id}`) })
+      list.push({ id: `set:${id}`, group: 'Settings', label: `Settings: ${label}`, icon: <Settings className={ICON} />, keywords, run: () => go(id === 'general' ? '/settings' : `/settings?tab=${id}`) })
     }
     if (playing && snap) {
       list.push({
         id: 'act:pause',
         group: 'Actions',
         label: snap.state === 'paused' ? 'Resume playback' : 'Pause playback',
-        icon: snap.state === 'paused' ? <Icon.Play /> : <Icon.Pause />,
+        icon: snap.state === 'paused' ? <Play className={ICON} /> : <Pause className={ICON} />,
         keywords: 'play pause',
         run: () => {
           onClose()
           togglePause(snap).catch(() => {})
         },
       })
-      list.push({ id: 'act:stop', group: 'Actions', label: 'Stop playback', icon: <Icon.Stop />, run: () => (onClose(), api.stop().catch(() => {})) })
+      list.push({ id: 'act:stop', group: 'Actions', label: 'Stop playback', icon: <Square className={ICON} />, run: () => (onClose(), api.stop().catch(() => {})) })
     }
-    list.push({ id: 'act:addon', group: 'Actions', label: 'Add an add-on', icon: <Icon.Puzzle />, keywords: 'install manifest url provider', run: () => go('/addons') })
-    if (settings) {
-      const dark = document.documentElement.dataset.theme === 'dark'
-      list.push({
-        id: 'act:theme',
-        group: 'Actions',
-        label: dark ? 'Switch to light theme' : 'Switch to dark theme',
-        icon: <Icon.Contrast />,
-        keywords: 'appearance theme dark light mode',
-        run: () => {
-          onClose()
-          save({ ...settings, theme: dark ? 'light' : 'dark' }).catch(() => {})
-        },
-      })
-    }
+    list.push({ id: 'act:addon', group: 'Actions', label: 'Add an extension', icon: <Puzzle className={ICON} />, keywords: 'add-on addon install manifest url provider', run: () => go('/addons') })
     if (profiles && profiles.profiles.length > 1) {
-      list.push({ id: 'act:profile', group: 'Actions', label: 'Switch profile', icon: <Icon.User />, keywords: 'user account who', run: () => (onClose(), openPicker()) })
+      list.push({ id: 'act:profile', group: 'Actions', label: 'Switch profile', icon: <UserRound className={ICON} />, keywords: 'user account who', run: () => (onClose(), openPicker()) })
     }
-    list.push({ id: 'act:report', group: 'Actions', label: 'Report a problem…', icon: <Icon.Alert />, keywords: 'bug diagnostics crash log', run: () => (onClose(), onReport()) })
+    list.push({ id: 'act:report', group: 'Actions', label: 'Report a problem…', icon: <AlertTriangle className={ICON} />, keywords: 'bug diagnostics crash log', run: () => (onClose(), onReport()) })
     return list
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playing, snap?.state, settings, profiles])
+  }, [playing, snap?.state, profiles, hasLive])
 
-  const resume = () => {
-    onClose()
-    if (playing) return nav('/player')
-    const m = continuing[0]
-    if (!m) return nav('/watching')
-    const href = titleHref(m.mediaType, m.id, m.providerId)
-    nav(`${href}${href.includes('?') ? '&' : '?'}play=1`)
-  }
   const items: Item[] = useMemo(() => {
     const query = q.trim()
-    if (ready) return []
-    if (parsed.kind === 'slash') {
-      const run: Record<string, () => void> = {
-        home: () => go('/'), movies: () => go('/movies'), series: () => go('/series'), library: () => go('/library'),
-        watching: () => go('/watching'), resume, addons: () => go('/addons'), settings: () => go('/settings'),
-        search: () => go(parsed.arg ? `/search?q=${encodeURIComponent(parsed.arg)}` : '/search'),
-        theme: () => commands.find((c) => c.id === 'act:theme')?.run(),
-        profile: () => (onClose(), openPicker()),
-      }
-      const icons: Record<string, ReactNode> = { home: <Icon.Compass />, movies: <Icon.Library />, series: <Icon.Library />, library: <Icon.Library />, watching: <Icon.Play />, resume: <Icon.Play />, addons: <Icon.Puzzle />, settings: <Icon.Gear />, search: <Icon.Search />, theme: <Icon.Contrast />, profile: <Icon.User /> }
-      return SLASH_COMMANDS
-        .filter((c) => c.name.startsWith(parsed.name) || (parsed.name.length > 1 && (c.keywords ?? '').includes(parsed.name)))
-        .map((c) => ({ id: `slash:${c.name}`, group: parsed.name ? '' : 'Commands', label: `/${c.name}`, hint: c.hint, icon: icons[c.name], run: run[c.name] ?? (() => {}) }))
+    if (filter === 'extension') {
+      return providers
+        .filter((p) => !query || matchScore(p.manifest.name, query) >= 0 || matchScore(p.manifest.id, query) >= 0)
+        .map((p) => ({
+          id: `x:${p.manifestUrl}`,
+          group: 'Extensions',
+          label: p.manifest.name,
+          hint: `${p.manifest.id} · v${p.manifest.version} · ${p.enabled ? 'Enabled' : 'Disabled'}`,
+          icon: <Puzzle className={`${ICON} text-celeste`} />,
+          run: () => go('/addons'),
+        }))
+    }
+    if (filter !== 'all') {
+      if (!query) return continuing.filter((m) => matchesFilter(m.mediaType, filter)).map((m) => titleItem(m, 'Continue watching', go))
+      const local = findTitles(query, 30).filter((m) => matchesFilter(m.mediaType, filter)).slice(0, 8)
+      const seen = new Set(local.map((m) => `${m.mediaType}/${m.id}`))
+      const fromAddons = remote.q === query ? remote.items.filter((m) => matchesFilter(m.mediaType, filter) && !seen.has(`${m.mediaType}/${m.id}`) && matchScore(m.name, query) >= 0).slice(0, 8) : []
+      return [
+        { id: 'search', group: '', label: `Search all add-ons for “${query}”`, icon: <Search className={ICON} />, run: () => go(`/search?q=${encodeURIComponent(query)}`) },
+        ...local.map((m) => titleItem(m, 'Titles', go)),
+        ...fromAddons.map((m) => titleItem(m, 'From your add-ons', go)),
+      ]
     }
     if (!query) {
       return [
@@ -246,15 +248,15 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
     const rest = ranked.filter((x) => !strong.some((st) => st.id === x.c.id)).map((x) => x.c)
     return [
       ...strong,
-      { id: 'search', group: strong.length ? 'Search' : '', label: `Search all add-ons for “${query}”`, icon: <Icon.Search />, run: () => go(`/search?q=${encodeURIComponent(query)}`) },
+      { id: 'search', group: strong.length ? 'Search' : '', label: `Search all add-ons for “${query}”`, icon: <Search className={ICON} />, run: () => go(`/search?q=${encodeURIComponent(query)}`) },
       ...local.map((m) => titleItem(m, 'Titles', go)),
       ...fromAddons.map((m) => titleItem(m, 'From your add-ons', go)),
       ...rest,
     ]
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, continuing, remote, commands, ready, parsed, playing])
+  }, [q, filter, continuing, remote, commands, providers])
 
-  useEffect(() => setActive(0), [q])
+  useEffect(() => setActive(0), [q, filter])
   const current = Math.min(active, Math.max(0, items.length - 1))
   useEffect(() => {
     document.getElementById(`pal-${current}`)?.scrollIntoView({ block: 'nearest' })
@@ -275,8 +277,7 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
       setActive(items.length - 1)
     } else if (e.key === 'Enter') {
       e.preventDefault()
-      if (ready) void primary()
-      else items[current]?.run()
+      items[current]?.run()
     } else if (e.key === 'Escape') {
       e.preventDefault()
       e.stopPropagation()
@@ -284,108 +285,120 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
     }
   }
 
-  const primary = async () => {
-    if (!ready || busy) return
-    if (ready.kind === 'addon') return go(`/addons?url=${encodeURIComponent(ready.raw)}`)
-    setBusy(true)
-    try {
-      await api.playDirect(ready.raw)
-      onClose()
-      nav('/player')
-    } catch (e) {
-      setBusy(false)
-      toast('error', isAppError(e) && e.message ? `Could not start playback: ${e.message}` : 'Could not start playback')
-    }
-  }
-
-  const searching = remote.loading && parsed.kind === 'text'
+  const searching = remote.loading && q.trim().length >= 2 && filter !== 'extension'
   let lastGroup: string | null = null
   return (
-    <div className="palette-scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div ref={panel} className="palette" role="dialog" aria-modal="true" aria-label="Command palette" onKeyDown={onKey}>
-        <div className={`palette-input${ready ? ' morphed' : ''}`}>
-          {ready?.kind === 'magnet' ? <Magnet className="palette-morph" /> : ready?.kind === 'stream' ? <Link2 className="palette-morph" /> : ready?.kind === 'addon' ? <PuzzleIcon className="palette-morph" /> : <Icon.Search />}
+    <div
+      data-overlay
+      className="fixed inset-0 z-[60] flex items-start justify-center bg-black/75 px-4 pt-[10vh] backdrop-blur-md animate-[nimbus-fade_.15s_ease_both]"
+      onMouseDown={(e) => e.target === e.currentTarget && onClose()}
+    >
+      <div
+        ref={panel}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Command search"
+        onKeyDown={onKey}
+        className="w-full max-w-2xl overflow-hidden rounded-[22px] shadow-[0_32px_90px_rgba(0,0,0,0.85)] nimbus-glass-elevated animate-[nimbus-pop_.18s_cubic-bezier(.2,.7,.2,1)_both]"
+      >
+        <div className="flex items-center gap-3 border-b border-white/[0.08] px-5 py-4">
+          <Search className="h-5 w-5 shrink-0 text-celeste" aria-hidden="true" />
           <input
             autoFocus
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Search, paste a stream URL or magnet, or type /"
+            placeholder={filter === 'extension' ? 'Search installed extensions by name or ID…' : 'Search titles, pages, settings and actions…'}
+            aria-label="Search titles, pages, settings, actions and extensions"
             role="combobox"
             aria-expanded="true"
             aria-controls="palette-list"
             aria-activedescendant={items.length ? `pal-${current}` : undefined}
             aria-autocomplete="list"
-            maxLength={4000}
+            maxLength={200}
             spellCheck={false}
+            className="w-full bg-transparent text-base text-pearl placeholder:text-muted focus:outline-none"
           />
-          {ready && <span className="palette-chip">{ready.kind === 'magnet' ? 'Magnet link' : ready.kind === 'stream' ? 'Stream URL' : 'Add-on'}</span>}
-          {searching ? <Spinner small /> : <span className="kbd">Esc</span>}
+          {searching && <Spinner small />}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close search"
+            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted transition-colors hover:bg-white/[0.06] hover:text-pearl nimbus-focus"
+          >
+            <X className={ICON} aria-hidden="true" />
+          </button>
         </div>
-        {ready && <ReadyCard src={ready} busy={busy} onPlay={() => void primary()} />}
-        <ul id="palette-list" hidden={!!ready} className="palette-list" role="listbox" aria-label="Results">
+
+        <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] bg-white/[0.02] px-5 py-2.5">
+          <div role="group" aria-label="Show" className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {filters.map((x) => (
+              <button
+                key={x.f}
+                type="button"
+                aria-pressed={filter === x.f}
+                onClick={() => setFilter(x.f)}
+                className={`${SEGMENT} px-3 py-1 ${filter === x.f ? SEGMENT_ON : SEGMENT_IDLE}`}
+              >
+                {x.label}
+              </button>
+            ))}
+          </div>
+          <span className="hidden font-mono text-[11px] text-muted sm:inline" aria-hidden="true">
+            ↑↓ Navigate · Enter Open · Esc Close
+          </span>
+        </div>
+
+        <ul id="palette-list" role="listbox" aria-label="Results" className="max-h-[52vh] space-y-1 overflow-y-auto p-3">
           {items.map((it, i) => {
             const header = it.group && it.group !== lastGroup ? it.group : null
             lastGroup = it.group
+            const on = i === current
             return (
               <li key={it.id} role="presentation">
-                {header && <div className="palette-group" role="presentation">{header}</div>}
+                {header && (
+                  <div role="presentation" className="px-2.5 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wider text-faint first:pt-1">
+                    {header}
+                  </div>
+                )}
                 <div
                   id={`pal-${i}`}
                   role="option"
-                  aria-selected={i === current}
-                  className={`palette-item${i === current ? ' on' : ''}`}
-                  onMouseMove={() => i !== current && setActive(i)}
+                  aria-selected={on}
+                  onMouseMove={() => !on && setActive(i)}
                   onClick={() => it.run()}
+                  className={`flex w-full cursor-pointer items-center gap-3.5 rounded-xl border p-2.5 text-left transition-colors ${
+                    on ? 'border-celeste/40 bg-celeste/15' : 'border-transparent hover:bg-white/[0.05]'
+                  }`}
                 >
                   {it.thumb ? (
-                    <span className="palette-thumb"><Art src={it.thumb.poster} alt="" fallback="" /></span>
+                    <span className="relative aspect-video w-16 shrink-0 overflow-hidden rounded-lg border border-white/[0.08]">
+                      <Art src={it.thumb.poster} alt="" fallback="" seed={`${it.thumb.mediaType}/${it.thumb.id}`} position="object-[50%_22%]" />
+                    </span>
                   ) : (
-                    <span className="palette-icon">{it.icon}</span>
+                    <span className="flex aspect-video w-16 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.05] text-muted">
+                      {it.icon}
+                    </span>
                   )}
-                  <span className="palette-label">{it.label}</span>
-                  {it.rating ? <span className="palette-rating num"><Star aria-hidden="true" />{it.rating.toFixed(1)}</span> : null}
-                  {it.hint && <span className="palette-hint">{it.hint}</span>}
-                  {i === current && <Icon.ChevronRight className="palette-go" />}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-semibold text-pearl">{it.label}</span>
+                    {it.hint && <span className="block truncate text-xs tabular-nums text-muted">{it.hint}</span>}
+                  </span>
+                  {it.thumb && isLive(it.thumb.mediaType) && <Radio className="h-4 w-4 shrink-0 text-[#FF4D4D]" aria-hidden="true" />}
+                  {on && <ChevronRight className="h-4 w-4 shrink-0 text-celeste" aria-hidden="true" />}
                 </div>
               </li>
             )
           })}
-          {items.length === 0 && <li className="palette-empty" role="presentation">Nothing matches.</li>}
+          {items.length === 0 && (
+            <li role="presentation" className="py-12 text-center">
+              <p className="text-sm font-medium text-pearl">{q.trim() ? `No matches for “${q.trim()}”` : 'Nothing here yet'}</p>
+              <p className="mt-1 text-xs text-muted">
+                {filter === 'extension' ? 'Install extensions from the Extensions page.' : 'Try another title, or switch the filter.'}
+              </p>
+            </li>
+          )}
         </ul>
-        <div className="palette-foot" aria-hidden="true">
-          <span><span className="kbd">↑</span><span className="kbd">↓</span> move</span>
-          <span><span className="kbd">Enter</span> {ready ? (ready.kind === 'addon' ? 'install' : 'play') : 'open'}</span>
-          <span><span className="kbd">/</span> commands</span>
-          <span><span className="kbd">Ctrl K</span> close</span>
-        </div>
       </div>
-    </div>
-  )
-}
-
-/** What a pasted stream address or magnet link turned out to be, with a one-click way to act on it. */
-function ReadyCard({ src, busy, onPlay }: { src: Extract<SmartInput, { kind: 'magnet' | 'stream' | 'addon' }>; busy: boolean; onPlay: () => void }) {
-  const isAddon = src.kind === 'addon'
-  const title = src.kind === 'magnet' ? (src.name ?? 'Unnamed torrent') : src.kind === 'stream' ? (src.file ?? src.host) : src.host
-  const facts: [string, string][] =
-    src.kind === 'magnet'
-      ? [['Source', 'Magnet'], ['Info hash', `${(src.hash ?? '').slice(0, 8)}…`], ['Trackers', String(src.trackers)], ...(src.size ? ([['Size', formatBytes(src.size)]] as [string, string][]) : [])]
-      : src.kind === 'stream'
-        ? [['Host', src.host], ['Format', src.ext ? src.ext.toUpperCase() : 'Unknown'], ['Connection', src.secure ? 'Secure (https)' : 'Not encrypted']]
-        : [['Host', src.host], ['Type', 'Add-on manifest']]
-  return (
-    <div className="palette-ready" role="group" aria-label={isAddon ? 'Ready to install' : 'Ready to stream'}>
-      <div className="palette-ready-art" aria-hidden="true">{src.kind === 'magnet' ? <Magnet /> : isAddon ? <PuzzleIcon /> : <PlayIcon />}</div>
-      <div className="palette-ready-body">
-        <p className="palette-ready-eyebrow"><span className="palette-ready-dot" aria-hidden="true" />{isAddon ? 'Ready to install' : 'Ready to stream'}</p>
-        <h3 className="palette-ready-title">{title}</h3>
-        {src.kind !== 'addon' && src.quality.length > 0 && <p className="palette-ready-tags">{src.quality.map((t) => <span key={t}>{t}</span>)}</p>}
-        <dl className="palette-ready-facts">{facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd className="num">{v}</dd></div>)}</dl>
-      </div>
-      <button type="button" className="palette-ready-play" onClick={onPlay} disabled={busy}>
-        {busy ? <Spinner small /> : isAddon ? <PuzzleIcon aria-hidden="true" /> : <PlayIcon aria-hidden="true" />}
-        {isAddon ? 'Install' : 'Play'}
-      </button>
     </div>
   )
 }

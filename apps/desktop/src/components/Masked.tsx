@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react'
  * to see it, and hides it again after a few seconds, so a screenshot or a
  * glance over your shoulder doesn't leak it.
  */
-export function Masked({ value, mask = '••••••••••••', className = 'mono' }: { value: string; mask?: string; className?: string }) {
+export function Masked({ value, mask = '••••••••••••', className = 'font-mono' }: { value: string; mask?: string; className?: string }) {
   const [shown, setShown] = useState(false)
   // A different value (a replaced add-on link) starts hidden again, not on what is left of the old timer.
   useEffect(() => setShown(false), [value])
@@ -15,9 +15,14 @@ export function Masked({ value, mask = '••••••••••••', c
     return () => window.clearTimeout(t)
   }, [shown])
   return (
-    <span className="masked">
-      <span className={`masked-val ${className}`}>{shown ? value : mask}</span>
-      <button type="button" className="masked-toggle" onClick={() => setShown((s) => !s)} aria-pressed={shown}>
+    <span className="inline-flex min-w-0 max-w-full items-center gap-2">
+      <span className={`min-w-0 truncate text-xs text-muted ${className}`} title={shown ? value : undefined}>{shown ? value : mask}</span>
+      <button
+        type="button"
+        className="shrink-0 cursor-pointer rounded px-1 text-xs font-medium text-celeste hover:underline nimbus-focus"
+        onClick={() => setShown((s) => !s)}
+        aria-pressed={shown}
+      >
         {shown ? 'Hide' : 'Show'}
       </button>
     </span>
@@ -34,24 +39,4 @@ export function MaskedUrl({ url }: { url: string }) {
     // not a valid URL: hide all of it
   }
   return <Masked value={url} mask={mask} />
-}
-
-/** Collapsed "Endpoint" disclosure: keeps raw third-party manifest URLs out of the card until asked for. */
-export function Endpoint({ url }: { url: string }) {
-  const [open, setOpen] = useState(false)
-  let host = ''
-  try { host = new URL(url).host } catch { /* not a URL */ }
-  return (
-    <div className="endpoint">
-      <button type="button" className="masked-toggle" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
-        Endpoint {open ? '▴' : '▾'}
-      </button>
-      {open && (
-        <div style={{ marginTop: 6 }}>
-          {host && <div className="faint" style={{ fontSize: 12 }}>{host}</div>}
-          <MaskedUrl url={url} />
-        </div>
-      )}
-    </div>
-  )
 }

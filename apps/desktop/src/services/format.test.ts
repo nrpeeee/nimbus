@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { episodeLabel, episodeLine, fmtSize, fmtTime, langName, pct, resolutionLabel, titleHref, typeLabel } from './format'
+import { episodeLabel, episodeLine, fmtRemaining, fmtSize, fmtTime, langName, pct, resolutionLabel, titleHref, typeLabel } from './format'
 
 describe('fmtTime', () => {
   it('formats minutes and seconds', () => {
@@ -88,5 +88,17 @@ describe('episodeLine', () => {
     expect(episodeLine({ title: 'Pilot' })).toBe('Pilot')
     expect(episodeLine(undefined)).toBeNull()
     expect(episodeLine({})).toBeNull()
+  })
+})
+
+describe('fmtRemaining', () => {
+  it('rounds to minutes and never says 0', () => {
+    expect(fmtRemaining(0, 23 * 60000)).toBe('23m left')
+    expect(fmtRemaining(59_000, 60_000)).toBe('1m left')
+    expect(fmtRemaining(10, 5)).toBe('1m left')
+  })
+  it('uses hours past an hour', () => {
+    expect(fmtRemaining(0, 72 * 60000)).toBe('1h 12m left')
+    expect(fmtRemaining(0, 120 * 60000)).toBe('2h left')
   })
 })

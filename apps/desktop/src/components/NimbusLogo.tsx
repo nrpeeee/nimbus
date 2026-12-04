@@ -1,72 +1,53 @@
+import { useId } from 'react'
+
 /**
- * The Nimbus mark: a cloud outline with a camera aperture opening at its center, drawn as a luminous pearl-to-celeste
- * stroke that glows softly on an obsidian tile. Pure vector, no raster assets. `NimbusMark` is the bare glyph (for
- * dark surfaces, where the glow does the framing); `NimbusLogo` puts it on the tile.
- * The window / taskbar icons are generated from the same geometry by scripts/gen-icons.py, which reads the constants
- * below, so change the logo here and re-run that script.
+ * App-icon geometry. The window / taskbar icons in src-tauri/icons, public/favicon.svg and src-tauri/icons/logo.svg are
+ * generated from these constants by scripts/gen-icons.py (it reads them from this file), so they stay here even
+ * though the in-app mark below is the new design's glowing cloud.
  */
-export const NIMBUS_TILE = '#0B0D14'
-export const NIMBUS_PEARL = '#F4F6FB'
-export const NIMBUS_CELESTE = '#6E8BFF'
-/** The cloud, on a 32-unit footprint. */
-export const NIMBUS_CLOUD_PATH = 'M9.6 24.5H22.2A4.9 4.9 0 0 0 23.3 14.9A7.3 7.3 0 0 0 9 14.6A5 5 0 0 0 9.6 24.5Z'
-/** The aperture: a ring with three blades and a pinpoint of light at its center. */
-export const NIMBUS_APERTURE_RING = { cx: 16, cy: 18.2, r: 3.7 }
-export const NIMBUS_APERTURE_BLADES = 'M16 14.5L18.9 19.9M13.1 19.9L16 14.5M12.3 16.4L19.7 16.4'
+export const NIMBUS_AMBER = '#F59E0B'
+export const NIMBUS_INK = '#090B10'
+export const NIMBUS_MARK_PATH =
+  'M10.4 24H21.6A4.4 4.4 0 1 0 22.56 15.31A6.6 6.6 0 1 0 9.44 15.31A4.4 4.4 0 1 0 10.4 24ZM15.15 13.46Q14.20 12.90 14.20 14.00L14.20 19.40Q14.20 20.50 15.15 19.94L19.65 17.26Q20.60 16.70 19.65 16.14Z'
+/** The cloud is drawn on a 20-unit footprint; this scales it to ~75% of the badge so it holds up at 16px. */
+export const NIMBUS_MARK_TRANSFORM = 'translate(-3.2 -3.2) scale(1.2)'
 
-let ids = 0
+const CLOUD =
+  'M10.5 23.5H26.2C29.68 23.5 32.5 20.72 32.5 17.3C32.5 14.12 30.06 11.5 26.92 11.14C25.88 6.8 21.96 3.5 17.25 3.5C12.02 3.5 7.72 7.5 7.28 12.6C4.86 13.34 3.1 15.56 3.1 18.2C3.1 21.12 5.5 23.5 8.45 23.5H10.5Z'
+const PLAY = 'M15.6 11.4L21.4 14.8L15.6 18.2V11.4Z'
 
-/** `decorative` for where the name is already written next to it, so a screen reader doesn't say it twice. */
-export function NimbusMark({ size = 28, className, decorative = false }: { size?: number; className?: string; decorative?: boolean }) {
-  const id = `nm${++ids}`
-  return (
-    <svg
-      className={className}
-      width={size}
-      height={size}
-      viewBox="0 0 32 32"
-      fill="none"
-      {...(decorative ? { 'aria-hidden': true } : { role: 'img', 'aria-label': 'Nimbus' })}
-      focusable="false"
-      shapeRendering="geometricPrecision"
-    >
-      <defs>
-        <linearGradient id={`${id}g`} x1="6" y1="8" x2="26" y2="26" gradientUnits="userSpaceOnUse">
-          <stop offset="0" stopColor={NIMBUS_PEARL} />
-          <stop offset="1" stopColor={NIMBUS_CELESTE} />
-        </linearGradient>
-        <filter id={`${id}b`} x="-40%" y="-40%" width="180%" height="180%">
-          <feGaussianBlur stdDeviation="1.6" />
-        </filter>
-      </defs>
-      <g stroke={NIMBUS_CELESTE} strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" opacity=".7" filter={`url(#${id}b)`}>
-        <path d={NIMBUS_CLOUD_PATH} />
-        <circle {...NIMBUS_APERTURE_RING} />
-      </g>
-      <g stroke={`url(#${id}g)`} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-        <path d={NIMBUS_CLOUD_PATH} />
-        <circle {...NIMBUS_APERTURE_RING} />
-        <path d={NIMBUS_APERTURE_BLADES} strokeWidth="1.1" opacity=".75" />
-      </g>
-      <circle cx="16" cy="18.2" r="1" fill={NIMBUS_PEARL} />
-    </svg>
-  )
-}
-
-/** The mark on its tile (app headers, empty states, the favicon). */
-export function NimbusLogo({ size = 28, className, decorative = false }: { size?: number; className?: string; decorative?: boolean }) {
+/**
+ * The Nimbus mark in the app: a pearl-to-celeste cloud with a play triangle, on a soft celeste glow.
+ * `size` is the width in px (the cloud is 36:28); `decorative` where the name is already written next to it, so a
+ * screen reader doesn't say it twice.
+ */
+export function NimbusLogo({ size = 28, className = '', decorative = false }: { size?: number; className?: string; decorative?: boolean }) {
+  // useId's characters (colons, guillemets) aren't safe inside url(#…).
+  const grad = `nimbus-cloud-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
   return (
     <span
-      className={`relative inline-grid shrink-0 place-items-center overflow-hidden ${className ?? ''}`}
-      style={{
-        width: size,
-        height: size,
-        borderRadius: size * 0.28,
-        background: `radial-gradient(circle at 30% 20%, rgba(110,139,255,.28), transparent 62%), ${NIMBUS_TILE}`,
-        boxShadow: 'inset 0 0 0 1px rgba(255,255,255,.1), 0 0 0 1px rgba(0,0,0,.4)',
-      }}
+      className={`relative inline-flex items-center justify-center ${className}`}
+      style={{ width: size, height: Math.round((size * 28) / 36) }}
+      {...(decorative ? { 'aria-hidden': true } : { role: 'img', 'aria-label': 'Nimbus' })}
     >
-      <NimbusMark size={size * 0.88} decorative={decorative} />
+      <span aria-hidden="true" className="absolute inset-0 rounded-full bg-celeste/35 blur-md" />
+      <svg
+        viewBox="0 0 36 28"
+        fill="none"
+        aria-hidden="true"
+        focusable="false"
+        className="relative h-full w-full drop-shadow-[0_0_10px_rgba(110,139,255,0.65)]"
+      >
+        <defs>
+          <linearGradient id={grad} x1="4" y1="4" x2="32" y2="24" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#F2F5FA" />
+            <stop offset="65%" stopColor="#DCE6FF" />
+            <stop offset="100%" stopColor="#6E8BFF" />
+          </linearGradient>
+        </defs>
+        <path d={CLOUD} fill={`url(#${grad})`} />
+        <path d={PLAY} fill="#090A0F" />
+      </svg>
     </span>
   )
 }

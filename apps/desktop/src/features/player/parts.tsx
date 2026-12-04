@@ -1,0 +1,262 @@
+// The design's player pieces, shared by the overlay drawn over the video and the controls page.
+import { useEffect, useRef, useState, type HTMLAttributes, type ReactNode } from 'react'
+import { Volume1, Volume2, VolumeX, X } from 'lucide-react'
+import { api } from '../../services/api'
+import { fmtTime, langName, pct } from '../../services/format'
+import type { PlayerSnapshot, Track } from '../../services/types'
+import { skip } from './controls'
+
+/** Square transport button; `on` marks a panel that is open or a mode that is active. */
+export const PBTN =
+  'flex h-9 w-9 flex-none cursor-pointer items-center justify-center rounded-lg text-pearl transition-colors hover:bg-white/[0.08] nimbus-focus disabled:cursor-not-allowed disabled:opacity-35'
+export const PBTN_ON = 'bg-white/[0.08] !text-celeste'
+export const PICON = 'h-[18px] w-[18px]'
+
+/** Round glass button for the header (Back, Menu). */
+export const PCIRCLE =
+  'flex h-10 w-10 flex-none cursor-pointer items-center justify-center rounded-full text-pearl nimbus-glass transition-colors hover:bg-white/[0.1] nimbus-focus'
+
+/** The header's pill (Episodes / Sources). */
+export const pill = (on: boolean) =>
+  `inline-flex cursor-pointer items-center gap-2 rounded-full border px-4 py-2 text-xs font-medium backdrop-blur-xl transition-colors nimbus-focus ${
+    on ? 'border-pearl bg-pearl text-canvas' : 'border-white/[0.1] bg-white/[0.06] text-pearl hover:bg-white/[0.12]'
+  }`
+
+export function trackName(t: Track) {
+  const parts = [t.title, t.lang ? langName(t.lang) : null].filter(Boolean)
+  const unique = [...new Set(parts)]
+  return unique.length ? unique.join(' · ') : `Track ${t.id}`
+}
+
+/** The design's circular "10" arrows. */
+export function SkipTenIcon({ direction }: { direction: 'back' | 'forward' }) {
+  const back = direction === 'back'
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className="h-[19px] w-[19px]" aria-hidden="true">
+      <path d={back ? 'M12 5a7 7 0 1 1-6.7 4.9' : 'M12 5a7 7 0 1 0 6.7 4.9'} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+      <path d={back ? 'M8.5 3.2 5.4 5.2l2.1 2.9' : 'M15.5 3.2 18.6 5.2l-2.1 2.9'} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+      <text x="12" y="15.2" textAnchor="middle" fill="currentColor" fontSize="7.2" fontWeight="700" fontFamily="JetBrains Mono, monospace">
+        10
+      </text>
+    </svg>
+  )
+}
+
+/** Full-width seek bar: buffered band, progress, thumb and a time tooltip while hovering. */
+export function SeekBar({ s }: { s: PlayerSnapshot }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [drag, setDrag] = useState<number | null>(null)
+  const [hover, setHover] = useState<number | null>(null)
+  const frac = (clientX: number) => {
+    const r = ref.current!.getBoundingClientRect()
+    return Math.min(1, Math.max(0, (clientX - r.left) / r.width))
+  }
+  const dur = s.durationMs
+  const shown = drag ?? pct(s.positionMs, dur) / 100
+  // How far ahead the player has already downloaded, drawn as a lighter band behind the progress.
+  const buffered = dur > 0 ? Math.min(1, (s.positionMs + (s.bufferedMs ?? 0)) / dur) : 0
+  return (
+    <div
+      ref={ref}
+      role="slider"
+      aria-label="Seek"
+      aria-valuemin={0}
+      aria-valuemax={Math.round(dur / 1000)}
+      aria-valuenow={Math.round(s.positionMs / 1000)}
+      aria-valuetext={fmtTime(s.positionMs)}
+      tabIndex={0}
+      className={`group relative flex h-4 w-full items-center rounded-full nimbus-focus ${dur > 0 ? 'cursor-pointer' : 'cursor-default'}`}
+      onKeyDown={(e) => {
+        // Handled here only: the player's own arrow-key shortcuts (10 s, volume) must not also fire from this control.
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') skip(s, -5000)
+        else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') skip(s, 5000)
+        else if (e.key === 'Home' && dur > 0) api.seek(0).catch(() => {})
+        else if (e.key === 'End' && dur > 0) api.seek(Math.max(0, dur - 1000)).catch(() => {})
+        else return
+        e.preventDefault()
+        e.stopPropagation()
+      }}
+      onPointerDown={(e) => {
+        if (dur <= 0) return
+        ;(e.target as HTMLElement).setPointerCapture(e.pointerId)
+        setDrag(frac(e.clientX))
+      }}
+      onPointerMove={(e) => {
+        if (dur <= 0) return
+        const f = frac(e.clientX)
+        setHover(f)
+        if (drag != null) setDrag(f)
+      }}
+      onPointerUp={(e) => {
+        if (drag == null) return
+        const f = frac(e.clientX)
+        setDrag(null)
+        api.seek(f * dur).catch(() => {})
+      }}
+      onPointerCancel={() => setDrag(null)}
+      onPointerLeave={() => setHover(null)}
+    >
+      <div className="relative h-1 w-full overflow-hidden rounded-full bg-white/20 transition-[height] group-hover:h-1.5">
+        <div className="absolute inset-y-0 left-0 bg-white/25" style={{ width: `${buffered * 100}%` }} />
+        <div className="absolute inset-y-0 left-0 bg-celeste" style={{ width: `${shown * 100}%` }} />
+      </div>
+      <div
+        className={`pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-pearl shadow-[0_2px_10px_rgba(0,0,0,0.6)] transition-opacity ${drag != null ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'}`}
+        style={{ left: `${shown * 100}%` }}
+      />
+      {hover != null && (
+        <div
+          className="pointer-events-none absolute bottom-5 -translate-x-1/2 rounded-md bg-canvas/90 px-2 py-0.5 text-[11px] font-medium tabular-nums text-pearl"
+          style={{ left: `${hover * 100}%` }}
+        >
+          {fmtTime(hover * dur)}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Mute button and volume slider (0 to 130). `showValue` adds the percentage after the slider. */
+export function VolumeControl({ volume, muted, showValue, fail }: { volume: number; muted: boolean; showValue?: boolean; fail: (e: unknown) => void }) {
+  const level = muted ? 0 : Math.round(volume)
+  const fill = (Math.min(130, level) / 130) * 100
+  const Glyph = level === 0 ? VolumeX : level < 50 ? Volume1 : Volume2
+  return (
+    <div className="flex items-center gap-2">
+      <button type="button" className={PBTN} onClick={() => api.setMuted(!muted).catch(fail)} aria-label={muted ? 'Unmute' : 'Mute'}>
+        <Glyph className="h-4 w-4" aria-hidden="true" />
+      </button>
+      <input
+        type="range"
+        min={0}
+        max={130}
+        step={1}
+        value={Math.round(volume)}
+        aria-label="Volume"
+        aria-valuetext={`${Math.round(volume)}%${muted ? ', muted' : ''}`}
+        onChange={(e) => api.setVolume(Number(e.target.value)).catch(fail)}
+        style={{ background: `linear-gradient(to right, var(--color-pearl) ${fill}%, rgba(255,255,255,0.22) ${fill}%)` }}
+        className="h-1 w-24 cursor-pointer appearance-none rounded-full nimbus-focus [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-pearl [&::-moz-range-thumb]:h-3 [&::-moz-range-thumb]:w-3 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-pearl"
+      />
+      {showValue && <span className="w-10 text-[11px] tabular-nums text-muted">{Math.round(volume)}%</span>}
+    </div>
+  )
+}
+
+const STEP = 'cursor-pointer rounded-lg bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-medium tabular-nums text-mist transition-colors hover:bg-white/[0.1] hover:text-pearl nimbus-focus'
+
+/** Earlier / later buttons around a value, with Reset when it isn't zero. */
+export function DelayStepper({ label, valueMs, step, unit, onSet, earlier, later }: {
+  label: string
+  valueMs: number
+  step: number
+  unit: 's' | 'ms'
+  onSet: (ms: number) => void
+  earlier: string
+  later: string
+}) {
+  const shown = unit === 's' ? `${(valueMs / 1000).toFixed(1)}s` : `${Math.round(valueMs)} ms`
+  const stepText = unit === 's' ? `${(step / 1000).toFixed(1)}s` : `${step}ms`
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+      <span className="mr-auto text-xs font-medium text-muted">{label}</span>
+      <button type="button" className={STEP} onClick={() => onSet(valueMs - step)}>
+        −{stepText}<span className="sr-only"> {earlier}</span>
+      </button>
+      <span className="min-w-[3.5rem] text-center text-xs font-semibold tabular-nums text-pearl">{shown}</span>
+      <button type="button" className={STEP} onClick={() => onSet(valueMs + step)}>
+        +{stepText}<span className="sr-only"> {later}</span>
+      </button>
+      {valueMs !== 0 && (
+        <button type="button" className="cursor-pointer rounded-lg px-2 py-1.5 text-[11px] font-medium text-muted hover:text-pearl nimbus-focus" onClick={() => onSet(0)}>
+          Reset
+        </button>
+      )}
+    </div>
+  )
+}
+
+/** A radio-style choice in a panel (audio track, subtitle, quality, device). */
+export function Option({ on, onClick, disabled, children, aside, dashed }: {
+  on?: boolean
+  onClick: () => void
+  disabled?: boolean
+  children: ReactNode
+  aside?: ReactNode
+  dashed?: boolean
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on === undefined ? undefined : on}
+      onClick={onClick}
+      disabled={disabled}
+      className={`flex w-full cursor-pointer items-center gap-3 rounded-xl border p-2.5 text-left text-xs transition-colors nimbus-focus disabled:cursor-not-allowed disabled:opacity-50 ${
+        on ? 'border-celeste/60 bg-celeste/20 text-pearl' : `${dashed ? 'border-dashed border-white/15' : 'border-white/[0.06]'} bg-white/[0.03] text-mist hover:bg-white/[0.07]`
+      }`}
+    >
+      <span aria-hidden="true" className={`flex h-3.5 w-3.5 flex-none items-center justify-center rounded-full border ${on ? 'border-celeste' : 'border-white/30'} ${dashed ? 'border-dashed' : ''}`}>
+        {on && <span className="h-1.5 w-1.5 rounded-full bg-celeste" />}
+      </span>
+      <span className="min-w-0 flex-1">{children}</span>
+      {aside}
+    </button>
+  )
+}
+
+export function PanelHeading({ icon, children }: { icon?: ReactNode; children: ReactNode }) {
+  return (
+    <h3 className="flex items-center gap-2 pt-1 text-[11px] font-semibold uppercase tracking-wider text-muted">
+      {icon}
+      {children}
+    </h3>
+  )
+}
+
+/**
+ * The design's popover panel: glass card above the control bar with a title and a close button. Escape closes it
+ * (first, in the capture phase, so the player underneath doesn't also act on the key) and focus moves into it.
+ */
+export function Panel({ title, onClose, children, label, className = '', ...rest }: {
+  title: ReactNode
+  onClose: () => void
+  children: ReactNode
+  label: string
+  className?: string
+} & HTMLAttributes<HTMLDivElement>) {
+  const ref = useRef<HTMLDivElement>(null)
+  const close = useRef(onClose)
+  close.current = onClose
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null
+    ref.current?.querySelector<HTMLElement>('[aria-pressed="true"], button:not([data-close])')?.focus({ preventScroll: true })
+    const h = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing) return
+      e.stopPropagation()
+      close.current()
+    }
+    window.addEventListener('keydown', h, true)
+    return () => {
+      window.removeEventListener('keydown', h, true)
+      // Back to the button that opened it, if it is still there.
+      if (opener && document.contains(opener)) opener.focus({ preventScroll: true })
+    }
+  }, [])
+  return (
+    <div
+      ref={ref}
+      role="dialog"
+      aria-label={label}
+      {...rest}
+      className={`z-30 max-h-[55vh] w-80 space-y-2 overflow-y-auto rounded-[18px] p-4 shadow-[0_24px_70px_rgba(0,0,0,0.85)] nimbus-glass-elevated no-scrollbar animate-[nimbus-pop_180ms_ease-out] sm:w-96 ${className}`}
+    >
+      <div className="flex items-center justify-between border-b border-white/[0.08] pb-2">
+        <h2 className="font-display text-sm font-bold text-pearl">{title}</h2>
+        <button type="button" data-close onClick={onClose} aria-label="Close panel" className="cursor-pointer rounded-lg p-1 text-muted hover:text-pearl nimbus-focus">
+          <X className="h-4 w-4" aria-hidden="true" />
+        </button>
+      </div>
+      {children}
+    </div>
+  )
+}

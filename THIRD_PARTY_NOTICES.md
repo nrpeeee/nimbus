@@ -21,9 +21,9 @@ The DLL is statically linked with FFmpeg (GPL configuration), libass, libplacebo
 
 Copies of both archives and of the mpv source at that commit (`mpv-3138fc8eea22f7898f91208bb6ea53514db29ba5.tar.gz`) are kept in this repository's [`deps-libmpv` release](https://github.com/nrpeeee/nimbus/releases/tag/deps-libmpv).
 
-### Inter typeface (desktop app)
+### Typefaces (desktop app)
 
-The desktop UI's font, [Inter](https://github.com/rsms/inter) 4.0 by The Inter Project Authors, is bundled as two subset WOFF2 files in `apps/desktop/public/fonts/` (built by `apps/desktop/scripts/make-fonts.py`). It is licensed under the SIL Open Font License 1.1; the license text ships next to the fonts as `OFL.txt` and is also embedded in each font file.
+The desktop UI bundles three typefaces as WOFF2 files in `apps/desktop/public/fonts/`: [Plus Jakarta Sans](https://github.com/tokotype/PlusJakartaSans) (text), [Outfit](https://github.com/Outfitio/Outfit-Fonts) (headings) and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) (numbers and codes), each by its project authors. All three are licensed under the SIL Open Font License 1.1; the license text ships next to the fonts as `OFL.txt`.
 
 ### Android TV app (not yet released)
 

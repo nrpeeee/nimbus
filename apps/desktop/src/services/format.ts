@@ -90,19 +90,11 @@ export function episodeLine(v: { season?: number | null; episode?: number | null
   return [se || null, named].filter(Boolean).join(' · ') || null
 }
 
-/** "3 days ago", "in 2 days", "just now": how long ago a date was, in words. */
-export function timeAgo(value: string | number | Date, now = Date.now()): string {
-  const t = new Date(value).getTime()
-  if (!Number.isFinite(t)) return ''
-  const diff = now - t
-  const abs = Math.abs(diff)
-  const units: [number, string][] = [[365 * 86400_000, 'year'], [30 * 86400_000, 'month'], [7 * 86400_000, 'week'], [86400_000, 'day'], [3600_000, 'hour'], [60_000, 'minute']]
-  for (const [ms, name] of units) {
-    if (abs >= ms) {
-      const n = Math.floor(abs / ms)
-      const word = `${n} ${name}${n > 1 ? 's' : ''}`
-      return diff >= 0 ? `${word} ago` : `in ${word}`
-    }
-  }
-  return 'just now'
+/** "1h 12m left" / "23m left": the time remaining in the design's words (rounded to the minute, at least 1m). */
+export function fmtRemaining(positionMs: number, durationMs: number): string {
+  const minutes = Math.max(1, Math.round(Math.max(0, durationMs - positionMs) / 60000))
+  if (minutes < 60) return `${minutes}m left`
+  const h = Math.floor(minutes / 60)
+  const m = minutes % 60
+  return m > 0 ? `${h}h ${m}m left` : `${h}h left`
 }
