@@ -1,31 +1,39 @@
 #!/usr/bin/env python3
-
+"""Redraw the Windows installer's sidebar and header pictures: the flat Nimbus cloud on graphite. The path and colors come
+from apps/desktop/src/components/NimbusLogo.tsx, like the app icons (apps/desktop/scripts/gen-icons.py).
+Needs: pip install pillow, and resvg_py or cairosvg."""
 import io, os, re
-import cairosvg
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFont
 
 S = 4  # draw at 4x and shrink, for smooth edges
 OUT_SCALE = 3  # saved at 3x the nominal size: Windows stretches these to fit, and shrinking stays sharp on high-DPI screens
-BG, SURF = (9, 11, 16), (13, 16, 23)           # canvas #090B10, chrome #0D1017
-AMBER = (245, 158, 11)                          # #F59E0B
-TEXT, MUTED = (248, 250, 252), (148, 163, 184)  # #F8FAFC, #94A3B8
+TEXT, MUTED = '#EDEDEE', '#929298'
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, '..', 'apps', 'desktop', 'src-tauri', 'installer')
 with open(os.path.join(HERE, '..', 'apps', 'desktop', 'src', 'components', 'NimbusLogo.tsx'), encoding='utf-8') as f:
     LOGO_SRC = f.read()
 
 
-def lerp(a, b, t):
-    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+def const(name):
+    return re.search(name + r" =\s*'([^']+)'", LOGO_SRC).group(1)
 
 
-def logo(size):
-    get = lambda name: re.search(name + r" =\s*'([^']+)'", LOGO_SRC).group(1)
-    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
-           f'<rect width="32" height="32" rx="8" fill="{get("NIMBUS_AMBER")}"/>'
-           f'<path transform="{get("NIMBUS_MARK_TRANSFORM")}" d="{get("NIMBUS_MARK_PATH")}" fill="{get("NIMBUS_INK")}" fill-rule="evenodd"/></svg>')
-    w = size * S
-    return Image.open(io.BytesIO(cairosvg.svg2png(bytestring=svg.encode(), output_width=w, output_height=w))).convert('RGBA')
+AMBER, BG = const('NIMBUS_AMBER'), const('NIMBUS_CANVAS')
+
+
+def logo(width):
+    """The cloud alone, cropped to its own bounds (22 x 16.2 at 5, 7.9), as the app draws it."""
+    w = width * S
+    h = round(w * 16.2 / 22)
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="5 7.9 22 16.2">'
+           f'<path d="{const("NIMBUS_MARK_PATH")}" fill="{AMBER}" fill-rule="evenodd"/></svg>')
+    try:
+        import resvg_py  # a plain wheel, works on Windows; cairosvg needs the cairo library
+        data = bytes(resvg_py.svg_to_bytes(svg_string=svg, width=w, height=h))
+    except ImportError:
+        import cairosvg
+        data = cairosvg.svg2png(bytestring=svg.encode(), output_width=w, output_height=h)
+    return Image.open(io.BytesIO(data)).convert('RGBA')
 
 
 def font(size, bold=True):
@@ -52,19 +60,8 @@ def font(size, bold=True):
     return ImageFont.load_default()
 
 
-def background(w, h, glows):
-    W, H = w * S, h * S
-    im = Image.new('RGB', (W, H), BG)
-    px = im.load()
-    for y in range(H):
-        c = lerp(BG, SURF, y / H * 0.9)
-        for x in range(W):
-            px[x, y] = c
-    layer = Image.new('RGB', (W, H), (0, 0, 0))
-    ld = ImageDraw.Draw(layer)
-    for cx, cy, r, col in glows:
-        ld.ellipse([(cx - r) * S, (cy - r) * S, (cx + r) * S, (cy + r) * S], fill=col)
-    return ImageChops.add(im, layer.filter(ImageFilter.GaussianBlur(18 * S)))
+def background(w, h):
+    return Image.new('RGB', (w * S, h * S), BG)
 
 
 def save(im, w, h, name):
@@ -76,9 +73,9 @@ def save(im, w, h, name):
 os.makedirs(OUT, exist_ok=True)
 
 w, h = 164, 314
-im = background(w, h, [(82, 118, 80, (46, 30, 6)), (150, 10, 60, (16, 18, 26))])
-mark = logo(76)
-im.paste(mark, (((w - 76) // 2) * S, 82 * S), mark)
+im = background(w, h)
+mark = logo(84)
+im.paste(mark, ((im.width - mark.width) // 2, 92 * S), mark)
 d = ImageDraw.Draw(im)
 d.text((w * S / 2, 196 * S), 'Nimbus', font=font(22 * S), fill=TEXT, anchor='mm')
 d.text((w * S / 2, 220 * S), 'media, organized', font=font(10 * S, False), fill=MUTED, anchor='mm')
@@ -86,8 +83,8 @@ d.rounded_rectangle([(w / 2 - 14) * S, 236 * S, (w / 2 + 14) * S, 238 * S], radi
 save(im, w, h, 'sidebar.bmp')
 
 w, h = 150, 57
-im = background(w, h, [(128, 28, 34, (40, 26, 5))])
-mark = logo(34)
-im.paste(mark, ((w - 34 - 12) * S, ((h - 34) // 2) * S), mark)
+im = background(w, h)
+mark = logo(38)
+im.paste(mark, (im.width - mark.width - 12 * S, (im.height - mark.height) // 2), mark)
 save(im, w, h, 'header.bmp')
 save(im, w, h, 'uninstall-header.bmp')

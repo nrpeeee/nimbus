@@ -1,110 +1,131 @@
 #!/usr/bin/env python3
-"""Regenerate src-tauri/icons/app-icon.svg, every raster/.ico/.icns in src-tauri/icons and
-public/favicon.svg from the Nimbus logo. The geometry is read from NIMBUS_MARK_PATH in
-src/components/NimbusLogo.tsx so the in-app logo and the app icons cannot drift apart.
-Needs: pip install cairosvg pillow.   Run from apps/desktop:  python3 scripts/gen-icons.py"""
+"""Regenerate every Nimbus app icon from the logo: src-tauri/icons (PNG, .ico, .icns, SVG), app-icon.png,
+nimbus-icon.svg, public/favicon.svg, and the Android launcher icons and TV banner.
+
+The path and colors are read from src/components/NimbusLogo.tsx, so the in-app logo and the icons cannot drift apart.
+The installer's sidebar and header pictures are drawn by scripts/make-installer-art.py at the repository root.
+Needs: pip install pillow, and resvg_py or cairosvg.   Run from apps/desktop:  python3 scripts/gen-icons.py"""
 import io, os, re
-import cairosvg
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
-root = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+root = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 icons = os.path.join(root, 'src-tauri', 'icons')
-_src = open(os.path.join(root, 'src/components/NimbusLogo.tsx'), encoding='utf-8').read()
-const = lambda name: re.search(name + r" = '([^']+)'", _src).group(1)
-TILE, PEARL, CELESTE, PATH = const('NIMBUS_TILE'), const('NIMBUS_PEARL'), const('NIMBUS_CELESTE'), const('NIMBUS_CLOUD_PATH')
-BLADES = const('NIMBUS_APERTURE_BLADES')
-AMBER, INK = TILE, PEARL   # android launcher: background / foreground colors
+with open(os.path.join(root, 'src', 'components', 'NimbusLogo.tsx'), encoding='utf-8') as f:
+    _src = f.read()
 
-def mark(t=''):
-    """The cloud-aperture glyph, drawn like components/NimbusLogo.tsx: a glow underneath, then the gradient stroke."""
-    ring = '<circle cx="16" cy="18.2" r="3.7"/>'
-    glow = f'<g stroke="{CELESTE}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity=".7" filter="url(#b)"><path d="{PATH}"/>{ring}</g>'
-    line = f'<g stroke="url(#g)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="{PATH}"/>{ring}<path d="{BLADES}" stroke-width="1.1" opacity=".75"/></g><circle cx="16" cy="18.2" r="1" fill="{PEARL}"/>'
-    return f'<g {t}>{glow}{line}</g>'
 
-DEFS = (f'<defs><linearGradient id="g" x1="6" y1="8" x2="26" y2="26" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="{PEARL}"/><stop offset="1" stop-color="{CELESTE}"/></linearGradient>'
-        '<filter id="b" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="1.6"/></filter>'
-        f'<radialGradient id="t" cx=".3" cy=".2" r=".8"><stop offset="0" stop-color="{CELESTE}" stop-opacity=".3"/><stop offset=".62" stop-color="{CELESTE}" stop-opacity="0"/></radialGradient></defs>')
+def const(name):
+    return re.search(name + r" =\s*'([^']+)'", _src).group(1)
 
-def svg(kind):
-    h = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">' + DEFS
-    if kind == 'tile':   return h + f'<rect width="32" height="32" rx="8" fill="{TILE}"/><rect width="32" height="32" rx="8" fill="url(#t)"/>' + mark() + '</svg>'
-    if kind == 'round':  return h + f'<circle cx="16" cy="16" r="16" fill="{TILE}"/><circle cx="16" cy="16" r="16" fill="url(#t)"/>' + mark('transform="translate(1.6 1.6) scale(.9)"') + '</svg>'
-    return h + mark('transform="translate(3.2 3.2) scale(.8)"') + '</svg>'  # android adaptive foreground
 
-def png(kind, size):
-    return Image.open(io.BytesIO(cairosvg.svg2png(bytestring=svg(kind).encode(), output_width=size, output_height=size))).convert('RGBA')
+AMBER, TILE, CANVAS = const('NIMBUS_AMBER'), const('NIMBUS_TILE'), const('NIMBUS_CANVAS')
+PATH, TRANSFORM = const('NIMBUS_MARK_PATH'), const('NIMBUS_MARK_TRANSFORM')
 
-# the 512x512 master + favicon
-master = svg('tile').replace('viewBox="0 0 32 32"', 'width="512" height="512" viewBox="0 0 32 32"', 1) + '\n'
-open(os.path.join(icons, 'app-icon.svg'), 'w').write(master)
-open(os.path.join(icons, 'logo.svg'), 'w').write(master)
-open(os.path.join(root, 'public', 'favicon.svg'), 'w').write(svg('tile') + '\n')
-open(os.path.join(root, 'nimbus-icon.svg'), 'w').write(svg('tile').replace('viewBox="0 0 32 32"', 'width="1024" height="1024" viewBox="0 0 32 32"', 1) + '\n')
-png('tile', 1024).save(os.path.join(root, 'app-icon.png'))   # source image for `tauri icon`
 
-# Android TV app launcher (separate app in the same repo)
-tv = os.path.join(root, '..', 'android-tv', 'app', 'src', 'main', 'res')
-if os.path.isdir(tv):
-    png('tile', 192).save(os.path.join(tv, 'mipmap-xxxhdpi', 'ic_launcher.png'))
-    ap = PATH_ANDROID = PATH.replace('-', ' -').replace('  ', ' ')
-    fg = os.path.join(tv, 'drawable', 'ic_launcher_foreground.xml')
-    open(fg, 'w').write(f'''<vector xmlns:android="http://schemas.android.com/apk/res/android"
+def svg_png(svg, width, height):
+    """Rasterize with resvg_py (a plain wheel, works on Windows) or cairosvg (needs the cairo library)."""
+    try:
+        import resvg_py
+        data = bytes(resvg_py.svg_to_bytes(svg_string=svg, width=width, height=height))
+    except ImportError:
+        import cairosvg
+        data = cairosvg.svg2png(bytestring=svg.encode(), output_width=width, output_height=height)
+    im = Image.open(io.BytesIO(data)).convert('RGBA')
+    assert im.size == (width, height), f'renderer returned {im.size}, wanted {(width, height)}'
+    return im
+
+
+def tile_svg(size=None):
+    """The app icon: the flat amber cloud on a graphite rounded square."""
+    dim = f'width="{size}" height="{size}" ' if size else ''
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" {dim}viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="{TILE}"/>'
+            f'<path transform="{TRANSFORM}" d="{PATH}" fill="{AMBER}" fill-rule="evenodd"/></svg>')
+
+
+def tile(size):
+    return svg_png(tile_svg(), size, size)
+
+
+def cloud(width):
+    """The cloud alone, cropped to its own bounds (22 x 16.2 at 5, 7.9), as the apps draw it."""
+    height = round(width * 16.2 / 22)
+    return svg_png(f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="5 7.9 22 16.2">'
+                   f'<path d="{PATH}" fill="{AMBER}" fill-rule="evenodd"/></svg>', width, height)
+
+
+def done(path):
+    print(os.path.relpath(path, os.path.join(root, '..', '..')).replace(os.sep, '/'))
+
+
+def write(text, *path):
+    path = os.path.join(*path)
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(text)
+    done(path)
+
+
+def save(im, *path, **options):
+    path = os.path.join(*path)
+    im.save(path, **options)
+    done(path)
+
+
+# SVGs
+write(tile_svg(512) + '\n', icons, 'app-icon.svg')
+write(tile_svg(512) + '\n', icons, 'logo.svg')
+write(tile_svg() + '\n', root, 'public', 'favicon.svg')
+write(tile_svg(1024) + '\n', root, 'nimbus-icon.svg')
+
+# Desktop rasters: each PNG at the size it already has, rendered from the vector
+save(tile(1024), root, 'app-icon.png')  # source image for `tauri icon`
+for name in sorted(os.listdir(icons)):
+    if name.endswith('.png'):
+        with Image.open(os.path.join(icons, name)) as old:
+            size = old.width
+        save(tile(size), icons, name)
+
+# every .ico frame is rendered at its own size, so the 16/24/32 px taskbar and title bar icons stay crisp
+ico_sizes = (16, 20, 24, 32, 40, 48, 64, 128, 256)
+frames = [tile(s) for s in ico_sizes]
+save(frames[-1], icons, 'icon.ico', format='ICO', sizes=[(s, s) for s in ico_sizes], append_images=frames[:-1])
+save(tile(1024), icons, 'icon.icns', append_images=[tile(s) for s in (32, 64, 128, 256, 512)])
+
+# Android phone and TV launcher (separate app in the same repo)
+res = os.path.normpath(os.path.join(root, '..', 'android-tv', 'app', 'src', 'main', 'res'))
+if os.path.isdir(res):
+    save(tile(192), res, 'mipmap-xxxhdpi', 'ic_launcher.png')
+    write(f'''<vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="54" android:viewportHeight="54">
     <!-- generated by apps/desktop/scripts/gen-icons.py from the Nimbus logo; do not edit by hand -->
     <group android:translateX="11" android:translateY="11">
-        <path android:fillColor="{INK}" android:fillType="evenOdd" android:pathData="{ap}" />
+        <path android:fillColor="{AMBER}" android:fillType="evenOdd" android:pathData="{PATH}" />
     </group>
 </vector>
-''')
-    open(os.path.join(tv, 'mipmap-anydpi-v26', 'ic_launcher.xml'), 'w').write('''<?xml version="1.0" encoding="utf-8"?>
+''', res, 'drawable', 'ic_launcher_foreground.xml')
+    write('''<?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@color/nimbus_icon_amber" />
+    <background android:drawable="@color/nimbus_icon_tile" />
     <foreground android:drawable="@drawable/ic_launcher_foreground" />
 </adaptive-icon>
-''')
-    # Android TV launcher banner (320x180 dp at xhdpi): the logo and wordmark on the app's canvas color
-    from PIL import ImageDraw, ImageFilter, ImageFont
+''', res, 'mipmap-anydpi-v26', 'ic_launcher.xml')
+    write(f'''<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="nimbus_icon_tile">{TILE}</color>
+</resources>
+''', res, 'values', 'nimbus_icon_colors.xml')
+
+    # TV launcher banner (320x180 dp at xhdpi): the cloud and wordmark on the app's canvas color
     fonts = ['/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', 'C:/Windows/Fonts/segoeuib.ttf', '/System/Library/Fonts/Helvetica.ttc']
     font = next((ImageFont.truetype(f, 76) for f in fonts if os.path.exists(f)), None)
     if font is None:
         print('skipped banner.png: no bold font found')
     else:
         W, H = 640, 360
-        banner = Image.new('RGB', (W, H), (9, 11, 16))
-        glow = Image.new('RGB', (W, H), (0, 0, 0))
-        ImageDraw.Draw(glow).ellipse([60, 60, 300, 300], fill=(58, 38, 6))
-        from PIL import ImageChops
-        banner = ImageChops.add(banner, glow.filter(ImageFilter.GaussianBlur(60)))
+        banner = Image.new('RGB', (W, H), CANVAS)
         d = ImageDraw.Draw(banner)
-        logo, gap = 124, 30
-        text_w = d.textlength('Nimbus', font=font)
-        x = int((W - (logo + gap + text_w)) / 2)  # center the logo + wordmark as one group
-        mark = png('tile', logo)
-        banner.paste(mark, (x, (H - logo) // 2), mark)
-        d.text((x + logo + gap, H // 2), 'Nimbus', font=font, fill=(248, 250, 252), anchor='lm')
-        banner.save(os.path.join(tv, 'drawable-xhdpi', 'banner.png'))
-    cx = os.path.join(tv, 'values', 'nimbus_icon_colors.xml')
-    open(cx, 'w').write(f'''<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <color name="nimbus_icon_amber">{AMBER}</color>
-</resources>
-''')
-
-
-for dp, _, fs in os.walk(icons):
-    for f in fs:
-        if f.endswith('.png'):
-            fp = os.path.join(dp, f)
-            size = Image.open(fp).size[0]
-            png('fg' if 'foreground' in f else 'round' if f.endswith('_round.png') else 'tile', size).save(fp)
-
-big = png('tile', 1024)
-big.resize((512, 512), Image.LANCZOS).save(os.path.join(icons, 'icon.png'))
-# every .ico frame is rendered from the vector at its own size, so the 16/24/32 px taskbar and title bar icons stay crisp
-ico_sizes = (16, 20, 24, 32, 40, 48, 64, 128, 256)
-frames = [png('tile', s) for s in ico_sizes]
-frames[-1].save(os.path.join(icons, 'icon.ico'), format='ICO', sizes=[(s, s) for s in ico_sizes], append_images=frames[:-1])
-big.save(os.path.join(icons, 'icon.icns'))
-print('done')
+        mark, gap = cloud(140), 30
+        x = int((W - (mark.width + gap + d.textlength('Nimbus', font=font))) / 2)  # center the logo + wordmark as one group
+        banner.paste(mark, (x, (H - mark.height) // 2), mark)
+        d.text((x + mark.width + gap, H // 2), 'Nimbus', font=font, fill='#EDEDEE', anchor='lm')
+        save(banner, res, 'drawable-xhdpi', 'banner.png')
