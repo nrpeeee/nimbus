@@ -60,7 +60,7 @@ fun AddonBackupScreen(core: Core) {
     fun copyBackup() {
         scope.launch {
             try {
-                clipboard?.setPrimaryClip(ClipData.newPlainText("Nimbus add-ons", core.addonsBackup()))
+                clipboard?.setPrimaryClip(ClipData.newPlainText("Nimbus extensions", core.addonsBackup()))
                 nav.toast("Backup copied to the clipboard")
             } catch (e: CancellationException) {
                 throw e
@@ -115,8 +115,8 @@ fun AddonBackupScreen(core: Core) {
                 }
                 text = ""
                 result = when {
-                    entries.isEmpty() -> "That backup has no add-ons."
-                    failures.isEmpty() -> "Restored $added add-on${if (added == 1) "" else "s"}."
+                    entries.isEmpty() -> "That backup has no extensions."
+                    failures.isEmpty() -> "Restored $added extension${if (added == 1) "" else "s"}."
                     else -> "Restored $added; ${failures.size} failed. ${failures.first()}"
                 }
                 list.reload()
@@ -127,7 +127,7 @@ fun AddonBackupScreen(core: Core) {
     }
 
     if (list.state is Load.Err) {
-        MessageBox("Couldn't load add-ons", (list.state as Load.Err).message) { NeonButton("Try again", list.reload, primary = true) }
+        MessageBox("Couldn't load extensions", (list.state as Load.Err).message) { NeonButton("Try again", list.reload, primary = true) }
         return
     }
     LazyColumn(
@@ -139,7 +139,7 @@ fun AddonBackupScreen(core: Core) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Backup & restore", style = MaterialTheme.typography.headlineMedium, color = c.text)
                 Text(
-                    "Move your add-on list between devices. The backup contains add-on URLs, which can include private tokens; treat it like a password.",
+                    "Move your extension list between devices. The backup contains extension URLs, which can include private tokens; treat it like a password.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = c.muted,
                 )
@@ -149,7 +149,7 @@ fun AddonBackupScreen(core: Core) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Backup", style = MaterialTheme.typography.titleLarge, color = c.text)
                 Text(
-                    if (providers.isEmpty()) "No add-ons are installed yet." else "${providers.size} add-on${if (providers.size == 1) "" else "s"}, in priority order.",
+                    if (providers.isEmpty()) "No extensions are installed yet." else "${providers.size} extension${if (providers.size == 1) "" else "s"}, in priority order.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = c.muted,
                 )
@@ -162,14 +162,14 @@ fun AddonBackupScreen(core: Core) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Restore", style = MaterialTheme.typography.titleLarge, color = c.text)
                 Text(
-                    "Paste a nimbus-addons backup, or one add-on URL per line. Existing add-ons are updated rather than duplicated.",
+                    "Paste a nimbus-addons backup, or one extension URL per line. Existing extensions are updated rather than duplicated.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = c.muted,
                 )
                 TvTextArea(
                     text,
                     { text = it; result = null },
-                    "Paste a backup or add-on URLs here",
+                    "Paste a backup or extension URLs here",
                     Modifier.widthIn(max = 1000.dp).height(150.dp).onPreviewKeyEvent { event ->
                         if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
                             pasteFocus.requestFocus()
@@ -193,7 +193,7 @@ fun AddonBackupScreen(core: Core) {
 
 private fun hostOf(url: String): String = runCatching {
     java.net.URI(url.replaceFirst("stremio://", "https://")).host
-}.getOrNull() ?: "Add-on"
+}.getOrNull() ?: "Extension"
 
 /** Compare manifest URLs the way the core stores them: trimmed, with stremio:// treated as https://. */
 // Compared without the scheme: core stores loopback `stremio://` links as http and the rest as https.

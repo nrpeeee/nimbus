@@ -15,18 +15,16 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.border
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -44,7 +42,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
@@ -56,6 +59,8 @@ import dev.nimbus.media.tv.core.ProfilesView
 import dev.nimbus.media.tv.core.Settings
 import dev.nimbus.media.tv.player.TvPlayer
 import dev.nimbus.media.tv.ui.components.BrandMark
+import dev.nimbus.media.tv.ui.components.NimbusIcons
+import dev.nimbus.media.tv.ui.components.focusRing
 import dev.nimbus.media.tv.ui.screens.AddonBackupScreen
 import dev.nimbus.media.tv.ui.screens.AddonsScreen
 import dev.nimbus.media.tv.ui.screens.DetailsScreen
@@ -78,8 +83,8 @@ sealed interface Screen {
     enum class Top(val label: String, val icon: ImageVector) : Screen {
         Home("Home", Icons.Filled.Home),
         Search("Search", Icons.Filled.Search),
-        Library("Library", Icons.Filled.Favorite),
-        Addons("Add-ons", Icons.Filled.Build),
+        Library("Library", NimbusIcons.Bookmark),
+        Addons("Extensions", NimbusIcons.Puzzle),
         Settings("Settings", Icons.Filled.Settings),
     }
     data class Details(val mediaType: String, val id: String, val providerHint: String?) : Screen
@@ -251,7 +256,7 @@ private fun TopLevel(current: Screen, nav: Nav, activeProfile: ProfileView?, onS
         // A permanent rail, rather than a modal drawer: on a TV the drawer kept focus on its items and made the
         // content to the right unreachable with the D-pad.
         Column(
-            Modifier.fillMaxHeight().width(80.dp).background(c.sidebar).padding(horizontal = 12.dp, vertical = 24.dp),
+            Modifier.zIndex(1f).fillMaxHeight().width(80.dp).background(c.sidebar).padding(horizontal = 12.dp, vertical = 24.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(Modifier.padding(start = 10.dp, bottom = 20.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -260,47 +265,55 @@ private fun TopLevel(current: Screen, nav: Nav, activeProfile: ProfileView?, onS
             Screen.Top.entries.forEach { t ->
                 if (t == Screen.Top.Addons) Spacer(Modifier.height(18.dp))
                 if (t == Screen.Top.Library) {
-                    RailButton(selected = current == Screen.Discover, onClick = { if (current != Screen.Discover) nav.top(Screen.Discover) }) { focused ->
-                        Icon(
-                            Icons.Filled.Star,
-                            contentDescription = "Discover",
-                            tint = if (focused) c.onAccent else if (current == Screen.Discover) c.accent else c.muted,
-                        )
+                    RailButton("Discover", current == Screen.Discover, { if (current != Screen.Discover) nav.top(Screen.Discover) }) { tint ->
+                        Icon(NimbusIcons.Compass, contentDescription = null, tint = tint)
                     }
                 }
-                RailButton(selected = t == current, onClick = { if (t != current) nav.top(t) }) { focused ->
-                    Icon(
-                        t.icon,
-                        contentDescription = t.label,
-                        tint = if (focused) c.onAccent else if (t == current) c.accent else c.muted,
-                    )
+                RailButton(t.label, t == current, { if (t != current) nav.top(t) }) { tint ->
+                    Icon(t.icon, contentDescription = null, tint = tint)
                 }
             }
             if (activeProfile != null) {
                 Spacer(Modifier.height(18.dp))
-                RailButton(selected = false, onClick = onSwitchProfile) { focused ->
-                    // Outline on focus: the avatar's amber would otherwise vanish into the focused amber fill.
-                    ProfileAvatar(
-                        activeProfile,
-                        24.dp,
-                        Modifier.border(1.5.dp, if (focused) c.onAccent else Color.Transparent, CircleShape),
-                    )
-                }
+                RailButton("Switch profile", selected = false, onClick = onSwitchProfile) { ProfileAvatar(activeProfile, 24.dp) }
             }
         }
         Box(Modifier.weight(1f).fillMaxSize()) { content() }
     }
 }
 
+/**
+ * One rail item. The current section has an amber icon and a bar on the screen's edge; focus is the amber ring, and
+ * shows the item's name beside the rail (drawn over the page, so nothing moves).
+ */
 @Composable
-private fun RailButton(selected: Boolean, onClick: () -> Unit, content: @Composable (Boolean) -> Unit) {
+private fun RailButton(label: String, selected: Boolean, onClick: () -> Unit, content: @Composable (Color) -> Unit) {
     val c = Neon.c
     var focused by remember { mutableStateOf(false) }
-    Box(
-        Modifier.fillMaxWidth().height(50.dp).clip(RoundedCornerShape(12.dp))
-            .background(if (focused) c.accent else if (selected) c.accent.copy(alpha = .16f) else c.sidebar)
-            .onFocusChanged { focused = it.isFocused }
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) { content(focused) }
+    Box(Modifier.zIndex(if (focused) 1f else 0f).fillMaxWidth().height(50.dp)) {
+        Box(
+            Modifier.fillMaxSize()
+                .focusRing(focused, c.accent, 10.dp, gap = 0.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (selected) c.active else c.sidebar)
+                .onFocusChanged { focused = it.isFocused }
+                .semantics {
+                    contentDescription = label
+                    this.selected = selected
+                }
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(Modifier.clearAndSetSemantics {}) { content(if (selected) c.accent else if (focused) c.text else c.muted) }
+        }
+        if (selected) Box(Modifier.align(Alignment.CenterStart).offset(x = (-12).dp).width(4.dp).height(28.dp).background(c.accent))
+        if (focused) {
+            Box(
+                Modifier.align(Alignment.CenterStart).offset(x = 74.dp).wrapContentWidth(Alignment.Start, unbounded = true)
+                    .clearAndSetSemantics {}
+                    .clip(RoundedCornerShape(8.dp)).background(c.surface2).border(1.dp, c.border, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            ) { Text(label, style = MaterialTheme.typography.titleSmall, color = c.text, maxLines = 1, softWrap = false) }
+        }
+    }
 }

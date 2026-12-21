@@ -40,6 +40,7 @@ import dev.nimbus.media.tv.ui.components.MessageBox
 import dev.nimbus.media.tv.ui.components.NeonButton
 import dev.nimbus.media.tv.ui.components.Pill
 import dev.nimbus.media.tv.ui.components.Spinner
+import dev.nimbus.media.tv.ui.components.focusBorder
 import dev.nimbus.media.tv.ui.components.formatSize
 import dev.nimbus.media.tv.ui.theme.Neon
 import kotlinx.coroutines.launch
@@ -98,7 +99,7 @@ private fun SourceList(view: StreamsView, starting: String?, onPick: (RankedStre
     if (view.streams.isEmpty()) {
         MessageBox(
             "No sources found",
-            view.failures.joinToString("\n") { "${it.providerName}: ${it.message}" }.ifBlank { "None of your add-ons had a stream for this." },
+            view.failures.joinToString("\n") { "${it.providerName}: ${it.message}" }.ifBlank { "None of your extensions had a stream for this." },
         )
         return
     }
@@ -120,14 +121,18 @@ private fun SourceList(view: StreamsView, starting: String?, onPick: (RankedStre
                     contentColor = c.text2,
                     focusedContentColor = c.text,
                     disabledContainerColor = Color.Transparent,
-                    disabledContentColor = c.faint,
+                    disabledContentColor = c.muted,
                 ),
+                border = ListItemDefaults.border(focusedBorder = focusBorder(12.dp, gap = 0.dp)),
                 leadingContent = {
                     Box(Modifier.width(72.dp), contentAlignment = Alignment.Center) {
-                        if (starting == r.id) Spinner(28.dp) else Pill(q.resolution ?: "SD", if (r.playable) c.accent else c.faint)
+                        if (starting == r.id) Spinner(28.dp) else {
+                            // A dash when the source doesn't say; it may be any resolution.
+                            Text(q.resolution ?: "–", style = MaterialTheme.typography.titleMedium, color = if (r.playable) c.text else c.muted)
+                        }
                     }
                 },
-                overlineContent = { Text(r.stream.providerName, color = c.violet) },
+                overlineContent = { Text(r.stream.providerName, color = c.muted) },
                 headlineContent = {
                     Text(lines.joinToString(" · ").ifBlank { r.stream.providerName }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                 },
@@ -144,7 +149,7 @@ private fun SourceList(view: StreamsView, starting: String?, onPick: (RankedStre
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (r.stream.source.kind == "torrent") Pill("Torrent", c.warn)
                         if (r.stream.expires) Pill("Expiring link", c.muted)
-                        if (q.dolbyVision) Pill("DV", c.violet) else if (q.hdr) Pill("HDR", c.violet)
+                        if (q.dolbyVision) Pill("DV") else if (q.hdr) Pill("HDR")
                         formatSize(q.sizeBytes)?.let { Pill(it, c.muted) }
                     }
                 },

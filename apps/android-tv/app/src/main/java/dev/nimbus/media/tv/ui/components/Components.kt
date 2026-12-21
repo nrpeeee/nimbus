@@ -14,6 +14,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -29,6 +30,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,8 +40,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -47,7 +53,10 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,7 +85,7 @@ fun Spinner(size: Dp = 40.dp) {
     val angle by t.animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart), label = "a")
     Canvas(Modifier.size(size)) {
         drawArc(
-            brush = Brush.sweepGradient(listOf(Color.Transparent, c.accent, c.violet)),
+            color = c.accent,
             startAngle = angle, sweepAngle = 280f, useCenter = false,
             style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round),
         )
@@ -97,17 +106,14 @@ fun MessageBox(title: String, body: String? = null, modifier: Modifier = Modifie
     ) {
         BrandMark(56.dp)
         Text(title, style = MaterialTheme.typography.titleLarge, color = Neon.c.text)
-        if (body != null) Text(body, color = Neon.c.muted, style = MaterialTheme.typography.bodyMedium)
+        if (body != null) Text(body, color = Neon.c.muted, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
         action?.invoke()
     }
 }
 
-/**
- * The Nimbus logo: an amber rounded square holding a cloud with a play triangle cut out of it. Same geometry and colors
- * as the desktop app's NimbusLogo (apps/desktop/src/components/NimbusLogo.tsx); keep the two in step.
- */
+/** The Nimbus logo: the amber cloud with a play triangle cut out, as on the desktop (apps/desktop/src/components/NimbusLogo.tsx). */
 @Composable
-fun BrandMark(size: Dp = 32.dp) {
+fun BrandMark(width: Dp = 32.dp) {
     val mark = remember {
         androidx.compose.ui.graphics.vector.PathParser()
             .parsePathString(
@@ -117,23 +123,50 @@ fun BrandMark(size: Dp = 32.dp) {
             .toPath()
             .apply { fillType = androidx.compose.ui.graphics.PathFillType.EvenOdd }
     }
-    Canvas(Modifier.size(size)) {
-        val s = this.size.width / 32f
-        scale(s, s, pivot = androidx.compose.ui.geometry.Offset.Zero) {
-            drawRoundRect(BrandAmber, cornerRadius = androidx.compose.ui.geometry.CornerRadius(8f, 8f), size = androidx.compose.ui.geometry.Size(32f, 32f))
-            // the desktop logo's transform: translate(-3.2 -3.2) scale(1.2)
-            translate(-3.2f, -3.2f) {
-                scale(1.2f, 1.2f, pivot = androidx.compose.ui.geometry.Offset.Zero) { drawPath(mark, BrandInk) }
-            }
-        }
+    // The path's own bounds: a 22 x 16.2 cloud whose top-left corner is at 5, 7.9.
+    Canvas(Modifier.size(width, width * (16.2f / 22f))) {
+        val s = size.width / 22f
+        scale(s, s, pivot = Offset.Zero) { translate(-5f, -7.9f) { drawPath(mark, BrandAmber) } }
     }
 }
 
-/** The logo's own colors: fixed, not themed, so the mark looks the same everywhere (like the app icon). */
+/** The logo's own color: fixed, not themed, so the mark looks the same everywhere (like the app icon). */
 private val BrandAmber = Color(0xFFF59E0B)
-private val BrandInk = Color(0xFF090B10)
 
-/** Primary/secondary buttons in the neon style. Focusable clickable rows work on Fire TV where the TV Material button did not. */
+/** How far the focus ring sits from what it surrounds, and how thick it is. */
+val FocusGap = 2.dp
+val FocusRingWidth = 3.dp
+
+/**
+ * The amber D-pad focus ring, drawn just outside the element so nothing moves when focus arrives. The gap keeps it
+ * readable around light buttons. Put it before any `clip`.
+ */
+fun Modifier.focusRing(focused: Boolean, color: Color, radius: Dp, gap: Dp = FocusGap): Modifier = drawWithContent {
+    drawContent()
+    if (!focused) return@drawWithContent
+    val out = (gap + FocusRingWidth / 2).toPx()
+    val r = radius.toPx() + out
+    drawRoundRect(
+        color,
+        topLeft = Offset(-out, -out),
+        size = Size(size.width + out * 2, size.height + out * 2),
+        cornerRadius = CornerRadius(r, r),
+        style = Stroke(FocusRingWidth.toPx()),
+    )
+}
+
+/** The same ring for tv-material surfaces, which draw their own focused border. */
+@Composable
+fun focusBorder(radius: Dp, gap: Dp = FocusGap) =
+    Border(BorderStroke(FocusRingWidth, Neon.c.accent), inset = gap, shape = RoundedCornerShape(radius))
+
+private val ButtonRadius = 10.dp
+
+/**
+ * The app's button. [primary] is a screen's main action. For one option out of several (tabs, filters, settings) pass
+ * [selected] instead: the current option gets a check mark and a lighter fill. Focus is the amber ring in every case.
+ * Focusable clickable rows work on Fire TV where the TV Material button did not.
+ */
 @Composable
 fun NeonButton(
     text: String,
@@ -142,32 +175,43 @@ fun NeonButton(
     icon: ImageVector? = null,
     primary: Boolean = false,
     enabled: Boolean = true,
+    selected: Boolean? = null,
 ) {
     val c = Neon.c
     var focused by remember { mutableStateOf(false) }
     val fg = when {
         !enabled -> c.faint
-        focused || primary -> c.onAccent
+        primary -> c.onAction
+        selected == false && !focused -> c.text2
         else -> c.text
     }
     val bg = when {
         !enabled -> c.surface
-        focused -> c.violet // the lighter amber: focus reads clearly on top of a solid amber primary too
-        primary -> c.accent
+        primary -> c.action
+        selected == true -> c.active
+        selected == false -> c.surface
         else -> c.surface2
     }
-    val shape = RoundedCornerShape(50)
+    // The check mark's room is always kept, so choosing another option doesn't shift the row.
+    val padding = if (selected == null) PaddingValues(horizontal = 22.dp, vertical = 11.dp)
+    else PaddingValues(start = 7.dp, end = 24.dp, top = 11.dp, bottom = 11.dp)
     Row(
         modifier = modifier
-            .clip(shape)
+            .focusRing(focused, c.accent, ButtonRadius)
+            .clip(RoundedCornerShape(ButtonRadius))
             .background(bg)
-            .then(if (focused) Modifier.border(2.dp, c.text.copy(alpha = .9f), shape) else Modifier)
             .onFocusChanged { focused = it.isFocused }
+            .then(if (selected != null) Modifier.semantics { this.selected = selected } else Modifier)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 22.dp, vertical = 11.dp),
+            .padding(padding),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (selected == null) 8.dp else 3.dp),
     ) {
+        if (selected != null) {
+            Box(Modifier.size(16.dp)) {
+                if (selected) Icon(Icons.Filled.Check, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+            }
+        }
         icon?.let { Icon(it, contentDescription = null, tint = fg, modifier = Modifier.size(20.dp)) }
         Text(text, style = MaterialTheme.typography.labelLarge, color = fg, maxLines = 1, softWrap = false)
     }
@@ -175,7 +219,7 @@ fun NeonButton(
 
 @Composable
 fun SectionTitle(text: String, modifier: Modifier = Modifier, trailing: String? = null) {
-    Row(modifier.padding(start = 4.dp, bottom = 10.dp), verticalAlignment = Alignment.Bottom) {
+    Row(modifier.padding(bottom = 10.dp), verticalAlignment = Alignment.Bottom) {
         Text(text, style = MaterialTheme.typography.titleLarge, color = Neon.c.text)
         if (trailing != null) {
             Text("  ·  $trailing", style = MaterialTheme.typography.bodyMedium, color = Neon.c.muted)
@@ -183,13 +227,13 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier, trailing: String? 
     }
 }
 
-/** Image with a gradient + name fallback when there's no art or it fails. */
+/** Image with a plain name fallback when there's no art or it fails. */
 @Composable
 fun Art(url: String?, name: String, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Crop) {
     val c = Neon.c
     val fallback = @Composable {
         Box(
-            Modifier.fillMaxSize().background(Brush.linearGradient(listOf(c.accent.copy(alpha = .16f), c.surface2, c.surface))),
+            Modifier.fillMaxSize().background(c.active),
             contentAlignment = Alignment.Center,
         ) { Text(name, modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.titleSmall, color = c.text, maxLines = 3) }
     }
@@ -235,17 +279,14 @@ fun PosterCard(
     var focused by remember { mutableStateOf(false) }
     val w = if (wide) WideW else PosterW
     val h = if (wide) WideH else PosterH
-    Column(modifier.width(w), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier.width(w), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Card(
             onClick = onClick,
             modifier = Modifier.width(w).height(h).rememberedFocus(focusId, initialFocus).onFocusChanged { focused = it.isFocused },
             shape = CardDefaults.shape(RoundedCornerShape(12.dp)),
             colors = CardDefaults.colors(containerColor = c.surface2),
             scale = CardDefaults.scale(focusedScale = 1.05f),
-            border = CardDefaults.border(
-                focusedBorder = Border(BorderStroke(2.dp, c.accent), shape = RoundedCornerShape(12.dp)),
-            ),
-            glow = CardDefaults.glow(focusedGlow = androidx.tv.material3.Glow(c.accent.copy(alpha = .35f), 20.dp)),
+            border = CardDefaults.border(focusedBorder = focusBorder(12.dp)),
         ) {
             Box(Modifier.fillMaxSize()) {
                 Art(item.poster, item.name, Modifier.fillMaxSize())
@@ -326,16 +367,16 @@ fun TvTextField(
                 Modifier
                     .clip(RoundedCornerShape(12.dp))
                     .background(c.surface)
-                    .border(BorderStroke(if (focused) 2.dp else 1.dp, if (focused) c.accent else c.border), RoundedCornerShape(12.dp))
+                    .border(BorderStroke(if (focused) FocusRingWidth else 1.dp, if (focused) c.accent else c.border), RoundedCornerShape(12.dp))
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (leading != null) {
-                    Icon(leading, null, tint = if (focused) c.accent else c.muted, modifier = Modifier.size(20.dp))
+                    Icon(leading, null, tint = if (focused) c.text else c.muted, modifier = Modifier.size(20.dp))
                     Box(Modifier.width(10.dp))
                 }
                 Box(Modifier.weight(1f)) {
-                    if (value.isEmpty()) Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = c.faint, maxLines = 1)
+                    if (value.isEmpty()) Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = c.muted, maxLines = 1)
                     inner()
                 }
             }
@@ -343,7 +384,7 @@ fun TvTextField(
     )
 }
 
-/** A multi-line variant of [TvTextField], for pasted add-on backups and other longer text. */
+/** A multi-line variant of [TvTextField], for pasted extension backups and other longer text. */
 @Composable
 fun TvTextArea(
     value: String,
@@ -366,10 +407,10 @@ fun TvTextArea(
                 Modifier.fillMaxSize()
                     .clip(RoundedCornerShape(12.dp))
                     .background(c.surface)
-                    .border(BorderStroke(if (focused) 2.dp else 1.dp, if (focused) c.accent else c.border), RoundedCornerShape(12.dp))
+                    .border(BorderStroke(if (focused) FocusRingWidth else 1.dp, if (focused) c.accent else c.border), RoundedCornerShape(12.dp))
                     .padding(horizontal = 14.dp, vertical = 12.dp),
             ) {
-                if (value.isEmpty()) Text(placeholder, style = MaterialTheme.typography.bodyMedium, color = c.faint)
+                if (value.isEmpty()) Text(placeholder, style = MaterialTheme.typography.bodyMedium, color = c.muted)
                 inner()
             }
         },
@@ -378,7 +419,7 @@ fun TvTextArea(
 
 /** Small rounded label, e.g. a resolution badge. */
 @Composable
-fun Pill(text: String, color: Color = Neon.c.accent, modifier: Modifier = Modifier) {
+fun Pill(text: String, color: Color = Neon.c.text2, modifier: Modifier = Modifier) {
     Box(
         modifier.clip(RoundedCornerShape(8.dp)).background(color.copy(alpha = .14f)).padding(horizontal = 8.dp, vertical = 3.dp),
     ) { Text(text, style = MaterialTheme.typography.labelMedium, color = color) }
@@ -387,6 +428,17 @@ fun Pill(text: String, color: Color = Neon.c.accent, modifier: Modifier = Modifi
 @Composable
 fun ButtonRow(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, content = content)
+}
+
+/** Like [ButtonRow], but options that don't fit continue on the next line instead of running off the screen. */
+@Composable
+fun OptionRow(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    FlowRow(
+        modifier,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) { content() }
 }
 
 fun formatTime(ms: Long): String {

@@ -84,8 +84,8 @@ fun PhoneHome(core: Core) {
         is Load.Ok -> {
             val v = s.value
             if (v.rows.isEmpty() && v.continueWatching.isEmpty()) {
-                MessageBox("Nothing to watch yet", "Install an add-on to fill Home with catalogs.") {
-                    PButton("Open Add-ons", { nav.top(Screen.Top.Addons) }, primary = true)
+                MessageBox("Nothing to watch yet", "Install an extension to fill Home with catalogs.") {
+                    PButton("Open Extensions", { nav.top(Screen.Top.Addons) }, primary = true)
                 }
             } else {
                 val hero = remember(v.rows) { v.rows.firstOrNull { it.items.isNotEmpty() }?.items?.firstOrNull() }
@@ -376,7 +376,7 @@ fun PhoneSources(core: Core, screen: Screen.Sources) {
                     }
                 }
                 if (view.streams.isEmpty()) {
-                    MessageBox("No sources found", view.failures.joinToString("\n") { "${it.providerName}: ${it.message}" }.ifBlank { "None of your add-ons had a stream for this." })
+                    MessageBox("No sources found", view.failures.joinToString("\n") { "${it.providerName}: ${it.message}" }.ifBlank { "None of your extensions had a stream for this." })
                 } else LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(view.streams.distinctBy { it.id }, key = { it.id }) { r ->
                         val q = r.quality
@@ -443,7 +443,7 @@ fun PhoneAddons(core: Core) {
     }
 
     LazyColumn(contentPadding = PaddingValues(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { PTitle("Add-ons", Modifier.padding(top = 12.dp)) }
+        item { PTitle("Extensions", Modifier.padding(top = 12.dp)) }
         item {
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 BasicTextField(
@@ -463,7 +463,7 @@ fun PhoneAddons(core: Core) {
                     keyboardActions = KeyboardActions(onGo = { lookUp() }),
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.surface2).padding(horizontal = 16.dp, vertical = 14.dp),
                     decorationBox = { inner ->
-                        if (url.isEmpty()) Text("Add-on address (manifest URL)", color = c.muted, style = MaterialTheme.typography.bodyMedium)
+                        if (url.isEmpty()) Text("Extension address (manifest URL)", color = c.muted, style = MaterialTheme.typography.bodyMedium)
                         inner()
                     },
                 )
@@ -582,7 +582,7 @@ fun PhoneSettings(core: Core, onChanged: (Settings) -> Unit) {
             }
         }
         item { PSetting("Subtitle size") { PChoices(listOf(75, 100, 125, 150, 200).map { it to "$it%" }, s.subtitleSizePercent) { save(s.copy(subtitleSizePercent = it)) } } }
-        item { PSetting("Subtitles from add-ons") { PToggle(s.addonSubtitles) { save(s.copy(addonSubtitles = it)) } } }
+        item { PSetting("Subtitles from extensions") { PToggle(s.addonSubtitles) { save(s.copy(addonSubtitles = it)) } } }
         item { PSetting("Mix down to stereo", "For phone speakers or headphones.") { PToggle(s.audioDownmix) { save(s.copy(audioDownmix = it)) } } }
         item { PSetting("Sound") { PChoices(listOf("off" to "Off", "normalize" to "Even out", "night" to "Night"), s.audioProcessing) { save(s.copy(audioProcessing = it)) } } }
         item { PSetting("Theme") { PChoices(listOf("dark" to "Dark", "light" to "Light", "system" to "System"), s.theme) { save(s.copy(theme = it)) } } }

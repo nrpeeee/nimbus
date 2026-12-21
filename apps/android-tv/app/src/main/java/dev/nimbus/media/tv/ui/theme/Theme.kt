@@ -3,9 +3,7 @@ package dev.nimbus.media.tv.ui.theme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
@@ -16,9 +14,9 @@ import androidx.tv.material3.darkColorScheme
 import androidx.tv.material3.lightColorScheme
 
 /**
- * The Nimbus cinema palette, the same tokens as the desktop app's CSS (apps/desktop/src/styles/app.css):
- * layered dark surfaces and one warm amber accent. The type keeps its old name so call sites stay put;
- * `violet` is now the lighter amber used for secondary highlights.
+ * The Nimbus palette, the same tokens as the desktop app's CSS (apps/desktop/src/styles/index.css): neutral graphite
+ * surfaces and one amber accent. Amber marks where you are (D-pad focus, the current section, playback progress);
+ * selections use [active] and a screen's main action uses [action]. The type keeps its old name so call sites stay put.
  */
 @Immutable
 data class NeonPalette(
@@ -26,54 +24,56 @@ data class NeonPalette(
     val sidebar: Color,
     val surface: Color,
     val surface2: Color,
+    val active: Color,
     val text: Color,
     val text2: Color,
     val muted: Color,
     val faint: Color,
     val accent: Color,
     val onAccent: Color,
-    val violet: Color,
+    val action: Color,
+    val onAction: Color,
     val border: Color,
     val danger: Color,
     val ok: Color,
     val warn: Color,
-) {
-    /** Solid amber: the cinema look has no two-tone gradients. */
-    val grad: Brush get() = SolidColor(accent)
-    val accentSoft: Color get() = accent.copy(alpha = 0.12f)
-}
+)
 
 val DarkNeon = NeonPalette(
-    bg = Color(0xFF090B10),       // canvas
-    sidebar = Color(0xFF0D1017),  // chrome
-    surface = Color(0xFF141824),  // cards, inputs
-    surface2 = Color(0xFF1C2232), // hover, focus, active
-    text = Color(0xFFF8FAFC),
-    text2 = Color(0xFFCBD5E1),
-    muted = Color(0xFF94A3B8),
-    faint = Color(0xFF64748B),
+    bg = Color(0xFF141415),       // canvas
+    sidebar = Color(0xFF0F0F10),  // the rail
+    surface = Color(0xFF19191B),  // panels, inputs
+    surface2 = Color(0xFF232325), // raised controls, focused rows
+    active = Color(0xFF2E2E31),   // the selected option
+    text = Color(0xFFEDEDEE),
+    text2 = Color(0xFFB8B8BD),
+    muted = Color(0xFF929298),
+    faint = Color(0xFF6E6E74),    // disabled controls only; too dim for text people need to read
     accent = Color(0xFFF59E0B),
-    onAccent = Color(0xFF090B10),
-    violet = Color(0xFFFBBF24),
-    border = Color(0x0FFFFFFF),
-    danger = Color(0xFFFB7185),
-    ok = Color(0xFF34D399),
-    warn = Color(0xFFFBBF24),
+    onAccent = Color(0xFF141415),
+    action = Color(0xFFEDEDEE),
+    onAction = Color(0xFF141415),
+    border = Color(0x14FFFFFF),
+    danger = Color(0xFFF0696D),
+    ok = Color(0xFF4CC38A),
+    warn = Color(0xFFEC8A5E),
 )
 
 val LightNeon = NeonPalette(
-    bg = Color(0xFFF7F6F3),
-    sidebar = Color(0xFFEFEDE8),
+    bg = Color(0xFFF4F4F5),
+    sidebar = Color(0xFFEAEAEC),
     surface = Color(0xFFFFFFFF),
-    surface2 = Color(0xFFF1EFEA),
-    text = Color(0xFF0F1115),
-    text2 = Color(0xFF2E3440),
-    muted = Color(0xFF5B6474),
-    faint = Color(0xFF7A8291),
+    surface2 = Color(0xFFE6E6E8),
+    active = Color(0xFFD6D6DA),
+    text = Color(0xFF141415),
+    text2 = Color(0xFF38383C),
+    muted = Color(0xFF5A5A60),
+    faint = Color(0xFF85858B),
     accent = Color(0xFFB45309),
     onAccent = Color(0xFFFFFFFF),
-    violet = Color(0xFFC2570C), // darker than before so white text on a focused button reaches 4.5:1
-    border = Color(0x1A0F1115),
+    action = Color(0xFF19191B),
+    onAction = Color(0xFFFFFFFF),
+    border = Color(0x1A141415),
     danger = Color(0xFFC42E52),
     ok = Color(0xFF0B7F5A),
     warn = Color(0xFF8F6200),
@@ -84,7 +84,7 @@ val LocalNeon = staticCompositionLocalOf { DarkNeon }
 private fun scheme(p: NeonPalette, dark: Boolean): ColorScheme = if (dark) {
     darkColorScheme(
         primary = p.accent, onPrimary = p.onAccent,
-        secondary = p.violet, onSecondary = p.onAccent,
+        secondary = p.accent, onSecondary = p.onAccent,
         background = p.bg, onBackground = p.text,
         surface = p.surface, onSurface = p.text,
         surfaceVariant = p.surface2, onSurfaceVariant = p.muted,
@@ -95,7 +95,7 @@ private fun scheme(p: NeonPalette, dark: Boolean): ColorScheme = if (dark) {
 } else {
     lightColorScheme(
         primary = p.accent, onPrimary = p.onAccent,
-        secondary = p.violet, onSecondary = p.onAccent,
+        secondary = p.accent, onSecondary = p.onAccent,
         background = p.bg, onBackground = p.text,
         surface = p.surface, onSurface = p.text,
         surfaceVariant = p.surface2, onSurfaceVariant = p.muted,
@@ -106,7 +106,7 @@ private fun scheme(p: NeonPalette, dark: Boolean): ColorScheme = if (dark) {
 }
 
 private val type = Typography(
-    displaySmall = TextStyle(fontSize = 42.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-1.0).sp, lineHeight = 46.sp),
+    displaySmall = TextStyle(fontSize = 42.sp, fontWeight = FontWeight.Bold, letterSpacing = (-1.0).sp, lineHeight = 46.sp),
     headlineMedium = TextStyle(fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp),
     titleLarge = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp),
     titleMedium = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
@@ -118,12 +118,18 @@ private val type = Typography(
     labelMedium = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium),
 )
 
+/** Help text and labels a step larger, to read from the sofa. */
+private val tvType = type.copy(
+    bodySmall = TextStyle(fontSize = 14.sp, lineHeight = 19.sp),
+    labelMedium = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+)
+
 @Composable
-fun NimbusTheme(dark: Boolean = true, content: @Composable () -> Unit) {
+fun NimbusTheme(dark: Boolean = true, phone: Boolean = false, content: @Composable () -> Unit) {
     val p = if (dark) DarkNeon else LightNeon
     val colors = androidx.compose.runtime.remember(dark) { scheme(p, dark) }
     androidx.compose.runtime.CompositionLocalProvider(LocalNeon provides p) {
-        MaterialTheme(colorScheme = colors, typography = type, content = content)
+        MaterialTheme(colorScheme = colors, typography = if (phone) type else tvType, content = content)
     }
 }
 

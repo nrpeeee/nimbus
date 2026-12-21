@@ -70,7 +70,7 @@ fun HomeEditorScreen(core: Core) {
     val keys = all.map(::homeRowKey)
 
     if (all.isEmpty()) {
-        MessageBox("No Home rows yet", "Install an add-on that provides catalogs, then come back.") {
+        MessageBox("No Home rows yet", "Install an extension that provides catalogs, then come back.") {
             NeonButton("Back", { nav.back() }, primary = true)
         }
         return
@@ -93,7 +93,7 @@ fun HomeEditorScreen(core: Core) {
                     Text("Continue watching", style = MaterialTheme.typography.titleMedium, color = c.text)
                     Text("Show titles you have not finished.", style = MaterialTheme.typography.bodySmall, color = c.muted)
                 }
-                NeonButton(if (showContinue) "Shown" else "Hidden", { showContinue = !showContinue }, primary = showContinue)
+                NeonButton(if (showContinue) "Shown" else "Hidden", { showContinue = !showContinue }, selected = showContinue)
             }
         }
         itemsIndexed(all, key = { _, row -> homeRowKey(row) }) { index, row ->
@@ -108,12 +108,12 @@ fun HomeEditorScreen(core: Core) {
                     Text(
                         row.title,
                         style = MaterialTheme.typography.titleMedium,
-                        color = if (isHidden) c.faint else c.text,
+                        color = if (isHidden) c.muted else c.text,
                     )
                     Text(
                         "${row.providerName} · ${typeLabel(row.mediaType)}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (isHidden) c.faint else c.muted,
+                        color = c.muted,
                     )
                 }
                 ButtonRow {

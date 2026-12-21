@@ -176,10 +176,10 @@ fun MpvOverlay(
 
         if (showStats) {
             Column(
-                Modifier.align(Alignment.TopStart).padding(24.dp).background(Color.Black.copy(alpha = .65f)).padding(14.dp),
+                Modifier.align(Alignment.TopStart).padding(horizontal = 48.dp, vertical = 28.dp).background(Color.Black.copy(alpha = .65f)).padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Text("Playback stats", style = MaterialTheme.typography.titleSmall, color = c.accent)
+                Text("Playback stats", style = MaterialTheme.typography.titleSmall, color = Color.White)
                 statLines(stats).forEach { (k, v) ->
                     Text("$k  $v", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = Color.White)
                 }
@@ -233,38 +233,38 @@ fun MpvOverlay(
                     }
                 }
 
-                Text("Audio", style = MaterialTheme.typography.titleMedium, color = c.accent)
+                Text("Audio", style = MaterialTheme.typography.titleMedium, color = c.text)
                 val audio = tracks.filter { it.kind == "audio" }
                 if (audio.isEmpty()) Text("No audio tracks", style = MaterialTheme.typography.bodyMedium, color = c.text2)
                 audio.forEachIndexed { i, t ->
-                    NeonButton(label(t), { pick("player_audio", t.id) }, if (i == 0) Modifier.focusRequester(first) else Modifier, primary = t.selected)
+                    NeonButton(label(t), { pick("player_audio", t.id) }, if (i == 0) Modifier.focusRequester(first) else Modifier, selected = t.selected)
                 }
 
-                Text("Subtitles", style = MaterialTheme.typography.titleMedium, color = c.accent, modifier = Modifier.padding(top = 12.dp))
+                Text("Subtitles", style = MaterialTheme.typography.titleMedium, color = c.text, modifier = Modifier.padding(top = 12.dp))
                 val subs = tracks.filter { it.kind == "subtitle" }
                 NeonButton(
-                    if (subs.none { it.selected }) "Off  ✓" else "Off",
+                    "Off",
                     { pick("player_subtitle", null) },
                     if (audio.isEmpty()) Modifier.focusRequester(first) else Modifier,
-                    primary = subs.none { it.selected },
+                    selected = subs.none { it.selected },
                 )
-                subs.forEach { t -> NeonButton(label(t), { pick("player_subtitle", t.id) }, primary = t.selected) }
+                subs.forEach { t -> NeonButton(label(t), { pick("player_subtitle", t.id) }, selected = t.selected) }
 
-                Text("Playback stats", style = MaterialTheme.typography.titleMedium, color = c.accent, modifier = Modifier.padding(top = 12.dp))
-                NeonButton(if (showStats) "Hide stats  (Info key)" else "Show stats  (Info key)", { showStats = !showStats })
-
-                Text("Subtitle timing", style = MaterialTheme.typography.titleMedium, color = c.accent, modifier = Modifier.padding(top = 12.dp))
+                Text("Subtitle timing", style = MaterialTheme.typography.titleMedium, color = c.text, modifier = Modifier.padding(top = 12.dp))
                 Text("%+.1f s".format(java.util.Locale.ROOT, subDelay / 1000.0), style = MaterialTheme.typography.bodyMedium, color = c.text2)
                 ButtonRow {
                     NeonButton("Earlier", { send("player_sub_delay", "delayMs", subDelay - 100) })
                     NeonButton("Later", { send("player_sub_delay", "delayMs", subDelay + 100) })
                 }
-                Text("Audio timing", style = MaterialTheme.typography.titleMedium, color = c.accent, modifier = Modifier.padding(top = 12.dp))
+                Text("Audio timing", style = MaterialTheme.typography.titleMedium, color = c.text, modifier = Modifier.padding(top = 12.dp))
                 Text("%+.1f s".format(java.util.Locale.ROOT, audioDelay / 1000.0), style = MaterialTheme.typography.bodyMedium, color = c.text2)
                 ButtonRow {
                     NeonButton("Sound earlier", { send("player_audio_delay", "delayMs", audioDelay - 100) })
                     NeonButton("Sound later", { send("player_audio_delay", "delayMs", audioDelay + 100) })
                 }
+
+                Text("Playback stats", style = MaterialTheme.typography.titleMedium, color = c.text, modifier = Modifier.padding(top = 12.dp))
+                NeonButton(if (showStats) "Hide stats  (Info key)" else "Show stats  (Info key)", { showStats = !showStats })
             }
         }
     }
@@ -277,7 +277,7 @@ private fun statLines(s: TvStats?): List<Pair<String, String>> {
     return listOf(
         "Decoder    " to (s.decoder?.let { if (it == "mediacodec" || it == "mediacodec-copy") "$it (hardware)" else it } ?: "software"),
         "Video      " to listOfNotNull(s.codec, s.size, s.fps?.let { "%.1f fps".format(java.util.Locale.ROOT, it) }).joinToString(" · ").ifEmpty { "–" },
-        "Color     " to v(s.hdr),
+        "Color      " to v(s.hdr),
         "Bitrate    " to "video ${v(s.videoKbps?.let { "$it kbit/s" })} · audio ${v(s.audioKbps?.let { "$it kbit/s" })}",
         "Dropped    " to "output ${v(s.dropped)} · decoder ${v(s.decoderDropped)}",
         "Buffered   " to v(s.bufferedSecs?.let { "%.0f s".format(java.util.Locale.ROOT, it) }),
@@ -287,5 +287,5 @@ private fun statLines(s: TvStats?): List<Pair<String, String>> {
 
 private fun label(t: Track): String {
     val name = listOfNotNull(t.title?.takeIf { it.isNotBlank() }, t.lang?.uppercase(), t.codec).joinToString(" · ")
-    return (name.ifBlank { "Track ${t.id}" }) + if (t.selected) "  ✓" else ""
+    return name.ifBlank { "Track ${t.id}" }
 }

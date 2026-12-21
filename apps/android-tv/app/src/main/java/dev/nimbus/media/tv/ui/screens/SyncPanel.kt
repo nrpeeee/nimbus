@@ -24,9 +24,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -118,13 +118,14 @@ fun SyncPanel(core: Core, compact: Boolean = false) {
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         if (s == null) {
-            Spinner(28.dp)
+            val failed = status.state as? Load.Err
+            if (failed == null) Spinner(28.dp) else RetryNote("Couldn't read the sync status: ${failed.message}", status.reload, compact)
             return@Column
         }
         if (!s.signedIn) {
             Text(
                 "Sync favorites, watch progress and settings with your other devices through your own Nimbus sync server. " +
-                    "Add-ons, stream links and network approvals stay on ${if (compact) "this device" else "this TV"}.",
+                    "Extensions, stream links and network approvals stay on ${if (compact) "this device" else "this TV"}.",
                 style = MaterialTheme.typography.bodyMedium, color = c.muted,
             )
             val connect: () -> Unit = {
@@ -163,7 +164,7 @@ fun SyncPanel(core: Core, compact: Boolean = false) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(s.accountName ?: "Signed in", style = MaterialTheme.typography.titleLarge, color = c.text)
                     when (s.phase) {
-                        "syncing" -> Pill("Syncing…", c.accent)
+                        "syncing" -> Pill("Syncing…")
                         "error" -> Pill("Retrying", c.warn)
                         else -> Pill("Up to date", c.ok)
                     }
@@ -171,7 +172,7 @@ fun SyncPanel(core: Core, compact: Boolean = false) {
             } else Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(s.accountName ?: "Signed in", style = MaterialTheme.typography.titleLarge, color = c.text)
                 when (s.phase) {
-                    "syncing" -> Pill("Syncing…", c.accent)
+                    "syncing" -> Pill("Syncing…")
                     "error" -> Pill("Retrying", c.warn)
                     else -> Pill("Up to date", c.ok)
                 }
@@ -204,11 +205,10 @@ fun SyncPanel(core: Core, compact: Boolean = false) {
                 }
             } else Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(deleteHelp, Modifier.widthIn(max = 520.dp), color = c.muted, style = MaterialTheme.typography.bodySmall)
+                // The first button stays in place, so focus does too, and lands on the safe answer.
+                NeonButton(if (armDelete) "Keep it" else "Delete cloud data…", { armDelete = !armDelete }, enabled = armDelete || !busy)
                 if (armDelete) {
                     NeonButton("Yes, delete it", { armDelete = false; run("Cloud data deleted") { core.syncDeleteCloudData() } }, primary = true)
-                    NeonButton("Keep it", { armDelete = false })
-                } else {
-                    NeonButton("Delete cloud data…", { armDelete = true }, enabled = !busy)
                 }
             }
         }
@@ -220,7 +220,7 @@ private fun DeviceCode(login: LoginView, compact: Boolean, onCancel: () -> Unit)
     val c = Neon.c
     if (compact) {
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.accentSoft).padding(18.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.surface).padding(18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -229,7 +229,7 @@ private fun DeviceCode(login: LoginView, compact: Boolean, onCancel: () -> Unit)
         }
     } else {
         Row(
-            Modifier.clip(RoundedCornerShape(16.dp)).background(c.accentSoft).padding(22.dp),
+            Modifier.clip(RoundedCornerShape(16.dp)).background(c.surface).padding(22.dp),
             horizontalArrangement = Arrangement.spacedBy(28.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -248,15 +248,13 @@ private fun DeviceCodeDetails(login: LoginView, onCancel: () -> Unit, centered: 
     ) {
         Text(if (centered) "Sign in on another device" else "Sign in on your phone", style = MaterialTheme.typography.titleLarge, color = c.text)
         Text("Scan the code, or go to", color = c.text2)
-        Text(login.verificationUri ?: "", style = MaterialTheme.typography.titleMedium, color = c.accent)
+        Text(login.verificationUri ?: "", style = MaterialTheme.typography.titleMedium, color = c.text)
         Text("and enter", color = c.text2)
         Box(Modifier.padding(vertical = 4.dp)) {
             Text(
                 login.userCode ?: "",
-                style = MaterialTheme.typography.displaySmall.copy(
-                    fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, letterSpacing = 4.sp,
-                    brush = Brush.linearGradient(listOf(c.accent, c.violet)),
-                ),
+                color = c.text,
+                style = MaterialTheme.typography.displaySmall.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, letterSpacing = 4.sp),
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -303,7 +301,7 @@ private fun Devices(core: Core, compact: Boolean) {
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(d.name, style = MaterialTheme.typography.titleSmall, color = c.text, modifier = Modifier.weight(1f))
-                    if (d.current) Pill("This device", c.accent)
+                    if (d.current) Pill("This device")
                 }
                 Text("${d.platform} · seen ${ago(d.lastSeenAt)}", color = c.muted, style = MaterialTheme.typography.bodySmall)
                 if (armed == d.id) PButton("Sign it out", revoke, Modifier.fillMaxWidth(), primary = true, enabled = !revoking)
@@ -318,12 +316,17 @@ private fun Devices(core: Core, compact: Boolean) {
                 Column(Modifier.weight(1f)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(d.name, style = MaterialTheme.typography.titleSmall, color = c.text)
-                        if (d.current) Pill("This TV", c.accent)
+                        if (d.current) Pill("This TV")
                     }
                     Text("${d.platform} · seen ${ago(d.lastSeenAt)}", color = c.muted, style = MaterialTheme.typography.bodySmall)
                 }
-                if (armed == d.id) NeonButton("Sign it out", revoke, primary = true, enabled = !revoking)
-                else NeonButton("Remove", { armed = d.id }, enabled = !revoking)
+                // One button for both steps, so focus stays on it; moving away cancels.
+                NeonButton(
+                    if (armed == d.id) "Sign it out" else "Remove",
+                    { if (armed == d.id) revoke() else armed = d.id },
+                    Modifier.onFocusChanged { if (!it.isFocused && armed == d.id) armed = null },
+                    primary = armed == d.id, enabled = !revoking,
+                )
             }
         }
       }

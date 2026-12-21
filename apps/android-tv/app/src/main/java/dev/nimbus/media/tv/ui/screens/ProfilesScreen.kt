@@ -47,6 +47,7 @@ import dev.nimbus.media.tv.ui.LocalNav
 import dev.nimbus.media.tv.ui.components.ButtonRow
 import dev.nimbus.media.tv.ui.components.NeonButton
 import dev.nimbus.media.tv.ui.components.TvTextField
+import dev.nimbus.media.tv.ui.components.focusBorder
 import dev.nimbus.media.tv.ui.phone.PButton
 import dev.nimbus.media.tv.ui.theme.Neon
 import kotlinx.coroutines.launch
@@ -62,7 +63,7 @@ fun ProfileAvatar(profile: ProfileView, size: Dp, modifier: Modifier = Modifier)
             profile.name.trim().take(1).uppercase().ifEmpty { "?" },
             color = Color(0xFF090B10),
             fontSize = (size.value * 0.46f).sp,
-            fontWeight = FontWeight.ExtraBold,
+            fontWeight = FontWeight.Bold,
         )
     }
 }
@@ -123,13 +124,14 @@ private fun ProfileTile(p: ProfileView, modifier: Modifier, onClick: () -> Unit)
     Button(
         onClick = onClick,
         modifier = modifier,
-        shape = ButtonDefaults.shape(RoundedCornerShape(18.dp)),
+        shape = ButtonDefaults.shape(RoundedCornerShape(12.dp)),
         colors = ButtonDefaults.colors(
             containerColor = c.surface,
             contentColor = c.text2,
-            focusedContainerColor = c.accent.copy(alpha = 0.25f),
+            focusedContainerColor = c.surface2,
             focusedContentColor = c.text,
         ),
+        border = ButtonDefaults.border(focusedBorder = focusBorder(12.dp)),
         contentPadding = PaddingValues(22.dp),
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -166,6 +168,15 @@ private fun PinEntry(p: ProfileView, error: String?, busy: Boolean, onSubmit: (S
     }
 }
 
+/** A failed part of a settings page: what went wrong and a way to try again. */
+@Composable
+internal fun RetryNote(message: String, onRetry: () -> Unit, compact: Boolean) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(message, color = Neon.c.danger, style = MaterialTheme.typography.bodyMedium)
+        if (compact) PButton("Try again", onRetry, Modifier.fillMaxWidth()) else NeonButton("Try again", onRetry)
+    }
+}
+
 private enum class PinAction { Set, Remove, Delete }
 
 /** Settings → Profiles: add, lock and delete profiles on this TV or phone. */
@@ -183,7 +194,8 @@ fun ProfilesPanel(core: Core, compact: Boolean = false) {
 
     val view = (loaded.state as? Load.Ok)?.value
     if (view == null) {
-        Text("Loading profiles…", color = Neon.c.muted)
+        val failed = loaded.state as? Load.Err
+        if (failed == null) Text("Loading profiles…", color = Neon.c.muted) else RetryNote("Couldn't load profiles: ${failed.message}", loaded.reload, compact)
         return
     }
 
@@ -192,7 +204,7 @@ fun ProfilesPanel(core: Core, compact: Boolean = false) {
     val device = if (compact) "this device" else "this TV"
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text(
-            "Each profile has its own saved titles, history and settings. Add-ons are shared. When you sign in to sync, every profile and its library follow your account; PINs stay on $device. A PIN stops someone opening a profile by accident; it isn't strong security.",
+            "Each profile has its own saved titles, history and settings. Extensions are shared. When you sign in to sync, every profile and its library follow your account; PINs stay on $device. A PIN stops someone opening a profile by accident; it isn't strong security.",
             color = Neon.c.muted, style = MaterialTheme.typography.bodyMedium,
         )
         view.profiles.forEach { p ->

@@ -34,12 +34,14 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.DefaultTimeBar
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
@@ -215,6 +217,7 @@ fun PlayerScreen(core: Core, native: TvPlayer, appScope: CoroutineScope) {
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (mpvPlayer == null) {
+            val progressColor = c.accent.toArgb()
             AndroidView(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
@@ -230,6 +233,10 @@ fun PlayerScreen(core: Core, native: TvPlayer, appScope: CoroutineScope) {
                         isFocusableInTouchMode = true
                         descendantFocusability = android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS
                         setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { vis -> controlsVisible = vis == View.VISIBLE })
+                        findViewById<DefaultTimeBar>(androidx.media3.ui.R.id.exo_progress)?.run {
+                            setPlayedColor(progressColor)
+                            setScrubberColor(progressColor)
+                        }
                         playerView = this
                     }
                 },
@@ -300,7 +307,7 @@ fun PlayerScreen(core: Core, native: TvPlayer, appScope: CoroutineScope) {
                 Modifier.width(400.dp).clip(RoundedCornerShape(16.dp)).background(c.surface.copy(alpha = .94f)).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("UP NEXT", style = MaterialTheme.typography.labelMedium, color = c.accent)
+                Text("Up next", style = MaterialTheme.typography.labelMedium, color = c.text2)
                 Text(
                     listOfNotNull(next?.let { episodeLabel(it.season, it.episode) }, next?.title).joinToString(" · "),
                     style = MaterialTheme.typography.titleMedium, color = c.text, maxLines = 2,

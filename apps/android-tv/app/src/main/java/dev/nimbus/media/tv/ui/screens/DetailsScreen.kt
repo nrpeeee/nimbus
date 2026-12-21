@@ -17,8 +17,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.Composable
@@ -56,9 +54,11 @@ import dev.nimbus.media.tv.ui.components.ButtonRow
 import dev.nimbus.media.tv.ui.components.LoadingBox
 import dev.nimbus.media.tv.ui.components.MessageBox
 import dev.nimbus.media.tv.ui.components.NeonButton
+import dev.nimbus.media.tv.ui.components.NimbusIcons
 import dev.nimbus.media.tv.ui.components.Pill
 import dev.nimbus.media.tv.ui.components.ProgressLine
 import dev.nimbus.media.tv.ui.components.episodeLabel
+import dev.nimbus.media.tv.ui.components.focusBorder
 import dev.nimbus.media.tv.ui.components.formatTime
 import dev.nimbus.media.tv.ui.components.typeLabel
 import dev.nimbus.media.tv.ui.theme.Neon
@@ -118,8 +118,7 @@ private fun DetailsContent(core: Core, view: DetailsView) {
                         Text(m.name, style = MaterialTheme.typography.displaySmall, color = c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Pill(typeLabel(m.mediaType), c.violet)
-                        val meta = listOfNotNull(m.releaseInfo, m.runtime, m.rating?.let { "★ %.1f".format(it) }, m.genres.take(3).joinToString(", ").ifBlank { null })
+                        val meta = listOfNotNull(typeLabel(m.mediaType), m.releaseInfo, m.runtime, m.rating?.let { "★ %.1f".format(it) }, m.genres.take(3).joinToString(", ").ifBlank { null })
                         Text(meta.joinToString("  ·  "), style = MaterialTheme.typography.bodyMedium, color = c.text2)
                         if (view.offline) Pill("Offline copy", c.warn)
                     }
@@ -141,7 +140,7 @@ private fun DetailsContent(core: Core, view: DetailsView) {
                             NeonButton("Play", { open(null) }, Modifier.rememberedFocus("play", initial = true), Icons.Filled.PlayArrow, primary = true)
                         }
                         NeonButton(
-                            if (favorite) "In favorites" else "Add to favorites",
+                            if (favorite) "In Library" else "Add to Library",
                             {
                                 val next = !favorite
                                 favorite = next
@@ -150,7 +149,7 @@ private fun DetailsContent(core: Core, view: DetailsView) {
                                         .onFailure { favorite = !next; nav.toast(it.userMessage(), true) }
                                 }
                             },
-                            icon = if (favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                            icon = if (favorite) NimbusIcons.Bookmark else NimbusIcons.BookmarkOutline,
                         )
                     }
                 }
@@ -164,7 +163,7 @@ private fun DetailsContent(core: Core, view: DetailsView) {
                             modifier = Modifier.padding(top = 36.dp, bottom = 8.dp),
                         ) {
                             items(seasons) { s ->
-                                NeonButton(if (s == 0) "Specials" else "Season $s", { season = s }, Modifier.rememberedFocus("season|$s"), primary = s == season)
+                                NeonButton(if (s == 0) "Specials" else "Season $s", { season = s }, Modifier.rememberedFocus("season|$s"), selected = s == season)
                             }
                         }
                     }
@@ -185,6 +184,7 @@ private fun DetailsContent(core: Core, view: DetailsView) {
                             contentColor = c.text2,
                             focusedContentColor = c.text,
                         ),
+                        border = ListItemDefaults.border(focusedBorder = focusBorder(12.dp, gap = 0.dp)),
                         leadingContent = {
                             Box(Modifier.width(176.dp).height(99.dp).clip(RoundedCornerShape(8.dp))) {
                                 Art(v.thumbnail, episodeLabel(v.season, v.episode) ?: v.title, Modifier.fillMaxSize())
@@ -195,7 +195,7 @@ private fun DetailsContent(core: Core, view: DetailsView) {
                             Text(
                                 listOfNotNull(episodeLabel(v.season, v.episode), v.released?.take(10), if (p?.completed == true) "Watched" else p?.let { "${formatTime(it.positionMs)} watched" })
                                     .joinToString("  ·  "),
-                                color = c.accent,
+                                color = c.muted,
                             )
                         },
                         headlineContent = { Text(v.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium) },

@@ -34,7 +34,6 @@ import dev.nimbus.media.tv.ui.components.LoadingBox
 import dev.nimbus.media.tv.ui.components.MessageBox
 import dev.nimbus.media.tv.ui.components.NeonButton
 import dev.nimbus.media.tv.ui.components.PosterCard
-import dev.nimbus.media.tv.ui.components.Spinner
 import dev.nimbus.media.tv.ui.components.typeLabel
 import dev.nimbus.media.tv.ui.theme.Neon
 import kotlinx.coroutines.CancellationException
@@ -54,8 +53,8 @@ fun DiscoverScreen(core: Core) {
         is Load.Ok -> {
             val available = s.value.filter { !it.catalog.searchOnly }.distinctBy(::catalogKey)
             if (available.isEmpty()) {
-                MessageBox("No catalogs yet", "Install an add-on that provides catalogs to browse here.") {
-                    NeonButton("Open Add-ons", { nav.top(Screen.Top.Addons) }, primary = true)
+                MessageBox("No catalogs yet", "Install an extension that provides catalogs to browse here.") {
+                    NeonButton("Open Extensions", { nav.top(Screen.Top.Addons) }, primary = true)
                 }
             } else {
                 DiscoverContent(core, available)
@@ -136,14 +135,14 @@ private fun DiscoverContent(core: Core, catalogs: List<DiscoverCatalog>) {
             modifier = Modifier.padding(horizontal = 48.dp),
         )
         Text(
-            "Browse every catalog your add-ons provide.",
+            "Browse every catalog your extensions provide.",
             style = MaterialTheme.typography.bodyMedium,
             color = c.muted,
             modifier = Modifier.padding(horizontal = 48.dp, vertical = 2.dp),
         )
         LazyRow(
             contentPadding = PaddingValues(horizontal = 48.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             items(catalogs.size, key = { catalogKey(catalogs[it]) }) { index ->
                 val catalog = catalogs[index]
@@ -153,24 +152,24 @@ private fun DiscoverContent(core: Core, catalogs: List<DiscoverCatalog>) {
                         selectedKey = catalogKey(catalog)
                         genre = catalog.catalog.genres.firstOrNull().takeIf { catalog.catalog.genreRequired }
                     },
-                    primary = catalogKey(catalog) == activeKey,
+                    selected = catalogKey(catalog) == activeKey,
                 )
             }
         }
         val genres = selected.catalog.genres.distinct()
         if (genres.isNotEmpty()) {
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 48.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(horizontal = 48.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (!selected.catalog.genreRequired) {
                     item("all") {
-                        NeonButton("All", { genre = null }, primary = activeGenre == null)
+                        NeonButton("All", { genre = null }, selected = activeGenre == null)
                     }
                 }
                 items(genres.size, key = { genres[it] }) { index ->
                     val g = genres[index]
-                    NeonButton(g, { genre = g }, primary = activeGenre == g)
+                    NeonButton(g, { genre = g }, selected = activeGenre == g)
                 }
             }
         }
@@ -190,7 +189,7 @@ private fun DiscoverContent(core: Core, catalogs: List<DiscoverCatalog>) {
                 else -> LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 150.dp),
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 48.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 48.dp, vertical = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(18.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
@@ -200,7 +199,8 @@ private fun DiscoverContent(core: Core, catalogs: List<DiscoverCatalog>) {
                     if (hasMore) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             Box(Modifier.fillMaxSize().padding(vertical = 12.dp)) {
-                                if (loading) Spinner(30.dp) else NeonButton("Load more", ::loadMore)
+                                // One button throughout, so focus stays on it while the next page loads.
+                                NeonButton(if (loading) "Loading…" else "Load more", ::loadMore)
                             }
                         }
                     }

@@ -11,8 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Build
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,6 +28,7 @@ import dev.nimbus.media.tv.ui.components.LoadingBox
 import dev.nimbus.media.tv.ui.components.MediaRow
 import dev.nimbus.media.tv.ui.components.MessageBox
 import dev.nimbus.media.tv.ui.components.NeonButton
+import dev.nimbus.media.tv.ui.components.NimbusIcons
 import dev.nimbus.media.tv.ui.components.PosterCard
 import dev.nimbus.media.tv.ui.components.SectionTitle
 import dev.nimbus.media.tv.ui.components.formatTime
@@ -52,9 +51,9 @@ fun HomeScreen(core: Core) {
             val rows = arrangeHomeRows(v.rows, settings.homeRowOrder, settings.homeRowsHidden).shown
             val showContinue = settings.homeShowContinue && v.continueWatching.isNotEmpty()
             if (rows.isEmpty() && !showContinue) {
-                MessageBox("Nothing on Home", "Install an add-on, or choose which rows Home should show.") {
-                    NeonButton("Customize Home", { nav.open(Screen.HomeEditor) }, primary = true)
-                    NeonButton("Open Add-ons", { nav.top(Screen.Top.Addons) }, icon = Icons.Filled.Build, primary = true)
+                MessageBox("Nothing on Home", "Install an extension, or choose which rows Home should show.") {
+                    NeonButton("Customize Home", { nav.open(Screen.HomeEditor) })
+                    NeonButton("Open Extensions", { nav.top(Screen.Top.Addons) }, icon = NimbusIcons.Puzzle, primary = true)
                 }
                 return
             }

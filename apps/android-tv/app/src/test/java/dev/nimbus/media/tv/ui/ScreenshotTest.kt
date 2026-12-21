@@ -106,7 +106,7 @@ class ScreenshotTest {
         key(Key.DirectionRight) // Signal Garden -> The Long Static
         key(Key.DirectionDown) // -> first series
         key(Key.DirectionCenter)
-        compose.onNodeWithText("Add to favorites").assertExists()
+        compose.onNodeWithText("Add to Library").assertExists()
         shot("08-details-from-dpad")
         compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
         settle()

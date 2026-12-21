@@ -28,10 +28,10 @@ import dev.nimbus.media.tv.core.AppStatus
 import dev.nimbus.media.tv.core.Core
 import dev.nimbus.media.tv.core.Settings
 import dev.nimbus.media.tv.ui.LocalNav
-import dev.nimbus.media.tv.ui.components.ButtonRow
 import dev.nimbus.media.tv.ui.components.LoadingBox
 import dev.nimbus.media.tv.ui.components.MessageBox
 import dev.nimbus.media.tv.ui.components.NeonButton
+import dev.nimbus.media.tv.ui.components.OptionRow
 import dev.nimbus.media.tv.ui.components.SectionTitle
 import dev.nimbus.media.tv.ui.components.TvTextField
 import dev.nimbus.media.tv.ui.theme.Neon
@@ -73,7 +73,7 @@ fun SettingsScreen(core: Core, onChanged: (Settings) -> Unit) {
 
     val st = loaded.state
     val s = settings
-    if (st is Load.Err) return MessageBox("Couldn't load settings", st.message)
+    if (st is Load.Err) return MessageBox("Couldn't load settings", st.message) { NeonButton("Try again", loaded.reload, primary = true) }
     if (s == null) return LoadingBox(Modifier.fillMaxSize())
     val status = (st as? Load.Ok)?.value?.third
 
@@ -85,9 +85,9 @@ fun SettingsScreen(core: Core, onChanged: (Settings) -> Unit) {
     ) {
         item { Text("Settings", style = MaterialTheme.typography.headlineMedium, color = Neon.c.text) }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OptionRow {
                 listOf("general" to "General", "playback" to "Playback", "subtitles" to "Subtitles", "audio" to "Audio", "network" to "Sync & network", "about" to "About")
-                    .forEach { (id, label) -> NeonButton(label, { tab = id }, primary = tab == id) }
+                    .forEach { (id, label) -> NeonButton(label, { tab = id }, selected = tab == id) }
             }
         }
         if (tab == "general") {
@@ -95,7 +95,7 @@ fun SettingsScreen(core: Core, onChanged: (Settings) -> Unit) {
         item {
             Setting("Preferred quality", "Sources at this resolution are ranked first.") {
                 resolutions.forEach { r ->
-                    NeonButton(r ?: "Any", { save(s.copy(preferredResolution = r)) }, primary = s.preferredResolution == r)
+                    NeonButton(r ?: "Any", { save(s.copy(preferredResolution = r)) }, selected = s.preferredResolution == r)
                 }
             }
         }
@@ -139,7 +139,7 @@ fun SettingsScreen(core: Core, onChanged: (Settings) -> Unit) {
         item {
             Setting("Theme", null) {
                 listOf("dark" to "Dark", "light" to "Light", "system" to "System").forEach { (v, l) ->
-                    NeonButton(l, { save(s.copy(theme = v)) }, primary = s.theme == v)
+                    NeonButton(l, { save(s.copy(theme = v)) }, selected = s.theme == v)
                 }
             }
         }
@@ -182,7 +182,7 @@ fun SettingsScreen(core: Core, onChanged: (Settings) -> Unit) {
         if (tab == "subtitles") {
         item { SectionTitle("Subtitles") }
         item {
-            Setting("Subtitles from add-ons", "Offer subtitles that add-ons provide, alongside the ones in the file.") {
+            Setting("Subtitles from extensions", "Offer subtitles that extensions provide, alongside the ones in the file.") {
                 Toggle(s.addonSubtitles) { save(s.copy(addonSubtitles = it)) }
             }
         }
@@ -253,7 +253,7 @@ fun SettingsScreen(core: Core, onChanged: (Settings) -> Unit) {
                 color = Neon.c.muted, style = MaterialTheme.typography.bodyMedium,
             )
         }
-        if (hosts.isEmpty()) item { Text("None", color = Neon.c.faint) }
+        if (hosts.isEmpty()) item { Text("None", color = Neon.c.muted) }
         items(hosts, key = { it }) { h ->
             Setting(h, null) {
                 NeonButton("Remove", {
@@ -282,20 +282,20 @@ internal fun Setting(title: String, help: String?, controls: @Composable () -> U
             Text(title, style = MaterialTheme.typography.titleMedium, color = Neon.c.text)
             if (help != null) Text(help, style = MaterialTheme.typography.bodySmall, color = Neon.c.muted)
         }
-        ButtonRow { controls() }
+        OptionRow { controls() }
     }
 }
 
-/** One button per choice; the current one is highlighted. */
+/** One button per choice; the current one is checked. */
 @Composable
 private fun <T> Choices(options: List<Pair<T, String>>, current: T, onPick: (T) -> Unit) {
-    options.forEach { (value, label) -> NeonButton(label, { onPick(value) }, primary = value == current) }
+    options.forEach { (value, label) -> NeonButton(label, { onPick(value) }, selected = value == current) }
 }
 
 @Composable
 internal fun Toggle(on: Boolean, onChange: (Boolean) -> Unit) {
-    NeonButton("On", { onChange(true) }, primary = on)
-    NeonButton("Off", { onChange(false) }, primary = !on)
+    NeonButton("On", { onChange(true) }, selected = on)
+    NeonButton("Off", { onChange(false) }, selected = !on)
 }
 
 @Composable
@@ -322,7 +322,7 @@ private fun ReportPanel(core: Core) {
     var busy by remember { mutableStateOf(false) }
     var saved by remember { mutableStateOf<dev.nimbus.media.tv.core.DiagnosticReport?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Setting("Diagnostic report", "System, player, add-on health and recent logs, with tokens and private addresses removed. Saved on this TV, never sent.") {
+        Setting("Diagnostic report", "System, player, extension health and recent logs, with tokens and private addresses removed. Saved on this TV, never sent.") {
             NeonButton(if (busy) "Working…" else "Create report", {
                 if (busy) return@NeonButton
                 busy = true
@@ -354,6 +354,9 @@ private fun Crashes(core: Core) {
     val scope = rememberCoroutineScope()
     val list = rememberLoad(core, "crashes") { core.crashReports() }
     var clearing by remember { mutableStateOf(false) }
+    (list.state as? Load.Err)?.let { e ->
+        return Setting("Crash reports", "Couldn't read the crash reports: ${e.message}") { NeonButton("Try again", list.reload) }
+    }
     val n = (list.state as? Load.Ok)?.value?.size ?: 0
     Setting("Crash reports", if (n == 0) "None. Reports stay on this TV and are never sent anywhere." else "$n saved on this TV, with addresses and tokens removed. Get them with adb (see docs/OPERATIONS.md).") {
         if (n > 0) NeonButton("Delete all", {

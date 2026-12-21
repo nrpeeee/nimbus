@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -110,7 +111,7 @@ fun AddonsScreen(core: Core) {
     ) {
         item("h") {
             Column {
-                Text("Add-ons", style = MaterialTheme.typography.headlineMedium, color = c.text)
+                Text("Extensions", style = MaterialTheme.typography.headlineMedium, color = c.text)
                 Text(
                     "Paste a Stremio add-on or Nimbus provider manifest URL. Tip: the Google TV app on your phone can paste into this box.",
                     style = MaterialTheme.typography.bodyMedium, color = c.muted,
@@ -145,7 +146,7 @@ fun AddonsScreen(core: Core) {
                     Text("Allow a local address?", style = MaterialTheme.typography.titleMedium, color = c.text)
                     Text(
                         "${a.host} is on your own network or this device. Nimbus only connects to local addresses you approve. " +
-                            "Allow it only if you run this add-on yourself.",
+                            "Allow it only if you run this extension yourself.",
                         color = c.text2,
                     )
                     ButtonRow {
@@ -172,7 +173,7 @@ fun AddonsScreen(core: Core) {
                         Text("Provides: " + resources.joinToString(" · ") { resourceLabel(it) }, color = c.muted, style = MaterialTheme.typography.bodySmall)
                     }
                     if (resources.contains("stream") && m.catalogs.isEmpty()) {
-                        Text("Sources only — it won't add rows to Home or Discover.", color = c.muted, style = MaterialTheme.typography.bodySmall)
+                        Text("Sources only. It won't add rows to Home or Discover.", color = c.muted, style = MaterialTheme.typography.bodySmall)
                     }
                     if (m.expiringUrls) Text("Uses expiring or signed links.", color = c.muted, style = MaterialTheme.typography.bodySmall)
                     ButtonRow {
@@ -201,9 +202,14 @@ fun AddonsScreen(core: Core) {
         item("installed") { SectionTitle("Installed", Modifier.padding(top = 12.dp)) }
         when (val s = list.state) {
             Load.Loading -> item("l") { LoadingBox() }
-            is Load.Err -> item("e") { Text(s.message, color = c.danger) }
+            is Load.Err -> item("e") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.Start) {
+                    Text("Couldn't load your extensions: ${s.message}", color = c.danger)
+                    NeonButton("Try again", list.reload)
+                }
+            }
             is Load.Ok -> {
-                if (s.value.isEmpty()) item("none") { Text("No add-ons yet.", color = c.muted) }
+                if (s.value.isEmpty()) item("none") { Text("No extensions yet.", color = c.muted) }
                 itemsIndexed(s.value, key = { _, p -> p.manifest.id }) { i, p ->
                     ProviderRow(
                         p, first = i == 0, last = i == s.value.lastIndex,
@@ -239,14 +245,14 @@ private fun ProviderRow(p: ProviderInfo, first: Boolean, last: Boolean, onToggle
         Art(p.manifest.logo, p.manifest.name.take(1), Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)))
         Column(Modifier.weight(1f)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(p.manifest.name, style = MaterialTheme.typography.titleMedium, color = if (p.enabled) c.text else c.faint)
-                if (!p.enabled) Pill("Off", c.faint)
+                Text(p.manifest.name, style = MaterialTheme.typography.titleMedium, color = if (p.enabled) c.text else c.muted)
+                if (!p.enabled) Pill("Off", c.muted)
             }
             Text(
                 "v${p.manifest.version} · ${p.manifest.types.joinToString(", ")}" +
                     p.manifest.resources.map { it.resource }.distinct().takeIf { it.isNotEmpty() }
                         ?.joinToString(prefix = " · ") { resourceLabel(it) }.orEmpty(),
-                style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 1,
+                style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             val health = p.health
             val healthText = when {
@@ -260,11 +266,13 @@ private fun ProviderRow(p: ProviderInfo, first: Boolean, last: Boolean, onToggle
             NeonButton(if (p.enabled) "Turn off" else "Turn on", onToggle)
             NeonButton("Up", { onMove(true) }, icon = Icons.Filled.KeyboardArrowUp, enabled = !first)
             NeonButton("Down", { onMove(false) }, icon = Icons.Filled.KeyboardArrowDown, enabled = !last)
-            if (confirm) {
-                NeonButton("Really remove?", onRemove, icon = Icons.Filled.Delete, primary = true)
-            } else {
-                NeonButton("Remove", { confirm = true }, icon = Icons.Filled.Delete)
-            }
+            // One button for both steps, so focus stays on it; moving away cancels.
+            NeonButton(
+                if (confirm) "Really remove?" else "Remove",
+                { if (confirm) onRemove() else confirm = true },
+                Modifier.onFocusChanged { if (!it.isFocused) confirm = false },
+                icon = Icons.Filled.Delete, primary = confirm,
+            )
         }
     }
 }

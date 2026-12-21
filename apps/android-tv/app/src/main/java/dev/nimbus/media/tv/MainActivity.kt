@@ -58,7 +58,7 @@ class MainActivity : ComponentActivity() {
                     android.content.res.Configuration.UI_MODE_NIGHT_NO
                 else -> true
             }
-            NimbusTheme(dark = dark) {
+            NimbusTheme(dark = dark, phone = phone) {
                 Box(Modifier.fillMaxSize().background(Neon.c.bg)) {
                     when (val s = startup) {
                         Startup.Loading -> Centered { Spinner() }

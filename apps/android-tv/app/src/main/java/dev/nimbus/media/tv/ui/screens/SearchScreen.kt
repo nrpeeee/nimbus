@@ -87,15 +87,26 @@ fun SearchScreen(core: Core) {
         when (val r = result) {
             null -> item("hint") {
                 Text(
-                    "Searches every installed add-on that supports search. Tip: the Google TV app on your phone can type into this box.",
+                    "Searches every installed extension that supports search. Tip: the Google TV app on your phone can type into this box.",
                     Modifier.padding(horizontal = 48.dp), color = Neon.c.muted, style = MaterialTheme.typography.bodyMedium,
                 )
             }
             Load.Loading -> item("l") { LoadingBox() }
-            is Load.Err -> item("e") { MessageBox("Search failed", r.message) }
+            is Load.Err -> item("e") { MessageBox("Search failed", r.message) { NeonButton("Try again", ::run, primary = true) } }
             is Load.Ok -> {
                 val groups = r.value.filter { it.items.isNotEmpty() || it.error != null }
-                if (groups.none { it.items.isNotEmpty() }) item("none") { MessageBox("No results", "Nothing matched “${query.trim()}”.") }
+                val failed = groups.count { it.error != null }
+                if (groups.none { it.items.isNotEmpty() }) item("none") {
+                    when (failed) {
+                        0 -> MessageBox("No results", "Nothing matched “${query.trim()}”.")
+                        r.value.size -> MessageBox("Search failed", "None of your extensions could be searched. The reasons are below.") {
+                            NeonButton("Try again", ::run, primary = true)
+                        }
+                        else -> MessageBox("No results", "Nothing matched “${query.trim()}”, but not every catalog could be searched.") {
+                            NeonButton("Try again", ::run, primary = true)
+                        }
+                    }
+                }
                 val firstItems = groups.indexOfFirst { it.items.isNotEmpty() }
                 itemsIndexed(groups, key = { i, g -> "${g.providerId}|${g.catalogName}|${g.mediaType}|$i" }) { index, g ->
                     if (g.items.isNotEmpty()) {

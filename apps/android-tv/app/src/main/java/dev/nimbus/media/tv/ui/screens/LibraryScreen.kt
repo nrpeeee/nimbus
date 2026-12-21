@@ -35,6 +35,7 @@ import dev.nimbus.media.tv.ui.components.LoadingBox
 import dev.nimbus.media.tv.ui.components.MediaRow
 import dev.nimbus.media.tv.ui.components.MessageBox
 import dev.nimbus.media.tv.ui.components.NeonButton
+import dev.nimbus.media.tv.ui.components.OptionRow
 import dev.nimbus.media.tv.ui.components.TvTextField
 import dev.nimbus.media.tv.ui.theme.Neon
 
@@ -88,7 +89,7 @@ fun LibraryScreen(core: Core) {
                 item("tabs") {
                     ButtonRow(Modifier.padding(horizontal = 48.dp)) {
                         tabs.forEach { (id, label) ->
-                            NeonButton(label, { tab = id }, primary = tab == id)
+                            NeonButton(label, { tab = id }, selected = tab == id)
                         }
                     }
                 }
@@ -109,20 +110,20 @@ fun LibraryScreen(core: Core) {
                                 focusManager.moveFocus(FocusDirection.Down)
                             },
                         )
-                        ButtonRow {
+                        OptionRow {
                             listOf("all" to "All", "movie" to "Movies", "series" to "Series").forEach { (id, label) ->
-                                NeonButton(label, { kind = id }, primary = kind == id)
+                                NeonButton(label, { kind = id }, selected = kind == id)
                             }
                             if (tab == "history") {
                                 Spacer(Modifier.width(8.dp))
                                 listOf("all" to "Any", "watched" to "Watched", "progress" to "In progress").forEach { (id, label) ->
-                                    NeonButton(label, { status = id }, primary = status == id)
+                                    NeonButton(label, { status = id }, selected = status == id)
                                 }
                             }
                             if (tab == "favorites") {
                                 Spacer(Modifier.width(8.dp))
                                 listOf("recent" to "Newest", "name" to "A–Z").forEach { (id, label) ->
-                                    NeonButton(label, { sort = id }, primary = sort == id)
+                                    NeonButton(label, { sort = id }, selected = sort == id)
                                 }
                             }
                             if (filtered) NeonButton("Clear filters", ::clearFilters)
@@ -132,7 +133,7 @@ fun LibraryScreen(core: Core) {
                 item("content") {
                     when {
                         v.favorites.isEmpty() && v.continueWatching.isEmpty() && v.history.isEmpty() ->
-                            MessageBox("Your library is empty", "Favorites and anything you watch show up here. It stays on this TV.")
+                            MessageBox("Your library is empty", "Titles you add and anything you watch show up here.")
                         tab == "continue" && cont.isEmpty() ->
                             MessageBox("Nothing here", if (filtered) "Nothing matches these filters." else "Start something and it will appear here.")
                         tab == "favorites" && saved.isEmpty() ->
