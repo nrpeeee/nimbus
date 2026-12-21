@@ -9,6 +9,7 @@ Notable changes per release. Dates are when the tag was created. Versions follow
 - Windows: the app draws its own window buttons in place of the system title bar.
 - New icons and installer art: a flat amber cloud.
 - "Add-ons" are now called "Extensions" in the app and docs. Stremio add-ons keep their name.
+- Updated `serde_json` to 1.0.157, fixing three security advisories.
 - Docs: new screenshots.
 - CI: the Linux package step retries on other mirrors, and re-running a release replaces the portable zips.
 

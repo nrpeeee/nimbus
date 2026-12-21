@@ -151,7 +151,10 @@ fn parse_direct(raw: &str) -> AppResult<(nimbus_domain::StreamDescriptor, String
             if !hex && !b32 {
                 return Err(bad());
             }
-            (StreamSource::Torrent { info_hash: hash.to_ascii_lowercase(), file_idx: None, trackers }, dn.unwrap_or_else(|| "Magnet link".into()))
+            (
+                StreamSource::Torrent { info_hash: hash.to_ascii_lowercase(), file_idx: None, trackers },
+                dn.unwrap_or_else(|| "Magnet link".into()),
+            )
         }
         _ => return Err(bad()),
     };
@@ -328,7 +331,8 @@ impl AppCore {
         let summary = if target.id.namespace() == DIRECT_NAMESPACE {
             direct_summary(&target, &ranked)
         } else {
-            self.summary_for(if target.video_id.is_some() { nimbus_domain::MediaType::Series } else { target.media_type }, &target.id).await?
+            self.summary_for(if target.video_id.is_some() { nimbus_domain::MediaType::Series } else { target.media_type }, &target.id)
+                .await?
         };
         let key = ProgressKey { media_id: target.id.clone(), video_id: target.video_id.clone().unwrap_or_default() };
         let start_ms = if from_start {
@@ -489,8 +493,11 @@ impl AppCore {
             return Ok(crate::CastMedia { url: target.url, headers: Vec::new(), torrent: true, file_name: target.file_name });
         }
         let headers: Vec<(String, String)> = target.headers.into_iter().collect();
-        let resolved =
-            self.http.resolve_playback(&target.url, &headers, Some(Duration::from_secs(15))).await.map_err(|e| link_error(&target.url, e))?;
+        let resolved = self
+            .http
+            .resolve_playback(&target.url, &headers, Some(Duration::from_secs(15)))
+            .await
+            .map_err(|e| link_error(&target.url, e))?;
         Ok(crate::CastMedia { url: resolved.url.to_string(), headers: resolved.headers, torrent: false, file_name: target.file_name })
     }
 
@@ -512,7 +519,9 @@ impl AppCore {
             self.http.fetch(source, MAX_CAST_SUBTITLE).await.map_err(|e| link_error(source, e))?.bytes
         } else {
             use tokio::io::AsyncReadExt;
-            let file = tokio::fs::File::open(source).await.map_err(|e| AppError::new(ErrorCode::Player, format!("Couldn't read the subtitle file: {e}")))?;
+            let file = tokio::fs::File::open(source)
+                .await
+                .map_err(|e| AppError::new(ErrorCode::Player, format!("Couldn't read the subtitle file: {e}")))?;
             let mut buf = Vec::new();
             file.take(MAX_CAST_SUBTITLE as u64 + 1)
                 .read_to_end(&mut buf)

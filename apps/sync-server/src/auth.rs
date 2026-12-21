@@ -127,7 +127,11 @@ impl OidcVerifier {
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("nimbus-sync-server/", env!("CARGO_PKG_VERSION")))
             .build()?;
-        Ok(Self { settings, http, keys: RwLock::new(None), fetching: tokio::sync::Mutex::new(()),
+        Ok(Self {
+            settings,
+            http,
+            keys: RwLock::new(None),
+            fetching: tokio::sync::Mutex::new(()),
             refresh_cooldown: REFRESH_COOLDOWN,
             last_failure: std::sync::Mutex::new(None),
             failure_cooldown: FAILURE_COOLDOWN,
@@ -145,7 +149,9 @@ impl OidcVerifier {
         }
         let mut res = res;
         let mut body = Vec::new();
-        while let Some(chunk) = res.chunk().await.map_err(|e| AuthError::Provider(format!("bad response from {url}: {}", e.without_url())))? {
+        while let Some(chunk) =
+            res.chunk().await.map_err(|e| AuthError::Provider(format!("bad response from {url}: {}", e.without_url())))?
+        {
             if body.len() + chunk.len() > MAX_PROVIDER_JSON {
                 return Err(AuthError::Provider(format!("{url} answered with too much data")));
             }
@@ -169,7 +175,8 @@ impl OidcVerifier {
             return Ok(k.clone()); // fetched by someone else meanwhile
         }
         // The provider failed a moment ago: say so at once rather than make this request wait on it too.
-        let recently_failed = self.last_failure.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < self.failure_cooldown);
+        let recently_failed =
+            self.last_failure.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < self.failure_cooldown);
         if recently_failed {
             return Err(AuthError::Provider("the identity provider isn't answering; try again in a few seconds".into()));
         }
@@ -438,7 +445,8 @@ mod tests {
     async fn an_outage_at_startup_fails_requests_at_once_after_the_first_try() {
         // Nothing listens at the issuer, so every fetch would fail.
         let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-        let v = OidcVerifier::new(OidcSettings { issuer: format!("http://{dead}"), audience: TEST_AUDIENCE.into(), allow_http: true }).unwrap();
+        let v =
+            OidcVerifier::new(OidcSettings { issuer: format!("http://{dead}"), audience: TEST_AUDIENCE.into(), allow_http: true }).unwrap();
         let token = format!("{}.{}.sig", URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256","kid":"k"}"#), URL_SAFE_NO_PAD.encode("{}"));
         assert!(matches!(v.verify(&token).await, Err(AuthError::Provider(_))));
         let began = Instant::now();

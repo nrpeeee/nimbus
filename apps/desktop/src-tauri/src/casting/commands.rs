@@ -96,7 +96,12 @@ pub async fn cast_load_media(
                 let resolved_url = if media.torrent || !headers.is_empty() {
                     let id = state
                         .bridge
-                        .register_stream(StreamSession { upstream_url: media.url, headers, content_type: Some(ct.clone()), local: media.torrent })
+                        .register_stream(StreamSession {
+                            upstream_url: media.url,
+                            headers,
+                            content_type: Some(ct.clone()),
+                            local: media.torrent,
+                        })
                         .await?;
                     state.bridge.stream_url(&id)?
                 } else {

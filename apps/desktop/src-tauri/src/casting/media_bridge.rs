@@ -11,8 +11,8 @@ use axum::{
 use bytes::{Bytes, BytesMut};
 use futures::stream;
 use if_addrs::{IfAddr, get_if_addrs};
-use std::collections::HashMap;
 use nimbus_security::SafeHttpClient;
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -156,7 +156,8 @@ impl MediaBridge {
     }
 
     fn base_url(&self) -> Result<String, CastError> {
-        let (ip, port) = (*self.addr.lock().unwrap_or_else(|e| e.into_inner())).ok_or_else(|| CastError::MediaBridge("The media bridge isn't listening".into()))?;
+        let (ip, port) = (*self.addr.lock().unwrap_or_else(|e| e.into_inner()))
+            .ok_or_else(|| CastError::MediaBridge("The media bridge isn't listening".into()))?;
         Ok(format!("http://{ip}:{port}"))
     }
 
@@ -218,7 +219,12 @@ fn check_upstream(url: &str) -> Result<(), CastError> {
 }
 
 /// Answers only the TV that is being cast to; anything else on the network gets 403.
-async fn only_the_cast_device(State(state): State<BridgeAppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request, next: Next) -> Response {
+async fn only_the_cast_device(
+    State(state): State<BridgeAppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+    next: Next,
+) -> Response {
     let allowed = *state.peer.read().unwrap_or_else(|e| e.into_inner());
     match (allowed, peer.ip()) {
         (Some(a), IpAddr::V4(p)) if a == p => next.run(req).await,
@@ -534,7 +540,13 @@ async fn subtitle_handler(Path(file): Path<String>, State(state): State<BridgeAp
 /// `text` with every http(s) address in it reduced to its host, for logs.
 fn redact_urls(text: &str) -> String {
     text.split_whitespace()
-        .map(|w| if w.starts_with("http://") || w.starts_with("https://") { nimbus_security::redact_url(w.trim_end_matches([',', ';', ')', '"', '\''])) } else { w.to_string() })
+        .map(|w| {
+            if w.starts_with("http://") || w.starts_with("https://") {
+                nimbus_security::redact_url(w.trim_end_matches([',', ';', ')', '"', '\'']))
+            } else {
+                w.to_string()
+            }
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }

@@ -358,12 +358,13 @@ async fn apply(tx: &mut Tx<'_>, user: Uuid, device: Uuid, profile: &str, op: &Op
             .await?;
             let Some(rev) = rev else {
                 seq.back();
-                let rev: i64 = sqlx::query_scalar("SELECT revision FROM favorites WHERE user_id = $1 AND profile_id = $3 AND media_id = $2")
-                    .bind(user)
-                    .bind(&id)
-                    .bind(profile)
-                    .fetch_one(&mut **tx)
-                    .await?;
+                let rev: i64 =
+                    sqlx::query_scalar("SELECT revision FROM favorites WHERE user_id = $1 AND profile_id = $3 AND media_id = $2")
+                        .bind(user)
+                        .bind(&id)
+                        .bind(profile)
+                        .fetch_one(&mut **tx)
+                        .await?;
                 return Ok((OpStatus::Superseded, Some(rev)));
             };
             Ok((OpStatus::Applied, Some(rev)))
@@ -486,12 +487,13 @@ async fn apply(tx: &mut Tx<'_>, user: Uuid, device: Uuid, profile: &str, op: &Op
             .await?;
             let Some(rev) = rev else {
                 seq.back();
-                let rev: i64 = sqlx::query_scalar("SELECT revision FROM user_preferences WHERE user_id = $1 AND profile_id = $3 AND key = $2")
-                    .bind(user)
-                    .bind(key)
-                    .bind(profile)
-                    .fetch_one(&mut **tx)
-                    .await?;
+                let rev: i64 =
+                    sqlx::query_scalar("SELECT revision FROM user_preferences WHERE user_id = $1 AND profile_id = $3 AND key = $2")
+                        .bind(user)
+                        .bind(key)
+                        .bind(profile)
+                        .fetch_one(&mut **tx)
+                        .await?;
                 return Ok((OpStatus::Superseded, Some(rev)));
             };
             Ok((OpStatus::Applied, Some(rev)))
