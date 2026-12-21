@@ -17,9 +17,9 @@ Last reviewed Nov 28, 2026. The Windows desktop app has been used end to end. An
 | Advanced audio | Output device, stereo downmix, volume leveling, audio delay. *(Leveling checked by ear; delay not individually confirmed.)* |
 | Subtitles | SRT, ASS, SSA, VTT and MicroDVD through libmpv; your own files with encoding conversion; font, color, size, height, outline, shadow and background; delay, optionally remembered per language. |
 | History controls | Mark watched or unwatched, remove from history, hide from Continue Watching. All of it syncs. |
-| Add-on management | Enable or disable, priority order, refresh as a health check, per-add-on timings, failures and last error. |
+| Extension management | Enable or disable, priority order, refresh as a health check, per-extension timings, failures and last error. |
 | Profiles | A picker at launch and in the sidebar, separate saved titles, history and settings per profile, an optional PIN (salted, hashed and rate-limited), colors, rename, delete, and an "ask at launch" switch. Every profile syncs, but PINs stay on the device. Older servers and apps keep working with the main profile only. Android TV has a picker, a drawer entry and a Settings panel. *(Desktop verified in the app; the TV profile panels haven't been used on a TV.)* |
-| Add-on safety | Add-ons are remote HTTP servers, not code that runs locally. The protections are the network policy (private and cloud addresses blocked), validated and size-limited responses, and a header allowlist. See [SECURITY.md](SECURITY.md). |
+| Extension safety | Extensions are remote HTTP servers, not code that runs locally. The protections are the network policy (private and cloud addresses blocked), validated and size-limited responses, and a header allowlist. See [SECURITY.md](SECURITY.md). |
 | Linux packages | The `.deb` declares `libmpv2` (Ubuntu 22.04 and Mint 21 only have `libmpv1`, which Nimbus refuses, so those need the planned Flatpak). Release builds run in an Ubuntu 22.04 container to keep the glibc requirement low. The `.rpm` covers Fedora and openSUSE, and `packaging/arch/PKGBUILD` covers Arch and Manjaro. BUILDING.md lists build packages per distribution. *(The PKGBUILD hasn't been run on Arch yet.)* |
 | Chromecast | Cast from the desktop player. |
 
@@ -32,12 +32,12 @@ Last reviewed Nov 28, 2026. The Windows desktop app has been used end to end. An
 | Advanced playback settings | Decoder, renderer, graphics API, tone mapping, deinterlacing and picture quality are all there (Settings → Advanced → Video). Frame-rate matching isn't, and can't work while mpv draws inside the app window. |
 | Watch history | "Count as watched at" (70 to 100 percent, synced) and a button to correct where a title was left. Not individually confirmed in the UI. Trailers can't play, since YouTube sources aren't supported. |
 | Search | It searches providers at the same time and removes duplicates by id. It can't merge across id systems and keeps no search history. |
-| Add-on management | Trust labels. Version pinning and dependencies don't apply to remote manifests. Backup and restore is built and tested but the UI isn't individually confirmed. |
+| Extension management | Trust labels. Version pinning and dependencies don't apply to remote manifests. Backup and restore is built and tested but the UI isn't individually confirmed. |
 | VobSub subtitles | `.idx` and `.sub` pairs work on the desktop (up to 32 MB for the `.sub`), with tests but not yet a real file. Not on Android TV, and picture subtitles ignore the font and color settings. |
 | Preloading | "Up next" prepares the following episode. There's no background prefetch of metadata or artwork beyond the cache. |
 | Accessibility | Labels and keyboard use exist in places. There's been no audit, and there's no high-contrast theme or scalable UI. |
 | Windows media controls | Play, pause, Stop and headphone buttons work. Next and Previous are written but not yet tried on a PC. |
-| Android TV parity | Subtitle style, audio, buffering, playback stats (Info key), codec, HDR and bitrate preferences, and a diagnostic report are built. Still desktop-only: per-row "See all", per-language subtitle delay, add-on refresh, cache size (the TV keeps its smaller cache on purpose) and live settings (the TV player applies them from the next video). |
+| Android TV parity | Subtitle style, audio, buffering, playback stats (Info key), codec, HDR and bitrate preferences, and a diagnostic report are built. Still desktop-only: per-row "See all", per-language subtitle delay, extension refresh, cache size (the TV keeps its smaller cache on purpose) and live settings (the TV player applies them from the next video). |
 | Android phone | A first version, emulator only. Open: no background audio or notification controls, no network-change handling, and no real phone or tablet yet. |
 | ARM64 builds | CI builds Windows ARM64 and Linux ARM64, and the Android APKs ship `arm64-v8a` and `armeabi-v7a`. None of them have run on real hardware yet. |
 | Linux desktop | See [READINESS.md](READINESS.md): it works under WSL2, and everything else is still to be tried. |
@@ -47,7 +47,7 @@ Last reviewed Nov 28, 2026. The Windows desktop app has been used end to end. An
 1. **Linux desktop on real hardware.** Install each format on Debian or Ubuntu, Fedora and Arch; try GNOME and KDE, Wayland and X11, AMD and Intel; run `makepkg -si` once; and decide the AppImage and libmpv story.
 2. **Linux in-window video on real hardware.** Try a real GPU with VA-API or NVDEC, a real Wayland session, HiDPI, fullscreen and WSLg. `NIMBUS_SEPARATE_PLAYER_WINDOW=1` is the escape hatch.
 3. **An ARM64 pass.** Run the Windows ARM64 checklist in READINESS.md, install the Linux ARM64 packages on an ARM machine, and try the Android APK on a real TV and phone.
-4. **Try the code-only desktop features** on a real PC: Next and Previous media keys, the HDR-off warning, VobSub with a real file, the add-on backup UI, the watched threshold and position correction, and Dolby Vision profile 5.
+4. **Try the code-only desktop features** on a real PC: Next and Previous media keys, the HDR-off warning, VobSub with a real file, the extension backup UI, the watched threshold and position correction, and Dolby Vision profile 5.
 5. **Finish profiles on Android TV,** by using the screens on a real TV.
 6. **An accessibility pass** before a public release.
 7. **Android TV parity** for the remaining desktop features, plus a pass over the TV stats panel and report on the emulator.
@@ -68,5 +68,5 @@ Last reviewed Nov 28, 2026. The Windows desktop app has been used end to end. An
 
 - Check the license of the libmpv build we ship (the LGPL and GPL variants differ). See [BUILDING.md](BUILDING.md).
 - Torrent streaming shows other peers your IP address. This is documented in Settings.
-- Add-ons are outside Nimbus's control: what a user installs, and what those add-ons point at, is up to them.
+- Extensions are outside Nimbus's control: what a user installs, and what those extensions point at, is up to them.
 - On Linux, do at least one real-distro install of each package format, and state the AppImage's libmpv requirement.

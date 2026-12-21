@@ -179,7 +179,7 @@ The TV can't reach `127.0.0.1` on your PC, so run the mock provider in LAN mode:
 cargo run -p nimbus-test-fixtures -- --lan        # prints http://<your-pc-ip>:7878/stremio/manifest.json
 ```
 
-Allow it through Windows Firewall when asked (private networks). In Nimbus on the TV, open **Add-ons**, enter that URL, and allow the local address when asked. Typing on a TV is slow: the Google TV app on your phone can type or paste into the TV's text boxes, or use `adb shell input text "http://192.168.1.20:7878/stremio/manifest.json"` while the box is focused.
+Allow it through Windows Firewall when asked (private networks). In Nimbus on the TV, open **Extensions**, enter that URL, and allow the local address when asked. Typing on a TV is slow: the Google TV app on your phone can type or paste into the TV's text boxes, or use `adb shell input text "http://192.168.1.20:7878/stremio/manifest.json"` while the box is focused.
 
 ### Build it yourself
 

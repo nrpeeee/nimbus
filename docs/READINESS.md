@@ -23,7 +23,7 @@ Last updated Nov 28, 2026.
 - the warning shown when Windows HDR is off or the display can't do HDR
 - VobSub subtitle pairs in "Add subtitle file…"
 - the "Count as watched at" setting and the button for correcting where a title was left
-- add-on backup and restore in the UI
+- extension backup and restore in the UI
 
 **Still open:**
 - Dolby Vision profile 5 (no HDR10 base layer) hasn't been tried.
@@ -62,7 +62,7 @@ A bug worth knowing about, since it comes up on any GTK app: GTK sets a non-C nu
 
 ## Android phone
 
-**Working on the emulator:** touch screens for Home, Search, Library, Details, Sources, Add-ons and Settings, plus a touch player (tap, double-tap to skip, drag to seek, and an audio and subtitle panel). Settings has compact Profiles and Sync layouts for narrow screens. Picture-in-picture works: pressing Home during playback keeps the player alive and progress keeps saving, which the core does every 10 seconds while playing and on pause or stop.
+**Working on the emulator:** touch screens for Home, Search, Library, Details, Sources, Extensions and Settings, plus a touch player (tap, double-tap to skip, drag to seek, and an audio and subtitle panel). Settings has compact Profiles and Sync layouts for narrow screens. Picture-in-picture works: pressing Home during playback keeps the player alive and progress keeps saving, which the core does every 10 seconds while playing and on pause or stop.
 
 **Still open:**
 - Tapping (rather than dragging) the seek bar didn't seek under `adb input tap`.
@@ -74,15 +74,15 @@ A bug worth knowing about, since it comes up on any GTK app: GTK sets a non-C nu
 **Working:** a Leanback launcher entry and banner, and the native core and debug APK build on Windows. The unit and screenshot tests pass (the core binding test is skipped without a host build of the Rust core).
 
 **Real hardware:**
-- *Amazon Fire TV (Android 9, armeabi-v7a, 1080p), Nov 2, 2026:* build 24 installed and launched, and D-pad navigation to Add-ons works.
-- *TCL Smart TV (Android 12, armeabi-v7a, 1080p display override), Nov 3, 2026:* Home with Continue Watching and TMDB rows, Discover with live AIOMetadata catalogs and genre chips, Library tabs and filters, the Home editor, the backup screen, the D-pad escape from the Add-ons URL field, and Big Buck Bunny resumed through Details with MediaCodec playback at 1280×720.
+- *Amazon Fire TV (Android 9, armeabi-v7a, 1080p), Nov 2, 2026:* build 24 installed and launched, and D-pad navigation to Extensions works.
+- *TCL Smart TV (Android 12, armeabi-v7a, 1080p display override), Nov 3, 2026:* Home with Continue Watching and TMDB rows, Discover with live AIOMetadata catalogs and genre chips, Library tabs and filters, the Home editor, the backup screen, the D-pad escape from the Extensions URL field, and Big Buck Bunny resumed through Details with MediaCodec playback at 1280×720.
 
-**Emulator (NimbusTV64):** Discover, Home row hide and reorder, Library filters, add-on health labels, backup and restore, and audio track switching (the mock source's English and Spanish tracks). The emulator ran with `-no-audio`, so audible output wasn't checked.
+**Emulator (NimbusTV64):** Discover, Home row hide and reorder, Library filters, extension health labels, backup and restore, and audio track switching (the mock source's English and Spanish tracks). The emulator ran with `-no-audio`, so audible output wasn't checked.
 
 **Still open:**
 - The TCL's automatically chosen PenguPlay source had no audio track. The emulator fixture's track switching is the only verified audio-track result.
 - Torrentio rows show as playable and reach the torrent backend, but every Big Buck Bunny row tried had too few peers, so torrent playback isn't verified on the TV.
-- The TV keyboard eats the first Back press, so leaving Add-ons from an open keyboard takes two presses.
+- The TV keyboard eats the first Back press, so leaving Extensions from an open keyboard takes two presses.
 - No automated tests cover focus, playback controls or overscan on a device, and 4K and HDR on TV are untested.
-- Desktop-only for now: per-language subtitle delay, add-on refresh, per-row "See all" and live settings.
+- Desktop-only for now: per-language subtitle delay, extension refresh, per-row "See all" and live settings.
 - The profile panels compile and pass JVM tests but haven't been used on a TV.

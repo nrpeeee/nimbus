@@ -63,7 +63,7 @@ macOS still uses mpv's own window.
 
 ## Torrent streaming (desktop and Android TV)
 
-Add-ons that return an info hash (plus `fileIdx` and a `sources` tracker list) can play. The desktop build includes the engine by default (`torrent` feature); build without it with `pnpm tauri build --no-default-features`. The Android TV FFI registers the same engine against the app's private `torrent-cache` directory. Settings → Torrents has a switch (per device, never synced) and a speed profile:
+Extensions that return an info hash (plus `fileIdx` and a `sources` tracker list) can play. The desktop build includes the engine by default (`torrent` feature); build without it with `pnpm tauri build --no-default-features`. The Android TV FFI registers the same engine against the app's private `torrent-cache` directory. Settings → Torrents has a switch (per device, never synced) and a speed profile:
 
 | Profile | Peers | Download cap |
 |---|---|---|
@@ -79,9 +79,9 @@ cargo test -p nimbus-torrent --features engine
 - **The engine starts on first use, not at launch.** The desktop and Android TV shells hand the core a factory; the engine (a lot of threads and memory) starts the first time a torrent source is listed or played with torrents turned on, once per run. Turning torrents off stops them being offered and closes the open torrent, but an engine that is already running stays until you quit.
 - `crates/torrent` runs a BitTorrent session ([librqbit](https://crates.io/crates/librqbit), pure Rust, rustls) and serves **one file of one torrent** over HTTP on `127.0.0.1` with range requests, so mpv plays and seeks it like any URL. Seeking re-prioritizes the pieces being fetched.
 - Without the feature the crate is only its HTTP helpers, nothing is linked, and torrent sources stay listed as "Torrent streams aren't supported". The core talks to the engine through `TorrentBackend` (`crates/application/src/torrent.rs`).
-- The server answers only `GET`/`HEAD` to the exact `Host` it listens on, with a random 128-bit token in the path, and refuses requests that carry browser headers (`Origin`, `Sec-Fetch-*`), so a web page can't reach it. The network policy for add-on URLs doesn't apply to it; it is our own address.
+- The server answers only `GET`/`HEAD` to the exact `Host` it listens on, with a random 128-bit token in the path, and refuses requests that carry browser headers (`Origin`, `Sec-Fetch-*`), so a web page can't reach it. The network policy for extension URLs doesn't apply to it; it is our own address.
 - Android runs the DHT **in memory**: librqbit's persistent DHT fails to initialize on the TV, so the FFI disables persistence while keeping peer discovery and tracker announces. Desktop keeps the persistent DHT. (The TCL still found no peers for the available Big Buck Bunny torrents, including the tracked Torrentio rows, so TV playback of a live swarm is not yet verified.)
-- Only the chosen file is downloaded (the add-on's `fileIdx`, else the biggest video file). The cache folder (`torrent-cache` in the app data folder) is emptied at start-up and whenever playback stops, so only the file being watched uses disk. The engine stores the whole file, so a 60 GB remux needs 60 GB free while it plays.
+- Only the chosen file is downloaded (the extension's `fileIdx`, else the biggest video file). The cache folder (`torrent-cache` in the app data folder) is emptied at start-up and whenever playback stops, so only the file being watched uses disk. The engine stores the whole file, so a 60 GB remux needs 60 GB free while it plays.
 - Peers see your IP. Upload is capped at 256 KiB/s while watching (`NIMBUS_TORRENT_UPLOAD_KBPS`) and stops when playback stops. To keep traffic on one network adapter (a VPN), set `NIMBUS_TORRENT_BIND` to its name; the engine then uses only that interface.
 - Not done yet: a TV settings screen for the torrent switch and speed profile. The TV build uses the defaults (torrents on, `standard` profile) until one is added.
 

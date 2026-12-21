@@ -1,6 +1,6 @@
 # Nimbus
 
-Nimbus is a media app that keeps everything on your own devices. Point it at the Stremio add-ons you already use (or a Nimbus provider), browse what they offer, pick from a ranked and explained list of sources, and watch in a built-in player. Your library, history and settings stay on your machine unless you choose to sync them to a server you run yourself.
+Nimbus is a media app that keeps everything on your own devices. Point it at the Stremio add-ons you already use (or a Nimbus provider), browse what they offer, pick from a ranked and explained list of streams, and watch in a built-in player. Your library, history and settings stay on your machine unless you choose to sync them to a server you run yourself.
 
 It's one Rust core shared by a Windows and Linux desktop app and an Android TV and phone app.
 
@@ -14,24 +14,24 @@ Download the latest build from [**Releases**](https://github.com/nrpeeee/nimbus/
 - **Linux:** a `.deb` (Ubuntu 23.04+, Debian 12+), an `.rpm`, or an `.AppImage`. On Arch, build it from `packaging/arch/PKGBUILD`.
 - **Android TV and phone:** not on Releases yet. See [Android](#android) below.
 
-Nimbus doesn't come with any content. Open **Add-ons** and paste the URL of a Stremio add-on or Nimbus provider. If you just want to look around first, run the built-in test provider, which serves a made-up catalog and a 90-second test video:
+Nimbus doesn't come with any content. Open **Extensions** and paste the URL of a Stremio add-on or Nimbus provider. If you just want to look around first, run the built-in test provider, which serves a made-up catalog and a 90-second test video:
 
 ```bash
 cargo run -p nimbus-test-fixtures     # serves http://127.0.0.1:7878
 ```
 
-Then add `http://127.0.0.1:7878/stremio/manifest.json` under **Add-ons**. Add `--lan` (or `--public-ip <address>`, IPv4 or IPv6) to reach it from another device, and `--idp 7879` to also run a test sign-in provider for trying sync. See [Account sync](docs/SYNC.md).
+Then add `http://127.0.0.1:7878/stremio/manifest.json` under **Extensions**. Add `--lan` (or `--public-ip <address>`, IPv4 or IPv6) to reach it from another device, and `--idp 7879` to also run a test sign-in provider for trying sync. See [Account sync](docs/SYNC.md).
 
 ## What it does
 
-- **Browse and discover:** Home, Discover with genre filters, search, and a Library with your saved titles, history and Continue Watching. Customize Home lets you reorder or hide rows.
-- **Sources you can understand:** every title lists its sources ranked by quality and language, and by how well the file size fits your connection. The reasons are shown under "Why this order". If a source fails, Nimbus can fall back to the next one.
-- **Torrent sources:** add-ons that list a torrent can play too, through a built-in engine that downloads only the file you're watching and clears it when you stop. Peers can see your IP address, so you can cap uploads or bind it to a VPN adapter; see [Playback](docs/PLAYBACK.md#torrent-streaming-desktop-and-android-tv).
-- **A real player:** libmpv inside the app window with hardware decoding, Up next, a stats overlay (press **I**), subtitle and audio options, and subtitle delay you can remember per language.
+- **Browse and discover:** a slim icon rail takes you to Home, Discover (with genre filters), Library (saved titles, history and Continue Watching), Live (when an extension offers live channels), Extensions and Settings. Search from the top bar or with **Ctrl+K**. Customize Home lets you reorder or hide rows.
+- **Streams you can understand:** every title opens with its streams ranked by quality and language, and by how well the file size fits your connection. The reasons are shown under "Why this order". If a stream fails, Nimbus can fall back to the next one.
+- **Torrent streams:** extensions that list a torrent can play too, through a built-in engine that downloads only the file you're watching and clears it when you stop. Peers can see your IP address, so you can cap uploads or bind it to a VPN adapter; see [Playback](docs/PLAYBACK.md#torrent-streaming-desktop-and-android-tv).
+- **A real player:** libmpv inside the app window with hardware decoding, Up next, playback stats (press **I**), subtitle and audio options, and subtitle delay you can remember per language.
 - **Profiles:** each person gets their own library, history and settings, with an optional PIN.
 - **Casting and Discord:** cast to a Chromecast, and show a "Watching Nimbus" status in Discord if you want it (off any time in Settings → Playback).
 - **Optional sync:** keep favorites, progress and settings in step across your devices through a server you host. See [Account sync](docs/SYNC.md).
-- **Private by default:** add-ons can't reach devices on your network unless you approve them, and bug reports are redacted before you share them.
+- **Private by default:** extensions can't reach devices on your network unless you approve them, and bug reports are redacted before you share them.
 
 ## How far along is it?
 
@@ -56,13 +56,13 @@ Nimbus is an early release. **Verified** below means it has run on real hardware
 | | |
 |---|---|
 | ![Discover](docs/screenshots/discover.webp) | ![Details](docs/screenshots/details.webp) |
-| **Discover:** every catalog your add-ons offer, with genre filters | **Details:** a title's page, with sources ranked and explained |
-| ![Add-ons](docs/screenshots/addons.webp) | ![Local network approval](docs/screenshots/local-network-prompt.webp) |
-| **Add-ons:** health, priority order, backup and restore; URLs hidden by default | **Local addresses need your OK:** add-ons can't reach your network unless you allow it |
+| **Discover:** every catalog your extensions offer, with genre filters | **Details:** a title's page, with streams ranked and explained |
+| ![Extensions](docs/screenshots/addons.webp) | ![Local network approval](docs/screenshots/local-network-prompt.webp) |
+| **Extensions:** health, priority order, backup and restore; URLs hidden by default | **Local addresses need your OK:** extensions can't reach your network unless you allow it |
 | ![Profiles](docs/screenshots/profiles.webp) | ![Player with playback stats](docs/screenshots/player.webp) |
-| **Profiles:** your own library, history and settings for each person | **Player:** libmpv in the app window, hardware decoding and the stats overlay |
+| **Profiles:** your own library, history and settings for each person | **Player:** libmpv in the app window, hardware decoding and playback stats |
 
-<sub>The screenshots use the test provider's made-up catalog. There are no Android screenshots yet.</sub>
+<sub>The screenshots use the test provider's made-up catalog. They're taken from the desktop UI running in a browser; the player shot shows a frame of the test video behind the real controls. There are no Android screenshots yet.</sub>
 
 ## Platforms
 
@@ -72,8 +72,8 @@ Desktop builds are 64-bit only.
 |---|---|---|---|
 | Windows 10/11 | x64, ARM64 | installer (NSIS), portable zip | The x64 installer and portable zip have been tried on real hardware. ARM64 builds in CI but hasn't run on a device. |
 | Linux (glibc) | x64, ARM64 | `.deb`, `.rpm`, `.AppImage`, Arch PKGBUILD; Flatpak planned | x64 works on Ubuntu (WSL2): it installs, plays and uses hardware decoding. Video renders inside the window, but that has only been tested with software GL in a sandbox, not on a real GPU or Wayland desktop yet. ARM64 builds in CI and hasn't been run. |
-| Android TV | arm64-v8a, armeabi-v7a (many TVs are still 32-bit) | APK | Builds, passes the JVM tests and runs on the Android Studio TV emulator. Build 24 was reinstalled on a TCL Android 12 TV on Nov 3, 2026 and checked for Discover with live AIOMetadata catalogs, the Home editor, Library tabs and filters, the backup screen, D-pad navigation in Add-ons, and MediaCodec playback. |
-| Android phone | arm64-v8a, armeabi-v7a | APK (same app as TV) | A first version with touch screens for Home, Search, Library, Details, Sources, Add-ons and Settings, plus a touch player. Emulator only. |
+| Android TV | arm64-v8a, armeabi-v7a (many TVs are still 32-bit) | APK | Builds, passes the JVM tests and runs on the Android Studio TV emulator. Build 24 was reinstalled on a TCL Android 12 TV on Nov 3, 2026 and checked for Discover with live AIOMetadata catalogs, the Home editor, Library tabs and filters, the backup screen, D-pad navigation in Extensions, and MediaCodec playback. |
+| Android phone | arm64-v8a, armeabi-v7a | APK (same app as TV) | A first version with touch screens for Home, Search, Library, Details, Sources, Extensions and Settings, plus a touch player. Emulator only. |
 
 More detail and open items: [docs/READINESS.md](docs/READINESS.md).
 
@@ -91,7 +91,7 @@ pnpm install
 pnpm tauri dev
 ```
 
-In the app, open **Add-ons** and paste `http://127.0.0.1:7878/stremio/manifest.json`. That address is on your own machine, so Nimbus asks you to allow `127.0.0.1:7878` before it connects. After that, play anything from Home.
+In the app, open **Extensions** and paste `http://127.0.0.1:7878/stremio/manifest.json`. That address is on your own machine, so Nimbus asks you to allow `127.0.0.1:7878` before it connects. After that, play anything from Home.
 
 Playback needs libmpv: `libmpv-2.dll` next to the app on Windows, `libmpv2` on Linux. [docs/BUILDING.md](docs/BUILDING.md) has the details.
 

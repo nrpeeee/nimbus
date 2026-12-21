@@ -46,7 +46,7 @@ The Android app doesn't get a second API. `crates/application/src/commands.rs` m
 
 - `NimbusCore(dataDir, player, listener)` with `call(command, argsJson)`, `playerEvent(json)` and `shutdown()`.
 - `NativePlayer`, implemented in Kotlin with Media3 ExoPlayer (`prepare(sourceJson)`, `play`, `seek`, track selection, `stop`).
-- `EventListener.onEvent(json)` for core events (player state, library and add-on changes).
+- `EventListener.onEvent(json)` for core events (player state, library and extension changes).
 
 Errors cross as `FfiException.App(json)` carrying the same `AppError` (`code`, `message`, `host`) the desktop UI gets. `call` blocks, so Kotlin calls it on `Dispatchers.IO`; player methods hand their work to the main looper and return at once.
 

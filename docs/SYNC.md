@@ -12,7 +12,7 @@ Android TV ──┘          (Axum)         └─ PostgreSQL
 
 | Synced | Never leaves the device |
 |---|---|
-| Favorites (and removals) | Installed add-ons and their URLs (they can contain tokens) |
+| Favorites (and removals) | Installed extensions and their URLs (they can contain tokens) |
 | Watch progress per movie/episode, completed flag | Stream links, subtitles, anything from a provider |
 | "Remove from Continue Watching", marking watched / not watched, removing from history (these are ordinary progress changes) | Approved local hosts (they describe *this* network) |
 | Settings: quality, codec / HDR / bitrate preferences, languages, quick play, autoplay next, theme | Hardware decoding, buffering, subtitle appearance and remembered subtitle delays (they describe *this* machine) |
@@ -26,7 +26,7 @@ Every profile syncs. Each extra profile (Settings → Profiles) keeps its saved 
 - **Deleting a profile deletes it everywhere**, including its library on the server. A device that was offline and still sends changes for it has them refused (`superseded`); a device that was using it moves to the main profile.
 - **Renames and colors** merge like everything else: the newest change wins.
 - **Limits:** 32 profiles per account on the server, and the app's own limit per device; a profile beyond this device's limit stays on the server and isn't shown here.
-- Add-ons, network approvals and the sync account belong to the device, not to a profile. "Delete cloud data" removes every profile's data.
+- Extensions, network approvals and the sync account belong to the device, not to a profile. "Delete cloud data" removes every profile's data.
 
 **Compatibility.** A server advertises profile support with `"features": ["profiles"]` in `/v1/client-config`, and the app re-reads that once per run. Against an older server, only the main profile syncs and other profiles' changes wait in their queues. Old apps keep working against a new server: without `?profiles=1` the server sends only the main profile's records, exactly as before. The first time a device syncs with profile support, it queues every profile's whole library and reads the account from the start once.
 
@@ -164,7 +164,7 @@ docker compose exec db pg_dump -U nimbus -Fc nimbus > nimbus-$(date +%F).dump
 ```bash
 eval "$(scripts/test-postgres.sh)"                       # throwaway PostgreSQL on :55432
 psql "$NIMBUS_TEST_DATABASE_URL" -c 'CREATE DATABASE nimbus_dev'
-cargo run -p nimbus-test-fixtures -- --idp 7879          # mock add-on + TEST identity provider
+cargo run -p nimbus-test-fixtures -- --idp 7879          # mock extension + TEST identity provider
 OIDC_ISSUER=http://127.0.0.1:7879 OIDC_ALLOW_HTTP=1 OIDC_CLIENT_ID=nimbus-app \
   OIDC_AUDIENCE=nimbus-sync OIDC_REQUEST_AUDIENCE=nimbus-sync NIMBUS_SYNC_BIND=127.0.0.1:8787 \
   DATABASE_URL=postgres://nimbus@127.0.0.1:55432/nimbus_dev cargo run -p nimbus-sync-server

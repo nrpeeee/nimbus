@@ -12,7 +12,7 @@ Every outbound request from the core goes through `SafeHttpClient`, which applie
 
 Blocked by default: loopback, private (RFC 1918, ULA), link-local, carrier-grade NAT, reserved, multicast, unspecified. **Cloud metadata addresses (`169.254.169.254`, `fd00:ec2::254`, …) are blocked even if approved.**
 
-Local servers the user runs (a NAS, a self-hosted add-on) are allowed per host, optionally per port, under **Settings → Network**, or through the one-click prompt when adding an add-on. Approvals are device-local and never synced. A domain approved for one port is refused on other ports.
+Local servers the user runs (a NAS, a self-hosted extension) are allowed per host, optionally per port, under **Settings → Network**, or through the one-click prompt when adding an extension. Approvals are device-local and never synced. A domain approved for one port is refused on other ports.
 
 The client ignores proxy environment variables, because a proxy would resolve names itself and bypass the DNS check.
 
@@ -22,7 +22,7 @@ Responses are size-capped while streaming (manifest 512 KB, catalog 4 MB, meta 8
 
 ### What the policy can't see
 
-- **The player's own requests.** mpv opens the final URL itself, resolving its name again, and fetches HLS/DASH variant playlists and segments, which can name other hosts. These are plain GETs whose responses go to the decoder (nothing comes back to the add-on), but a provider could still point them at a local address, or answer mpv's second DNS lookup differently. Closing this would take a filtering proxy between mpv and the network.
+- **The player's own requests.** mpv opens the final URL itself, resolving its name again, and fetches HLS/DASH variant playlists and segments, which can name other hosts. These are plain GETs whose responses go to the decoder (nothing comes back to the extension), but a provider could still point them at a local address, or answer mpv's second DNS lookup differently. Closing this would take a filtering proxy between mpv and the network.
 - **Tracker DNS later on.** The engine resolves tracker names again when it announces; a name that answered with a public address at check time could answer with a private one then.
 - **The cast bridge.** Casting hands the TV either the checked URL itself or, when headers or remuxing are needed, a loopback-resolved relay that fetches through the checked client. The relay listens only after a cast starts, on the LAN address facing that TV, and refuses every other peer. FFmpeg is limited to http(s) and HLS protocols, but an HLS playlist's segments can still name other hosts, and FFmpeg resolves those names itself: the same gap as the player's own requests above.
 - **Peers.** BitTorrent peers come from trackers, the DHT and other peers, and can be any address, including on the local network. That is how BitTorrent works; turn torrents off (Settings) if that matters on your network.
@@ -43,8 +43,8 @@ Responses are size-capped while streaming (manifest 512 KB, catalog 4 MB, meta 8
 
 ## Android TV
 
-- Add-on, catalog, metadata and stream requests all go through the Rust core, so the network policy (blocked metadata addresses, private and loopback addresses only after approval, redirect checks) is the same as desktop.
-- Cleartext HTTP is allowed in `network_security_config.xml` because home-server add-ons and streams are often plain HTTP. Which hosts are reachable is the core's decision, not Android's.
+- Extension, catalog, metadata and stream requests all go through the Rust core, so the network policy (blocked metadata addresses, private and loopback addresses only after approval, redirect checks) is the same as desktop.
+- Cleartext HTTP is allowed in `network_security_config.xml` because home-server extensions and streams are often plain HTTP. Which hosts are reachable is the core's decision, not Android's.
 - Like desktop, two things fetch directly rather than through the core: poster images (Coil) and the media player itself, which follows HLS/DASH segment URLs inside a stream it was given.
 - Player error messages are built from Media3 error codes with any URL removed, so stream tokens don't reach the screen or the database.
 - `allowBackup="false"`: the library database isn't copied into Android cloud backups.
@@ -59,16 +59,16 @@ Responses are size-capped while streaming (manifest 512 KB, catalog 4 MB, meta 8
 - Tokens are sent only over https, or plain http to loopback/private addresses. The sync HTTP client doesn't follow redirects, so a bearer token can't be bounced elsewhere.
 - Refresh tokens live in the OS credential store (Android: Keystore-encrypted); access tokens only in memory.
 - The server accepts only asymmetrically signed JWTs from the configured issuer with the expected audience, checks expiry, and takes the user id from the token. Unknown key ids trigger at most one JWKS refetch a minute.
-- Synced data is deliberately small: no add-on URLs, stream links, network approvals, or poster URLs that could carry a secret. Every operation is validated (sizes, ranges, key allowlist) and future timestamps are clamped.
+- Synced data is deliberately small: no extension URLs, stream links, network approvals, or poster URLs that could carry a secret. Every operation is validated (sizes, ranges, key allowlist) and future timestamps are clamped.
 - Revoked device ids are never accepted again; "Delete cloud data" removes the account's rows in one transaction.
 - Revoking a device also ends its identity-provider session (`sid`), so its tokens can't register a new device id without a fresh password entry (ID token `auth_time`). Reading or deleting the account needs a registered, unrevoked device. See [SYNC.md](SYNC.md#devices).
 - The test identity provider in `test-fixtures` has its signing key in the repository. It's for tests and local trials only.
 
 ## Crash reports
 
-Panics (Rust) and uncaught exceptions (Kotlin) are written to a local `crash-reports/` folder only. Reports are redacted before they touch disk: URLs reduced the same way as logs, JWTs, bearer tokens, `token=`/`api_key=`/`password=`-style values, long key-like strings and the home folder path replaced. Tests feed real-looking add-on URLs and tokens through both redactors.
+Panics (Rust) and uncaught exceptions (Kotlin) are written to a local `crash-reports/` folder only. Reports are redacted before they touch disk: URLs reduced the same way as logs, JWTs, bearer tokens, `token=`/`api_key=`/`password=`-style values, long key-like strings and the home folder path replaced. Tests feed real-looking extension URLs and tokens through both redactors.
 
 ## Not yet covered
 
-- Credential storage for add-ons that need configuration — will use the same OS credential store as sync.
+- Credential storage for extensions that need configuration — will use the same OS credential store as sync.
 - Script-based providers — deliberately unsupported; would need a sandboxed runtime.
