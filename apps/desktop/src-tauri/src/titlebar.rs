@@ -1,6 +1,6 @@
 //! Windows: the native title bar keeps only the minimize, maximize and close buttons. Its icon and caption text are
 //! hidden (the brand already sits in the app's top bar; the taskbar and Alt+Tab still show "Nimbus"), and on Windows 11
-//! the bar and border take the app's canvas color (#0F1014), so the bar and the header read as one surface.
+//! the bar and border take the app's canvas color (#141415), so the bar and the header read as one surface.
 //! Older Windows ignores the color attributes and keeps the system colors; nothing else changes.
 
 use std::ffi::c_void;
@@ -63,8 +63,8 @@ pub fn match_theme(hwnd: isize) {
     let hwnd = hwnd as *mut c_void;
     // Without this the system menu (right-click on the title bar, Alt+Space) stays light.
     set(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
-    set(hwnd, DWMWA_CAPTION_COLOR, rgb(0x0F, 0x10, 0x14));
-    set(hwnd, DWMWA_BORDER_COLOR, rgb(0x0F, 0x10, 0x14));
+    set(hwnd, DWMWA_CAPTION_COLOR, rgb(0x14, 0x14, 0x15));
+    set(hwnd, DWMWA_BORDER_COLOR, rgb(0x14, 0x14, 0x15));
     set(hwnd, DWMWA_TEXT_COLOR, rgb(0xC8, 0xCD, 0xD6));
     // No icon or caption text in the bar: only the window buttons stay.
     let bits = WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON;
