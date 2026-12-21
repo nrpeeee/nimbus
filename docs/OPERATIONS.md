@@ -92,11 +92,11 @@ Nimbus installs no services, scheduled tasks, drivers or browser extensions, and
 
 ## Release checklist
 
-1. `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings`
+1. `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings`, then `cargo audit --ignore RUSTSEC-2026-0293 --ignore RUSTSEC-2023-0071` (the same ignores as CI).
 2. `eval "$(scripts/test-postgres.sh)" && cargo test --workspace` (includes the sync, upgrade and crash tests)
 3. `cd apps/desktop && pnpm typecheck && pnpm build`
 4. `cd apps/android-tv && ./gradlew testDebugUnitTest` (after `cargo build -p nimbus-ffi -p nimbus-test-fixtures`)
-5. Bump the version in `Cargo.toml`, `apps/desktop/package.json`, `tauri.conf.json`, and `versionCode`/`versionName` in `apps/android-tv/app/build.gradle.kts`.
+5. Bump the version: `node scripts/version.mjs set <x.y.z>` (updates `version.json`, `Cargo.toml`, `apps/desktop/package.json` and `tauri.conf.json`), then `node scripts/version.mjs bump` for the build number (Android's `versionCode`) and `cargo update --workspace` for `Cargo.lock`. Add the release to `CHANGELOG.md`. Commit, push and wait for CI to pass before tagging: the release workflow publishes without waiting for it.
 6. Windows: `libmpv-2.dll` in `apps/desktop/src-tauri/libmpv/x86_64/` (and `aarch64/` for ARM64; see BUILDING.md), then `pnpm tauri build --bundles nsis`. Install it, check `libmpv-2.dll` sits next to `Nimbus.exe`, play the test video.
 7. Android: release keystore configured (BUILDING.md), `scripts/build-android.sh`, then `scripts/verify-apk.sh <apk>`: it must not say "DEBUG key" for a public release.
 8. Sync server: `docker build -f deploy/sync/Dockerfile .`, deploy, `curl https://<server>/healthz`.

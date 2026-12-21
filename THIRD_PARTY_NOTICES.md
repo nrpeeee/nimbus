@@ -23,7 +23,7 @@ Copies of both archives and of the mpv source at that commit (`mpv-3138fc8eea22f
 
 ### Typefaces (desktop app)
 
-The desktop UI bundles three typefaces as WOFF2 files in `apps/desktop/public/fonts/`: [Plus Jakarta Sans](https://github.com/tokotype/PlusJakartaSans) (text), [Outfit](https://github.com/Outfitio/Outfit-Fonts) (headings) and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) (numbers and codes), each by its project authors. All three are licensed under the SIL Open Font License 1.1; the license text ships next to the fonts as `OFL.txt`.
+The desktop UI bundles two typefaces as WOFF2 files in `apps/desktop/public/fonts/`: [Plus Jakarta Sans](https://github.com/tokotype/PlusJakartaSans) (text and headings) and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) (numbers and codes), each by its project authors. Both are licensed under the SIL Open Font License 1.1; the license text ships next to the fonts as `OFL.txt`.
 
 ### Android TV app (not yet released)
 

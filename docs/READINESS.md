@@ -2,7 +2,7 @@
 
 This page is an honest look at how well each part of Nimbus has been tested, and it's kept in step with [ROADMAP.md](ROADMAP.md). "Ready" here means there's evidence for it in the repository: automated tests, CI, or a note about what was tried and where. It isn't a promise that Nimbus will work on every machine.
 
-Last updated Nov 28, 2026.
+Last updated Dec 21, 2026.
 
 | Area | State |
 |---|---|
@@ -10,9 +10,9 @@ Last updated Nov 28, 2026.
 | Linux desktop | Partly there. It installs, plays and uses hardware decoding on Ubuntu under WSL2. Video renders inside the window, but that has only been tested with software GL in a sandbox. |
 | Android TV | Runs on the emulator and on two real TVs (a Fire TV and a TCL). No automated tests run on a device. |
 | Android phone | A first version, tried on the emulator only. |
-| Testing | Clippy and the Rust and frontend tests pass locally. The CI workflows are set up but haven't run on GitHub yet. |
+| Testing | CI runs on GitHub: formatting, Clippy, the Rust and frontend tests, `cargo audit`, an Android job and desktop bundles for Windows and Linux (x64 and ARM64). All passed for 0.4.1. |
 | Publisher identity | Not decided yet: the Windows signing name, app identifier, and Android package and key. |
-| Signing | The updater key and release workflow exist. There's no Windows code signing or Android release key yet. |
+| Signing | The release workflow built, signed (updater signatures) and published 0.4.1 on Dec 21, 2026. There's no Windows code signing or Android release key yet. |
 
 ## Windows
 
@@ -45,7 +45,7 @@ You'll need an ARM64 PC (Snapdragon X, Surface Pro 11 and similar) and the ARM64
 ## Linux
 
 **Working:**
-- The deb, rpm and AppImage build in CI, and the Linux packages are checked by `scripts/verify-linux-packages.sh` and `scripts/smoke-linux-package.sh` before a release is published. Those scripts have been run locally against the deb and rpm, but the workflows haven't run on GitHub yet.
+- The deb, rpm and AppImage build in CI, and the Linux packages are checked by `scripts/verify-linux-packages.sh` and `scripts/smoke-linux-package.sh` before a release is published. Both passed on x86_64 and ARM64 in the 0.4.1 release run.
 - The app starts under WSLg on Ubuntu with both Wayland and X11, and the Rust tests pass on Linux.
 - Playback works, including NVDEC hardware decoding (an RTX 4070 through WSL).
 - Secrets use the Secret Service, with a file as a fallback.
@@ -55,7 +55,7 @@ You'll need an ARM64 PC (Snapdragon X, Surface Pro 11 and similar) and the ARM64
 
 **Still open:**
 - The PKGBUILD has only been simulated with a stub, never run through `makepkg` on Arch.
-- The AppImage hasn't been built, and it doesn't bundle libmpv.
+- The AppImage is built and published, but hasn't been tried on a real machine, and it doesn't bundle libmpv.
 - Nothing has been tried on real Debian, Pop!_OS, Fedora or Arch, on GNOME or KDE, or with AMD or Intel graphics.
 
 A bug worth knowing about, since it comes up on any GTK app: GTK sets a non-C numeric locale, which made `mpv_create` return null. The player now forces `LC_NUMERIC=C`.

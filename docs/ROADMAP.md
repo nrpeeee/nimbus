@@ -2,7 +2,7 @@
 
 What's done, what's partly done, and what's next. It's meant to be honest: **done** means built and tested, **partial** says what's missing, and **deferred** says why. For how well each platform has actually been tried, see [READINESS.md](READINESS.md). Items marked *(unverified on hardware)* have tests but haven't run on a real device.
 
-Last reviewed Nov 28, 2026. The Windows desktop app has been used end to end. Android TV has run on two real TVs, and the Linux desktop and ARM64 builds still need a pass on real hardware.
+Last reviewed Dec 21, 2026. Version 0.4.1 is released, with Windows and Linux packages for x64 and ARM64 built by CI (no Android APK). The Windows desktop app has been used end to end. Android TV has run on two real TVs, and the Linux desktop and ARM64 builds still need a pass on real hardware.
 
 ## Done
 

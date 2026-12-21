@@ -8,7 +8,7 @@
 # Bump pkgver when Cargo.toml's version changes.
 
 pkgname=nimbus
-pkgver=0.3.0
+pkgver=0.4.1
 pkgrel=1
 pkgdesc="Local-first media discovery and playback"
 arch=('x86_64' 'aarch64')
