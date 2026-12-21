@@ -10,7 +10,7 @@ Please use the **Bug report** issue form. The most helpful thing you can add is 
 2. Describe what happened, read the preview, then choose **Copy and save** or **Save only**.
 3. Paste the report into the issue.
 
-The app redacts the report (add-on paths, tokens and similar are removed) and never sends it anywhere on its own. Still, read it before you post it publicly. Please don't attach your database, and never post an add-on URL that contains a personal key.
+The app redacts the report (extension paths, tokens and similar are removed) and never sends it anywhere on its own. Still, read it before you post it publicly. Please don't attach your database, and never post an extension URL that contains a personal key.
 
 If you've found a security problem, please don't open a public issue. Report it privately through [private vulnerability reporting](https://github.com/nrpeeee/nimbus/security/advisories/new). How Nimbus handles security is described in [docs/SECURITY.md](docs/SECURITY.md).
 
@@ -27,7 +27,7 @@ cd apps/desktop && pnpm install && pnpm typecheck && pnpm test
 cd apps/android-tv && ./gradlew testDebugUnitTest   # needs a host build of the core; see docs/BUILDING.md
 ```
 
-To try the app without any real add-on, run `cargo run -p nimbus-test-fixtures` and add `http://127.0.0.1:7878/stremio/manifest.json` under Add-ons. For UI work in a normal browser, see "UI in a normal browser" in the [README](README.md#the-ui-in-a-normal-browser-for-development).
+To try the app without any real extension, run `cargo run -p nimbus-test-fixtures` and add `http://127.0.0.1:7878/stremio/manifest.json` under Extensions. For UI work in a normal browser, see "UI in a normal browser" in the [README](README.md#the-ui-in-a-normal-browser-for-development).
 
 ## Generated Kotlin bindings
 
