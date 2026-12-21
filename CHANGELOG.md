@@ -2,6 +2,16 @@
 
 Notable changes per release. Dates are when the tag was created. Versions follow [Semantic Versioning](https://semver.org/); while Nimbus is 0.x, any release may change behavior.
 
+## 0.4.1 (Dec 21, 2026)
+
+### Changed
+- Redesigned desktop and Android TV interface: graphite surfaces with an amber accent. The desktop app has a slim icon rail and a top bar with search (Ctrl+K), and titles open in a dialog.
+- Windows: the app draws its own window buttons in place of the system title bar.
+- New icons and installer art: a flat amber cloud.
+- "Add-ons" are now called "Extensions" in the app and docs. Stremio add-ons keep their name.
+- Docs: new screenshots.
+- CI: the Linux package step retries on other mirrors, and re-running a release replaces the portable zips.
+
 ## 0.4.0 (Nov 29, 2026)
 
 ### Added
