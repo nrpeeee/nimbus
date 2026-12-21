@@ -2,11 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Bookmark, Check, Play, Radio, WifiOff, X } from 'lucide-react'
 import { api, isAppError } from '../../services/api'
-import { episodeLabel, fmtDate, fmtRemaining, pct, typeLabel } from '../../services/format'
-import type { MediaType, PlayableRef, Video } from '../../services/types'
+import { episodeLabel, fmtDate, fmtRemaining, isLiveType, pct, typeLabel } from '../../services/format'
+import type { MediaType, PlayableRef, StreamsView, Video } from '../../services/types'
 import { useAppEvents, useAsync, useBusyToast, usePlaybackSession, usePlayerActions, useSettings, useToast } from '../../app/state'
 import { Art, ErrorNotice, Spinner, hasRating } from '../../components/ui'
-import { BTN_GLASS, BTN_PRIMARY } from '../../components/glass'
+import { BTN_GLASS, BTN_PRIMARY, SEGMENT, SEGMENTS, SEGMENT_IDLE, SEGMENT_ON, TAG_ACCENT, TAG_WARN } from '../../components/glass'
 import { onTabKeys, useFocusTrap } from '../../components/a11y'
 import { addTitles } from '../../services/titleIndex'
 import { invalidateDetails } from '../../services/detailsCache'
@@ -39,7 +39,7 @@ export function TitleModal() {
   return (
     <div
       data-overlay
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md animate-[nimbus-fade_.15s_ease_both] sm:p-6"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 animate-fade sm:p-6"
       onMouseDown={(e) => e.target === e.currentTarget && close()}
     >
       <div
@@ -47,13 +47,13 @@ export function TitleModal() {
         role="dialog"
         aria-modal="true"
         aria-labelledby="title-dialog-name"
-        className="relative max-h-[90vh] w-full max-w-4xl overflow-y-auto overscroll-contain rounded-[22px] shadow-[0_32px_90px_rgba(0,0,0,0.85)] nimbus-glass-elevated animate-[nimbus-pop_.2s_cubic-bezier(.2,.7,.2,1)_both]"
+        className="relative max-h-[calc(100vh-6rem)] w-full max-w-4xl overflow-y-auto overscroll-contain rounded-[14px] shadow-float nimbus-glass-elevated animate-pop"
       >
         <button
           type="button"
           onClick={close}
           aria-label="Close details"
-          className="absolute right-4 top-4 z-20 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-canvas/80 text-pearl transition-colors hover:bg-canvas nimbus-focus"
+          className="absolute right-3 top-3 z-20 flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-pearl transition-colors nimbus-glass-art hover:border-white/20 nimbus-focus"
         >
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
@@ -124,7 +124,22 @@ function TitleBody() {
   const targetKey = target ? `${target.ref.mediaType}/${target.ref.id}/${target.ref.videoId ?? ''}` : ''
 
   // ── streams for the movie or the chosen episode, shown inline (the design has no separate sources panel)
-  const streams = useAsync(() => (target ? api.streams(target.ref) : Promise.resolve(null)), [targetKey])
+  // The list and Quick play share one request per title or episode, and every answer is tagged with what it is for:
+  // `useAsync` keeps the previous data while the next loads, which must never be shown or played as this episode's.
+  const inflight = useRef<{ key: string; promise: Promise<StreamsView> } | null>(null)
+  const loadStreams = (ref: PlayableRef, key: string) => {
+    if (inflight.current?.key === key) return inflight.current.promise
+    const promise = api.streams(ref)
+    const entry = { key, promise }
+    inflight.current = entry
+    const clear = () => {
+      if (inflight.current === entry) inflight.current = null
+    }
+    promise.then(clear, clear)
+    return promise
+  }
+  const streams = useAsync(() => (target ? loadStreams(target.ref, targetKey).then((view) => ({ key: targetKey, view })) : Promise.resolve(null)), [targetKey])
+  const streamsView = streams.data?.key === targetKey ? streams.data.view : null
   const [fromStart, setFromStart] = useState(false)
   useEffect(() => setFromStart(false), [targetKey])
   const [busy, setBusy] = useState<string | null>(null)
@@ -154,7 +169,7 @@ function TitleBody() {
     quickRunning.current = true
     setQuickBusy(true)
     try {
-      const res = streams.data ?? (await api.streams(target.ref))
+      const res = streamsView ?? (await loadStreams(target.ref, targetKey))
       const best = res.streams.find((x) => x.playable)
       if (!best) return showStreams()
       if (await player.play(best.id, false)) nav('/player')
@@ -167,7 +182,7 @@ function TitleBody() {
     }
   }
 
-  // ?play=1 (the home hero, Continue Watching, Tune In) plays once *this* title's details are loaded.
+  // ?play=1 (the home hero, Continue Watching, Tune in) plays once *this* title's details are loaded.
   const autoPlayed = useRef(false)
   useEffect(() => {
     autoPlayed.current = false
@@ -184,7 +199,7 @@ function TitleBody() {
   if (view.loading && !view.data) return <TitleSkeleton />
   if (view.error)
     return (
-      <div className="p-8 pt-16">
+      <div className="p-6 pt-14">
         <ErrorNotice error={view.error} onRetry={view.reload} />
       </div>
     )
@@ -205,11 +220,11 @@ function TitleBody() {
     }
   }
 
-  const live = d.mediaType === 'tv' || d.mediaType === 'channel'
+  const live = isLiveType(d.mediaType)
   const resume = data.resume
   const nowPlayingHere = nowPlaying?.summary.id === d.id
   const movieProgress = progressByVideo.get('')
-  const best = streams.data?.streams.find((s) => s.playable)
+  const best = streamsView?.streams.find((s) => s.playable)
   const quality = settings?.quickPlay ? streamQuality(best) : null
   const chosen = video ? episodeLabel(video.season, video.episode) : null
   const resumesChosen = !isSeries || resume?.videoId === videoId
@@ -220,8 +235,8 @@ function TitleBody() {
       : isSeries
         ? `Play ${chosen ?? ''}`.trim()
         : live
-          ? 'Tune In'
-          : 'Play Now'
+          ? 'Tune in'
+          : 'Play'
   const playLabel = quality ? `${baseLabel} · ${quality}` : baseLabel
   const meta = [d.releaseInfo?.trim(), hasRating(d.rating) ? `★ ${d.rating.toFixed(1)}` : null, d.runtime?.trim()].filter((x): x is string => !!x)
   const episodes = seasons.find(([n]) => n === season)?.[1] ?? []
@@ -229,18 +244,18 @@ function TitleBody() {
   return (
     <>
       {/* Backdrop header */}
-      <div className="relative h-64 overflow-hidden sm:h-80">
+      <div className="relative h-64 overflow-hidden">
         <Art src={d.background ?? d.poster} alt="" fallback="" seed={`${d.mediaType}/${d.id}`} position="object-[50%_22%]" />
-        <div aria-hidden="true" className="absolute inset-0 bg-gradient-to-t from-[#0e1018] via-[#0e1018]/55 to-transparent" />
-        <div className="absolute inset-x-0 bottom-0 p-6 sm:p-8">
-          <div className="mb-2 flex flex-wrap items-center gap-2.5 text-xs font-medium text-muted">
+        <div aria-hidden="true" className="absolute inset-0 bg-gradient-to-t from-panel via-panel/55 to-transparent" />
+        <div className="absolute inset-x-0 bottom-0 px-6 pb-4">
+          <div className="mb-1 flex flex-wrap items-center gap-2 text-[13px] text-mist">
             {live ? (
-              <span className="inline-flex items-center gap-1.5 text-[#FF4D4D]">
-                <Radio className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="inline-flex items-center gap-1.5 text-live">
+                <Radio className="h-4 w-4" aria-hidden="true" />
                 {typeLabel(d.mediaType)}
               </span>
             ) : (
-              <span className="text-[#F59E0B]">{typeLabel(d.mediaType)}</span>
+              <span>{typeLabel(d.mediaType)}</span>
             )}
             {meta.map((m) => (
               <span key={m} className="contents">
@@ -249,19 +264,19 @@ function TitleBody() {
               </span>
             ))}
             {data.offline && (
-              <span className="inline-flex items-center gap-1 rounded-md border border-warn/25 bg-warn/10 px-1.5 py-0.5 text-[11px] text-warn">
+              <span className={TAG_WARN}>
                 <WifiOff className="h-3 w-3" aria-hidden="true" /> Offline copy
               </span>
             )}
           </div>
-          <h2 id="title-dialog-name" className="font-display text-3xl font-extrabold tracking-tight text-pearl [text-wrap:balance] sm:text-4xl">
+          <h2 id="title-dialog-name" className="text-[28px] font-semibold leading-tight text-pearl [text-wrap:balance]">
             {d.name}
           </h2>
         </div>
       </div>
 
-      <div className="space-y-7 p-6 sm:p-8">
-        <div className="flex flex-wrap items-center gap-3">
+      <div className="space-y-6 px-6 pb-6 pt-2">
+        <div className="flex flex-wrap items-center gap-2">
           {target && (
             <button type="button" className={BTN_PRIMARY} onClick={playMain} disabled={quickBusy}>
               {quickBusy ? <Spinner small /> : <Play className="h-4 w-4 fill-canvas" aria-hidden="true" />}
@@ -269,13 +284,13 @@ function TitleBody() {
             </button>
           )}
           <button type="button" className={BTN_GLASS} onClick={toggleFavorite} disabled={favBusy} aria-pressed={data.favorite}>
-            {data.favorite ? <Check className="h-4 w-4 text-celeste" aria-hidden="true" /> : <Bookmark className="h-4 w-4 text-muted" aria-hidden="true" />}
+            {data.favorite ? <Check className="h-4 w-4 text-accent" aria-hidden="true" /> : <Bookmark className="h-4 w-4 text-muted" aria-hidden="true" />}
             {data.favorite ? 'In Library' : 'Add to Library'}
           </button>
           {!isSeries && movieProgress && !movieProgress.completed && movieProgress.positionMs > 0 && (
-            <div className="flex items-center gap-3 text-xs tabular-nums text-muted">
-              <div className="h-1 w-28 overflow-hidden rounded-full bg-white/15" aria-hidden="true">
-                <div className="h-full bg-celeste" style={{ width: `${pct(movieProgress.positionMs, movieProgress.durationMs)}%` }} />
+            <div className="ml-2 flex items-center gap-3 text-xs tabular-nums text-muted">
+              <div className="h-0.5 w-28 bg-white/15" aria-hidden="true">
+                <div className="h-full bg-accent" style={{ width: `${pct(movieProgress.positionMs, movieProgress.durationMs)}%` }} />
               </div>
               {fmtRemaining(movieProgress.positionMs, movieProgress.durationMs)}
             </div>
@@ -284,7 +299,7 @@ function TitleBody() {
 
         <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
           {d.description ? (
-            <p className="text-sm leading-relaxed text-mist sm:text-base md:col-span-2">{d.description}</p>
+            <p className="text-sm leading-relaxed text-mist md:col-span-2">{d.description}</p>
           ) : (
             <div className="md:col-span-2" />
           )}
@@ -319,11 +334,11 @@ function TitleBody() {
         {isSeries && (
           <section aria-label="Episodes" className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h3 className="font-display text-base font-semibold text-pearl">
-                Episodes <span className="text-xs font-normal text-faint">{d.videos.length} total</span>
+              <h3 className="text-sm font-medium text-pearl">
+                Episodes <span className="ml-1 text-xs font-normal tabular-nums text-muted">{d.videos.length}</span>
               </h3>
               {seasons.length > 1 && (
-                <div role="tablist" aria-label="Seasons" onKeyDown={onTabKeys} className="flex max-w-full items-center gap-1 overflow-x-auto rounded-xl p-1 no-scrollbar nimbus-glass">
+                <div role="tablist" aria-label="Seasons" onKeyDown={onTabKeys} className={`${SEGMENTS} max-w-full overflow-x-auto no-scrollbar`}>
                   {seasons.map(([n]) => (
                     <button
                       key={n}
@@ -332,9 +347,7 @@ function TitleBody() {
                       tabIndex={season === n ? 0 : -1}
                       aria-selected={season === n}
                       onClick={() => setSeason(n)}
-                      className={`shrink-0 cursor-pointer whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-colors nimbus-focus ${
-                        season === n ? 'bg-pearl text-canvas' : 'text-muted hover:text-pearl'
-                      }`}
+                      className={`${SEGMENT} shrink-0 ${season === n ? SEGMENT_ON : SEGMENT_IDLE}`}
                     >
                       {n === 0 ? 'Specials' : `Season ${n}`}
                     </button>
@@ -342,7 +355,7 @@ function TitleBody() {
                 </div>
               )}
             </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {episodes.map((v) => {
                 const p = progressByVideo.get(v.id)
                 const selected = v.id === videoId
@@ -356,23 +369,23 @@ function TitleBody() {
                       setVideoId(v.id)
                       window.setTimeout(showStreams, 0)
                     }}
-                    className={`relative cursor-pointer overflow-hidden rounded-xl p-3.5 text-left transition-colors nimbus-focus ${
-                      selected ? 'border border-celeste/60 bg-celeste/15' : 'nimbus-glass hover:bg-white/[0.06]'
+                    className={`relative cursor-pointer overflow-hidden rounded-lg px-3 py-2 text-left transition-colors nimbus-focus ${
+                      selected ? 'border border-white/20 bg-active' : 'nimbus-glass hover:bg-white/[0.06]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2 text-xs tabular-nums text-muted">
                       <span className="inline-flex items-center gap-1.5">
-                        {p?.completed && <Check className="h-3.5 w-3.5 text-ok" aria-label="Watched" />}
+                        {p?.completed && <Check className="h-4 w-4 text-ok" aria-label="Watched" />}
                         {episodeLabel(v.season, v.episode)?.replace(':', ' ') ?? 'Extra'}
-                        {upNext && <span className="rounded-md bg-celeste/20 px-1.5 py-0.5 text-[10px] font-semibold text-celeste-soft">Up next</span>}
+                        {upNext && <span className={TAG_ACCENT}>Up next</span>}
                       </span>
                       {v.released && <span>{fmtDate(v.released)}</span>}
                     </div>
-                    <p className="mt-1 text-sm font-semibold text-pearl">{v.title}</p>
+                    <p className="mt-0.5 text-[13px] font-medium text-pearl">{v.title}</p>
                     {v.overview && <p className="mt-0.5 line-clamp-1 text-xs text-muted">{v.overview}</p>}
                     {p && !p.completed && p.positionMs > 0 && (
                       <div aria-hidden="true" className="absolute inset-x-0 bottom-0 h-0.5 bg-white/10">
-                        <div className="h-full bg-celeste" style={{ width: `${pct(p.positionMs, p.durationMs)}%` }} />
+                        <div className="h-full bg-accent" style={{ width: `${pct(p.positionMs, p.durationMs)}%` }} />
                       </div>
                     )}
                   </button>
@@ -385,8 +398,8 @@ function TitleBody() {
         {target && (
           <StreamList
             heading={target.label ? `Streams for ${target.label}` : 'Streams'}
-            data={streams.data}
-            loading={streams.loading}
+            data={streamsView}
+            loading={streams.loading || (!streamsView && !streams.error)}
             error={streams.error}
             onRetry={streams.reload}
             progress={progressByVideo.get(target.ref.videoId ?? '')}
@@ -402,19 +415,19 @@ function TitleBody() {
 }
 
 function TitleSkeleton() {
-  const SKEL = 'animate-pulse bg-white/[0.06]'
+  const SKEL = 'bg-white/[0.06]'
   return (
-    <div aria-hidden="true">
+    <div>
       <span className="sr-only" role="status">Loading</span>
-      <div className={`h-64 sm:h-80 ${SKEL}`} />
-      <div className="space-y-5 p-6 sm:p-8">
+      <div aria-hidden="true" className={`h-64 ${SKEL}`} />
+      <div aria-hidden="true" className="space-y-5 px-6 pb-6 pt-2">
         <div className="flex gap-3">
-          <div className={`h-11 w-36 rounded-xl ${SKEL}`} />
-          <div className={`h-11 w-40 rounded-xl ${SKEL}`} />
+          <div className={`h-9 w-28 rounded-lg ${SKEL}`} />
+          <div className={`h-9 w-36 rounded-lg ${SKEL}`} />
         </div>
         <div className={`h-4 w-full rounded-md ${SKEL}`} />
         <div className={`h-4 w-4/5 rounded-md ${SKEL}`} />
-        <div className={`h-16 w-full rounded-xl ${SKEL}`} />
+        <div className={`h-16 w-full rounded-lg ${SKEL}`} />
       </div>
     </div>
   )

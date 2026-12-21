@@ -1,12 +1,11 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../services/api'
-import { titleHref, typeLabel } from '../services/format'
+import { isLiveType, titleHref, typeLabel } from '../services/format'
 import type { MediaSummary, MediaType, ProviderInfo } from '../services/types'
 import { addTitles, findTitles, matchScore } from '../services/titleIndex'
-import { usePlayer } from '../app/state'
+import { usePlaybackSession } from '../app/state'
 import { useProfiles } from '../app/profiles'
-import { togglePause } from '../features/player/controls'
 import { useFocusTrap } from './a11y'
 import { Art, Spinner } from './ui'
 import { SEGMENT, SEGMENT_IDLE, SEGMENT_ON } from './glass'
@@ -24,8 +23,7 @@ const FILTERS: { f: Filter; label: string }[] = [
   { f: 'live', label: 'Live' },
   { f: 'extension', label: 'Extensions' },
 ]
-const isLive = (t: MediaType) => t === 'tv' || t === 'channel'
-const matchesFilter = (t: MediaType, f: Filter) => f === 'all' || (f === 'live' ? isLive(t) : t === f)
+const matchesFilter = (t: MediaType, f: Filter) => f === 'all' || (f === 'live' ? isLiveType(t) : t === f)
 
 const ReportDialog = lazy(() => import('../app/ReportDialog').then((m) => ({ default: m.ReportDialog })))
 
@@ -102,11 +100,12 @@ export function CommandPalette() {
 
 function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => void }) {
   const nav = useNavigate()
-  const { view: player } = usePlayer()
+  const { nowPlaying, state: playState } = usePlaybackSession()
   const { view: profiles, openPicker } = useProfiles()
   const [q, setQ] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
-  const [active, setActive] = useState(0)
+  // The highlighted row by id, so results arriving late don't move the highlight to a different row.
+  const [activeId, setActiveId] = useState<string | null>(null)
   const panel = useRef<HTMLDivElement>(null)
   useFocusTrap(panel)
 
@@ -134,7 +133,7 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
   useEffect(() => {
     api.providers().then(setProviders).catch(() => {})
   }, [])
-  const hasLive = providers.some((p) => p.enabled && p.manifest.types.some(isLive))
+  const hasLive = providers.some((p) => p.enabled && p.manifest.types.some(isLiveType))
   const filters = FILTERS.filter((x) => x.f !== 'live' || hasLive)
 
   // Asking the add-ons is slow and costs requests: wait until typing pauses.
@@ -159,10 +158,9 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
       live = false
       window.clearTimeout(t)
     }
-  }, [q])
+  }, [q.trim()])
 
-  const snap = player?.snapshot
-  const playing = !!player?.nowPlaying && !!snap
+  const playing = !!nowPlaying && !!playState
 
   const commands: Item[] = useMemo(() => {
     const list: Item[] = [
@@ -173,20 +171,21 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
       { id: 'go:addons', group: 'Go to', label: 'Extensions', icon: <Puzzle className={ICON} />, keywords: 'add-ons addons providers sources plugins', run: () => go('/addons') },
       { id: 'go:settings', group: 'Go to', label: 'Settings', icon: <Settings className={ICON} />, keywords: 'preferences options', run: () => go('/settings') },
     ]
-    if (playing) list.push({ id: 'go:player', group: 'Go to', label: 'Player', icon: <Play className={ICON} />, hint: player?.nowPlaying?.summary.name, run: () => go('/player') })
+    if (playing) list.push({ id: 'go:player', group: 'Go to', label: 'Player', icon: <Play className={ICON} />, hint: nowPlaying?.summary.name, run: () => go('/player') })
     for (const [id, label, keywords] of SETTINGS_TABS) {
       list.push({ id: `set:${id}`, group: 'Settings', label: `Settings: ${label}`, icon: <Settings className={ICON} />, keywords, run: () => go(id === 'general' ? '/settings' : `/settings?tab=${id}`) })
     }
-    if (playing && snap) {
+    if (playing) {
+      const paused = playState === 'paused'
       list.push({
         id: 'act:pause',
         group: 'Actions',
-        label: snap.state === 'paused' ? 'Resume playback' : 'Pause playback',
-        icon: snap.state === 'paused' ? <Play className={ICON} /> : <Pause className={ICON} />,
+        label: paused ? 'Resume playback' : 'Pause playback',
+        icon: paused ? <Play className={ICON} /> : <Pause className={ICON} />,
         keywords: 'play pause',
         run: () => {
           onClose()
-          togglePause(snap).catch(() => {})
+          ;(paused ? api.resume() : api.pause()).catch(() => {})
         },
       })
       list.push({ id: 'act:stop', group: 'Actions', label: 'Stop playback', icon: <Square className={ICON} />, run: () => (onClose(), api.stop().catch(() => {})) })
@@ -198,7 +197,7 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
     list.push({ id: 'act:report', group: 'Actions', label: 'Report a problem…', icon: <AlertTriangle className={ICON} />, keywords: 'bug diagnostics crash log', run: () => (onClose(), onReport()) })
     return list
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playing, snap?.state, profiles, hasLive])
+  }, [playing, playState, nowPlaying, profiles, hasLive])
 
   const items: Item[] = useMemo(() => {
     const query = q.trim()
@@ -210,7 +209,7 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
           group: 'Extensions',
           label: p.manifest.name,
           hint: `${p.manifest.id} · v${p.manifest.version} · ${p.enabled ? 'Enabled' : 'Disabled'}`,
-          icon: <Puzzle className={`${ICON} text-celeste`} />,
+          icon: <Puzzle className={ICON} />,
           run: () => go('/addons'),
         }))
     }
@@ -220,9 +219,9 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
       const seen = new Set(local.map((m) => `${m.mediaType}/${m.id}`))
       const fromAddons = remote.q === query ? remote.items.filter((m) => matchesFilter(m.mediaType, filter) && !seen.has(`${m.mediaType}/${m.id}`) && matchScore(m.name, query) >= 0).slice(0, 8) : []
       return [
-        { id: 'search', group: '', label: `Search all add-ons for “${query}”`, icon: <Search className={ICON} />, run: () => go(`/search?q=${encodeURIComponent(query)}`) },
+        { id: 'search', group: '', label: `Search all extensions for “${query}”`, icon: <Search className={ICON} />, run: () => go(`/search?q=${encodeURIComponent(query)}`) },
         ...local.map((m) => titleItem(m, 'Titles', go)),
-        ...fromAddons.map((m) => titleItem(m, 'From your add-ons', go)),
+        ...fromAddons.map((m) => titleItem(m, 'From your extensions', go)),
       ]
     }
     if (!query) {
@@ -248,16 +247,17 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
     const rest = ranked.filter((x) => !strong.some((st) => st.id === x.c.id)).map((x) => x.c)
     return [
       ...strong,
-      { id: 'search', group: strong.length ? 'Search' : '', label: `Search all add-ons for “${query}”`, icon: <Search className={ICON} />, run: () => go(`/search?q=${encodeURIComponent(query)}`) },
+      { id: 'search', group: strong.length ? 'Search' : '', label: `Search all extensions for “${query}”`, icon: <Search className={ICON} />, run: () => go(`/search?q=${encodeURIComponent(query)}`) },
       ...local.map((m) => titleItem(m, 'Titles', go)),
-      ...fromAddons.map((m) => titleItem(m, 'From your add-ons', go)),
+      ...fromAddons.map((m) => titleItem(m, 'From your extensions', go)),
       ...rest,
     ]
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q, filter, continuing, remote, commands, providers])
 
-  useEffect(() => setActive(0), [q, filter])
-  const current = Math.min(active, Math.max(0, items.length - 1))
+  useEffect(() => setActiveId(null), [q.trim(), filter])
+  const current = Math.max(0, items.findIndex((x) => x.id === activeId))
+  const setActive = (i: number) => setActiveId(items[i]?.id ?? null)
   useEffect(() => {
     document.getElementById(`pal-${current}`)?.scrollIntoView({ block: 'nearest' })
   }, [current])
@@ -276,6 +276,8 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
       e.preventDefault()
       setActive(items.length - 1)
     } else if (e.key === 'Enter') {
+      // Enter on a filter chip or the close button presses that button.
+      if (e.target instanceof HTMLButtonElement) return
       e.preventDefault()
       items[current]?.run()
     } else if (e.key === 'Escape') {
@@ -286,11 +288,17 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
   }
 
   const searching = remote.loading && q.trim().length >= 2 && filter !== 'extension'
-  let lastGroup: string | null = null
+  // Neighbouring rows of one group share a labelled `group`, which is how a listbox announces its headings.
+  const groups: { name: string; rows: { it: Item; i: number }[] }[] = []
+  items.forEach((it, i) => {
+    const last = groups[groups.length - 1]
+    if (last && last.name === it.group) last.rows.push({ it, i })
+    else groups.push({ name: it.group, rows: [{ it, i }] })
+  })
   return (
     <div
       data-overlay
-      className="fixed inset-0 z-[60] flex items-start justify-center bg-black/75 px-4 pt-[10vh] backdrop-blur-md animate-[nimbus-fade_.15s_ease_both]"
+      className="fixed inset-0 z-[60] flex items-start justify-center bg-black/70 px-4 pt-[max(3rem,10vh)] animate-fade"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
     >
       <div
@@ -299,15 +307,15 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
         aria-modal="true"
         aria-label="Command search"
         onKeyDown={onKey}
-        className="w-full max-w-2xl overflow-hidden rounded-[22px] shadow-[0_32px_90px_rgba(0,0,0,0.85)] nimbus-glass-elevated animate-[nimbus-pop_.18s_cubic-bezier(.2,.7,.2,1)_both]"
+        className="w-full max-w-2xl overflow-hidden rounded-[14px] shadow-float nimbus-glass-elevated animate-pop"
       >
-        <div className="flex items-center gap-3 border-b border-white/[0.08] px-5 py-4">
-          <Search className="h-5 w-5 shrink-0 text-celeste" aria-hidden="true" />
+        <div className="flex items-center gap-3 border-b border-white/[0.08] px-4 py-2">
+          <Search className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
           <input
             autoFocus
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder={filter === 'extension' ? 'Search installed extensions by name or ID…' : 'Search titles, pages, settings and actions…'}
+            placeholder={filter === 'extension' ? 'Search installed extensions' : 'Search titles, pages and settings'}
             aria-label="Search titles, pages, settings, actions and extensions"
             role="combobox"
             aria-expanded="true"
@@ -316,7 +324,7 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
             aria-autocomplete="list"
             maxLength={200}
             spellCheck={false}
-            className="w-full bg-transparent text-base text-pearl placeholder:text-muted focus:outline-none"
+            className="w-full bg-transparent text-sm text-pearl placeholder:text-muted focus:outline-none"
           />
           {searching && <Spinner small />}
           <button
@@ -329,7 +337,7 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
           </button>
         </div>
 
-        <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] bg-white/[0.02] px-5 py-2.5">
+        <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-2">
           <div role="group" aria-label="Show" className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
             {filters.map((x) => (
               <button
@@ -337,63 +345,64 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
                 type="button"
                 aria-pressed={filter === x.f}
                 onClick={() => setFilter(x.f)}
-                className={`${SEGMENT} px-3 py-1 ${filter === x.f ? SEGMENT_ON : SEGMENT_IDLE}`}
+                className={`${SEGMENT} ${filter === x.f ? SEGMENT_ON : SEGMENT_IDLE}`}
               >
                 {x.label}
               </button>
             ))}
           </div>
           <span className="hidden font-mono text-[11px] text-muted sm:inline" aria-hidden="true">
-            ↑↓ Navigate · Enter Open · Esc Close
+            ↑↓ move · Enter open · Esc close
           </span>
         </div>
 
-        <ul id="palette-list" role="listbox" aria-label="Results" className="max-h-[52vh] space-y-1 overflow-y-auto p-3">
-          {items.map((it, i) => {
-            const header = it.group && it.group !== lastGroup ? it.group : null
-            lastGroup = it.group
-            const on = i === current
-            return (
-              <li key={it.id} role="presentation">
-                {header && (
-                  <div role="presentation" className="px-2.5 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wider text-faint first:pt-1">
-                    {header}
-                  </div>
-                )}
+        <ul id="palette-list" role="listbox" aria-label="Results" className="max-h-[52vh] space-y-2 overflow-y-auto p-2">
+          {groups.map((g, n) => (
+            <li key={`${g.name}-${g.rows[0]?.it.id}`} role={g.name ? 'group' : 'presentation'} aria-labelledby={g.name ? `pal-group-${n}` : undefined} className="space-y-0.5">
+              {g.name && (
+                <div id={`pal-group-${n}`} role="presentation" className="px-2 pb-1 pt-1 text-xs text-muted">
+                  {g.name}
+                </div>
+              )}
+              {g.rows.map(({ it, i }) => {
+                const on = i === current
+                return (
                 <div
+                  key={it.id}
                   id={`pal-${i}`}
                   role="option"
                   aria-selected={on}
                   onMouseMove={() => !on && setActive(i)}
                   onClick={() => it.run()}
-                  className={`flex w-full cursor-pointer items-center gap-3.5 rounded-xl border p-2.5 text-left transition-colors ${
-                    on ? 'border-celeste/40 bg-celeste/15' : 'border-transparent hover:bg-white/[0.05]'
+                  className={`flex w-full cursor-pointer items-center gap-3 rounded-lg px-2 py-1.5 text-left transition-colors ${
+                    on ? 'bg-active' : 'hover:bg-white/[0.05]'
                   }`}
                 >
                   {it.thumb ? (
-                    <span className="relative aspect-video w-16 shrink-0 overflow-hidden rounded-lg border border-white/[0.08]">
+                    <span className="relative aspect-video w-12 shrink-0 overflow-hidden rounded-lg border border-white/[0.08]">
                       <Art src={it.thumb.poster} alt="" fallback="" seed={`${it.thumb.mediaType}/${it.thumb.id}`} position="object-[50%_22%]" />
                     </span>
                   ) : (
-                    <span className="flex aspect-video w-16 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.05] text-muted">
+                    <span className="flex h-7 w-12 shrink-0 items-center justify-center text-muted">
                       {it.icon}
                     </span>
                   )}
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-semibold text-pearl">{it.label}</span>
+                    <span className="block truncate text-sm font-medium text-pearl">{it.label}</span>
                     {it.hint && <span className="block truncate text-xs tabular-nums text-muted">{it.hint}</span>}
                   </span>
-                  {it.thumb && isLive(it.thumb.mediaType) && <Radio className="h-4 w-4 shrink-0 text-[#FF4D4D]" aria-hidden="true" />}
-                  {on && <ChevronRight className="h-4 w-4 shrink-0 text-celeste" aria-hidden="true" />}
+                  {it.thumb && isLiveType(it.thumb.mediaType) && <Radio className="h-4 w-4 shrink-0 text-live" aria-hidden="true" />}
+                  {on && <ChevronRight className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />}
                 </div>
-              </li>
-            )
-          })}
+                )
+              })}
+            </li>
+          ))}
           {items.length === 0 && (
             <li role="presentation" className="py-12 text-center">
               <p className="text-sm font-medium text-pearl">{q.trim() ? `No matches for “${q.trim()}”` : 'Nothing here yet'}</p>
               <p className="mt-1 text-xs text-muted">
-                {filter === 'extension' ? 'Install extensions from the Extensions page.' : 'Try another title, or switch the filter.'}
+                {filter === 'extension' ? 'Install extensions from the Extensions page' : 'Try another title, or switch the filter'}
               </p>
             </li>
           )}

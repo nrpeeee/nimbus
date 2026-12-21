@@ -1,15 +1,16 @@
-import type { AsyncState } from '../../app/state'
-import type { AppStatus, Settings } from '../../services/types'
+import { useAsync } from '../../app/state'
+import { api } from '../../services/api'
+import type { Settings } from '../../services/types'
 import { Switch } from '../../components/controls'
 import { LangEditor, RangeField } from './controls'
 import { Choice, Group, Row } from './rows'
 import { BITRATE_LIMITS, CODECS, HDR_CHOICES, ON_OFF, RESOLUTIONS, TORRENT_PROFILES } from './choices'
 
-export function PlaybackTab({ settings, update, status }: {
+export function PlaybackTab({ settings, update }: {
   settings: Settings
   update: (patch: Partial<Settings>) => Promise<void>
-  status: AsyncState<AppStatus>
 }) {
+  const status = useAsync(() => api.status(), [])
   return (
     <>
       <Group title="Playback">
@@ -37,7 +38,7 @@ export function PlaybackTab({ settings, update, status }: {
         <Row label="Autoplay next episode" help="Near the end of an episode, show “Up next” and continue with the same source after a short countdown.">
           <Switch checked={settings.autoplayNext} onChange={(v) => update({ autoplayNext: v })} label="Autoplay next episode" />
         </Row>
-        <Row label="Count as watched at" help="How much of a title has to play before it is marked watched and leaves Continue Watching. The default is 92%. At 100% only the very end counts.">
+        <Row label="Count as watched at" help="How much of a title has to play before it is marked watched and leaves Continue watching. The default is 92%. At 100% only the very end counts.">
           <RangeField label="Watched threshold" value={settings.watchedPercent} min={70} max={100} step={1} format={(n) => (n === 100 ? 'Only at the end' : `${n}%`)} onCommit={(n) => update({ watchedPercent: n })} />
         </Row>
         <Row label="Switch source automatically" help="If a source won't start, fails, or keeps stalling, Nimbus moves to the next best one and carries on from the same spot. Turn off to stay on the source you picked.">

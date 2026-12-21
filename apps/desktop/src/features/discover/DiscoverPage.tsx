@@ -21,7 +21,7 @@ function Header() {
   return (
     <div>
       <h1 className={PAGE_TITLE}>Discover</h1>
-      <p className={PAGE_SUB}>Browse every catalog your add-ons provide.</p>
+      <p className={PAGE_SUB}>Every catalog your extensions provide</p>
     </div>
   )
 }
@@ -49,7 +49,7 @@ export function DiscoverPage() {
 
   if (catalogs.loading && !catalogs.data)
     return (
-      <div className="space-y-7 pb-14">
+      <div className="space-y-6 pb-8">
         <Header />
         <SkeletonGrid />
       </div>
@@ -57,7 +57,7 @@ export function DiscoverPage() {
   if (catalogs.error) return <ErrorNotice error={catalogs.error} onRetry={catalogs.reload} />
   if (list.length === 0)
     return (
-      <div className="space-y-7 pb-14">
+      <div className="space-y-6 pb-8">
         <Header />
         <Empty
           title="No catalogs yet"
@@ -67,17 +67,17 @@ export function DiscoverPage() {
             </Link>
           }
         >
-          Install an add-on that provides catalogs to browse here.
+          Install an extension that provides catalogs to browse here
         </Empty>
       </div>
     )
 
   const shape = listShape(b.items)
   return (
-    <div className="space-y-7 pb-14">
+    <div className="space-y-6 pb-8">
       <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
         <Header />
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           {kinds.length > 2 && (
             <div role="group" aria-label="Type" className={SEGMENTS}>
               {kinds.map((k) => (
@@ -105,7 +105,7 @@ export function DiscoverPage() {
 
       {b.error && <ErrorNotice error={b.error} onRetry={b.reload} />}
       {!b.error && b.items.length === 0 && !b.loading && (
-        <Empty title="Nothing in this catalog">Try another genre or catalog, or enable more extensions.</Empty>
+        <Empty title="Nothing in this catalog">Try another genre or catalog, or enable more extensions</Empty>
       )}
       {b.loading && b.items.length === 0 ? (
         <SkeletonGrid />

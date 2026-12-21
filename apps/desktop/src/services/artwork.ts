@@ -22,6 +22,10 @@ export function artUrl(src: string | null | undefined): string | undefined {
 export const loadedImages = new Set<string>()
 
 export function rememberLoaded(src: string) {
+  if (loadedImages.delete(src)) {
+    loadedImages.add(src) // used again: now the newest
+    return
+  }
   if (loadedImages.size >= CACHE_LIMIT && !loadedImages.has(src)) {
     const oldest = loadedImages.values().next().value
     if (oldest !== undefined) loadedImages.delete(oldest)
@@ -33,6 +37,7 @@ export function rememberLoaded(src: string) {
 const tints = new Map<string, string | null>()
 
 function rememberTint(src: string, tint: string | null) {
+  tints.delete(src) // re-insert, so the oldest key is the least recently stored
   if (tints.size >= CACHE_LIMIT && !tints.has(src)) {
     const oldest = tints.keys().next().value
     if (oldest !== undefined) tints.delete(oldest)
@@ -159,7 +164,7 @@ export function useArtwork(src: string | null | undefined, withTint = false): { 
     if (withTint) {
       load(src, true)
         .then((img) => finish(sample(img)))
-        .catch(() => load(src, false).then(() => finish(null), () => {}))
+        .catch(() => (live ? load(src, false).then(() => finish(null), () => {}) : undefined))
     } else {
       // A backdrop that fails to load is left out; the scrim and text still render.
       load(src, false).then(() => finish(null), () => {})
@@ -188,6 +193,14 @@ export async function tintOf(src: string | null | undefined): Promise<string | n
     rememberTint(src, t)
     return t
   } catch {
+    // Loads without CORS: the server just won't allow reading it, so remember that. If even that fails, ask again later.
+    await load(src, false).then(
+      () => {
+        rememberLoaded(src)
+        rememberTint(src, null)
+      },
+      () => {},
+    )
     return null
   }
 }

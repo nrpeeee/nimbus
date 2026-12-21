@@ -1,10 +1,10 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useState } from 'react'
 
 /**
  * The page's ambient color: a wash of the current artwork's hue behind the top of the page (see --ambient in index.css).
- * One page owns it at a time; when that page goes away the color fades back to the plain canvas.
+ * The newest owner wins; when it goes away the one before it takes over again, else the plain canvas.
  */
-let owner: symbol | null = null
+const owners = new Map<symbol, string | null>() // in the order they last set a color
 
 function apply(color: string | null) {
   if (typeof document === 'undefined') return
@@ -15,18 +15,17 @@ function apply(color: string | null) {
 
 /** Tint the page with `color` while this component is mounted (null leaves the canvas plain). */
 export function useAmbient(color: string | null | undefined) {
-  const me = useRef(Symbol('ambient'))
+  const [me] = useState(() => Symbol('ambient'))
   useEffect(() => {
-    owner = me.current
+    owners.delete(me)
+    owners.set(me, color ?? null)
     apply(color ?? null)
-  }, [color])
-  useEffect(() => {
-    const id = me.current
-    return () => {
-      if (owner === id) {
-        owner = null
-        apply(null)
-      }
-    }
-  }, [])
+  }, [color, me])
+  useEffect(
+    () => () => {
+      owners.delete(me)
+      apply([...owners.values()].pop() ?? null)
+    },
+    [me],
+  )
 }

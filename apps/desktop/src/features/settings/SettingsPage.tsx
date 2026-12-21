@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { api, isAppError } from '../../services/api'
+import { isAppError } from '../../services/api'
 import type { Settings } from '../../services/types'
-import { useAsync, useSettings, useToast } from '../../app/state'
+import { useSettings, useToast } from '../../app/state'
 import { Loading } from '../../components/ui'
 import { onTabKeys } from '../../components/a11y'
 import { ProfilesSection } from './ProfilesSection'
@@ -14,7 +14,7 @@ import { PlaybackTab } from './PlaybackTab'
 import { SubtitlesTab } from './SubtitlesTab'
 import { useUpdater } from './updater'
 import { UI_SCALES, getUiScale, onUiScale, setUiScale } from '../../services/uiScale'
-import { PAGE_SUB, PAGE_TITLE, SEGMENT, SEGMENTS, SEGMENT_IDLE, SEGMENT_ON } from '../../components/glass'
+import { PAGE_SUB, PAGE_TITLE } from '../../components/glass'
 import { Choice, Group, Row } from './rows'
 
 const SCALE_OPTIONS = UI_SCALES.map((x) => ({ v: x, label: `${Math.round(x * 100)}%` }))
@@ -38,13 +38,7 @@ export function SettingsPage() {
   const tab: TabId = TABS.some((t) => t.id === requested) ? (requested as TabId) : 'general'
   const setTab = (id: TabId) => setParams(id === 'general' ? {} : { tab: id }, { replace: true })
   const toast = useToast()
-  const network = useAsync(() => api.network(), [])
-  const status = useAsync(() => api.status(), [])
-  const engine = useAsync(() => api.engine(), [])
-  const crashes = useAsync(() => api.crashReports(), [])
   const [host, setHost] = useState('')
-  const compat = useAsync(() => api.compat().catch(() => []), [])
-  const install = useAsync(() => api.installInfo().catch(() => null), [])
   const updater = useUpdater()
   const [reportOpen, setReportOpen] = useState(false)
   const [reportFile, setReportFile] = useState<string | null>(null)
@@ -64,8 +58,10 @@ export function SettingsPage() {
   const update = async (patch: Partial<Settings>) => {
     const base = latestSettings.current
     if (!base) return
+    const next = { ...base, ...patch }
+    latestSettings.current = next // a second change can arrive before the next render
     try {
-      await save({ ...base, ...patch })
+      await save(next)
     } catch (e) {
       toast('error', isAppError(e) ? e.message : 'Could not save')
     }
@@ -73,14 +69,15 @@ export function SettingsPage() {
 
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6 pb-14">
+    <div className="max-w-5xl space-y-5 pb-8">
       <header>
         <h1 className={PAGE_TITLE}>Settings</h1>
         <p className={`${PAGE_SUB} max-w-2xl`}>
-          Playback and appearance settings sync with your account when you sign in to sync. Hardware decoding and network approvals stay on this device.
+          Playback and appearance follow your account when you sync. Hardware decoding and network approvals stay on this device.
         </p>
       </header>
-      <div role="tablist" aria-label="Settings sections" onKeyDown={onTabKeys} className={`${SEGMENTS} no-scrollbar w-fit max-w-full overflow-x-auto`}>
+      <div className="flex items-start gap-6">
+      <div role="tablist" aria-label="Settings sections" aria-orientation="vertical" onKeyDown={onTabKeys} className="sticky top-0 flex w-40 flex-none flex-col gap-0.5">
         {TABS.map((t) => (
           <button
             key={t.id}
@@ -91,13 +88,13 @@ export function SettingsPage() {
             aria-selected={tab === t.id}
             aria-controls="settings-panel"
             onClick={() => setTab(t.id)}
-            className={`${SEGMENT} shrink-0 ${tab === t.id ? SEGMENT_ON : SEGMENT_IDLE}`}
+            className={`flex h-8 cursor-pointer items-center rounded-lg px-3 text-left text-[13px] font-medium transition-colors nimbus-focus ${tab === t.id ? 'bg-raised text-pearl' : 'text-muted hover:bg-white/[0.04] hover:text-pearl'}`}
           >
             {t.label}
           </button>
         ))}
       </div>
-      <div id="settings-panel" role="tabpanel" aria-labelledby={`settings-tab-${tab}`} className="space-y-6">
+      <div id="settings-panel" role="tabpanel" aria-labelledby={`settings-tab-${tab}`} className="min-w-0 flex-1 space-y-4">
         {tab === 'general' && (
           <>
             <Group title="Appearance">
@@ -108,12 +105,13 @@ export function SettingsPage() {
             <ProfilesSection />
           </>
         )}
-        {tab === 'playback' && <PlaybackTab settings={settings} update={update} status={status} />}
+        {tab === 'playback' && <PlaybackTab settings={settings} update={update} />}
         {tab === 'subtitles' && <SubtitlesTab settings={settings} update={update} />}
         {tab === 'audio' && <AudioTab settings={settings} update={update} />}
-        {tab === 'advanced' && <AdvancedTab settings={settings} update={update} compat={compat} />}
-        {tab === 'network' && <NetworkTab network={network} host={host} setHost={setHost} />}
-        {tab === 'about' && <AboutTab status={status} engine={engine} crashes={crashes} install={install} updater={updater} report={{ reportOpen, setReportOpen, reportFile, setReportFile }} />}
+        {tab === 'advanced' && <AdvancedTab settings={settings} update={update} />}
+        {tab === 'network' && <NetworkTab host={host} setHost={setHost} />}
+        {tab === 'about' && <AboutTab updater={updater} report={{ reportOpen, setReportOpen, reportFile, setReportFile }} />}
+      </div>
       </div>
     </div>
   )

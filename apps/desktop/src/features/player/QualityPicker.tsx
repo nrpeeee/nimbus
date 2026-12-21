@@ -1,6 +1,6 @@
 // The player's quality menu: the other sources of the title that is playing, one per resolution (480p up to 4K),
 // so the picture quality can be changed without leaving the player. Picking one restarts at the same position.
-import { useEffect, useState, type HTMLAttributes } from 'react'
+import { useEffect, useMemo, useState, type HTMLAttributes } from 'react'
 import { api } from '../../services/api'
 import { fmtSize, resolutionLabel } from '../../services/format'
 import type { NowPlayingInfo, RankedStream } from '../../services/types'
@@ -63,7 +63,7 @@ export function QualityPicker({ np, positionMs, onClose, fail, controlsProps, cl
     }
   }, [np.summary.mediaType, np.summary.id, np.videoId])
 
-  const choices = streams ? choicesFor(streams, np.streamId) : []
+  const choices = useMemo(() => (streams ? choicesFor(streams, np.streamId) : []), [streams, np.streamId])
 
   const pick = async (c: Choice) => {
     if (c.current || busy) return onClose()
@@ -88,12 +88,12 @@ export function QualityPicker({ np, positionMs, onClose, fail, controlsProps, cl
           <Spinner small />
         </div>
       )}
-      {error && <p className="text-xs text-muted">Couldn't load the other sources.</p>}
-      {streams && choices.length === 0 && <p className="text-xs text-muted">No other sources for this title.</p>}
+      {error && <p className="text-xs text-muted">Couldn't load the other sources</p>}
+      {streams && choices.length === 0 && <p className="text-xs text-muted">No other sources for this title</p>}
       <div className="space-y-1.5">
         {choices.map((c) => (
           <Option key={c.key} on={c.current} onClick={() => pick(c)} disabled={!!busy && busy !== c.key} aside={busy === c.key ? <Spinner small /> : undefined}>
-            <span className="block text-xs font-semibold text-pearl">{c.label}</span>
+            <span className="block text-xs font-medium text-pearl">{c.label}</span>
             {c.detail && <span className="block truncate text-[11px] text-muted">{c.detail}</span>}
           </Option>
         ))}

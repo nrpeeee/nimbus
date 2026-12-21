@@ -1,8 +1,7 @@
-import { useToast, type AsyncState } from '../../app/state'
+import { useAsync, useToast } from '../../app/state'
 import { ReportDialog } from '../../app/ReportDialog'
 import { api, inTauri, isAppError } from '../../services/api'
 import { fmtClock, fmtDate } from '../../services/format'
-import type { AppStatus, CrashReport, EngineStatus, InstallInfo } from '../../services/types'
 import { Masked } from '../../components/Masked'
 import { BTN_GHOST_SM, BTN_GLASS_SM, BTN_PRIMARY_SM } from '../../components/glass'
 import { Group, Row } from './rows'
@@ -30,16 +29,16 @@ function manualUpdateHint(kind: string | undefined): string {
   }
 }
 
-export function AboutTab({ status, engine, crashes, install, updater, report }: {
-  status: AsyncState<AppStatus>
-  engine: AsyncState<EngineStatus>
-  crashes: AsyncState<CrashReport[]>
-  install: AsyncState<InstallInfo | null>
+export function AboutTab({ updater, report }: {
   updater: Updater
   /** The diagnostic report dialog, and the last report saved (kept by the page, like the updater). */
   report: { reportOpen: boolean; setReportOpen: (o: boolean) => void; reportFile: string | null; setReportFile: (f: string | null) => void }
 }) {
   const toast = useToast()
+  const status = useAsync(() => api.status(), [])
+  const engine = useAsync(() => api.engine(), [])
+  const crashes = useAsync(() => api.crashReports(), [])
+  const install = useAsync(() => api.installInfo().catch(() => null), [])
   const { updateState, pendingUpdate, setPendingUpdate, updateProgress, checkForUpdates, installUpdate } = updater
   const { reportOpen, setReportOpen, reportFile, setReportFile } = report
   const latest = crashes.data?.[0]

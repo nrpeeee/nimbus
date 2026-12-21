@@ -14,9 +14,9 @@ export const customFrame =
 const current = () => (inTauri ? getCurrentWindow() : null)
 
 const BTN =
-  'flex h-8 w-10 cursor-pointer items-center justify-center rounded-lg text-mist transition-colors hover:bg-white/15 hover:text-pearl nimbus-focus'
+  'flex h-10 w-[46px] cursor-default items-center justify-center text-mist transition-colors hover:bg-white/10 hover:text-pearl nimbus-focus focus-visible:outline-offset-[-2px]!'
 
-/** Minimize, maximize/restore and close, as a glass cluster that matches the top actions. */
+/** Minimize, maximize/restore and close, sized like the system's own so they sit flush in the window's corner. */
 export function WindowControls({ className = '' }: { className?: string }) {
   const [maximized, setMaximized] = useState(false)
   useEffect(() => {
@@ -35,16 +35,16 @@ export function WindowControls({ className = '' }: { className?: string }) {
   if (!customFrame) return null
   const win = current()
   return (
-    <div role="group" aria-label="Window" className={`flex items-center gap-0.5 rounded-xl p-1 nimbus-glass-elevated shadow-lg ${className}`}>
+    <div role="group" aria-label="Window" className={`flex items-center ${className}`}>
       <button type="button" className={BTN} onClick={() => void win?.minimize()} aria-label="Minimize" title="Minimize">
         <Minus className="h-4 w-4" aria-hidden="true" />
       </button>
       <button type="button" className={BTN} onClick={() => void win?.toggleMaximize()} aria-label={maximized ? 'Restore' : 'Maximize'} title={maximized ? 'Restore' : 'Maximize'}>
-        {maximized ? <Copy className="h-3.5 w-3.5 -scale-x-100" aria-hidden="true" /> : <Square className="h-3.5 w-3.5" aria-hidden="true" />}
+        {maximized ? <Copy className="h-4 w-4 -scale-x-100" aria-hidden="true" /> : <Square className="h-4 w-4" aria-hidden="true" />}
       </button>
       <button
         type="button"
-        className={`${BTN} hover:!bg-red-500/80 hover:!text-white`}
+        className={`${BTN} hover:!bg-[#c42b1c] hover:!text-white`}
         onClick={() => void win?.close()}
         aria-label="Close"
         title="Close"
@@ -56,16 +56,17 @@ export function WindowControls({ className = '' }: { className?: string }) {
 }
 
 /**
- * The window's frame in the app shell: a thin drag strip along the top edge (double-click maximizes, as with a title
- * bar) and the controls pinned top-right, above every page and dialog so the window can always be closed.
+ * The window's frame in the app shell: a drag strip along the top edge (double-click maximizes, as with a title bar)
+ * and the controls in the corner, above every page and dialog so the window can always be moved and closed. The strip
+ * stays thin so it doesn't cover the title bar's buttons, and grows to its full height while a dialog hides them.
  */
 export function WindowFrame() {
   if (!customFrame) return null
   return (
     <>
       {/* Not over the video player, which draws the controls in its own header. */}
-      <div data-tauri-drag-region aria-hidden="true" className="fixed inset-x-0 top-0 z-[390] h-3 in-[.video-mode]:hidden" />
-      <WindowControls className="fixed right-4 top-8 z-[400] in-[.video-mode]:hidden" />
+      <div data-tauri-drag-region aria-hidden="true" className="fixed inset-x-0 top-0 z-[390] h-1.5 in-[body:has([data-overlay])]:h-10 in-[.video-mode]:hidden" />
+      <WindowControls className="fixed right-0 top-0 z-[400] in-[.video-mode]:hidden" />
     </>
   )
 }

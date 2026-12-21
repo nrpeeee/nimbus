@@ -48,9 +48,14 @@ export function useFocusTrap(root: RefObject<HTMLElement | null>) {
   }, [root])
 }
 
-/** Arrow / Home / End move between the tabs of a tab list, and the focused tab becomes the selected one. */
+/**
+ * Arrow / Home / End move between the tabs of a tab list, and the focused tab becomes the selected one. A list marked
+ * `aria-orientation="vertical"` uses up and down, the others left and right.
+ */
 export function onTabKeys(e: KeyboardEvent<HTMLElement>) {
-  const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End']
+  const vertical = e.currentTarget.getAttribute('aria-orientation') === 'vertical'
+  const forward = vertical ? 'ArrowDown' : 'ArrowRight'
+  const keys = [vertical ? 'ArrowUp' : 'ArrowLeft', forward, 'Home', 'End']
   if (!keys.includes(e.key)) return
   const tabs = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')).filter(
     (t) => !t.matches(':disabled') && t.getAttribute('aria-disabled') !== 'true',
@@ -59,7 +64,7 @@ export function onTabKeys(e: KeyboardEvent<HTMLElement>) {
   if (at < 0) return
   e.preventDefault()
   const next =
-    e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (at + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length
+    e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (at + (e.key === forward ? 1 : -1) + tabs.length) % tabs.length
   tabs[next]?.focus()
   tabs[next]?.click()
 }
@@ -68,7 +73,7 @@ export function onTabKeys(e: KeyboardEvent<HTMLElement>) {
 export function SkipLink({ target }: { target: string }): ReactNode {
   return (
     <a
-      className="fixed left-2 top-2 z-[1000] -translate-y-[200%] rounded-lg bg-celeste px-3.5 py-2 text-sm font-semibold text-canvas focus:translate-y-0"
+      className="fixed left-2 top-2 z-[1000] -translate-y-[200%] rounded-lg bg-accent px-3 py-2 text-sm font-medium text-canvas focus:translate-y-0"
       href={`#${target}`}
       onClick={(e) => {
         // The app routes on the URL hash, so move focus by hand instead of letting the link change the route.

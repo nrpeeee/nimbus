@@ -29,7 +29,8 @@ const ENDED = new Set(['FINISHED', 'ERROR', 'CANCELLED'])
 function attach() {
   if (attached || !inTauri) return
   attached = true
-  Promise.all([
+  // The listeners live as long as the window.
+  void Promise.allSettled([
     castService.onDevices((devices) => set({ devices })),
     castService.onStatus((status) => {
       const a = state.active
@@ -37,8 +38,10 @@ function attach() {
       if (status.playerState === 'IDLE' && status.idleReason && ENDED.has(status.idleReason)) set({ active: null })
       else set({ active: { ...a, status } })
     }),
-  ]).catch(() => {
-    // The backend wasn't ready to take the listeners: try again at the next cast action.
+  ]).then((results) => {
+    if (results.every((r) => r.status === 'fulfilled')) return
+    // The backend wasn't ready: drop the one that did register, and try both again at the next cast action.
+    results.forEach((r) => r.status === 'fulfilled' && r.value())
     attached = false
   })
 }
@@ -66,9 +69,23 @@ export function stopDiscovery(): void {
   void castService.stopDiscovery().catch(() => {})
 }
 
+// Bumped by every new cast and every stop, so a cast that is still connecting knows it has been called off.
+let attempt = 0
+let connecting = false
+
 /** Send what is playing to `device`, carrying on from the current position, and pause it here. */
 export async function castTo(device: CastDevice, np: NowPlayingInfo, positionMs: number): Promise<void> {
   attach()
+  const mine = ++attempt
+  connecting = true
+  try {
+    await connect(device, np, positionMs, mine)
+  } finally {
+    if (mine === attempt) connecting = false
+  }
+}
+
+async function connect(device: CastDevice, np: NowPlayingInfo, positionMs: number, mine: number): Promise<void> {
   const target = await api.castTarget()
   // No address is sent: the app resolves the playing video's link and headers itself and checks them.
   const source: CastSource = 'current'
@@ -84,6 +101,7 @@ export async function castTo(device: CastDevice, np: NowPlayingInfo, positionMs:
   const name = target.fileName?.toLowerCase()
   // Chromecasts reject Matroska over a plain link as well as from a torrent.
   const preferFfmpegRemux = target.torrent ? (name ? name.endsWith('.mkv') : true) : name ? name.endsWith('.mkv') : /\.mkv(?:$|[?#])/i.test(target.url)
+  if (mine !== attempt) return
   await castService.loadMedia(device.id, {
     source,
     title,
@@ -92,6 +110,11 @@ export async function castTo(device: CastDevice, np: NowPlayingInfo, positionMs:
     startPositionSecs: (view?.snapshot.positionMs ?? positionMs) / 1000,
     preferFfmpegRemux,
   })
+  if (mine !== attempt) {
+    // Called off while the TV was loading (and not replaced by a newer cast): stop it again.
+    if (!connecting) await castService.stop().catch(() => {})
+    return
+  }
   set({ active: { device, status: null } })
   // The picture is on the TV now; stop it playing here too.
   await api.pause().catch(() => {})
@@ -99,8 +122,14 @@ export async function castTo(device: CastDevice, np: NowPlayingInfo, positionMs:
 
 /** End the cast. `resumeHere` carries on playing on this computer from where the TV got to. */
 export async function stopCasting(resumeHere: boolean): Promise<void> {
-  if (!state.active) return
-  const at = state.active?.status?.currentTime
+  if (!state.active && !connecting) return
+  attempt++
+  connecting = false
+  if (!state.active) {
+    await castService.stop().catch(() => {})
+    return
+  }
+  const at = state.active.status?.currentTime
   set({ active: null })
   await castService.stop().catch(() => {})
   if (resumeHere) {

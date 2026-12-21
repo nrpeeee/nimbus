@@ -56,6 +56,11 @@ export function addTitles(items: MediaSummary[]) {
   while (titles.size > MAX) titles.delete(titles.keys().next().value!)
 }
 
+/** Forget everything: what one profile has seen isn't suggested to the next. */
+export function clearTitles() {
+  titles.clear()
+}
+
 export function findTitles(query: string, limit = 6): MediaSummary[] {
   if (!query.trim()) return []
   const q = norm(query)

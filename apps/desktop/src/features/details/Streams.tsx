@@ -4,20 +4,15 @@ import { AlertTriangle, Captions, ChevronDown, Clock, Copy, Info, Play, ShieldX 
 import { fmtSize, fmtTime, langName, resolutionLabel } from '../../services/format'
 import type { AppError, PlaybackProgress, RankedStream, StreamsView } from '../../services/types'
 import { ErrorNotice, Spinner } from '../../components/ui'
-import { SEGMENT, SEGMENTS, SEGMENT_IDLE, SEGMENT_ON } from '../../components/glass'
+import { SEGMENT, SEGMENTS, SEGMENT_IDLE, SEGMENT_ON, TAG, TAG_ACCENT, TAG_DANGER, TAG_WARN } from '../../components/glass'
 
 const SOURCE_KIND: Record<string, string> = { web: 'WEB', bluRay: 'BluRay', remux: 'Remux', cam: 'CAM' }
 const KIND_LABEL: Record<string, string> = { url: 'HTTP', torrent: 'Torrent', youTube: 'YouTube', external: 'External' }
 
-const TAG = 'inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.05] px-1.5 py-0.5 text-[11px] font-medium text-mist'
-const TAG_WARN = 'inline-flex items-center gap-1 rounded-md border border-warn/30 bg-warn/10 px-1.5 py-0.5 text-[11px] font-medium text-warn'
-const TAG_DANGER = 'inline-flex items-center gap-1 rounded-md border border-danger/30 bg-danger/10 px-1.5 py-0.5 text-[11px] font-medium text-danger'
-const TAG_ACCENT = 'inline-flex items-center gap-1 rounded-md border border-celeste/40 bg-celeste/15 px-1.5 py-0.5 text-[11px] font-medium text-celeste-soft'
-
 /** The best stream's resolution, for the Play button ("Play Now · 4K"). */
 export const streamQuality = (r: RankedStream | undefined) => (r ? resolutionLabel(r.quality.resolution) : null)
 
-/** One source, as the design's stream row: what it is, where it comes from, its quality, and a play button. */
+/** One source as a table-like row: resolution, what it is and where it comes from, size, and a play button. */
 function StreamRow({ r, best, busy, onPlay }: { r: RankedStream; best: boolean; busy: boolean; onPlay: () => void }) {
   const q = r.quality
   const lines = (r.stream.description ?? r.stream.filename ?? '').split('\n').filter(Boolean)
@@ -56,25 +51,29 @@ function StreamRow({ r, best, busy, onPlay }: { r: RankedStream; best: boolean; 
   )
   const body = (
     <div className="min-w-0 flex-1">
-      <p className="truncate text-sm font-semibold text-pearl" title={lines.join(' · ') || undefined}>{label}</p>
-      <p className="mt-0.5 truncate text-xs text-muted">{mono}</p>
-      <div className="mt-2 flex flex-wrap gap-1.5">{tags}</div>
+      <p className="truncate text-[13px] font-medium text-pearl" title={lines.join(' · ') || undefined}>{label}</p>
+      <div className="mt-1 flex flex-wrap items-center gap-1">
+        <span className="mr-1 truncate text-xs text-muted">{mono}</span>
+        {tags}
+      </div>
       {r.unsupportedReason && (
         <p className="mt-2 flex items-center gap-1.5 text-xs text-warn">
-          {r.unsupportedReason.startsWith('Blocked') ? <ShieldX className="h-3.5 w-3.5" aria-hidden="true" /> : <Info className="h-3.5 w-3.5" aria-hidden="true" />}
+          {r.unsupportedReason.startsWith('Blocked') ? <ShieldX className="h-4 w-4" aria-hidden="true" /> : <Info className="h-4 w-4" aria-hidden="true" />}
           {r.unsupportedReason}
         </p>
       )}
     </div>
   )
-  const side = (res || size) && (
-    <span className="hidden text-xs font-semibold tabular-nums text-celeste sm:inline">{[res, size].filter(Boolean).join(' · ')}</span>
-  )
+  // Fixed widths, so resolutions and sizes line up down the list.
+  const resolution = <span className="w-12 shrink-0 text-[13px] font-medium tabular-nums text-pearl">{res ?? '–'}</span>
+  const weight = <span className="w-16 shrink-0 text-right text-xs tabular-nums text-mist">{size}</span>
 
   if (!r.playable) {
     return (
-      <div className="flex w-full items-start gap-4 rounded-xl p-3.5 opacity-70 nimbus-glass">
+      <div className="flex w-full items-center gap-3 px-3 py-2 opacity-70">
+        {resolution}
         {body}
+        {weight}
         {r.stream.source.kind === 'external' && (
           <button
             type="button"
@@ -83,30 +82,29 @@ function StreamRow({ r, best, busy, onPlay }: { r: RankedStream; best: boolean; 
               if (r.stream.source.kind === 'external') navigator.clipboard?.writeText(r.stream.source.url).catch(() => {})
             }}
           >
-            <Copy className="h-3.5 w-3.5" aria-hidden="true" /> Copy link
+            <Copy className="h-4 w-4" aria-hidden="true" /> Copy link
           </button>
         )}
       </div>
     )
   }
   return (
-    <div className="rounded-xl transition-colors nimbus-glass hover:border-celeste/50 hover:bg-white/[0.08]">
+    <div className="transition-colors hover:bg-white/[0.04]">
       <button
         type="button"
         onClick={onPlay}
         aria-label={`Play ${res ?? ''} ${label} from ${r.stream.providerName}`.replace(/\s+/g, ' ')}
-        className="flex w-full cursor-pointer items-center gap-4 rounded-xl p-3.5 text-left nimbus-focus"
+        className="flex w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-2 text-left nimbus-focus focus-visible:outline-offset-[-2px]!"
       >
+        {resolution}
         {body}
-        <span className="flex shrink-0 items-center gap-3">
-          {side}
-          <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-pearl text-canvas">
-            {busy ? <Spinner small /> : <Play className="ml-0.5 h-3.5 w-3.5 fill-canvas" aria-hidden="true" />}
-          </span>
+        {weight}
+        <span className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md ${best ? 'bg-pearl text-canvas' : 'bg-white/[0.08] text-pearl'}`}>
+          {busy ? <Spinner small /> : <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />}
         </span>
       </button>
       {r.reasons.length > 0 && (
-        <details className="group/why px-3.5 pb-3 text-xs text-muted">
+        <details className="group/why pb-2 pl-[72px] pr-3 text-xs text-muted">
           <summary className="inline-flex cursor-pointer list-none items-center gap-1 rounded hover:text-pearl nimbus-focus">
             <Info className="h-3 w-3" aria-hidden="true" /> Why this order
           </summary>
@@ -156,17 +154,17 @@ export function StreamList({
   return (
     <section id="title-streams" aria-label="Streams" className="scroll-mt-6 space-y-3">
       <div className="flex items-center justify-between gap-3">
-        <h3 className="font-display text-base font-semibold text-pearl">
+        <h3 className="text-sm font-medium text-pearl">
           {heading}
-          {data && ` (${playable.length})`}
+          {data && <span className="ml-1 text-xs font-normal tabular-nums text-muted"> {playable.length}</span>}
         </h3>
-        <Link to="/addons" className="rounded text-xs font-medium text-celeste hover:underline nimbus-focus">
-          Manage Extensions
+        <Link to="/addons" className="rounded text-xs font-medium text-muted hover:text-pearl hover:underline nimbus-focus">
+          Manage extensions
         </Link>
       </div>
 
       {canResume && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 text-sm text-mist nimbus-glass">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg px-3 py-2 text-[13px] text-mist nimbus-glass">
           <span>
             {fromStart ? 'Starting from the beginning' : <>Resuming from <strong className="tabular-nums text-pearl">{fmtTime(progress!.positionMs)}</strong></>}
           </span>
@@ -182,13 +180,13 @@ export function StreamList({
       )}
 
       {loading && (
-        <div className="flex items-center gap-3 rounded-xl p-5 text-sm text-muted nimbus-glass">
+        <div className="flex items-center gap-3 rounded-lg p-4 text-[13px] text-muted nimbus-glass">
           <Spinner small /> Asking your extensions… slow ones can take up to 40 seconds.
         </div>
       )}
       {error && <ErrorNotice error={error} onRetry={onRetry} />}
       {data?.failures.map((f) => (
-        <div key={f.providerId} className="flex items-start gap-3 rounded-xl border border-warn/25 bg-warn/[0.08] p-3.5 text-sm text-mist">
+        <div key={f.providerId} className="flex items-start gap-3 rounded-lg border border-warn/25 bg-warn/[0.08] p-3 text-sm text-mist">
           <AlertTriangle className="mt-0.5 h-4 w-4 flex-none text-warn" aria-hidden="true" />
           <span>
             <strong className="text-pearl">{f.providerName}: </strong>
@@ -197,12 +195,12 @@ export function StreamList({
         </div>
       ))}
       {data && data.streams.length === 0 && (
-        <div className="rounded-xl p-5 text-sm text-muted nimbus-glass">
+        <div className="rounded-lg p-4 text-[13px] text-muted nimbus-glass">
           None of your extensions returned a stream for this. Extensions that only provide catalogs (like Cinemeta) don't supply streams.
         </div>
       )}
       {playable.length > 0 && (
-        <div className="space-y-2.5">
+        <div className="divide-y divide-white/[0.06] rounded-lg nimbus-glass">
           {playable.map((r, i) => (
             <StreamRow key={r.id} r={r} best={i === 0} busy={busy === r.id} onPlay={() => onPlay(r.id)} />
           ))}
@@ -220,7 +218,7 @@ export function StreamList({
             Can't play here ({other.length})
           </button>
           {showOther && (
-            <div className="space-y-2.5">
+            <div className="divide-y divide-white/[0.06] rounded-lg nimbus-glass">
               {other.map((r) => (
                 <StreamRow key={r.id} r={r} best={false} busy={false} onPlay={() => {}} />
               ))}

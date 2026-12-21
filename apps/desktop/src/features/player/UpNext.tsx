@@ -19,7 +19,8 @@ function showAt(durationMs: number): number {
   return durationMs > 10 * 60_000 ? 40 : 20
 }
 
-export function UpNext({ view, className = '' }: { view: PlayerView; className?: string }) {
+/** `suspended` (a panel is open over it) hides the card and holds the countdown without forgetting a Cancel. */
+export function UpNext({ view, suspended = false, className = '' }: { view: PlayerView; suspended?: boolean; className?: string }) {
   const { settings } = useSettings()
   const { play } = usePlayerActions()
   const toast = useToast()
@@ -53,10 +54,10 @@ export function UpNext({ view, className = '' }: { view: PlayerView; className?:
     if (!np || !next || busy) return
     setBusy(true)
     try {
-      if ((await startNextEpisode(np, play)) === 'none') {
-        toast('error', 'No playable source for the next episode')
-        setDismissedFor(currentVideo)
-      }
+      const result = await startNextEpisode(np, play)
+      if (result === 'none') toast('error', 'No playable source for the next episode')
+      // `failed` has already been explained by the player; either way, don't try again on our own.
+      if (result !== 'started') setDismissedFor(currentVideo)
     } catch (e) {
       toast('error', isAppError(e) ? e.message : 'Could not start the next episode')
       setDismissedFor(currentVideo)
@@ -73,24 +74,25 @@ export function UpNext({ view, className = '' }: { view: PlayerView; className?:
 
   const left = countdown.video === currentVideo ? countdown.left : COUNTDOWN_S
   useEffect(() => {
-    if (!visible || busy || paused) return
+    if (!visible || busy || paused || suspended) return
     const t = window.setInterval(
       () => setCountdown((c) => (c.video === currentVideo ? { video: c.video, left: c.left - 1 } : { video: currentVideo, left: COUNTDOWN_S - 1 })),
       1000,
     )
     return () => window.clearInterval(t)
-  }, [visible, busy, paused, currentVideo])
+  }, [visible, busy, paused, suspended, currentVideo])
 
   // Countdown finished, or the episode is about to end before it could. Some streams stop a few seconds before their
   // stated length, so reaching "ended" counts as well.
   const nearEnd = remainingS <= 2
   const endedEarly = !!settings?.autoplayNext && !!next && !!currentVideo && dismissedFor !== currentVideo && s.state === 'ended'
   useEffect(() => {
-    if (!busy && ((visible && (left <= 0 || nearEnd)) || endedEarly)) playNextRef.current()
-  }, [visible, busy, left, nearEnd, endedEarly])
+    if (busy || suspended) return
+    // Pausing on the last seconds must not skip ahead.
+    if ((visible && !paused && (left <= 0 || nearEnd)) || endedEarly) playNextRef.current()
+  }, [visible, busy, suspended, paused, left, nearEnd, endedEarly])
 
-
-  if (!visible || !next) return null
+  if (!visible || !next || suspended) return null
   const label = episodeLabel(next.season, next.episode)
   return (
     <div
@@ -98,20 +100,20 @@ export function UpNext({ view, className = '' }: { view: PlayerView; className?:
       aria-label="Up next"
       onClick={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
-      className={`w-80 overflow-hidden rounded-[18px] p-4 nimbus-glass-elevated animate-[nimbus-rise_240ms_ease-out] ${className}`}
+      className={`w-80 overflow-hidden rounded-xl p-4 nimbus-glass-elevated animate-rise ${className}`}
     >
-      <div className="text-[11px] font-semibold uppercase tracking-wider text-celeste-soft">Up next{s.state === 'paused' ? '' : ` in ${Math.max(0, left)}s`}</div>
-      <div className="mt-1 truncate font-display text-sm font-bold text-pearl">
+      <div className="text-xs text-muted">Up next{s.state === 'paused' ? '' : ` in ${Math.max(0, left)}s`}</div>
+      <div className="mt-1 truncate text-sm font-medium text-pearl">
         {label ? `${label} · ` : ''}
         {next.title}
       </div>
       <div className="truncate text-xs text-muted">{np?.summary.name}</div>
-      <div className="mt-3 h-1 overflow-hidden rounded-full bg-white/15">
-        <span className="block h-full bg-celeste transition-[width] duration-1000 ease-linear" style={{ width: `${((COUNTDOWN_S - left) / COUNTDOWN_S) * 100}%` }} />
+      <div className="mt-3 h-0.5 overflow-hidden bg-white/15">
+        <span className="block h-full origin-left bg-accent transition-transform duration-1000 ease-linear" style={{ transform: `scaleX(${(COUNTDOWN_S - left) / COUNTDOWN_S})` }} />
       </div>
       <div className="mt-3 flex items-center gap-2">
         <button type="button" className={BTN_PRIMARY_SM} onClick={playNext} disabled={busy}>
-          {busy ? <Spinner small /> : <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />} Play now
+          {busy ? <Spinner small /> : <Play className="h-4 w-4 fill-current" aria-hidden="true" />} Play now
         </button>
         <button type="button" className={BTN_GHOST_SM} onClick={() => setDismissedFor(currentVideo)} disabled={busy}>
           Cancel

@@ -11,15 +11,15 @@ import { PBTN, PBTN_ON, PICON, SeekBar, SkipTenIcon, VolumeControl } from './par
 
 export type PlayerPanel = 'episodes' | 'info' | 'sources' | 'cast' | 'tracks' | null
 
-/** Live channels without a known length show LIVE instead of a clock and a seek bar. */
+/** Live channels without a known length show “Live” instead of a clock and a seek bar. */
 export const isLiveNow = (np: NowPlayingInfo, s: PlayerSnapshot) => isLiveType(np.summary.mediaType) && s.durationMs <= 0
 
 /** Centered title with the episode, source and extension under it. */
 export function PlayerTitle({ np, className = '' }: { np: NowPlayingInfo; className?: string }) {
   return (
     <div className={`min-w-0 flex-1 px-2 text-center ${className}`}>
-      <h1 className="truncate font-display text-base font-bold text-pearl drop-shadow-[0_1px_10px_rgba(0,0,0,0.5)] sm:text-lg">{np.summary.name}</h1>
-      <p className="mt-0.5 truncate text-xs tabular-nums text-mist/80">{[np.videoTitle, np.streamLabel, np.providerName].filter(Boolean).join(' · ')}</p>
+      <h1 className="truncate text-sm font-medium text-pearl">{np.summary.name}</h1>
+      <p className="truncate text-xs tabular-nums text-mist">{[np.videoTitle, np.streamLabel, np.providerName].filter(Boolean).join(' · ')}</p>
     </div>
   )
 }
@@ -47,7 +47,7 @@ export function ControlBar({ s, np, fail, next, panel, onPanel, status, extra, c
     <>
       {!live && <SeekBar s={s} />}
       <div className="flex items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2.5">
+        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
           <button type="button" className={PBTN} onClick={() => togglePause(s).catch(fail)} aria-label={paused ? 'Play' : 'Pause'} title={paused ? 'Play (Space)' : 'Pause (Space)'}>
             {paused ? <Play className="ml-0.5 h-5 w-5 fill-pearl" aria-hidden="true" /> : <Pause className="h-5 w-5 fill-pearl" aria-hidden="true" />}
           </button>
@@ -70,8 +70,8 @@ export function ControlBar({ s, np, fail, next, panel, onPanel, status, extra, c
             <VolumeControl volume={s.volume} muted={s.muted} showValue={showValue} fail={fail} />
           </div>
           {live ? (
-            <span className="ml-2 inline-flex items-center gap-1.5 text-xs font-semibold text-[#FF4D4D]">
-              <Radio className="h-3.5 w-3.5" aria-hidden="true" /> LIVE
+            <span className="ml-2 inline-flex items-center gap-1.5 text-xs font-medium text-live">
+              <Radio className="h-4 w-4" aria-hidden="true" /> Live
             </span>
           ) : (
             <span className="ml-2 whitespace-nowrap text-xs font-medium tabular-nums text-mist">

@@ -5,7 +5,7 @@ import { Spinner } from '../../components/ui'
 import { BTN_GLASS_SM, CHIP, CHIP_IDLE, CHIP_ON } from '../../components/glass'
 import { catalogKey } from './useCatalog'
 
-/** Which add-on catalog to browse, as the design's glass select. */
+/** Which add-on catalog to browse, as a select. */
 export function CatalogSelect({
   catalogs,
   value,
@@ -25,7 +25,7 @@ export function CatalogSelect({
           const x = catalogs.find((c) => catalogKey(c) === e.target.value)
           if (x) onChange(x)
         }}
-        className="max-w-[min(360px,70vw)] cursor-pointer appearance-none truncate rounded-xl bg-[#0d1018] py-2 pl-3 pr-9 text-xs font-medium text-pearl nimbus-glass nimbus-focus"
+        className="max-w-[min(360px,70vw)] h-8 cursor-pointer appearance-none truncate rounded-lg border border-white/[0.08] bg-well pl-3 pr-9 text-[13px] text-pearl transition-colors hover:border-white/15 nimbus-focus"
       >
         {catalogs.map((x) => (
           <option key={catalogKey(x)} value={catalogKey(x)}>
@@ -42,7 +42,7 @@ export function CatalogSelect({
 export function GenreChips({ selected, genre, onChange }: { selected: DiscoverCatalog | undefined; genre: string | null; onChange: (g: string | null) => void }) {
   if (!selected || selected.catalog.genres.length === 0) return null
   return (
-    <div role="group" aria-label="Genre" className="flex flex-wrap items-center gap-2">
+    <div role="group" aria-label="Genre" className="flex flex-wrap items-center gap-1.5">
       {!selected.catalog.genreRequired && (
         <button type="button" data-nav aria-pressed={!genre} className={`${CHIP} ${!genre ? CHIP_ON : CHIP_IDLE}`} onClick={() => onChange(null)}>
           All

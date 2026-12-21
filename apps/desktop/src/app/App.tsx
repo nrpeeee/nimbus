@@ -1,11 +1,12 @@
 import { Component, Suspense, lazy, memo, useEffect, useRef, type ReactNode } from 'react'
-import { HashRouter, Route, Routes, useLocation, useNavigate, type Location } from 'react-router-dom'
+import { HashRouter, Navigate, Route, Routes, useLocation, useNavigate, type Location } from 'react-router-dom'
 import { SkipLink } from '../components/a11y'
 import { AppProviders, useAsync, usePlaybackSession } from './state'
 import { ProfileGate } from './profiles'
 import { api } from '../services/api'
 import { CommandPalette } from '../components/CommandPalette'
 import { NavRail } from '../components/NavRail'
+import { BTN_PRIMARY_SM } from '../components/glass'
 import { TopActions } from '../components/TopActions'
 import { useSpatialNav } from './spatialNav'
 import { titleHref } from '../services/format'
@@ -65,12 +66,12 @@ class RouteBoundary extends Component<{ resetKey: string; children: ReactNode },
   render() {
     if (!this.state.error) return this.props.children
     return (
-      <div role="alert" className="mt-6 max-w-[560px] rounded-2xl p-8 nimbus-glass">
-        <h1 className="font-display text-2xl font-bold text-pearl">This page hit a problem</h1>
+      <div role="alert" className="max-w-[560px] rounded-xl p-6 nimbus-glass">
+        <h1 className="text-base font-medium text-pearl">This page hit a problem</h1>
         <p className="mb-5 mt-2 text-sm text-muted">{this.state.error.message || 'Something went wrong while drawing this page.'}</p>
         <button
           type="button"
-          className="cursor-pointer rounded-xl bg-pearl px-4 py-2 text-sm font-semibold text-canvas transition-colors hover:bg-white nimbus-focus"
+          className={BTN_PRIMARY_SM}
           onClick={() => this.setState({ error: null })}
         >
           Try again
@@ -79,6 +80,9 @@ class RouteBoundary extends Component<{ resetKey: string; children: ReactNode },
     )
   }
 }
+
+// A constant, so the memoized routes don't re-render on every position update over a deep-linked title.
+const HOME: Location = { pathname: '/', search: '', hash: '', state: null, key: 'home' }
 
 // Pages don't depend on the player: keep them out of the re-render that every position update (about twice a
 // second while playing) triggers here.
@@ -97,6 +101,7 @@ const RoutesView = memo(function RoutesView({ location }: { location: Location }
         <Route path="/addons" element={<AddonsPage />} />
         <Route path="/player" element={<PlayerPage />} />
         <Route path="/settings" element={<SettingsPage />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </Suspense>
   )
@@ -119,11 +124,16 @@ function Shell() {
   // is open, return to the title that was playing.
   const nav = useNavigate()
   const lastTitle = useRef<string | null>(null)
-  if (np) lastTitle.current = titleHref(np.summary.mediaType, np.summary.id, np.summary.providerId)
   useEffect(() => {
-    if (loaded && !np && loc.pathname === '/player' && lastTitle.current) {
-      const to = lastTitle.current
-      lastTitle.current = null
+    if (np) {
+      lastTitle.current = titleHref(np.summary.mediaType, np.summary.id, np.summary.providerId)
+      return
+    }
+    if (!loaded) return
+    const to = lastTitle.current
+    // Forgotten wherever playback ended, so a later visit to /player doesn't jump to an old title.
+    lastTitle.current = null
+    if (loc.pathname === '/player' && to) {
       if (engine.data?.embedded) api.fullscreen(false).catch(() => {})
       nav(to, { replace: true })
     }
@@ -133,7 +143,7 @@ function Shell() {
   const titleOpen = loc.pathname.startsWith('/title/')
   const under = useRef<Location | null>(null)
   if (!titleOpen && loc.pathname !== '/player') under.current = loc
-  const page: Location = titleOpen ? (under.current ?? { ...loc, pathname: '/', search: '', hash: '', state: null, key: 'home' }) : loc
+  const page: Location = titleOpen ? (under.current ?? HOME) : loc
 
   const content = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -141,7 +151,7 @@ function Shell() {
   }, [page.pathname])
   useSpatialNav()
   const home = page.pathname === '/'
-  // Home and the player page run their artwork to the top, under the floating top actions.
+  // Home and the player page run their artwork right up to the title bar.
   const overlayTop = home || page.pathname === '/player'
   if (videoMode) {
     // The media keys and Ctrl+K keep working over the video.
@@ -158,15 +168,15 @@ function Shell() {
       <SkipLink target="content" />
       <NavRail engine={engine.data} />
       <main className="flex h-full min-h-0 flex-col bg-canvas pl-[var(--rail-w)]">
+        <TopActions overlay={overlayTop} />
         <div
           ref={content}
           id="content"
           tabIndex={-1}
-          className={`relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden scroll-smooth pb-28 focus:outline-none ${
-            `pl-5 pr-5 lg:pr-10 ${page.pathname === '/player' ? 'pt-0' : 'pt-4'}`
-          } ${home ? 'bg-[linear-gradient(180deg,var(--bg-tint)_0,var(--bg-tint)_660px,var(--color-canvas)_1200px)] bg-local' : ''}`}
+          className={`relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden scroll-smooth px-6 pb-20 pt-6 focus:outline-none ${
+            home ? 'bg-[linear-gradient(180deg,var(--bg-tint)_0,var(--bg-tint)_360px,var(--color-canvas)_760px)] bg-local' : ''
+          }`}
         >
-          <TopActions overlay={overlayTop} />
           <RouteBoundary resetKey={page.pathname}>
             <RoutesView location={page} />
           </RouteBoundary>

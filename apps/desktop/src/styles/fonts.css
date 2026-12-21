@@ -1,6 +1,6 @@
-/* The new design's type, bundled with the app (public/fonts, SIL Open Font License; see public/fonts/OFL.txt) so it
+/* The type, bundled with the app (public/fonts, SIL Open Font License; see public/fonts/OFL.txt) so it
    looks the same on Windows, Linux and in the browser, with no network fetch (the CSP only allows 'self').
-   Plus Jakarta Sans and Outfit are variable fonts covering every weight the UI uses. */
+   Plus Jakarta Sans is a variable font covering every weight the UI uses. */
 @font-face {
   font-family: 'Plus Jakarta Sans';
   font-style: normal;
@@ -16,13 +16,6 @@
   font-display: swap;
   src: url('/fonts/PlusJakartaSans-latin-ext.woff2') format('woff2');
   unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
-}
-@font-face {
-  font-family: 'Outfit';
-  font-style: normal;
-  font-weight: 100 900;
-  font-display: swap;
-  src: url('/fonts/Outfit-latin.woff2') format('woff2');
 }
 @font-face {
   font-family: 'JetBrains Mono';

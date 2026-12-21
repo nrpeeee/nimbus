@@ -58,7 +58,7 @@ export function CastPicker({ np, positionMs, onClose, fail, controlsProps, class
       <div className="space-y-1.5">
         {devices.map((d) => (
           <Option key={d.id} onClick={() => pick(d)} disabled={!!busy && busy !== d.id} aside={busy === d.id ? <Spinner small /> : undefined}>
-            <span className="block text-xs font-semibold text-pearl">{d.friendlyName}</span>
+            <span className="block text-xs font-medium text-pearl">{d.friendlyName}</span>
             <span className="block truncate text-[11px] text-muted">{d.modelName}</span>
           </Option>
         ))}
@@ -88,7 +88,7 @@ function Controls({ active, fail, controlsProps, onClose, className }: {
         <button type="button" className={PBTN} onClick={() => run(castService.seek(Math.max(0, (s?.currentTime ?? 0) - 10)))} aria-label="Back 10 seconds">
           <SkipTenIcon direction="back" />
         </button>
-        <button type="button" className={`${PBTN} h-11 w-11 rounded-full bg-pearl !text-canvas hover:bg-white`} onClick={() => run(playing ? castService.pause() : castService.play())} aria-label={playing ? 'Pause' : 'Play'}>
+        <button type="button" className={`${PBTN} h-9 w-9 rounded-full bg-pearl !text-canvas hover:bg-white`} onClick={() => run(playing ? castService.pause() : castService.play())} aria-label={playing ? 'Pause' : 'Play'}>
           {playing ? <Pause className="h-5 w-5 fill-current" aria-hidden="true" /> : <Play className="ml-0.5 h-5 w-5 fill-current" aria-hidden="true" />}
         </button>
         <button type="button" className={PBTN} onClick={() => run(castService.seek((s?.currentTime ?? 0) + 10))} aria-label="Forward 10 seconds">
@@ -115,7 +115,7 @@ function Controls({ active, fail, controlsProps, onClose, className }: {
         <button type="button" className={BTN_GLASS_SM} onClick={() => { void stopCasting(true); onClose() }}>Play here instead</button>
         <button
           type="button"
-          className="inline-flex cursor-pointer items-center rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-2 text-xs font-semibold text-danger transition-colors hover:bg-danger/20 nimbus-focus"
+          className="inline-flex h-8 cursor-pointer items-center rounded-lg border border-danger/40 bg-danger/10 px-3 text-[13px] font-medium text-danger transition-colors hover:bg-danger/20 nimbus-focus"
           onClick={() => { void stopCasting(false); onClose() }}
         >
           Stop casting

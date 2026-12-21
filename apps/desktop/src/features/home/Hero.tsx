@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Bookmark, Check, Info, Pause, Play, Radio } from 'lucide-react'
-import { titleHref, typeLabel } from '../../services/format'
+import { isLiveType, playHref, titleHref, typeLabel } from '../../services/format'
 import type { MediaSummary } from '../../services/types'
 import { detailsKey, getDetails, useDetails } from '../../services/detailsCache'
 import { artUrl, preloadArtwork, useArtwork } from '../../services/artwork'
@@ -43,7 +43,7 @@ function useOverlayOpen() {
 }
 
 /**
- * The design's hero marquee: a rounded full-width showcase that rotates through a few featured titles, crossfading
+ * The hero: artwork from edge to edge under the title bar that rotates through a few featured titles, crossfading
  * their backdrops and tinting the page with each one's color. Rotation pauses while the pointer or keyboard focus is
  * on it, while it is mostly scrolled out of view, while the window is hidden, while a dialog is open, and by default
  * when the system asks for reduced motion; the pause button and the selector give manual control.
@@ -149,7 +149,7 @@ export function Hero({
   }, [running, at, count])
 
   if (!item) return null
-  const live = item.mediaType === 'tv' || item.mediaType === 'channel'
+  const live = isLiveType(item.mediaType)
   // Only what the add-on gave: year, rating, runtime and up to two genres.
   const meta = [
     item.releaseInfo?.trim(),
@@ -167,7 +167,7 @@ export function Hero({
       ref={section}
       aria-roledescription="carousel"
       aria-label="Featured"
-      className="relative isolate w-full overflow-hidden rounded-[22px] border border-white/[0.08] bg-canvas"
+      className="relative isolate -mx-6 -mt-6 overflow-hidden bg-canvas"
       onMouseEnter={() => setEngaged(true)}
       onMouseLeave={() => setEngaged(false)}
       onFocus={() => setEngaged(true)}
@@ -183,13 +183,13 @@ export function Hero({
             <div
               key={src}
               className={`absolute inset-0 scale-[1.03] bg-cover bg-[50%_22%] ${
-                first ? (enter ? 'animate-[nimbus-zoom-in_1.2s_cubic-bezier(.2,.7,.2,1)_both]' : '') : 'animate-[nimbus-fade_1.1s_ease_both]'
+                first ? (enter ? 'animate-[nimbus-fade_.5s_ease_both]' : '') : 'animate-[nimbus-fade_1.1s_ease_both]'
               }`}
               style={{ backgroundImage: `url("${artUrl(src).replace(/["\\]/g, encodeURIComponent)}")` }}
             />
           )
         })}
-        {/* The design's obsidian masks, in the page's ambient tint so the wash has no seams */}
+        {/* Scrims for the text, in the page's ambient tint so the wash has no seams */}
         <div className="absolute inset-0 bg-gradient-to-r from-[var(--bg-tint)] via-[color-mix(in_srgb,var(--bg-tint)_75%,transparent)] to-transparent" />
         <div className="absolute inset-0 bg-gradient-to-t from-[var(--bg-tint)] via-[color-mix(in_srgb,var(--bg-tint)_30%,transparent)] to-transparent" />
       </div>
@@ -199,46 +199,46 @@ export function Hero({
         role="group"
         aria-roledescription="slide"
         aria-label={count > 1 ? `${at + 1} of ${count}: ${item.name}` : item.name}
-        className={`relative flex min-h-[470px] max-w-2xl flex-col justify-end px-6 pb-16 pt-24 sm:px-10 lg:min-h-[540px] lg:px-14 ${
+        className={`relative flex min-h-[360px] max-w-2xl flex-col justify-end px-6 pb-8 pt-12 ${
           key !== firstKey.current
-            ? 'animate-[nimbus-rise_.7s_cubic-bezier(.2,.7,.2,1)_both]'
+            ? 'animate-enter'
             : enter
-              ? 'animate-[nimbus-rise_.6s_cubic-bezier(.2,.7,.2,1)_.1s_both]'
+              ? 'animate-enter'
               : ''
         }`}
       >
-        <div className="mb-3 flex flex-wrap items-center gap-3 text-sm font-medium">
+        <div className="mb-2 flex flex-wrap items-center gap-2 text-[13px]">
           {live ? (
-            <span className="inline-flex items-center gap-2 text-[#FF4D4D]">
+            <span className="inline-flex items-center gap-2 text-live">
               <Radio className="h-4 w-4" aria-hidden="true" />
               {typeLabel(item.mediaType)}
             </span>
           ) : (
-            <span className="text-[#F59E0B]">Featured</span>
+            <span className="text-mist">Featured</span>
           )}
           {meta.length > 0 && (
             <>
               <span aria-hidden="true" className="text-white/30">·</span>
-              <span className="tabular-nums text-muted">{meta.join(' · ')}</span>
+              <span className="tabular-nums text-mist">{meta.join(' · ')}</span>
             </>
           )}
         </div>
 
         {/* Set type, not the logo artwork: logos are composed centered, which reads as a ragged indent in this left-aligned layout. */}
-        <h1 className="mb-4 font-display text-4xl font-extrabold leading-[1.03] tracking-tight text-pearl [text-wrap:balance] sm:text-5xl lg:text-6xl">
+        <h1 className="mb-2 line-clamp-2 pb-1 text-[40px] font-semibold leading-[1.15] tracking-[-0.02em] text-pearl [text-wrap:balance]">
           {item.name}
         </h1>
 
-        {description && <p className="mb-7 line-clamp-2 max-w-xl text-sm leading-relaxed text-mist sm:text-base">{description}</p>}
+        {description && <p className="mb-5 line-clamp-2 max-w-xl text-sm text-mist">{description}</p>}
 
-        <div className="flex flex-wrap items-center gap-3">
-          <Link className={`${BTN_PRIMARY} shrink-0`} to={`${href}${item.providerId ? '&' : '?'}play=1`} data-nav>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link className={`${BTN_PRIMARY} shrink-0`} to={playHref(href)} data-nav>
             <Play className="h-4 w-4 fill-canvas" aria-hidden="true" />
-            {resume?.label ?? 'Play Now'}
+            {resume?.label ?? 'Play'}
           </Link>
           <Link className={`${BTN_GLASS} shrink-0`} to={href} data-nav>
             <Info className="h-4 w-4 text-muted" aria-hidden="true" />
-            Details & Streams
+            Details
           </Link>
           <button
             type="button"
@@ -246,16 +246,16 @@ export function Hero({
             aria-label={saved ? `Remove ${item.name} from Library` : `Add ${item.name} to Library`}
             aria-pressed={saved}
             data-nav
-            className="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl text-pearl transition-colors duration-150 nimbus-glass hover:bg-white/[0.08] nimbus-focus"
+            className={`${BTN_GLASS} w-9 shrink-0 px-0!`}
           >
-            {saved ? <Check className="h-4 w-4 text-celeste" aria-hidden="true" /> : <Bookmark className="h-4 w-4 text-muted" aria-hidden="true" />}
+            {saved ? <Check className="h-4 w-4 text-accent" aria-hidden="true" /> : <Bookmark className="h-4 w-4 text-muted" aria-hidden="true" />}
           </button>
         </div>
       </div>
 
       {/* Selector (bottom right): which featured title, how long until the next, and pause */}
       {count > 1 && (
-        <div role="group" aria-label="Featured titles" className="absolute bottom-6 right-6 z-20 flex items-center gap-1 rounded-xl px-2 py-1 nimbus-glass">
+        <div role="group" aria-label="Featured titles" className="absolute bottom-8 right-6 z-20 flex h-9 items-center gap-1 rounded-lg px-2 nimbus-glass-art">
           {items.map((it, i) => {
             const on = i === at
             return (
@@ -270,12 +270,12 @@ export function Hero({
               >
                 <span
                   aria-hidden="true"
-                  className={`relative block h-2 overflow-hidden rounded-full transition-all duration-200 ${on ? 'w-7 bg-white/25' : 'w-2 bg-white/30 group-hover/dot:bg-white/60'}`}
+                  className={`relative block h-1.5 overflow-hidden rounded-full transition-colors duration-150 ${on ? 'w-7 bg-white/25' : 'w-1.5 bg-white/30 group-hover/dot:bg-white/60'}`}
                 >
                   {on && (
                     <span
                       key={at}
-                      className="absolute inset-y-0 left-0 w-0 bg-pearl animate-[nimbus-fill_linear_forwards]"
+                      className="absolute inset-0 origin-left bg-pearl animate-[nimbus-fill_linear_forwards]"
                       style={{ animationDuration: `${ROTATE_MS}ms`, animationPlayState: running ? 'running' : 'paused' }}
                     />
                   )}

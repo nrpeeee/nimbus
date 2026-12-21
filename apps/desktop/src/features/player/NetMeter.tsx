@@ -16,13 +16,13 @@ export function NetMeter({ s, always = true }: { s: PlayerSnapshot; always?: boo
   const speed = bytes < 1000 ? 'idle' : `${mbit >= 10 ? mbit.toFixed(0) : mbit.toFixed(1)} Mbit/s`
   return (
     <div
-      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-medium tabular-nums ${
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-1 text-[11px] font-medium tabular-nums ${
         low ? 'border-warn/40 bg-warn/10 text-warn' : 'border-white/10 bg-white/[0.05] text-mist'
       }`}
       title="Download speed from the stream's server, and how much video is already buffered ahead. Idle means the buffer is full enough that nothing is being fetched."
       aria-label={`Download ${speed}, ${Math.round(buffered)} seconds buffered`}
     >
-      <Wifi className="h-3.5 w-3.5" aria-hidden="true" />
+      <Wifi className="h-4 w-4" aria-hidden="true" />
       <span>{speed}</span>
       <span className="opacity-50">·</span>
       <span>{buffered < 1 ? '<1s' : `${Math.round(buffered)}s`} buffered</span>

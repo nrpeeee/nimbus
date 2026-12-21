@@ -1,8 +1,8 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertTriangle, ChevronLeft, ChevronRight, Info, Play, Radio, RefreshCw, Star, X } from 'lucide-react'
-import type { AppError, MediaSummary, MediaType, PosterShape } from '../services/types'
-import { pct, titleHref, typeLabel } from '../services/format'
+import type { AppError, MediaSummary, PosterShape } from '../services/types'
+import { isLiveType, pct, titleHref, typeLabel } from '../services/format'
 import { NimbusLogo } from './NimbusLogo'
 import { artUrl, loadedImages, rememberLoaded } from '../services/artwork'
 import { BTN_GLASS_SM, BTN_ICON, SECTION_TITLE } from './glass'
@@ -14,7 +14,7 @@ export function Spinner({ small }: { small?: boolean }) {
     <span
       role="status"
       aria-label="Loading"
-      className={`inline-block animate-spin rounded-full border-2 border-white/15 border-t-celeste ${small ? 'h-4 w-4' : 'h-7 w-7'}`}
+      className={`inline-block animate-spin rounded-full border-2 border-white/15 border-t-accent ${small ? 'h-4 w-4' : 'h-7 w-7'}`}
     />
   )
 }
@@ -28,7 +28,7 @@ export function Loading() {
 }
 
 const NOTICE_TONE = {
-  info: { box: 'nimbus-glass', icon: 'text-celeste' },
+  info: { box: 'nimbus-glass', icon: 'text-accent' },
   warn: { box: 'border border-warn/25 bg-warn/[0.08]', icon: 'text-warn' },
   error: { box: 'border border-danger/30 bg-danger/[0.08]', icon: 'text-danger' },
 } as const
@@ -37,10 +37,10 @@ export function Notice({ kind = 'info', title, children, actions }: { kind?: 'in
   const I = kind === 'info' ? Info : AlertTriangle
   const tone = NOTICE_TONE[kind]
   return (
-    <div className={`flex gap-3 rounded-2xl p-4 text-sm text-mist ${tone.box}`} role={kind === 'error' ? 'alert' : undefined}>
+    <div className={`flex gap-3 rounded-xl p-4 text-sm text-mist ${tone.box}`} role={kind === 'error' ? 'alert' : undefined}>
       <I className={`mt-0.5 h-4 w-4 flex-none ${tone.icon}`} aria-hidden="true" />
       <div className="min-w-0 flex-1">
-        {title && <strong className="mb-0.5 block font-semibold text-pearl">{title}</strong>}
+        {title && <strong className="mb-0.5 block font-medium text-pearl">{title}</strong>}
         {children}
         {actions && <div className="mt-3 flex flex-wrap gap-2">{actions}</div>}
       </div>
@@ -56,7 +56,7 @@ export function ErrorNotice({ error, onRetry }: { error: AppError; onRetry?: () 
       actions={
         onRetry && (
           <button type="button" className={BTN_GLASS_SM} onClick={onRetry}>
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            <RefreshCw className="h-4 w-4" aria-hidden="true" />
             Try again
           </button>
         )
@@ -67,12 +67,12 @@ export function ErrorNotice({ error, onRetry }: { error: AppError; onRetry?: () 
   )
 }
 
-/** The design's empty state: a glass panel with a short headline, a line of help and an optional action. */
+/** The empty state: a panel with a short headline, a line of help and an optional action. */
 export function Empty({ title, children, action, icon }: { title: string; children?: ReactNode; action?: ReactNode; icon?: ReactNode }) {
   return (
-    <div className="flex flex-col items-center rounded-[18px] p-10 text-center nimbus-glass">
-      <div className="mb-3">{icon ?? <NimbusLogo size={48} decorative />}</div>
-      <h2 className="font-display text-lg font-semibold text-pearl">{title}</h2>
+    <div className="flex flex-col items-center rounded-xl px-6 py-10 text-center nimbus-glass">
+      <div className="mb-3">{icon ?? <NimbusLogo size={32} decorative />}</div>
+      <h2 className="text-lg font-medium text-pearl">{title}</h2>
       {children && <p className="mt-1.5 max-w-md text-sm text-muted">{children}</p>}
       {action && <div className="mt-5">{action}</div>}
     </div>
@@ -81,20 +81,8 @@ export function Empty({ title, children, action, icon }: { title: string; childr
 
 /* ───────── artwork ───────── */
 
-const FALLBACK_PALETTES = [
-  { a: '#0E1726', b: '#1E140B', glow: '#F59E0B', shape: 'rings' },
-  { a: '#0F172A', b: '#1E1B4B', glow: '#F97316', shape: 'waves' },
-  { a: '#16140E', b: '#0B1A16', glow: '#D97706', shape: 'horizon' },
-  { a: '#091524', b: '#161124', glow: '#38BDF8', shape: 'rings' },
-  { a: '#0B101B', b: '#15192B', glow: '#6E8BFF', shape: 'monolith' },
-  { a: '#091B17', b: '#1A180D', glow: '#10B981', shape: 'horizon' },
-  { a: '#0D1326', b: '#191C30', glow: '#6E8BFF', shape: 'rings' },
-  { a: '#1B0D16', b: '#0E1424', glow: '#F43F5E', shape: 'monolith' },
-  { a: '#0B1120', b: '#1C142B', glow: '#6E8BFF', shape: 'waves' },
-  { a: '#101324', b: '#1D1836', glow: '#818CF8', shape: 'monolith' },
-  { a: '#091826', b: '#0F2536', glow: '#38BDF8', shape: 'rings' },
-  { a: '#0A1A17', b: '#13212E', glow: '#34D399', shape: 'horizon' },
-] as const
+/** Dark, low-chroma cover tones: a page of missing artwork stays quiet, and neighbours still tell apart. */
+const FALLBACK_TONES = ['#2b2723', '#23282b', '#2a2427', '#25291f', '#22262e', '#2d2622', '#1f2a29', '#29252d'] as const
 
 function hash(s: string) {
   let h = 2166136261
@@ -102,58 +90,13 @@ function hash(s: string) {
   return h >>> 0
 }
 
-/** Drawn cover for a title with no artwork (or art that fails to load): one of the design's palettes, picked from the title. */
+/** Plain cover for a title with no artwork (or art that fails to load): a tone picked from the title, and its name. */
 export function ArtFallback({ seed, label }: { seed: string; label?: string }) {
-  const p = FALLBACK_PALETTES[hash(seed) % FALLBACK_PALETTES.length]!
-  const id = useId().replace(/[^a-zA-Z0-9_-]/g, '')
+  const tone = FALLBACK_TONES[hash(seed) % FALLBACK_TONES.length]!
   return (
-    <div className="absolute inset-0 overflow-hidden bg-canvas" aria-hidden="true">
-      <svg viewBox="0 0 400 600" preserveAspectRatio="xMidYMid slice" className="h-full w-full">
-        <defs>
-          <linearGradient id={`bg-${id}`} x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor={p.a} />
-            <stop offset="100%" stopColor={p.b} />
-          </linearGradient>
-          <radialGradient id={`glow-${id}`} cx="50%" cy="38%" r="55%">
-            <stop offset="0%" stopColor={p.glow} stopOpacity="0.52" />
-            <stop offset="55%" stopColor={p.glow} stopOpacity="0.14" />
-            <stop offset="100%" stopColor="#090A0F" stopOpacity="0" />
-          </radialGradient>
-        </defs>
-        <rect width="400" height="600" fill={`url(#bg-${id})`} />
-        <rect width="400" height="600" fill={`url(#glow-${id})`} />
-        {p.shape === 'rings' && (
-          <g opacity="0.55" stroke={p.glow} fill="none">
-            <circle cx="200" cy="220" r="115" strokeWidth="1.5" />
-            <ellipse cx="200" cy="220" rx="185" ry="48" transform="rotate(-18 200 220)" strokeWidth="2" />
-            <circle cx="200" cy="220" r="64" fill={p.glow} fillOpacity="0.14" strokeWidth="1" />
-          </g>
-        )}
-        {p.shape === 'monolith' && (
-          <g opacity="0.65">
-            <rect x="148" y="95" width="104" height="270" rx="4" fill="#090A0F" stroke={p.glow} strokeOpacity="0.45" />
-            <line x1="200" y1="60" x2="200" y2="410" stroke={p.glow} strokeOpacity="0.35" strokeWidth="1" />
-            <circle cx="200" cy="180" r="24" fill={p.glow} fillOpacity="0.32" />
-          </g>
-        )}
-        {p.shape === 'waves' && (
-          <g opacity="0.5" fill="none" stroke={p.glow} strokeWidth="1.5">
-            <path d="M-20 210 Q 100 140 200 210 T 420 210" />
-            <path d="M-20 250 Q 100 180 200 250 T 420 250" strokeOpacity="0.7" />
-            <path d="M-20 290 Q 100 220 200 290 T 420 290" strokeOpacity="0.4" />
-            <circle cx="260" cy="145" r="36" fill={p.glow} fillOpacity="0.22" stroke="none" />
-          </g>
-        )}
-        {p.shape === 'horizon' && (
-          <g opacity="0.6">
-            <circle cx="200" cy="215" r="78" fill={p.glow} fillOpacity="0.25" />
-            <path d="M0 320 L115 245 L210 295 L305 225 L400 305 L400 600 L0 600 Z" fill="#090A0F" fillOpacity="0.82" />
-            <path d="M0 355 L140 290 L265 340 L400 280 L400 600 L0 600 Z" fill="#090A0F" fillOpacity="0.92" />
-          </g>
-        )}
-      </svg>
+    <div className="absolute inset-0 overflow-hidden" style={{ background: tone }} aria-hidden="true">
       {label && (
-        <span className="absolute inset-x-3 top-1/2 -translate-y-1/2 text-center font-display text-sm font-semibold text-pearl/85 [text-wrap:balance]">
+        <span className="absolute inset-x-3 top-1/2 -translate-y-1/2 text-center text-sm font-medium text-mist [text-wrap:balance]">
           {label}
         </span>
       )}
@@ -189,11 +132,13 @@ export function Art({
   // The address that failed, rather than a flag: a new address is not broken, with no reset pass after the render.
   const [brokenSrc, setBrokenSrc] = useState<string | null>(null)
   const broken = !!src && brokenSrc === src
-  const [loaded, setLoaded] = useState(() => !!src && loadedImages.has(src))
+  // Also by address: a new one starts faded out on its very first frame.
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null)
+  const loaded = !!src && (loadedSrc === src || loadedImages.has(src))
   const ref = useRef<HTMLImageElement>(null)
   useEffect(() => {
     // An image the browser already has can be complete before React attaches onLoad.
-    setLoaded(!!src && (loadedImages.has(src) || !!(ref.current?.complete && ref.current.naturalWidth > 0)))
+    if (src && ref.current?.complete && ref.current.naturalWidth > 0) setLoadedSrc(src)
   }, [src])
   if (!src || broken) return <ArtFallback seed={seed ?? (alt || fallback || '')} label={fallback ?? alt} />
   return (
@@ -207,7 +152,7 @@ export function Art({
       referrerPolicy="no-referrer"
       onLoad={() => {
         rememberLoaded(src)
-        setLoaded(true)
+        setLoadedSrc(src)
       }}
       onError={() => setBrokenSrc(src)}
     />
@@ -218,7 +163,7 @@ export function Art({
    Shaped like the content they stand in for, so nothing jumps when it arrives. Purely visual: the page announces
    loading to assistive tech once, through the visually hidden status text. */
 
-const SKEL = 'animate-pulse rounded-[14px] bg-white/[0.05]'
+const SKEL = 'rounded-xl bg-white/[0.05]'
 
 function LoadingStatus() {
   return <span className="sr-only" role="status">Loading</span>
@@ -227,8 +172,8 @@ function LoadingStatus() {
 export function SkeletonRow({ count = 8, wide = false, title = true }: { count?: number; wide?: boolean; title?: boolean }) {
   return (
     <section aria-hidden="true">
-      {title && <div className={`${SKEL} mb-4 h-6 w-48 rounded-lg`} />}
-      <div className="flex gap-4 overflow-hidden sm:gap-5">
+      {title && <div className={`${SKEL} mb-3 h-6 w-48 rounded-lg`} />}
+      <div className="flex gap-4 overflow-hidden">
         {Array.from({ length: count }, (_, i) => (
           <div key={i} className={`${SKEL} shrink-0 ${wide ? CARD_W.landscape : CARD_W.poster} ${CARD_ASPECT[wide ? 'landscape' : 'poster']}`} />
         ))}
@@ -239,27 +184,29 @@ export function SkeletonRow({ count = 8, wide = false, title = true }: { count?:
 
 export function SkeletonGrid({ count = 15 }: { count?: number }) {
   return (
-    <div className={GRID.poster} aria-hidden="true">
+    <div>
       <LoadingStatus />
-      {Array.from({ length: count }, (_, i) => (
-        <div key={i} className={`${SKEL} aspect-[2/3]`} />
-      ))}
+      <div className={GRID.poster} aria-hidden="true">
+        {Array.from({ length: count }, (_, i) => (
+          <div key={i} className={`${SKEL} aspect-[2/3]`} />
+        ))}
+      </div>
     </div>
   )
 }
 
 export function HomeSkeleton() {
   return (
-    <div className="space-y-10">
+    <div className="space-y-8">
       <LoadingStatus />
-      <div className="relative flex min-h-[470px] flex-col justify-end gap-4 overflow-hidden rounded-[22px] border border-white/[0.08] bg-white/[0.02] p-10 lg:min-h-[540px] lg:p-14" aria-hidden="true">
+      <div className="relative -mx-6 -mt-6 flex min-h-[360px] flex-col justify-end gap-3 overflow-hidden bg-white/[0.02] px-6 pb-8" aria-hidden="true">
         <div className={`${SKEL} h-4 w-40 rounded-md`} />
-        <div className={`${SKEL} h-14 w-[min(520px,80%)] rounded-xl`} />
+        <div className={`${SKEL} h-10 w-[min(420px,70%)] rounded-lg`} />
         <div className={`${SKEL} h-4 w-[min(560px,90%)] rounded-md`} />
         <div className={`${SKEL} h-4 w-[min(420px,70%)] rounded-md`} />
         <div className="mt-3 flex gap-3">
-          <div className={`${SKEL} h-11 w-36 rounded-xl`} />
-          <div className={`${SKEL} h-11 w-44 rounded-xl`} />
+          <div className={`${SKEL} h-9 w-24 rounded-lg`} />
+          <div className={`${SKEL} h-9 w-28 rounded-lg`} />
         </div>
       </div>
       <SkeletonRow count={4} wide />
@@ -274,20 +221,18 @@ export function HomeSkeleton() {
 export type CardShape = 'poster' | 'landscape' | 'square'
 
 const CARD_W: Record<CardShape, string> = {
-  poster: 'w-[186px] sm:w-[216px] lg:w-[238px]',
-  landscape: 'w-[290px] sm:w-[332px] lg:w-[366px]',
-  square: 'w-[186px] sm:w-[216px] lg:w-[238px]',
+  poster: 'w-[168px]',
+  landscape: 'w-[256px]',
+  square: 'w-[168px]',
 }
 const CARD_ASPECT: Record<CardShape, string> = { poster: 'aspect-[2/3]', landscape: 'aspect-video', square: 'aspect-square' }
 
 /** Grid columns for a page of cards, by shape. */
 export const GRID: Record<CardShape, string> = {
-  poster: 'grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6',
-  square: 'grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6',
-  landscape: 'grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4',
+  poster: 'grid grid-cols-[repeat(auto-fill,minmax(156px,1fr))] gap-4',
+  square: 'grid grid-cols-[repeat(auto-fill,minmax(156px,1fr))] gap-4',
+  landscape: 'grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-4',
 }
-
-const isLiveType = (t: MediaType) => t === 'tv' || t === 'channel'
 
 /** An add-on that has no rating may send 0 or NaN for it; that isn't a rating to show. */
 export const hasRating = (r: number | null | undefined): r is number => typeof r === 'number' && Number.isFinite(r) && r > 0
@@ -304,14 +249,14 @@ export function shapeOf(shape: PosterShape | undefined): CardShape {
 }
 
 /**
- * The design's media card: artwork with an obsidian scrim and the title over it. In a row it has a fixed width; in a
- * grid (`fill`) it takes the cell. Opens the title; `href` overrides that (Continue Watching resumes playback).
+ * The media card: artwork with a dark scrim and the title over it. In a row it has a fixed width; in a
+ * grid (`fill`) it takes the cell. Opens the title; `href` overrides that (Continue watching resumes playback).
  */
 export function PosterCard({
   item,
   progress,
   onRemove,
-  removeLabel = 'Remove from Continue Watching',
+  removeLabel = 'Remove from Continue watching',
   fill = false,
   shape,
   image,
@@ -324,11 +269,11 @@ export function PosterCard({
   progress?: { positionMs: number; durationMs: number }
   /** When set, a small X appears on hover/focus that calls this instead of opening the title. */
   onRemove?: () => void
-  /** What the remove button says; Continue Watching by default. */
+  /** What the remove button says; Continue watching by default. */
   removeLabel?: string
   fill?: boolean
   shape?: CardShape
-  /** Artwork to use instead of the poster (a wide still for Continue Watching). Undefined while it is being chosen. */
+  /** Artwork to use instead of the poster (a wide still for Continue watching). Undefined while it is being chosen. */
   image?: string | null
   sub?: string | null
   href?: string
@@ -347,7 +292,7 @@ export function PosterCard({
         title={item.name}
         aria-label={label ?? `${item.name}, ${meta}`}
         data-nav
-        className={`relative block ${CARD_ASPECT[s]} overflow-hidden rounded-[14px] border border-white/[0.08] bg-white/[0.04] text-left nimbus-focus transition-[transform,border-color] duration-200 hover:-translate-y-1 hover:border-celeste/60 focus-visible:-translate-y-1`}
+        className={`relative block ${CARD_ASPECT[s]} overflow-hidden rounded-xl border border-white/[0.08] bg-white/[0.04] text-left nimbus-focus transition-colors duration-150 hover:border-white/30`}
       >
         <Art
           src={art}
@@ -355,32 +300,31 @@ export function PosterCard({
           fallback=""
           seed={`${item.mediaType}/${item.id}`}
           position={wide ? 'object-[50%_22%]' : 'object-center'}
-          className="transition-transform duration-300 group-hover:scale-[1.04]"
         />
-        <div aria-hidden="true" className="absolute inset-0 bg-gradient-to-t from-canvas/95 via-canvas/35 to-transparent" />
+        <div aria-hidden="true" className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent" />
         {wide && (
           <span
             aria-hidden="true"
-            className="absolute left-3.5 top-3.5 inline-flex h-9 w-9 items-center justify-center rounded-full bg-pearl/90 text-canvas opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100"
+            className="absolute left-3 top-3 inline-flex h-8 w-8 items-center justify-center rounded-full bg-pearl text-canvas opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100"
           >
             <Play className="ml-0.5 h-4 w-4 fill-canvas" />
           </span>
         )}
-        <div className="absolute inset-x-0 bottom-0 p-4">
+        <div className="absolute inset-x-0 bottom-0 p-3">
           {live && (
-            <span className="mb-1 inline-flex items-center gap-1.5 text-xs font-medium text-[#FF4D4D]">
-              <Radio className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="mb-1 inline-flex items-center gap-1.5 text-xs font-medium text-live">
+              <Radio className="h-4 w-4" aria-hidden="true" />
               {typeLabel(item.mediaType)}
             </span>
           )}
-          <p className={`font-display font-bold leading-snug tracking-tight text-pearl ${wide ? 'truncate text-base' : 'line-clamp-2 text-base sm:text-lg'}`}>
+          <p className={`text-sm font-medium leading-snug text-pearl ${wide ? 'truncate' : 'line-clamp-2'}`}>
             {item.name}
           </p>
-          <p className="mt-1 truncate text-xs tabular-nums text-muted">{meta}</p>
+          <p className="mt-0.5 truncate text-xs tabular-nums text-mist">{meta}</p>
         </div>
         {progress && progress.durationMs > 0 && (
-          <div aria-hidden="true" className="absolute inset-x-0 bottom-0 h-1 bg-white/15">
-            <div className="h-full bg-celeste" style={{ width: `${Math.max(4, pct(progress.positionMs, progress.durationMs))}%` }} />
+          <div aria-hidden="true" className="absolute inset-x-0 bottom-0 h-0.5 bg-white/20">
+            <div className="h-full bg-accent" style={{ width: `${Math.max(4, pct(progress.positionMs, progress.durationMs))}%` }} />
           </div>
         )}
       </Link>
@@ -390,9 +334,9 @@ export function PosterCard({
           onClick={onRemove}
           aria-label={`${removeLabel}: ${item.name}`}
           title={removeLabel}
-          className="absolute right-3 top-3 z-10 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-canvas/80 text-muted opacity-0 transition-opacity hover:text-pearl focus-visible:opacity-100 group-hover:opacity-100 nimbus-focus"
+          className="absolute right-2 top-2 z-10 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-canvas/80 text-muted opacity-0 transition-opacity hover:text-pearl focus-visible:opacity-100 group-hover:opacity-100 nimbus-focus"
         >
-          <X className="h-3.5 w-3.5" aria-hidden="true" />
+          <X className="h-4 w-4" aria-hidden="true" />
         </button>
       )}
     </div>
@@ -446,10 +390,10 @@ export function Carousel({ title, meta, actions, children }: { title: string; me
   const scrolls = edges.left || edges.right
   return (
     <section aria-label={title} className="relative">
-      <div className="mb-4 flex items-end justify-between gap-4">
+      <div className="mb-3 flex items-end justify-between gap-4">
         <div className="min-w-0">
           <h2 className={SECTION_TITLE}>{title}</h2>
-          {meta && <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-faint">{meta}</div>}
+          {meta && <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted">{meta}</div>}
         </div>
         <div className="flex flex-none items-center gap-2">
           {actions}
@@ -465,8 +409,8 @@ export function Carousel({ title, meta, actions, children }: { title: string; me
           )}
         </div>
       </div>
-      {/* Vertical padding leaves room for the cards' hover lift and focus ring inside the scroller's clip. */}
-      <div ref={ref} onScroll={update} className="-my-2 flex gap-4 overflow-x-auto py-2 no-scrollbar sm:gap-5">
+      {/* Vertical padding leaves room for the cards' focus ring inside the scroller's clip. */}
+      <div ref={ref} onScroll={update} className="-mx-1 -my-1 flex gap-4 overflow-x-auto p-1 no-scrollbar">
         {children}
       </div>
     </section>
@@ -477,7 +421,7 @@ export function Rating({ value }: { value?: number | null }) {
   if (!hasRating(value)) return null
   return (
     <span className="inline-flex items-center gap-1 tabular-nums text-pearl">
-      <Star className="h-3.5 w-3.5 fill-warn text-warn" aria-hidden="true" />
+      <Star className="h-4 w-4 fill-warn text-warn" aria-hidden="true" />
       {value.toFixed(1)}
     </span>
   )

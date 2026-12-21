@@ -26,6 +26,7 @@ export function peekDetails(t: Ref): DetailsView | undefined {
 export function invalidateDetails(t?: Ref) {
   if (!t) {
     done.clear()
+    pending.clear() // an answer already on its way belongs to the old library or profile: it won't be stored
     return
   }
   const key = detailsKey(t)
@@ -39,15 +40,18 @@ export function getDetails(t: Ref): Promise<DetailsView> {
   if (cached) return Promise.resolve(cached)
   const inflight = pending.get(key)
   if (inflight) return inflight
-  const p = api
+  const p: Promise<DetailsView> = api
     .details(t.mediaType, t.id, t.providerId)
     .then((value) => {
+      if (pending.get(key) !== p) return value // invalidated while in flight
       done.delete(key) // re-insert so the oldest entry is the first key
       done.set(key, { at: Date.now(), value })
       while (done.size > MAX_DETAILS) done.delete(done.keys().next().value!)
       return value
     })
-    .finally(() => pending.delete(key))
+    .finally(() => {
+      if (pending.get(key) === p) pending.delete(key)
+    })
   pending.set(key, p)
   return p
 }

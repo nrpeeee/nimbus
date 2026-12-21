@@ -2,6 +2,7 @@
 // profile) and whenever someone chooses "Switch profile"; choosing remounts the app so every page loads that
 // person's library, history and settings.
 import { invalidateDetails } from '../services/detailsCache'
+import { clearTitles } from '../services/titleIndex'
 import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, isAppError } from '../services/api'
 import type { ProfileView, ProfilesView } from '../services/types'
@@ -23,7 +24,7 @@ export function Avatar({ profile, size = 40 }: { profile: Pick<ProfileView, 'nam
   return (
     <span
       aria-hidden
-      className="inline-flex flex-none select-none items-center justify-center rounded-full font-display font-bold text-canvas shadow-[inset_0_1px_0_rgba(255,255,255,0.25)]"
+      className="inline-flex flex-none select-none items-center justify-center rounded-full font-medium text-canvas"
       style={{ width: size, height: size, background: profile.color, fontSize: size * 0.44 }}
     >
       {profile.name.trim().charAt(0).toUpperCase() || '?'}
@@ -52,12 +53,12 @@ function PinPad({ profile, onDone, onCancel }: { profile: ProfileView; onDone: (
   }
   return (
     <form
-      className="flex w-full max-w-sm flex-col items-center rounded-[22px] p-8 text-center shadow-[0_32px_90px_rgba(0,0,0,0.85)] nimbus-glass-elevated animate-[nimbus-pop_.2s_cubic-bezier(.2,.7,.2,1)_both]"
+      className="flex w-full max-w-sm flex-col items-center rounded-[14px] p-8 text-center shadow-float nimbus-glass-elevated animate-pop"
       onSubmit={(e) => (e.preventDefault(), submit())}
       onKeyDown={(e) => e.key === 'Escape' && onCancel()}
     >
       <Avatar profile={profile} size={72} />
-      <h2 className="mt-4 font-display text-2xl font-bold text-pearl">{profile.name}</h2>
+      <h2 className="mt-4 text-lg font-medium text-pearl">{profile.name}</h2>
       <p className="mt-1 text-sm text-muted">Enter this profile's PIN</p>
       <input
         ref={input}
@@ -73,7 +74,7 @@ function PinPad({ profile, onDone, onCancel }: { profile: ProfileView; onDone: (
         aria-label="PIN"
         aria-invalid={!!error}
         aria-describedby={error ? 'pin-error' : undefined}
-        className="mt-6 w-48 rounded-xl border border-white/10 bg-white/[0.04] px-4 py-3 text-center font-mono text-2xl tracking-[0.5em] text-pearl outline-none focus-visible:border-celeste/60 focus-visible:ring-2 focus-visible:ring-celeste/30"
+        className="mt-6 w-48 rounded-lg border border-white/10 bg-white/[0.04] px-4 py-3 text-center font-mono text-2xl tracking-[0.5em] text-pearl outline-none focus-visible:border-accent/60 focus-visible:ring-2 focus-visible:ring-accent/30"
       />
       {error && (
         <p id="pin-error" role="alert" className="mt-3 text-sm text-danger">
@@ -112,16 +113,20 @@ function ProfilePicker({ view, onChosen, onCancel }: { view: ProfilesView; onCho
       data-overlay
       role="dialog"
       aria-label="Who's watching?"
-      onKeyDown={(e) => e.key === 'Escape' && !locked && onCancel?.()}
-      className="fixed inset-0 z-[70] flex flex-col items-center justify-center overflow-y-auto bg-canvas bg-[radial-gradient(ellipse_at_50%_35%,rgba(110,139,255,0.16),transparent_60%)] p-8 animate-[nimbus-fade_.2s_ease_both]"
+      onKeyDown={(e) => {
+        // The app is still mounted underneath: its Tab trap, Escape and search shortcut mustn't see these.
+        if (e.key === 'Tab' || e.key === 'Escape' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k')) e.stopPropagation()
+        if (e.key === 'Escape' && !locked) onCancel?.()
+      }}
+      className="fixed inset-0 z-[70] flex flex-col items-center justify-center overflow-y-auto bg-canvas p-8 animate-fade"
     >
       {locked ? (
         <PinPad profile={locked} onDone={(pin) => choose(locked, pin)} onCancel={() => setLocked(null)} />
       ) : (
         <>
-          <NimbusLogo size={56} decorative />
-          <h1 className="mt-6 font-display text-4xl font-extrabold tracking-tight text-pearl sm:text-5xl">Who's watching?</h1>
-          <div className="mt-12 flex max-w-4xl flex-wrap justify-center gap-6">
+          <NimbusLogo size={40} decorative />
+          <h1 className="mt-4 text-2xl font-semibold text-pearl">Who's watching?</h1>
+          <div className="mt-8 flex max-w-4xl flex-wrap justify-center gap-4">
             {view.profiles.map((p, i) => {
               const current = p.id === view.activeId
               return (
@@ -131,15 +136,15 @@ function ProfilePicker({ view, onChosen, onCancel }: { view: ProfilesView; onCho
                   onClick={() => onPick(p)}
                   autoFocus={i === 0}
                   aria-label={`${p.name}${p.hasPin ? ', has a PIN' : ''}${current ? ', in use' : ''}`}
-                  className={`group relative flex w-40 cursor-pointer flex-col items-center gap-4 rounded-[22px] p-6 transition-[transform,border-color,background-color] duration-200 nimbus-glass hover:-translate-y-1 hover:border-celeste/60 hover:bg-white/[0.07] nimbus-focus ${
-                    current ? 'border-celeste/40' : ''
+                  className={`group relative flex w-36 cursor-pointer flex-col items-center gap-3 rounded-xl p-5 transition-colors duration-150 nimbus-glass hover:border-white/20 hover:bg-white/[0.07] nimbus-focus ${
+                    current ? 'border-accent/40' : ''
                   }`}
                 >
-                  <Avatar profile={p} size={96} />
-                  <span className="max-w-full truncate font-display text-lg font-semibold text-mist group-hover:text-pearl">{p.name}</span>
+                  <Avatar profile={p} size={64} />
+                  <span className="max-w-full truncate text-sm font-medium text-mist group-hover:text-pearl">{p.name}</span>
                   {p.hasPin && (
                     <span className="absolute right-3 top-3 flex h-7 w-7 items-center justify-center rounded-full bg-canvas/80 text-muted" aria-hidden="true">
-                      <Lock className="h-3.5 w-3.5" />
+                      <Lock className="h-4 w-4" />
                     </span>
                   )}
                 </button>
@@ -147,7 +152,7 @@ function ProfilePicker({ view, onChosen, onCancel }: { view: ProfilesView; onCho
             })}
           </div>
           {onCancel && (
-            <button type="button" className={`${BTN_GLASS_SM} mt-10`} onClick={onCancel}>
+            <button type="button" className={`${BTN_GLASS_SM} mt-8`} onClick={onCancel}>
               Cancel
             </button>
           )}
@@ -168,17 +173,25 @@ export function ProfileGate({ children }: { children: ReactNode }) {
   const load = useCallback(() => {
     // An answer that arrives after a newer request was made is out of date.
     const mine = ++seq.current
-    api.profiles().then(
+    return api.profiles().then(
       (v) => {
         if (mine !== seq.current) return
         setView(v)
-        if (lastActive.current !== null && lastActive.current !== v.activeId) setEpoch((n) => n + 1)
+        if (lastActive.current !== null && lastActive.current !== v.activeId) {
+          invalidateDetails()
+          clearTitles()
+          setEpoch((n) => n + 1)
+        }
         lastActive.current = v.activeId
       },
-      () => mine === seq.current && setView(null), // an older backend without profiles: carry on as one profile
+      // Keep what is already known, so a failed reload can't dismiss the picker. With nothing yet (no profiles
+      // support), the app carries on as one profile.
+      () => {},
     )
   }, [])
-  useEffect(load, [load])
+  useEffect(() => {
+    void load()
+  }, [load])
   useAppEvents((e) => {
     if (e.kind === 'libraryChanged' || e.kind === 'profileChanged') invalidateDetails()
     if (e.kind === 'profileChanged') load()
@@ -188,16 +201,18 @@ export function ProfileGate({ children }: { children: ReactNode }) {
     () => ({ view, active: view?.profiles.find((p) => p.id === view.activeId) ?? null, openPicker: () => setPicking(true), reload: load }),
     [view, load],
   )
-  if (view && (view.needsChoice || picking)) {
-    return (
-      <ProfilesContext.Provider value={value}>
-        <ProfilePicker view={view} onChosen={() => (setPicking(false), load())} onCancel={view.needsChoice ? undefined : () => setPicking(false)} />
-      </ProfilesContext.Provider>
-    )
-  }
+  // At launch nothing is drawn behind the picker. Opened by choice it only covers the app, so Cancel returns to the
+  // same page as it was; `inert` keeps focus and clicks out of what is underneath.
   return (
     <ProfilesContext.Provider value={value}>
-      <Fragment key={epoch}>{children}</Fragment>
+      {!view?.needsChoice && (
+        <div className="contents" inert={picking}>
+          <Fragment key={epoch}>{children}</Fragment>
+        </div>
+      )}
+      {view && (view.needsChoice || picking) && (
+        <ProfilePicker view={view} onChosen={() => void load().finally(() => setPicking(false))} onCancel={view.needsChoice ? undefined : () => setPicking(false)} />
+      )}
     </ProfilesContext.Provider>
   )
 }

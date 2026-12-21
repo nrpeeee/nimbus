@@ -10,7 +10,7 @@ interface Hotkeys {
   wake?: () => void
   /** ↑ ↓ change the volume (over the video; on the controls page they scroll). */
   volumeKeys?: boolean
-  /** On the controls page, keys typed in a dialog or menu belong to it. */
+  /** On the controls page, keys typed in a dialog, panel or slider belong to it. */
   page?: boolean
   onInfo: () => void
   onNext?: () => void
@@ -32,7 +32,11 @@ export function useHotkeys(h: Hotkeys) {
       if (!s) return
       const target = e.target as HTMLElement | null
       if (target?.closest('input,select,textarea')) return
-      if (page && target?.closest('[role=slider],[role="dialog"],[data-overlay]')) return
+      // A dialog over the whole window owns every key, on both players.
+      if (target?.closest('[data-overlay]')) return
+      if (page && target?.closest('[role=slider],[role="dialog"]')) return
+      // Over the video, a panel keeps the arrows to itself; letters such as I still work, to close it again.
+      if (e.key.startsWith('Arrow') && target?.closest('[role="dialog"]')) return
       wake?.()
       // Space on a focused button presses that button instead of pausing the video.
       if ((e.key === ' ' || e.key === 'k') && target?.closest('button,a,[role="slider"],[role="tab"]')) return

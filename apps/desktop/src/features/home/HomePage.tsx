@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { AlertTriangle, ArrowDown, ArrowUp, ChevronRight, Film, Puzzle, SlidersHorizontal, Terminal, WifiOff } from 'lucide-react'
+import { AlertTriangle, ArrowDown, ArrowUp, ChevronRight, SlidersHorizontal, WifiOff } from 'lucide-react'
 import { api, isAppError } from '../../services/api'
-import { episodeLine, fmtRemaining, titleHref, typeLabel } from '../../services/format'
+import { episodeLine, fmtRemaining, playHref, titleHref, typeLabel } from '../../services/format'
 import type { CatalogRow, MediaSummary, WatchEntry } from '../../services/types'
 import { useAppEvents, useAsync, useSettings, useToast } from '../../app/state'
 import { arrangeRows, moveRow, pickFeatured, rowKey } from './layout'
@@ -12,15 +12,12 @@ import { addTitles } from '../../services/titleIndex'
 import { NimbusLogo } from '../../components/NimbusLogo'
 import { SwitchRow } from '../../components/controls'
 import { Carousel, ErrorNotice, HomeSkeleton, PosterCard, listShape } from '../../components/ui'
-import { BTN_GHOST_SM, BTN_GLASS_SM, BTN_PRIMARY_SM, SECTION_TITLE } from '../../components/glass'
+import { BTN_GHOST_SM, BTN_GLASS_SM, BTN_PRIMARY_SM, SECTION_TITLE, TAG_WARN } from '../../components/glass'
 
 export const CINEMETA_URL = 'https://v3-cinemeta.strem.io/manifest.json'
 
-/** Room at the top of Home for the floating back/forward and search controls, which sit over the hero. */
-const UNDER_TOP_ACTIONS = 'pt-20'
-
 /**
- * A Continue Watching card: wide, with the episode's own still for a series, the wide backdrop for a movie, and the
+ * A Continue watching card: wide, with the episode's own still for a series, the wide backdrop for a movie, and the
  * poster only when neither exists. It waits for the details first so the poster never shows and then swaps. Opening
  * it resumes playback where it stopped.
  */
@@ -33,7 +30,7 @@ function ContinueCard({ entry, onHide }: { entry: WatchEntry; onHide: () => void
   const episode = episodeLine(video) ?? entry.videoTitle
   const sub = [episode, left].filter(Boolean).join(' · ') || null
   if (!details.settled)
-    return <div aria-hidden="true" className="aspect-video w-[290px] shrink-0 animate-pulse rounded-[14px] bg-white/[0.05] sm:w-[332px] lg:w-[366px]" />
+    return <div aria-hidden="true" className="aspect-video w-[256px] shrink-0 rounded-xl bg-white/[0.05]" />
   const href = titleHref(s.mediaType, s.id, s.providerId)
   return (
     <PosterCard
@@ -42,7 +39,7 @@ function ContinueCard({ entry, onHide }: { entry: WatchEntry; onHide: () => void
       image={video?.thumbnail ?? d?.background ?? s.poster ?? null}
       sub={sub}
       progress={p}
-      href={`${href}${s.providerId ? '&' : '?'}play=1`}
+      href={playHref(href)}
       label={`Resume ${s.name}${episode ? `, ${episode}` : ''}${left ? `, ${left}` : ''}`}
       onRemove={onHide}
     />
@@ -65,36 +62,32 @@ function Welcome({ onInstalled }: { onInstalled: () => void }) {
       setBusy(false)
     }
   }
-  const card = 'flex flex-col items-start gap-3 rounded-[18px] p-6 text-left nimbus-glass'
-  const icon = 'flex h-10 w-10 items-center justify-center rounded-xl bg-celeste/15 text-celeste'
+  const card = 'flex flex-col items-start gap-2 rounded-xl p-5 text-left nimbus-glass'
   return (
-    <div className={`mx-auto flex max-w-5xl flex-col items-center pb-14 text-center ${UNDER_TOP_ACTIONS}`}>
-      <NimbusLogo size={84} decorative />
-      <h1 className="mt-6 font-display text-4xl font-extrabold tracking-tight text-pearl sm:text-5xl">
-        Welcome to <span className="bg-gradient-to-r from-celeste-soft to-celeste bg-clip-text text-transparent">Nimbus</span>
+    <div className={"max-w-5xl pb-8 pt-10"}>
+      <NimbusLogo size={40} decorative />
+      <h1 className="mt-4 text-2xl font-semibold text-pearl">
+        Add your first catalog
       </h1>
-      <p className="mt-3 max-w-xl text-sm leading-relaxed text-mist sm:text-base">
-        Nimbus doesn't come with content. Add catalogs and sources from add-ons you trust. Your library and progress stay on this device.
+      <p className="mt-2 max-w-xl text-sm text-mist">
+        Nimbus doesn't come with content. Add catalogs and sources from extensions you trust. Your library and progress stay on this device.
       </p>
-      <div className="mt-10 grid w-full gap-5 md:grid-cols-3">
+      <div className="mt-8 grid w-full gap-4 md:grid-cols-3">
         <div className={card}>
-          <span className={icon}><Film className="h-5 w-5" aria-hidden="true" /></span>
-          <h2 className="font-display text-lg font-semibold text-pearl">Official Stremio catalog</h2>
-          <p className="flex-1 text-sm text-muted">Cinemeta adds movie and series catalogs, search and details. It provides metadata only, no streams.</p>
+          <h2 className="text-sm font-medium text-pearl">Official Stremio catalog</h2>
+          <p className="mb-2 flex-1 text-[13px] text-muted">Cinemeta adds movie and series catalogs, search and details. It provides metadata only, no streams.</p>
           <button type="button" className={BTN_PRIMARY_SM} onClick={installCinemeta} disabled={busy}>
             {busy ? 'Installing…' : 'Install Cinemeta'}
           </button>
         </div>
         <div className={card}>
-          <span className={icon}><Puzzle className="h-5 w-5" aria-hidden="true" /></span>
-          <h2 className="font-display text-lg font-semibold text-pearl">Any add-on by URL</h2>
-          <p className="flex-1 text-sm text-muted">Paste a Stremio add-on manifest or a Nimbus provider URL. You'll see what it can do before installing.</p>
+          <h2 className="text-sm font-medium text-pearl">Any extension by URL</h2>
+          <p className="mb-2 flex-1 text-[13px] text-muted">Paste a Stremio add-on manifest or a Nimbus provider URL. You'll see what it can do before installing.</p>
           <Link className={BTN_GLASS_SM} to="/addons">Open Extensions</Link>
         </div>
         <div className={card}>
-          <span className={icon}><Terminal className="h-5 w-5" aria-hidden="true" /></span>
-          <h2 className="font-display text-lg font-semibold text-pearl">Try the test provider</h2>
-          <p className="flex-1 text-sm text-muted">
+          <h2 className="text-sm font-medium text-pearl">Try the test provider</h2>
+          <p className="mb-2 flex-1 text-[13px] text-muted">
             Run <code className="font-mono text-xs text-mist">cargo run -p nimbus-test-fixtures</code> and add{' '}
             <code className="break-all font-mono text-xs text-mist">http://127.0.0.1:7878/stremio/manifest.json</code>.
           </p>
@@ -105,7 +98,7 @@ function Welcome({ onInstalled }: { onInstalled: () => void }) {
   )
 }
 
-/** Choose which rows Home shows and in what order, and whether the hero and Continue Watching appear. */
+/** Choose which rows Home shows and in what order, and whether the hero and Continue watching appear. */
 function Customize({ rows, onDone }: { rows: CatalogRow[]; onDone: () => void }) {
   const { settings, save } = useSettings()
   const toast = useToast()
@@ -117,11 +110,11 @@ function Customize({ rows, onDone }: { rows: CatalogRow[]; onDone: () => void })
   const toggle = (k: string) => update({ homeRowsHidden: hidden.has(k) ? settings.homeRowsHidden.filter((x) => x !== k) : [...settings.homeRowsHidden, k] })
   const icon = 'flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-muted transition-colors hover:bg-white/[0.08] hover:text-pearl disabled:cursor-not-allowed disabled:opacity-30 nimbus-focus'
   return (
-    <section id="customize-home" aria-label="Customize Home" className="rounded-[18px] p-6 nimbus-glass-elevated">
+    <section id="customize-home" aria-label="Customize Home" className="rounded-xl p-5 nimbus-glass-elevated">
       <div className="mb-5 flex flex-wrap items-center gap-3">
         <div className="flex-1">
           <h2 className={SECTION_TITLE}>Customize Home</h2>
-          <p className="mt-0.5 text-xs text-faint">Saved for this profile on this device.</p>
+          <p className="mt-0.5 text-xs text-muted">Saved for this profile on this device</p>
         </div>
         <button
           type="button"
@@ -134,17 +127,17 @@ function Customize({ rows, onDone }: { rows: CatalogRow[]; onDone: () => void })
       </div>
       <div className="mb-5 grid gap-3 sm:grid-cols-2">
         <SwitchRow checked={settings.homeShowFeatured} onChange={(v) => update({ homeShowFeatured: v })}>Featured showcase</SwitchRow>
-        <SwitchRow checked={settings.homeShowContinue} onChange={(v) => update({ homeShowContinue: v })}>Continue Watching</SwitchRow>
+        <SwitchRow checked={settings.homeShowContinue} onChange={(v) => update({ homeShowContinue: v })}>Continue watching</SwitchRow>
       </div>
-      <ol className="divide-y divide-white/[0.06] overflow-hidden rounded-xl border border-white/[0.08]">
+      <ol className="divide-y divide-white/[0.06] overflow-hidden rounded-lg border border-white/[0.08]">
         {all.map((r, i) => {
           const k = keys[i]
           if (k === undefined) return null
           const off = hidden.has(k)
           return (
-            <li key={k} className={`flex items-center gap-2 px-4 py-2.5 ${off ? 'opacity-55' : ''}`}>
+            <li key={k} className={`flex items-center gap-2 px-3 py-1.5 ${off ? 'opacity-55' : ''}`}>
               <span className="min-w-0 flex-1 truncate text-sm text-pearl">
-                {r.title} <span className="text-xs text-faint">{r.providerName} · {typeLabel(r.mediaType, true)}</span>
+                {r.title} <span className="text-xs text-muted">{r.providerName} · {typeLabel(r.mediaType, true)}</span>
               </span>
               <button type="button" className={icon} disabled={i === 0} aria-label={`Move ${r.title} up`} onClick={() => update({ homeRowOrder: moveRow(keys, k, -1) })}>
                 <ArrowUp className="h-4 w-4" aria-hidden="true" />
@@ -173,7 +166,7 @@ function CatalogSection({ row }: { row: CatalogRow }) {
         <>
           <span>{row.providerName} · {typeLabel(row.mediaType, true)}</span>
           {row.stale && (
-            <span className="inline-flex items-center gap-1 rounded-md border border-warn/25 bg-warn/10 px-1.5 py-0.5 text-[11px] font-medium text-warn">
+            <span className={TAG_WARN}>
               <WifiOff className="h-3 w-3" aria-hidden="true" /> Offline copy
             </span>
           )}
@@ -183,18 +176,18 @@ function CatalogSection({ row }: { row: CatalogRow }) {
         !row.error &&
         row.items.length > 0 && (
           <Link className={BTN_GHOST_SM} to={seeAll} aria-label={`See all of ${row.title}`}>
-            See all <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+            See all <ChevronRight className="h-4 w-4" aria-hidden="true" />
           </Link>
         )
       }
     >
       {row.error ? (
-        <div className="flex w-full items-start gap-3 rounded-2xl border border-warn/25 bg-warn/[0.08] p-4 text-sm text-mist">
+        <div className="flex w-full items-start gap-3 rounded-xl border border-warn/25 bg-warn/[0.08] p-4 text-sm text-mist">
           <AlertTriangle className="mt-0.5 h-4 w-4 flex-none text-warn" aria-hidden="true" />
           {row.error}
         </div>
       ) : row.items.length === 0 ? (
-        <p className="text-sm text-muted">Nothing here yet.</p>
+        <p className="text-sm text-muted">Nothing here yet</p>
       ) : (
         row.items.map((m) => <PosterCard key={`${m.mediaType}/${m.id}`} item={m} shape={shape} />)
       )}
@@ -233,7 +226,6 @@ export function HomePage() {
       .setFavorite(item.mediaType, item.id, favorite)
       .then(() => {
         invalidateDetails(item)
-        library.reload()
         toast('ok', favorite ? `Added ${item.name} to Library` : `Removed ${item.name} from Library`)
       })
       .catch(() => toast('error', 'Could not update the Library'))
@@ -242,9 +234,7 @@ export function HomePage() {
     return <HomeSkeleton />
   if (home.error)
     return (
-      <div className={UNDER_TOP_ACTIONS}>
-        <ErrorNotice error={home.error} onRetry={home.reload} />
-      </div>
+      <ErrorNotice error={home.error} onRetry={home.reload} />
     )
   if (providers.data && providers.data.length === 0)
     return (
@@ -261,11 +251,11 @@ export function HomePage() {
   const showContinue = settings?.homeShowContinue !== false && data.continueWatching.length > 0
 
   return (
-    <div className={`space-y-10 pb-14 ${featured.length > 0 ? '' : UNDER_TOP_ACTIONS}`}>
+    <div className={"space-y-8 pb-8"}>
       {featured.length > 0 && <Hero items={featured} favorites={favorites} onToggleFavorite={toggleFavorite} />}
 
       {showContinue && (
-        <Carousel title="Continue Watching">
+        <Carousel title="Continue watching">
           {data.continueWatching.map((e) => (
             <ContinueCard
               key={`${e.summary.mediaType}/${e.summary.id}`}
@@ -283,7 +273,7 @@ export function HomePage() {
       {/* At the end of the rows, where rearranging them is the next thing to want. */}
       <div className="flex justify-center">
         <button type="button" className={BTN_GLASS_SM} onClick={() => setEditing((v) => !v)} aria-expanded={editing} aria-controls="customize-home">
-          <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+          <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
           {editing ? 'Close customization' : 'Customize Home'}
         </button>
       </div>

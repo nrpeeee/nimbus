@@ -2,13 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api, isAppError } from '../../services/api'
 import type { AppError, DiscoverCatalog, MediaSummary, MediaType } from '../../services/types'
+import { isLiveType } from '../../services/format'
 import { addTitles } from '../../services/titleIndex'
 
 export const catalogKey = (x: Pick<DiscoverCatalog, 'providerId'> & { catalog: { id: string; mediaType: MediaType } }) =>
   `${x.providerId}|${x.catalog.id}|${x.catalog.mediaType}`
 
 /** Channels and live TV: what the Live page shows and Discover's "Live" filter means. */
-export const isLiveType = (t: MediaType) => t === 'tv' || t === 'channel'
+export { isLiveType }
 
 /**
  * Browse one add-on catalog at a time, with the choice kept in the address (`provider`, `catalog`, `type`, `genre`) so

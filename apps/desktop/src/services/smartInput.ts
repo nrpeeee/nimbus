@@ -29,9 +29,9 @@ export const SLASH_COMMANDS: { name: string; hint: string; keywords?: string }[]
   { name: 'library', hint: 'Your saved titles' },
   { name: 'watching', hint: 'Continue watching' },
   { name: 'resume', hint: 'Pick up where you left off', keywords: 'continue' },
-  { name: 'addons', hint: 'Manage add-ons', keywords: 'plugins providers' },
+  { name: 'addons', hint: 'Manage extensions', keywords: 'plugins providers' },
   { name: 'settings', hint: 'Preferences' },
-  { name: 'search', hint: 'Search all add-ons: /search <title>' },
+  { name: 'search', hint: 'Search all extensions: /search <title>' },
   { name: 'theme', hint: 'Toggle light / dark' },
   { name: 'profile', hint: 'Switch profile', keywords: 'user' },
 ]

@@ -50,11 +50,11 @@ export function TracksPanel({ s, onClose, fail, controlsProps, className, allowF
 
   return (
     <Panel title="Audio & subtitles" label="Audio and subtitles" onClose={onClose} className={className} {...controlsProps}>
-      <PanelHeading icon={<AudioLines className="h-3.5 w-3.5" aria-hidden="true" />}>Audio</PanelHeading>
-      {audio.length === 0 && <p className="text-xs text-muted">No audio tracks yet.</p>}
+      <PanelHeading icon={<AudioLines className="h-4 w-4" aria-hidden="true" />}>Audio</PanelHeading>
+      {audio.length === 0 && <p className="text-xs text-muted">No audio tracks yet</p>}
       <div className="space-y-1.5">
         {audio.map((t) => (
-          <Option key={t.id} on={t.selected} onClick={() => api.selectAudio(t.id).catch(fail)} aside={t.codec ? <span className="text-[10px] font-semibold uppercase tracking-wider text-faint">{t.codec.toUpperCase()}</span> : undefined}>
+          <Option key={t.id} on={t.selected} onClick={() => api.selectAudio(t.id).catch(fail)} aside={t.codec ? <span className="text-[11px] text-muted">{t.codec.toUpperCase()}</span> : undefined}>
             {trackName(t)}
           </Option>
         ))}
@@ -62,14 +62,14 @@ export function TracksPanel({ s, onClose, fail, controlsProps, className, allowF
       <DelayStepper label="Audio delay" valueMs={s.audioDelayMs ?? 0} step={50} unit="ms" earlier="audio earlier" later="audio later" onSet={(ms) => api.setAudioDelay(ms).catch(fail)} />
 
       <div className="border-t border-white/[0.08] pt-2">
-        <PanelHeading icon={<Captions className="h-3.5 w-3.5" aria-hidden="true" />}>Subtitles</PanelHeading>
+        <PanelHeading icon={<Captions className="h-4 w-4" aria-hidden="true" />}>Subtitles</PanelHeading>
       </div>
       <div className="space-y-1.5">
         <Option on={subsOff} onClick={() => api.selectSubtitle(null).catch(fail)}>
           Off
         </Option>
         {subs.map((t) => (
-          <Option key={t.id} on={t.selected} onClick={() => api.selectSubtitle(t.id).catch(fail)} aside={t.external ? <span className="text-[10px] font-medium text-faint">Extension</span> : undefined}>
+          <Option key={t.id} on={t.selected} onClick={() => api.selectSubtitle(t.id).catch(fail)} aside={t.external ? <span className="text-[11px] font-medium text-muted">Extension</span> : undefined}>
             {trackName(t)}
           </Option>
         ))}
@@ -142,7 +142,7 @@ export function EpisodesPanel({ np, onClose, fail, controlsProps, className }: C
           <Spinner small />
         </div>
       )}
-      {error && <p className="text-xs text-muted">Couldn't load the episode list.</p>}
+      {error && <p className="text-xs text-muted">Couldn't load the episode list</p>}
       {seasons.length > 1 && (
         <div role="group" aria-label="Season" className="no-scrollbar -mx-1 flex gap-1 overflow-x-auto px-1 pb-1">
           {seasons.map((n) => (
@@ -151,7 +151,7 @@ export function EpisodesPanel({ np, onClose, fail, controlsProps, className }: C
               type="button"
               aria-pressed={shown === n}
               onClick={() => setSeason(n)}
-              className={`shrink-0 cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium transition-colors nimbus-focus ${shown === n ? 'bg-pearl text-canvas' : 'bg-white/[0.05] text-muted hover:text-pearl'}`}
+              className={`shrink-0 cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium transition-colors nimbus-focus ${shown === n ? 'bg-white/[0.14] text-pearl' : 'text-muted hover:text-pearl'}`}
             >
               {n === 0 ? 'Specials' : `Season ${n}`}
             </button>
@@ -168,15 +168,15 @@ export function EpisodesPanel({ np, onClose, fail, controlsProps, className }: C
               aria-current={current ? 'true' : undefined}
               disabled={!!busy && busy !== v.id}
               onClick={() => pick(v)}
-              className={`w-full cursor-pointer rounded-xl border p-3 text-left transition-colors nimbus-focus disabled:cursor-not-allowed disabled:opacity-50 ${
-                current ? 'border-celeste/60 bg-celeste/20' : 'border-white/[0.06] bg-white/[0.03] hover:bg-white/[0.07]'
+              className={`w-full cursor-pointer rounded-lg border px-3 py-2 text-left transition-colors nimbus-focus disabled:cursor-not-allowed disabled:opacity-50 ${
+                current ? 'border-white/15 bg-white/[0.1]' : 'border-white/[0.06] bg-white/[0.03] hover:bg-white/[0.07]'
               }`}
             >
               <div className="flex items-center justify-between gap-2 text-xs tabular-nums text-muted">
                 <span>{episodeLabel(v.season, v.episode) ?? ''}</span>
-                {busy === v.id ? <Spinner small /> : current ? <span className="inline-flex items-center gap-1 text-celeste-soft"><Play className="h-3 w-3 fill-current" aria-hidden="true" /> Playing</span> : null}
+                {busy === v.id ? <Spinner small /> : current ? <span className="inline-flex items-center gap-1 text-accent-soft"><Play className="h-3 w-3 fill-current" aria-hidden="true" /> Playing</span> : null}
               </div>
-              <p className="mt-0.5 text-sm font-semibold text-pearl">{v.title}</p>
+              <p className="mt-0.5 text-sm font-medium text-pearl">{v.title}</p>
               {v.overview && <p className="mt-0.5 line-clamp-1 text-xs text-muted">{v.overview}</p>}
             </button>
           )
@@ -253,7 +253,7 @@ export function InfoPanel({ np, s, onClose, controlsProps, className, withStats 
   const [saved, setSaved] = useState(false)
   return (
     <Panel title="Title & stream details" label="Title and stream details" onClose={onClose} className={className} {...controlsProps}>
-      <div className="space-y-2.5 text-xs text-mist">
+      <div className="space-y-2 text-xs text-mist">
         {np.summary.description && <p className="line-clamp-4 leading-relaxed">{np.summary.description}</p>}
         <dl className="space-y-1 border-t border-white/[0.08] pt-2 text-muted">
           {np.videoTitle && (
@@ -268,7 +268,7 @@ export function InfoPanel({ np, s, onClose, controlsProps, className, withStats 
           </div>
           <div>
             <dt className="inline font-medium text-pearl">Source: </dt>
-            <dd className="inline font-semibold text-celeste-soft">{np.streamLabel}</dd>
+            <dd className="inline text-mist">{np.streamLabel}</dd>
           </div>
         </dl>
       </div>
@@ -304,7 +304,7 @@ function StatsList({ s }: { s: PlayerSnapshot }) {
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 font-mono text-[11px]">
           {list.map(([k, v]) => (
             <div key={k} className="contents">
-              <dt className="text-faint">{k}</dt>
+              <dt className="text-muted">{k}</dt>
               <dd className={`text-right ${k === 'Dropped frames' && dropping ? 'text-warn' : 'text-mist'}`}>{v}</dd>
             </div>
           ))}

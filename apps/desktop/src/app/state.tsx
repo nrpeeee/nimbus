@@ -13,13 +13,26 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[]) {
     const id = ++seq.current
     setLoading(true)
     setError(null)
-    fn()
+    let request: Promise<T>
+    try {
+      request = fn()
+    } catch (e) {
+      request = Promise.reject(e)
+    }
+    request
       .then((d) => id === seq.current && setData(d))
       .catch((e) => id === seq.current && setError(isAppError(e) ? e : { code: 'invalid', message: String(e) }))
       .finally(() => id === seq.current && setLoading(false))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps)
   useEffect(run, [run])
+  // An answer that arrives after unmount is dropped.
+  useEffect(
+    () => () => {
+      seq.current++
+    },
+    [],
+  )
   return { data, error, loading, reload: run, setData }
 }
 
@@ -73,27 +86,40 @@ export function useBusyToast(busy: boolean, text: string, kind: ToastKind = 'inf
 
 function Toasts({ children }: { children: ReactNode }) {
   const [list, setList] = useState<Toast[]>([])
-  const dismiss = useCallback((id: number) => setList((l) => l.filter((t) => t.id !== id)), [])
-  const push = useCallback<PushToast>((kind, text, ms) => {
-    const id = Date.now() + Math.random()
-    setList((l) => [...l.slice(-3), { id, kind, text }])
-    setTimeout(() => setList((l) => l.filter((t) => t.id !== id)), ms ?? (kind === 'error' ? 7000 : kind === 'warn' ? 6000 : 3500))
-    return id
+  const nextId = useRef(0)
+  const timers = useRef(new Map<number, number>())
+  const dismiss = useCallback((id: number) => {
+    window.clearTimeout(timers.current.get(id))
+    timers.current.delete(id)
+    setList((l) => l.filter((t) => t.id !== id))
+  }, [])
+  const push = useCallback<PushToast>(
+    (kind, text, ms) => {
+      const id = ++nextId.current
+      setList((l) => [...l.slice(-3), { id, kind, text }])
+      timers.current.set(id, window.setTimeout(() => dismiss(id), ms ?? (kind === 'error' ? 7000 : kind === 'warn' ? 6000 : 3500)))
+      return id
+    },
+    [dismiss],
+  )
+  useEffect(() => {
+    const pending = timers.current
+    return () => pending.forEach((t) => window.clearTimeout(t))
   }, [])
   return (
     <ToastCtx.Provider value={push}>
       <DismissCtx.Provider value={dismiss}>
       {children}
       {/* Present from the start: a live region added together with its content is often not announced. */}
-      <div aria-live="polite" className="pointer-events-none fixed right-6 top-20 z-[300] flex w-[min(24rem,calc(100vw-3rem))] flex-col items-end gap-2">
+      <div aria-live="polite" className="pointer-events-none fixed right-4 top-14 z-[300] flex w-[min(24rem,calc(100vw-3rem))] flex-col items-end gap-2">
         {list.map((t) => {
           const Glyph = t.kind === 'error' || t.kind === 'warn' ? AlertTriangle : t.kind === 'ok' ? CheckCircle2 : Info
-          const tone = t.kind === 'error' ? 'text-danger' : t.kind === 'warn' ? 'text-warn' : t.kind === 'ok' ? 'text-ok' : 'text-celeste-soft'
+          const tone = t.kind === 'error' ? 'text-danger' : t.kind === 'warn' ? 'text-warn' : t.kind === 'ok' ? 'text-ok' : 'text-accent-soft'
           return (
             <div
               key={t.id}
               role={t.kind === 'error' ? 'alert' : 'status'}
-              className="pointer-events-auto flex w-full items-start gap-3 rounded-2xl px-4 py-3 text-sm text-pearl nimbus-glass-elevated animate-[nimbus-pop_220ms_ease-out]"
+              className="pointer-events-auto flex w-full items-start gap-3 rounded-xl px-4 py-3 text-sm text-pearl nimbus-glass-elevated animate-pop"
             >
               <Glyph aria-hidden="true" className={`mt-0.5 h-4 w-4 flex-none ${tone}`} />
               <span className="min-w-0 flex-1 leading-snug">{t.text}</span>
@@ -103,7 +129,7 @@ function Toasts({ children }: { children: ReactNode }) {
                 aria-label="Dismiss"
                 className="-mr-1 flex h-6 w-6 flex-none cursor-pointer items-center justify-center rounded-md text-muted transition-colors hover:bg-white/[0.08] hover:text-pearl nimbus-focus"
               >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
           )
@@ -126,13 +152,38 @@ function SettingsProvider({ children }: { children: ReactNode }) {
     document.documentElement.dataset.theme = 'dark'
     api.settings().then(setSettings).catch(() => {})
   }, [])
+  // A change shows at once, so the next one builds on it instead of undoing it. Saves go to the core one at a time,
+  // and only the newest answer is applied.
+  const saveSeq = useRef(0)
+  const saveQueue = useRef<Promise<unknown>>(Promise.resolve())
+  const saving = useRef(0)
   const save = useCallback(async (s: Settings) => {
-    setSettings(await api.saveSettings(s))
+    const mine = ++saveSeq.current
+    saving.current++
+    setSettings(s)
+    const request = saveQueue.current.then(() => api.saveSettings(s))
+    saveQueue.current = request.catch(() => {})
+    try {
+      const saved = await request
+      if (mine === saveSeq.current) setSettings(saved)
+    } catch (e) {
+      // Put back what is really stored.
+      const stored = await api.settings().catch(() => null)
+      if (stored && mine === saveSeq.current) setSettings(stored)
+      throw e
+    } finally {
+      saving.current--
+    }
   }, [])
   // Settings changed on another device and arrived through sync.
   useAppEvents((e) => {
     if (e.kind !== 'settingsChanged') return
-    api.settings().then(setSettings).catch(() => {})
+    const at = saveSeq.current
+    api
+      .settings()
+      // Not over a change made here since asking, or one still on its way to the core.
+      .then((v) => at === saveSeq.current && saving.current === 0 && setSettings(v))
+      .catch(() => {})
   })
   const value = useMemo(() => ({ settings, save }), [settings, save])
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>
@@ -157,8 +208,9 @@ interface PlaybackSession {
   /** The first answer from the player has arrived. */
   loaded: boolean
   nowPlaying: NowPlayingInfo | null
+  state: PlayerView['snapshot']['state'] | null
 }
-const PlaybackSessionContext = createContext<PlaybackSession>({ loaded: false, nowPlaying: null })
+const PlaybackSessionContext = createContext<PlaybackSession>({ loaded: false, nowPlaying: null, state: null })
 export const usePlaybackSession = () => useContext(PlaybackSessionContext)
 
 function PlayerProvider({ children }: { children: ReactNode }) {
@@ -228,7 +280,8 @@ function PlayerProvider({ children }: { children: ReactNode }) {
   // Position updates replace `view` but keep this object, so the memo below holds until the session itself changes.
   const nowPlaying = view?.nowPlaying ?? null
   const loaded = view !== null
-  const session = useMemo(() => ({ loaded, nowPlaying }), [loaded, nowPlaying])
+  const state = view?.snapshot.state ?? null
+  const session = useMemo(() => ({ loaded, nowPlaying, state }), [loaded, nowPlaying, state])
   return (
     <PlayerActionsContext.Provider value={actions}>
       <PlaybackSessionContext.Provider value={session}>

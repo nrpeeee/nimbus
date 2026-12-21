@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { AlertTriangle, ArrowDown, ArrowUp, Clock, Code2, Copy, Plus, RefreshCw, Search, ShieldCheck, Trash2 } from 'lucide-react'
 import { MaskedUrl } from '../../components/Masked'
@@ -7,27 +7,23 @@ import { artUrl } from '../../services/artwork'
 import type { AppError, BackupEntry, ProviderHealth, ProviderInfo, ProviderManifest, ProviderPreview } from '../../services/types'
 import { useAppEvents, useAsync, useToast } from '../../app/state'
 import { ErrorNotice, Notice, Spinner } from '../../components/ui'
-import { BTN_GHOST_SM, BTN_GLASS_SM, BTN_PRIMARY_SM, PAGE_SUB, PAGE_TITLE } from '../../components/glass'
+import { BTN_GHOST_SM, BTN_GLASS_SM, BTN_PRIMARY_SM, PAGE_SUB, PAGE_TITLE, TAG, TAG_ACCENT, TAG_DANGER, TAG_OK, TAG_WARN } from '../../components/glass'
 import { Switch, TextField } from '../../components/controls'
 import { CINEMETA_URL } from '../home/HomePage'
-import { typeLabel } from '../../services/format'
+import { hostOf, typeLabel } from '../../services/format'
+import { BTN_DANGER_SM } from '../settings/rows'
 
 const RES_LABEL: Record<string, string> = { catalog: 'Catalogs', meta: 'Details', stream: 'Streams', subtitles: 'Subtitles' }
 
-const TAG = 'inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.05] px-1.5 py-0.5 text-[11px] font-medium text-mist'
-const TAG_ACCENT = 'inline-flex items-center gap-1 rounded-md border border-celeste/40 bg-celeste/15 px-1.5 py-0.5 text-[11px] font-medium text-celeste-soft'
-const TAG_WARN = 'inline-flex items-center gap-1 rounded-md border border-warn/30 bg-warn/10 px-1.5 py-0.5 text-[11px] font-medium text-warn'
-const TAG_DANGER = 'inline-flex items-center gap-1 rounded-md border border-danger/30 bg-danger/10 px-1.5 py-0.5 text-[11px] font-medium text-danger'
-const TAG_OK = 'inline-flex items-center gap-1 rounded-md border border-ok/30 bg-ok/10 px-1.5 py-0.5 text-[11px] font-medium text-ok'
 const ICON_BTN =
   'flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-muted transition-colors hover:bg-white/[0.06] hover:text-pearl disabled:cursor-not-allowed disabled:opacity-35 nimbus-focus'
-const CARD_TITLE = 'font-display text-lg font-bold text-pearl'
+const CARD_TITLE = 'text-sm font-medium text-pearl'
 
 function Logo({ m, off }: { m: ProviderManifest; off?: boolean }) {
   // The address that failed, so a different logo (a refreshed manifest, another add-on previewed) gets its chance.
   const [brokenSrc, setBrokenSrc] = useState<string | null>(null)
   return (
-    <div className={`flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-white/[0.05] font-display text-lg font-bold text-celeste ${off ? 'opacity-45 grayscale' : ''}`}>
+    <div className={`flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-white/[0.06] text-sm font-medium text-mist ${off ? 'opacity-45 grayscale' : ''}`}>
       {m.logo && brokenSrc !== m.logo ? (
         <img src={artUrl(m.logo)} alt="" referrerPolicy="no-referrer" className="h-full w-full object-contain p-1.5" onError={() => setBrokenSrc(m.logo ?? null)} />
       ) : (
@@ -43,7 +39,7 @@ function Capabilities({ m }: { m: ProviderManifest }) {
   return (
     <>
       <div className="flex flex-wrap gap-1.5">
-        <span className={TAG_ACCENT}>{m.protocol === 'stremio' ? 'Stremio add-on' : 'Nimbus provider'}</span>
+        <span className={TAG}>{m.protocol === 'stremio' ? 'Stremio add-on' : 'Nimbus provider'}</span>
         {resources.map((r) => (
           <span key={r} className={TAG}>{RES_LABEL[r] ?? r}</span>
         ))}
@@ -67,19 +63,9 @@ function Capabilities({ m }: { m: ProviderManifest }) {
   )
 }
 
-/** Host and port of a URL the user typed, for the "allow local add-on" prompt. */
-function hostOf(raw: string): string | null {
-  try {
-    const u = new URL(raw.includes('://') ? raw.replace(/^stremio:\/\//, 'https://') : `https://${raw}`)
-    return u.host
-  } catch {
-    return null
-  }
-}
-
 function Panel({ title, action, children, label }: { title: string; action?: ReactNode; children: ReactNode; label?: string }) {
   return (
-    <section aria-label={label ?? title} className="space-y-4 rounded-[18px] p-6 nimbus-glass">
+    <section aria-label={label ?? title} className="space-y-3 rounded-xl p-4 nimbus-glass">
       <div className="flex items-center justify-between gap-2">
         <h2 className={CARD_TITLE}>{title}</h2>
         {action}
@@ -98,26 +84,44 @@ function Installer({ onInstalled }: { onInstalled: () => void }) {
   const [error, setError] = useState<AppError | null>(null)
   const toast = useToast()
 
+  // An answer about an address that has since been changed is dropped: "Allow" must name what was actually checked.
+  const checked = useRef(0)
+  const changeUrl = (next: string) => {
+    checked.current++
+    setUrl(next)
+    setError(null)
+    setPreview(null)
+    setBusy((b) => (b === 'install' ? b : null))
+  }
+  // A link to this page can carry a new address while it is already open.
+  const linked = params.get('url')
+  useEffect(() => {
+    if (linked) changeUrl(linked)
+  }, [linked])
+
   const doPreview = async (target = url) => {
+    const mine = ++checked.current
     setBusy('preview')
     setError(null)
     setPreview(null)
     try {
-      setPreview(await api.previewProvider(target))
+      const found = await api.previewProvider(target)
+      if (mine === checked.current) setPreview(found)
     } catch (e) {
-      setError(isAppError(e) ? e : { code: 'invalid', message: String(e) })
+      if (mine === checked.current) setError(isAppError(e) ? e : { code: 'invalid', message: String(e) })
     } finally {
-      setBusy(null)
+      if (mine === checked.current) setBusy(null)
     }
   }
   const approve = async () => {
     const host = hostOf(url)
     if (!host) return
+    const mine = checked.current
     setBusy('approve')
     try {
       await api.approveHost(host)
       toast('ok', `Allowed ${host}`)
-      await doPreview()
+      if (mine === checked.current) await doPreview()
     } catch (e) {
       setError(isAppError(e) ? e : { code: 'invalid', message: String(e) })
       setBusy(null)
@@ -147,13 +151,13 @@ function Installer({ onInstalled }: { onInstalled: () => void }) {
       <form className="space-y-3" onSubmit={(e) => (e.preventDefault(), url.trim() && doPreview())}>
         <TextField
           value={url}
-          onChange={(e) => setUrl(e.target.value)}
+          onChange={(e) => changeUrl(e.target.value)}
           placeholder="https://example.com/manifest.json"
           aria-label="Extension URL"
           spellCheck={false}
           className="w-full font-mono text-xs"
         />
-        <button className={`${BTN_PRIMARY_SM} w-full py-2.5 text-sm`} disabled={!url.trim() || busy !== null}>
+        <button className={`${BTN_PRIMARY_SM} w-full`} disabled={!url.trim() || busy !== null}>
           {busy === 'preview' ? <Spinner small /> : <Search className="h-4 w-4" aria-hidden="true" />}
           Check extension
         </button>
@@ -165,7 +169,7 @@ function Installer({ onInstalled }: { onInstalled: () => void }) {
           actions={
             <>
               <button type="button" className={BTN_PRIMARY_SM} onClick={approve} disabled={busy !== null}>
-                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" /> Allow {hostOf(url)}
+                <ShieldCheck className="h-4 w-4" aria-hidden="true" /> Allow {hostOf(url)}
               </button>
               <button type="button" className={BTN_GLASS_SM} onClick={() => setError(null)}>
                 Cancel
@@ -179,14 +183,14 @@ function Installer({ onInstalled }: { onInstalled: () => void }) {
         <ErrorNotice error={error} />
       ) : null}
       {preview && (
-        <div className="space-y-3 rounded-xl border border-celeste/30 bg-celeste/[0.06] p-4" role="region" aria-label={`Preview of ${preview.manifest.name}`}>
+        <div className="space-y-3 rounded-lg border border-white/15 bg-white/[0.04] p-3" role="region" aria-label={`Preview of ${preview.manifest.name}`}>
           <div className="flex items-start gap-3">
             <Logo m={preview.manifest} />
             <div className="min-w-0">
-              <p className="font-display text-base font-bold text-pearl">
+              <p className="text-sm font-medium text-pearl">
                 {preview.manifest.name} <span className="text-xs font-normal tabular-nums text-muted">v{preview.manifest.version}</span>
               </p>
-              <p className="truncate font-mono text-xs text-celeste">{preview.manifest.id}</p>
+              <p className="truncate font-mono text-xs text-muted">{preview.manifest.id}</p>
             </div>
           </div>
           {preview.manifest.description && <p className="text-sm text-mist">{preview.manifest.description}</p>}
@@ -194,7 +198,7 @@ function Installer({ onInstalled }: { onInstalled: () => void }) {
           <MaskedUrl url={preview.manifestUrl} />
           <div className="flex gap-2 pt-1">
             <button type="button" className={BTN_PRIMARY_SM} onClick={install} disabled={busy !== null}>
-              {busy === 'install' ? <Spinner small /> : <Plus className="h-3.5 w-3.5" aria-hidden="true" />}
+              {busy === 'install' ? <Spinner small /> : <Plus className="h-4 w-4" aria-hidden="true" />}
               {preview.alreadyInstalled ? 'Update' : 'Install'}
             </button>
             <button type="button" className={BTN_GHOST_SM} onClick={() => setPreview(null)}>
@@ -247,18 +251,19 @@ function ProviderCard({ p, first, last, onChange }: { p: ProviderInfo; first: bo
     }
   }
   const m = p.manifest
+  const json = useMemo(() => (inspect ? JSON.stringify(m, null, 2) : ''), [inspect, m])
   return (
-    <article aria-label={m.name} className={`space-y-4 rounded-[18px] p-5 nimbus-glass ${p.enabled ? '' : 'opacity-80'}`}>
+    <article aria-label={m.name} className={`space-y-3 rounded-xl p-4 nimbus-glass ${p.enabled ? '' : 'opacity-80'}`}>
       <div className="flex items-start justify-between gap-4">
-        <div className="flex min-w-0 items-start gap-3.5">
+        <div className="flex min-w-0 items-start gap-3">
           <Logo m={m} off={!p.enabled} />
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
               <h3 className={CARD_TITLE}>{m.name}</h3>
               <span className="text-xs tabular-nums text-muted">v{m.version}</span>
               {!p.enabled && <span className={TAG}>Disabled</span>}
             </div>
-            <p className="mt-0.5 truncate font-mono text-xs text-celeste">{m.id}</p>
+            <p className="mt-0.5 truncate font-mono text-xs text-muted">{m.id}</p>
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1">
@@ -280,13 +285,13 @@ function ProviderCard({ p, first, last, onChange }: { p: ProviderInfo; first: bo
       </div>
 
       {confirming && (
-        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/30 bg-danger/[0.08] px-4 py-3 text-sm text-mist">
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger/30 bg-danger/[0.08] px-4 py-3 text-sm text-mist">
           Uninstall {m.name}? Its catalogs and streams go away; your library keeps its titles.
           <span className="flex gap-2">
             <button
               type="button"
               autoFocus
-              className="inline-flex cursor-pointer items-center rounded-xl bg-danger px-4 py-2 text-xs font-semibold text-canvas hover:bg-danger/90 nimbus-focus"
+              className={BTN_DANGER_SM}
               onClick={() => (setConfirming(false), act(() => api.removeProvider(m.id), `${m.name} removed`))}
             >
               Uninstall
@@ -298,7 +303,7 @@ function ProviderCard({ p, first, last, onChange }: { p: ProviderInfo; first: bo
         </div>
       )}
 
-      {m.description && <p className="text-sm leading-relaxed text-mist">{m.description}</p>}
+      {m.description && <p className="text-[13px] text-mist">{m.description}</p>}
       <Capabilities m={m} />
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-3 text-xs text-muted">
@@ -307,15 +312,15 @@ function ProviderCard({ p, first, last, onChange }: { p: ProviderInfo; first: bo
           type="button"
           onClick={() => setInspect((v) => !v)}
           aria-expanded={inspect}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded text-xs font-medium text-pearl transition-colors hover:text-celeste nimbus-focus"
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded text-xs font-medium text-muted transition-colors hover:text-pearl nimbus-focus"
         >
-          <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
+          <Code2 className="h-4 w-4" aria-hidden="true" />
           {inspect ? 'Hide JSON' : 'Inspect JSON'}
         </button>
       </div>
       <MaskedUrl url={p.manifestUrl} />
       {inspect && (
-        <pre className="max-h-64 overflow-auto rounded-xl border border-white/[0.08] bg-canvas p-4 font-mono text-xs text-mist">{JSON.stringify(m, null, 2)}</pre>
+        <pre className="max-h-64 overflow-auto rounded-lg border border-white/[0.08] bg-canvas p-4 font-mono text-xs text-mist">{json}</pre>
       )}
     </article>
   )
@@ -333,7 +338,7 @@ function BackupCard({ providers, onRestored }: { providers: ProviderInfo[]; onRe
       await navigator.clipboard.writeText(await api.addonsBackup())
       toast('ok', 'Backup copied. Paste it somewhere safe.')
     } catch {
-      toast('error', "Couldn't copy to the clipboard.")
+      toast('error', "Couldn't copy to the clipboard")
     }
   }
 
@@ -342,7 +347,7 @@ function BackupCard({ providers, onRestored }: { providers: ProviderInfo[]; onRe
     try {
       entries = await api.parseAddonsBackup(text)
     } catch (e) {
-      toast('error', isAppError(e) ? e.message : "That backup couldn't be read.")
+      toast('error', isAppError(e) ? e.message : "That backup couldn't be read")
       return
     }
     setBusy(true)
@@ -358,6 +363,7 @@ function BackupCard({ providers, onRestored }: { providers: ProviderInfo[]; onRe
       }
       try {
         const info = await api.installProvider(entry.url)
+        have.add(entry.url) // a backup can list the same address twice
         if (!entry.enabled) await api.setProviderEnabled(info.manifest.id, false)
         added++
       } catch (e) {
@@ -369,7 +375,7 @@ function BackupCard({ providers, onRestored }: { providers: ProviderInfo[]; onRe
     setBusy(false)
     setFailed(bad)
     if (added > 0) onRestored()
-    toast(bad.length ? 'error' : 'ok', `Restored ${added}${skipped ? `, ${skipped} already installed` : ''}${bad.length ? `, ${bad.length} failed` : ''}.`)
+    toast(bad.length ? 'error' : 'ok', `Restored ${added}${skipped ? `, ${skipped} already installed` : ''}${bad.length ? `, ${bad.length} failed` : ''}`)
     if (bad.length === 0) setText('')
   }
 
@@ -378,7 +384,7 @@ function BackupCard({ providers, onRestored }: { providers: ProviderInfo[]; onRe
       title="Backup and restore"
       action={
         <button type="button" className={BTN_GHOST_SM} onClick={copy} disabled={providers.length === 0}>
-          <Copy className="h-3.5 w-3.5" aria-hidden="true" /> Copy backup
+          <Copy className="h-4 w-4" aria-hidden="true" /> Copy backup
         </button>
       }
     >
@@ -392,17 +398,18 @@ function BackupCard({ providers, onRestored }: { providers: ProviderInfo[]; onRe
         rows={5}
         placeholder="Paste a backup here to restore it"
         value={text}
+        disabled={busy}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => e.stopPropagation()}
-        className="w-full resize-y rounded-xl border border-white/[0.08] bg-canvas p-3.5 font-mono text-xs text-pearl outline-none placeholder:text-faint focus-visible:border-celeste/60 focus-visible:ring-2 focus-visible:ring-celeste/30"
+        className="w-full resize-y rounded-lg border border-white/[0.08] bg-canvas p-3 font-mono text-xs text-pearl outline-none placeholder:text-muted focus-visible:border-accent/60 focus-visible:ring-2 focus-visible:ring-accent/30"
       />
-      <button type="button" className={`${BTN_PRIMARY_SM} w-full py-2.5 text-sm`} onClick={restore} disabled={busy || !text.trim()}>
+      <button type="button" className={`${BTN_PRIMARY_SM} w-full`} onClick={restore} disabled={busy || !text.trim()}>
         {busy && <Spinner small />} Restore
       </button>
       {failed.length > 0 && (
         <ul className="list-disc space-y-1 pl-5 text-xs text-danger">
-          {failed.map((f) => (
-            <li key={f}>{f}</li>
+          {failed.map((f, i) => (
+            <li key={i}>{f}</li>
           ))}
         </ul>
       )}
@@ -415,10 +422,10 @@ function Recommended({ onInstalled }: { onInstalled: () => void }) {
   const [busy, setBusy] = useState(false)
   return (
     <Panel title="Recommended">
-      <div className="flex items-start gap-3.5">
-        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.05] font-display text-lg font-bold text-celeste">C</div>
+      <div className="flex items-start gap-3">
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white/[0.06] text-sm font-medium text-mist">C</div>
         <div className="min-w-0 flex-1">
-          <p className="flex items-center gap-2 font-display text-base font-bold text-pearl">
+          <p className="flex items-center gap-2 text-sm font-medium text-pearl">
             Cinemeta <span className={TAG_ACCENT}>Official</span>
           </p>
           <p className="mt-1 text-xs text-muted">Stremio's metadata add-on: popular movies and series, search and details. Provides no streams.</p>
@@ -441,7 +448,7 @@ function Recommended({ onInstalled }: { onInstalled: () => void }) {
           }
         }}
       >
-        {busy ? <Spinner small /> : <Plus className="h-3.5 w-3.5" aria-hidden="true" />} Install Cinemeta
+        {busy ? <Spinner small /> : <Plus className="h-4 w-4" aria-hidden="true" />} Install Cinemeta
       </button>
     </Panel>
   )
@@ -455,38 +462,37 @@ export function AddonsPage() {
   const enabled = providers.filter((p) => p.enabled).length
 
   return (
-    <div className="space-y-8 pb-14">
+    <div className="space-y-8 pb-8">
       <header>
         <h1 className={PAGE_TITLE}>Extensions</h1>
         <p className={`${PAGE_SUB} max-w-3xl`}>
-          Catalogs, details, streams and subtitles come from extensions (Stremio add-ons and Nimbus providers). Order sets priority when several answer;
-          turning one off takes its catalogs and streams away right away.
+          Stremio add-ons and Nimbus providers that supply catalogs, details, streams and subtitles. The order sets which one wins when several answer.
         </p>
       </header>
 
-      <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-12">
-        <section aria-label="Installed extensions" className="space-y-4 xl:col-span-7">
-          <h2 className="font-display text-xl font-semibold text-pearl">
-            Installed <span className="text-sm font-normal tabular-nums text-muted">({enabled} of {providers.length} enabled)</span>
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+        <section aria-label="Installed extensions" className="space-y-3 lg:col-span-7">
+          <h2 className="text-base font-medium text-pearl">
+            Installed <span className="ml-1 text-[13px] font-normal tabular-nums text-muted">{enabled} of {providers.length} enabled</span>
           </h2>
           {list.loading && !list.data && (
-            <div aria-hidden="true" className="space-y-4">
+            <div className="space-y-4">
               <span className="sr-only" role="status">Loading</span>
               {[0, 1].map((i) => (
-                <div key={i} className="h-44 animate-pulse rounded-[18px] bg-white/[0.05]" />
+                <div key={i} aria-hidden="true" className="h-36 rounded-xl bg-white/[0.05]" />
               ))}
             </div>
           )}
           {list.error && <ErrorNotice error={list.error} onRetry={list.reload} />}
           {list.data && providers.length === 0 && (
-            <div className="rounded-[18px] p-8 text-center text-sm text-muted nimbus-glass">No extensions installed yet. Install one by URL, or start with Cinemeta.</div>
+            <div className="rounded-xl p-6 text-center text-[13px] text-muted nimbus-glass">No extensions installed yet. Install one by URL, or start with Cinemeta.</div>
           )}
           {providers.map((p, i) => (
             <ProviderCard key={p.manifest.id} p={p} first={i === 0} last={i === providers.length - 1} onChange={list.reload} />
           ))}
         </section>
 
-        <div className="space-y-6 xl:sticky xl:top-4 xl:col-span-5">
+        <div className="space-y-3 lg:sticky lg:top-0 lg:col-span-5">
           <Installer onInstalled={list.reload} />
           {!hasCinemeta && list.data && <Recommended onInstalled={list.reload} />}
           <BackupCard providers={providers} onRestored={list.reload} />

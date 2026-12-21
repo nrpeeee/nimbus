@@ -9,17 +9,17 @@ import { skip } from './controls'
 /** Square transport button; `on` marks a panel that is open or a mode that is active. */
 export const PBTN =
   'flex h-9 w-9 flex-none cursor-pointer items-center justify-center rounded-lg text-pearl transition-colors hover:bg-white/[0.08] nimbus-focus disabled:cursor-not-allowed disabled:opacity-35'
-export const PBTN_ON = 'bg-white/[0.08] !text-celeste'
+export const PBTN_ON = 'bg-white/[0.12]'
 export const PICON = 'h-[18px] w-[18px]'
 
-/** Round glass button for the header (Back, Menu). */
+/** Button for the header over the video (Back, Menu). */
 export const PCIRCLE =
-  'flex h-10 w-10 flex-none cursor-pointer items-center justify-center rounded-full text-pearl nimbus-glass transition-colors hover:bg-white/[0.1] nimbus-focus'
+  'flex h-8 w-8 flex-none cursor-pointer items-center justify-center rounded-lg text-pearl transition-colors hover:bg-white/[0.12] nimbus-focus'
 
-/** The header's pill (Episodes / Sources). */
+/** The header's toggle button (Episodes / Sources). */
 export const pill = (on: boolean) =>
-  `inline-flex cursor-pointer items-center gap-2 rounded-full border px-4 py-2 text-xs font-medium backdrop-blur-xl transition-colors nimbus-focus ${
-    on ? 'border-pearl bg-pearl text-canvas' : 'border-white/[0.1] bg-white/[0.06] text-pearl hover:bg-white/[0.12]'
+  `inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg border px-3 text-[13px] font-medium transition-colors nimbus-focus ${
+    on ? 'border-white/20 bg-white/20 text-pearl' : 'border-white/[0.1] bg-black/40 text-pearl hover:bg-white/[0.12]'
   }`
 
 export function trackName(t: Track) {
@@ -35,7 +35,7 @@ export function SkipTenIcon({ direction }: { direction: 'back' | 'forward' }) {
     <svg viewBox="0 0 24 24" fill="none" className="h-[19px] w-[19px]" aria-hidden="true">
       <path d={back ? 'M12 5a7 7 0 1 1-6.7 4.9' : 'M12 5a7 7 0 1 0 6.7 4.9'} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
       <path d={back ? 'M8.5 3.2 5.4 5.2l2.1 2.9' : 'M15.5 3.2 18.6 5.2l-2.1 2.9'} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-      <text x="12" y="15.2" textAnchor="middle" fill="currentColor" fontSize="7.2" fontWeight="700" fontFamily="JetBrains Mono, monospace">
+      <text x="12" y="15.2" textAnchor="middle" fill="currentColor" fontSize="7.2" fontWeight="500" fontFamily="JetBrains Mono, monospace">
         10
       </text>
     </svg>
@@ -96,12 +96,12 @@ export function SeekBar({ s }: { s: PlayerSnapshot }) {
       onPointerCancel={() => setDrag(null)}
       onPointerLeave={() => setHover(null)}
     >
-      <div className="relative h-1 w-full overflow-hidden rounded-full bg-white/20 transition-[height] group-hover:h-1.5">
+      <div className="relative h-1 w-full overflow-hidden rounded-full bg-white/20">
         <div className="absolute inset-y-0 left-0 bg-white/25" style={{ width: `${buffered * 100}%` }} />
-        <div className="absolute inset-y-0 left-0 bg-celeste" style={{ width: `${shown * 100}%` }} />
+        <div className="absolute inset-y-0 left-0 bg-accent" style={{ width: `${shown * 100}%` }} />
       </div>
       <div
-        className={`pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-pearl shadow-[0_2px_10px_rgba(0,0,0,0.6)] transition-opacity ${drag != null ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'}`}
+        className={`pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-pearl transition-opacity ${drag != null ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'}`}
         style={{ left: `${shown * 100}%` }}
       />
       {hover != null && (
@@ -163,7 +163,7 @@ export function DelayStepper({ label, valueMs, step, unit, onSet, earlier, later
       <button type="button" className={STEP} onClick={() => onSet(valueMs - step)}>
         −{stepText}<span className="sr-only"> {earlier}</span>
       </button>
-      <span className="min-w-[3.5rem] text-center text-xs font-semibold tabular-nums text-pearl">{shown}</span>
+      <span className="min-w-[3.5rem] text-center text-xs font-medium tabular-nums text-pearl">{shown}</span>
       <button type="button" className={STEP} onClick={() => onSet(valueMs + step)}>
         +{stepText}<span className="sr-only"> {later}</span>
       </button>
@@ -191,12 +191,12 @@ export function Option({ on, onClick, disabled, children, aside, dashed }: {
       aria-pressed={on === undefined ? undefined : on}
       onClick={onClick}
       disabled={disabled}
-      className={`flex w-full cursor-pointer items-center gap-3 rounded-xl border p-2.5 text-left text-xs transition-colors nimbus-focus disabled:cursor-not-allowed disabled:opacity-50 ${
-        on ? 'border-celeste/60 bg-celeste/20 text-pearl' : `${dashed ? 'border-dashed border-white/15' : 'border-white/[0.06]'} bg-white/[0.03] text-mist hover:bg-white/[0.07]`
+      className={`flex w-full cursor-pointer items-center gap-3 rounded-lg border px-3 py-2 text-left text-xs transition-colors nimbus-focus disabled:cursor-not-allowed disabled:opacity-50 ${
+        on ? 'border-white/15 bg-white/[0.1] text-pearl' : `${dashed ? 'border-dashed border-white/15' : 'border-white/[0.06]'} bg-white/[0.03] text-mist hover:bg-white/[0.07]`
       }`}
     >
-      <span aria-hidden="true" className={`flex h-3.5 w-3.5 flex-none items-center justify-center rounded-full border ${on ? 'border-celeste' : 'border-white/30'} ${dashed ? 'border-dashed' : ''}`}>
-        {on && <span className="h-1.5 w-1.5 rounded-full bg-celeste" />}
+      <span aria-hidden="true" className={`flex h-3.5 w-3.5 flex-none items-center justify-center rounded-full border ${on ? 'border-accent' : 'border-white/30'} ${dashed ? 'border-dashed' : ''}`}>
+        {on && <span className="h-1.5 w-1.5 rounded-full bg-accent" />}
       </span>
       <span className="min-w-0 flex-1">{children}</span>
       {aside}
@@ -206,7 +206,7 @@ export function Option({ on, onClick, disabled, children, aside, dashed }: {
 
 export function PanelHeading({ icon, children }: { icon?: ReactNode; children: ReactNode }) {
   return (
-    <h3 className="flex items-center gap-2 pt-1 text-[11px] font-semibold uppercase tracking-wider text-muted">
+    <h3 className="flex items-center gap-2 pt-1 text-xs font-medium text-muted">
       {icon}
       {children}
     </h3>
@@ -232,6 +232,9 @@ export function Panel({ title, onClose, children, label, className = '', ...rest
     ref.current?.querySelector<HTMLElement>('[aria-pressed="true"], button:not([data-close])')?.focus({ preventScroll: true })
     const h = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.isComposing) return
+      // A dialog over the player (the report form, the command palette) is on top: the key is its to handle.
+      const overlay = document.querySelector('[data-overlay]')
+      if (overlay && !ref.current?.contains(overlay)) return
       e.stopPropagation()
       close.current()
     }
@@ -248,10 +251,10 @@ export function Panel({ title, onClose, children, label, className = '', ...rest
       role="dialog"
       aria-label={label}
       {...rest}
-      className={`z-30 max-h-[55vh] w-80 space-y-2 overflow-y-auto rounded-[18px] p-4 shadow-[0_24px_70px_rgba(0,0,0,0.85)] nimbus-glass-elevated no-scrollbar animate-[nimbus-pop_180ms_ease-out] sm:w-96 ${className}`}
+      className={`z-30 max-h-[55vh] w-80 space-y-2 overflow-y-auto rounded-xl p-4 shadow-float nimbus-glass-elevated no-scrollbar animate-pop sm:w-96 ${className}`}
     >
       <div className="flex items-center justify-between border-b border-white/[0.08] pb-2">
-        <h2 className="font-display text-sm font-bold text-pearl">{title}</h2>
+        <h2 className="text-sm font-medium text-pearl">{title}</h2>
         <button type="button" data-close onClick={onClose} aria-label="Close panel" className="cursor-pointer rounded-lg p-1 text-muted hover:text-pearl nimbus-focus">
           <X className="h-4 w-4" aria-hidden="true" />
         </button>

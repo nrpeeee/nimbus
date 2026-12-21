@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Update } from '@tauri-apps/plugin-updater'
 import { useToast } from '../../app/state'
 
@@ -10,13 +10,25 @@ export function useUpdater() {
   const [pendingUpdate, setPendingUpdateState] = useState<Update | null>(null)
   const [updateProgress, setUpdateProgress] = useState<string | null>(null)
 
-  // An update found by `check()` holds a native resource: let go of the one being replaced or dismissed.
+  // An update found by `check()` holds a native resource: let go of the one being replaced or dismissed. Closing
+  // happens outside the state updater, which React may run twice.
+  const held = useRef<Update | null>(null)
+  const installing = useRef(false)
+  const alive = useRef(true)
   const setPendingUpdate = (next: Update | null) => {
-    setPendingUpdateState((prev) => {
-      if (prev && prev !== next) void prev.close().catch(() => {})
-      return next
-    })
+    const prev = held.current
+    held.current = next
+    if (prev && prev !== next) void prev.close().catch(() => {})
+    setPendingUpdateState(next)
   }
+  // Leaving Settings lets go of it too, except while it is installing.
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+      if (!installing.current) void held.current?.close().catch(() => {})
+    }
+  }, [])
 
   // Updates are signed; the app only installs one that matches the public key in its config.
   const checkForUpdates = async () => {
@@ -24,6 +36,10 @@ export function useUpdater() {
     try {
       const { check } = await import('@tauri-apps/plugin-updater')
       const found = await check()
+      if (!alive.current) {
+        void found?.close().catch(() => {})
+        return
+      }
       setPendingUpdate(found)
       if (!found) toast('ok', "You're on the latest version.")
     } catch (e) {
@@ -36,6 +52,7 @@ export function useUpdater() {
   const installUpdate = async () => {
     if (!pendingUpdate) return
     setUpdateState('installing')
+    installing.current = true
     let total = 0
     let done = 0
     try {
@@ -49,6 +66,9 @@ export function useUpdater() {
       const { relaunch } = await import('@tauri-apps/plugin-process')
       await relaunch()
     } catch (e) {
+      installing.current = false
+      // Settings was closed during the download: nothing else will let go of it.
+      if (!alive.current) void pendingUpdate.close().catch(() => {})
       toast('error', `The update couldn't be installed: ${e instanceof Error ? e.message : String(e)}`)
       setUpdateState('idle')
       setUpdateProgress(null)

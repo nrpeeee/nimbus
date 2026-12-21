@@ -5,10 +5,11 @@ import { useNavigate } from 'react-router-dom'
 import { AlertTriangle, Bookmark, ChevronLeft, Compass, Home, ListVideo, Maximize2, Menu, Minimize2, Play, Puzzle, Settings, SlidersHorizontal } from 'lucide-react'
 import { api } from '../../services/api'
 import { titleHref } from '../../services/format'
-import { usePlayer, useToast } from '../../app/state'
+import { usePlayer } from '../../app/state'
+import { usePlayerFail } from './usePlayerFail'
 import { Spinner } from '../../components/ui'
 import { BTN_GLASS_SM } from '../../components/glass'
-import { WindowControls } from '../../components/WindowControls'
+import { WindowControls, customFrame } from '../../components/WindowControls'
 import { UpNext } from './UpNext'
 import { NetMeter } from './NetMeter'
 import { QualityPicker } from './QualityPicker'
@@ -34,8 +35,7 @@ const MENU = [
 export function VideoOverlay() {
   const { view } = usePlayer()
   const nav = useNavigate()
-  const toast = useToast()
-  const fail = useCallback((e: unknown) => toast('error', (e as { message?: string })?.message ?? 'Player command failed'), [toast])
+  const fail = usePlayerFail()
   const [idle, setIdle] = useState(false)
   const [panel, setPanel] = useState<PlayerPanel>(null)
   const casting = useCast().active
@@ -72,6 +72,18 @@ export function VideoOverlay() {
     else if (wasMenu.current) menuBtn.current?.focus()
     wasMenu.current = menu
   }, [menu])
+
+  // A panel closed while the pointer was on it never gets its mouse-leave, which would keep the controls up for good.
+  const mainRef = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (panel) return
+    overControls.current = !!mainRef.current?.querySelector(':scope > header:hover, :scope > footer:hover')
+    wake()
+  }, [panel, wake])
+  // The menu isn't drawn in fullscreen, so it mustn't stay "open" there and swallow the next Escape.
+  useEffect(() => {
+    if (fullscreen) setMenu(false)
+  }, [fullscreen])
 
   const playing = s?.state === 'playing'
   const hidden = idle && playing && !panel && !menu
@@ -137,12 +149,13 @@ export function VideoOverlay() {
     setPanel((cur) => (cur === p ? null : p))
   }
   const fade = `transition-[opacity,translate] duration-300 ease-out ${hidden ? 'pointer-events-none opacity-0' : 'opacity-100'}`
-  const panelPos = 'absolute bottom-28 right-6 sm:right-8'
+  const panelPos = 'absolute bottom-24 right-4'
   const close = () => setPanel(null)
 
   return (
     // The app shell (with its <main>) isn't drawn in video mode, so the player is the page's main landmark itself.
     <main
+      ref={mainRef}
       aria-label="Video player"
       className={`fixed inset-0 z-50 select-none overflow-hidden text-pearl [color-scheme:dark] ${hidden ? 'cursor-none' : ''}`}
       onMouseMove={wake}
@@ -153,9 +166,10 @@ export function VideoOverlay() {
       <header
         {...controlsProps}
         data-tauri-drag-region
-        className={`absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-4 bg-gradient-to-b from-black/80 via-black/35 to-transparent px-6 pb-12 pt-6 sm:px-8 ${fade} ${hidden ? '-translate-y-3' : ''}`}
+        className={`absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-4 bg-gradient-to-b from-black/80 via-black/35 to-transparent px-4 pb-12 pt-1 ${fade} ${hidden ? '-translate-y-3' : ''}`}
       >
-        <div className="relative flex flex-1 basis-0 items-center gap-2">
+        {/* The window buttons' width is kept free on both sides, so the title stays centered. */}
+        <div className={`relative flex flex-1 basis-0 items-center gap-2 ${customFrame && !fullscreen ? 'pr-[138px]' : ''}`}>
           <button type="button" onClick={leave} aria-label="Back" title="Back" className={PCIRCLE}>
             <ChevronLeft className="h-5 w-5" aria-hidden="true" />
           </button>
@@ -173,51 +187,51 @@ export function VideoOverlay() {
             </button>
           )}
           {menu && !fullscreen && (
-            <nav data-player-menu aria-label="Menu" className="absolute left-0 top-12 z-30 w-56 space-y-0.5 rounded-[18px] p-2 nimbus-glass-elevated animate-[nimbus-pop_180ms_ease-out]">
+            <nav data-player-menu aria-label="Menu" className="absolute left-0 top-10 z-30 w-56 space-y-0.5 rounded-xl p-1 nimbus-glass-elevated animate-pop">
               {MENU.map(({ to, label, icon: I }) => (
                 <button
                   key={to}
                   type="button"
                   onClick={() => nav(to)}
-                  className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-sm text-mist transition-colors hover:bg-white/[0.08] hover:text-pearl nimbus-focus"
+                  className="flex w-full cursor-pointer items-center h-8 gap-3 rounded-lg px-3 text-[13px] text-mist transition-colors hover:bg-white/[0.08] hover:text-pearl nimbus-focus"
                 >
                   <I className="h-4 w-4" aria-hidden="true" />
                   {label}
                 </button>
               ))}
-              <p className="px-3 pb-1 pt-2 text-[11px] text-faint">Playback keeps going in the mini player.</p>
+              <p className="px-3 pb-1 pt-2 text-[11px] text-muted">Playback keeps going in the mini player</p>
             </nav>
           )}
         </div>
 
         <PlayerTitle np={np} />
 
-        <div className="flex flex-1 basis-0 items-center justify-end gap-3">
+        <div className={`flex flex-1 basis-0 items-center justify-end gap-3 ${customFrame && !fullscreen ? 'pr-[138px]' : ''}`}>
           {series ? (
             <button type="button" onClick={() => toggle('episodes')} aria-expanded={panel === 'episodes'} className={pill(panel === 'episodes')}>
               <ListVideo className="h-4 w-4" aria-hidden="true" /> Episodes
             </button>
           ) : (
             <button type="button" onClick={() => toggle('sources')} aria-expanded={panel === 'sources'} className={pill(panel === 'sources')}>
-              <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" /> Sources
+              <SlidersHorizontal className="h-4 w-4" aria-hidden="true" /> Sources
             </button>
           )}
-          {/* Fullscreen hides them: the picture should have nothing pinned over it. */}
-          {!fullscreen && <WindowControls />}
         </div>
+        {/* Fullscreen hides them: the picture should have nothing pinned over it. */}
+        {!fullscreen && <WindowControls className="absolute right-0 top-0" />}
       </header>
 
       <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
         {busy && <Spinner />}
         {!busy && s.state === 'paused' && (
-          <div className="flex h-20 w-20 items-center justify-center rounded-full nimbus-glass animate-[nimbus-pop_180ms_ease-out]">
-            <Play className="ml-1 h-8 w-8 fill-pearl text-pearl" aria-hidden="true" />
+          <div className="flex h-16 w-16 items-center justify-center rounded-full nimbus-glass animate-pop">
+            <Play className="ml-1 h-6 w-6 fill-pearl text-pearl" aria-hidden="true" />
           </div>
         )}
         {s.state === 'failed' && (
-          <div {...controlsProps} role="alert" className="pointer-events-auto flex max-w-sm flex-col items-center gap-2 rounded-[18px] p-6 text-center nimbus-glass-elevated">
+          <div {...controlsProps} role="alert" className="pointer-events-auto flex max-w-sm flex-col items-center gap-2 rounded-xl p-6 text-center nimbus-glass-elevated">
             <AlertTriangle className="h-6 w-6 text-danger" aria-hidden="true" />
-            <strong className="font-display text-base text-pearl">Playback failed</strong>
+            <strong className="text-sm font-medium text-pearl">Playback failed</strong>
             <span className="text-xs leading-relaxed text-muted">{s.error ?? 'The source could not be played.'}</span>
             <button type="button" className={`${BTN_GLASS_SM} mt-2`} onClick={leave}>
               Choose another source
@@ -232,11 +246,11 @@ export function VideoOverlay() {
       {panel === 'tracks' && <TracksPanel s={s} onClose={close} fail={fail} controlsProps={controlsProps} className={panelPos} />}
       {panel === 'episodes' && <EpisodesPanel np={np} onClose={close} fail={fail} controlsProps={controlsProps} className={panelPos} />}
 
-      {view && !panel && <UpNext view={view} className="absolute bottom-28 right-6 z-30 sm:right-8" />}
+      {view && <UpNext view={view} suspended={!!panel} className="absolute bottom-24 right-4 z-30" />}
 
       <footer
         {...controlsProps}
-        className={`absolute inset-x-0 bottom-0 z-20 space-y-3.5 bg-gradient-to-t from-black/90 via-black/60 to-transparent px-6 pb-5 pt-14 sm:px-8 ${fade} ${hidden ? 'translate-y-3' : ''}`}
+        className={`absolute inset-x-0 bottom-0 z-20 space-y-3 bg-gradient-to-t from-black/90 via-black/60 to-transparent px-4 pb-3 pt-14 ${fade} ${hidden ? 'translate-y-3' : ''}`}
       >
         <ControlBar
           s={s}

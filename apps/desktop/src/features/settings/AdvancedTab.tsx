@@ -1,8 +1,8 @@
 import { X } from 'lucide-react'
-import { useAsync, useToast, type AsyncState } from '../../app/state'
+import { useAsync, useToast } from '../../app/state'
 import { api } from '../../services/api'
 import { fmtDate } from '../../services/format'
-import type { CompatEntry, Settings } from '../../services/types'
+import type { Settings } from '../../services/types'
 import { Switch } from '../../components/controls'
 import { BTN_GLASS_SM } from '../../components/glass'
 import { CACHE_SIZES, RESUME_WAITS, TIMEOUTS } from './choices'
@@ -18,17 +18,17 @@ const CACHE = CACHE_SIZES.map((n) => ({ v: n, label: String(n) }))
 const WAITS = RESUME_WAITS.map((n) => ({ v: n, label: `${n} s` }))
 const GIVE_UP = TIMEOUTS.map((n) => ({ v: n, label: `${n} s` }))
 
-export function AdvancedTab({ settings, update, compat }: {
+export function AdvancedTab({ settings, update }: {
   settings: Settings
   update: (patch: Partial<Settings>) => Promise<void>
-  compat: AsyncState<CompatEntry[]>
 }) {
   const toast = useToast()
-  // Both are only asked for while this tab is open.
+  // All only asked for while this tab is open.
+  const compat = useAsync(() => api.compat().catch(() => []), [])
   const displayHdr = useAsync(() => api.displayHdr().catch(() => null), [])
   const videoChoices = useAsync(() => api.videoChoices().catch(() => null), [])
   const hdrNote = hdrWarning(settings.videoHdrOutput, displayHdr.data)
-  const hdrLine = hdrStatus(displayHdr.data)
+  const hdrLine = hdrStatus(displayHdr.loading ? undefined : displayHdr.data)
   const videoIsDefault =
     settings.videoDecoder === 'auto-safe' && settings.videoRenderer === 'auto' && settings.videoGraphicsApi === 'auto' && settings.videoToneMapping === 'auto' && !settings.videoDeinterlace && !settings.videoHdrOutput && settings.videoQuality === 'balanced'
   const bufferIsDefault = settings.bufferCacheMib === 150 && settings.bufferResumeSecs === 4 && settings.networkTimeoutSecs === 30

@@ -48,6 +48,21 @@ export function titleHref(mediaType: string, id: string, providerId?: string | n
   return `/title/${encodeURIComponent(mediaType)}/${encodeURIComponent(id)}${q}`
 }
 
+/** The same page, told to start playing as it opens. */
+export const playHref = (href: string) => `${href}${href.includes('?') ? '&' : '?'}play=1`
+
+/** `host:port` of a URL the user typed or pasted (a bare host or a stremio:// link too); null if it isn't one. */
+export function hostOf(raw: string): string | null {
+  const text = raw.trim()
+  try {
+    return new URL(text.includes('://') ? text.replace(/^stremio:\/\//i, 'https://') : `https://${text}`).host || null
+  } catch {
+    return null
+  }
+}
+
+export const isLiveType = (t: string) => t === 'tv' || t === 'channel'
+
 const LANGS: Record<string, string> = {
   en: 'English', eng: 'English', es: 'Spanish', spa: 'Spanish', fr: 'French', fre: 'French', fra: 'French',
   de: 'German', ger: 'German', deu: 'German', it: 'Italian', ita: 'Italian', pt: 'Portuguese', por: 'Portuguese',

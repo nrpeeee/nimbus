@@ -19,7 +19,7 @@ export function Masked({ value, mask = '••••••••••••', c
       <span className={`min-w-0 truncate text-xs text-muted ${className}`} title={shown ? value : undefined}>{shown ? value : mask}</span>
       <button
         type="button"
-        className="shrink-0 cursor-pointer rounded px-1 text-xs font-medium text-celeste hover:underline nimbus-focus"
+        className="shrink-0 cursor-pointer rounded px-1 text-xs font-medium text-mist hover:text-pearl hover:underline nimbus-focus"
         onClick={() => setShown((s) => !s)}
         aria-pressed={shown}
       >

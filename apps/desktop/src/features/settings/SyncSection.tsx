@@ -5,7 +5,7 @@ import { api, inTauri, isAppError } from '../../services/api'
 import type { LoginView, SyncDevice, SyncStatus } from '../../services/types'
 import { useAppEvents, useAsync, useToast } from '../../app/state'
 import { AlertTriangle, Check, ExternalLink, RefreshCw, Trash2 } from 'lucide-react'
-import { Spinner } from '../../components/ui'
+import { ErrorNotice, Spinner } from '../../components/ui'
 import { TextField } from '../../components/controls'
 import { BTN_GHOST_SM, BTN_GLASS_SM, BTN_PRIMARY_SM } from '../../components/glass'
 import { BTN_DANGER_GLASS_SM, BTN_DANGER_SM, Group, Row, TAG_ACCENT } from './rows'
@@ -35,15 +35,15 @@ function QrCode({ rows, size = 168 }: { rows: string[]; size?: number }) {
   )
 }
 
-const LINK = 'font-medium text-celeste-soft underline-offset-2 hover:underline nimbus-focus rounded'
+const LINK = 'font-medium text-accent-soft underline-offset-2 hover:underline nimbus-focus rounded'
 
 function LoginPanel({ login, onCancel }: { login: LoginView; onCancel: () => void }) {
   if (login.kind === 'browser') {
     return (
-      <div className="flex flex-wrap items-center gap-4 p-5">
+      <div className="flex flex-wrap items-center gap-4 p-4">
         <Spinner small />
         <div className="min-w-0 flex-1">
-          <h3 className="text-sm font-semibold text-pearl">Finish signing in in your browser</h3>
+          <h3 className="text-sm font-medium text-pearl">Finish signing in in your browser</h3>
           <p className="mt-0.5 text-xs leading-relaxed text-muted">
             Your identity provider opened in the browser. Nimbus is waiting for it on this computer.{' '}
             <a href={login.url} target="_blank" rel="noreferrer noopener" className={LINK}>Open it again</a>
@@ -55,12 +55,12 @@ function LoginPanel({ login, onCancel }: { login: LoginView; onCancel: () => voi
   }
   const link = login.verificationUriComplete ?? login.verificationUri
   return (
-    <div className="flex flex-wrap items-start gap-5 p-5">
+    <div className="flex flex-wrap items-start gap-4 p-4">
       <QrCode rows={login.qr} />
       <div className="min-w-0 flex-1">
-        <h3 className="text-sm font-semibold text-pearl">Sign in on your phone</h3>
+        <h3 className="text-sm font-medium text-pearl">Sign in on your phone</h3>
         <p className="mt-0.5 text-xs leading-relaxed text-muted">Scan the code, or open <span className="font-mono text-mist">{login.verificationUri}</span> and enter:</p>
-        <div className="my-3 inline-block rounded-xl px-4 py-2 font-mono text-2xl font-bold tracking-[0.25em] text-pearl nimbus-glass">{login.userCode}</div>
+        <div className="my-3 inline-block rounded-lg px-4 py-2 font-mono text-2xl font-medium tracking-[0.25em] text-pearl nimbus-glass">{login.userCode}</div>
         <p className="text-xs text-muted">
           The code works until {fmtClock(login.expiresAt)}. <a href={link} target="_blank" rel="noreferrer noopener" className={LINK}>Open here instead</a>
         </p>
@@ -103,14 +103,14 @@ function Devices({ signedIn }: { signedIn: boolean }) {
       <div className="w-full sm:w-80">
         {devices.loading && !devices.data && <Spinner small />}
         {active.length > 0 && (
-          <ul className="divide-y divide-white/[0.06] overflow-hidden rounded-xl border border-white/[0.08]">
+          <ul className="divide-y divide-white/[0.06] overflow-hidden rounded-lg border border-white/[0.08]">
             {active.map((d) => (
-              <li key={d.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+              <li key={d.id} className="flex items-center justify-between gap-3 px-3 py-2">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-pearl">
                     {d.name} {d.current && <span className={TAG_ACCENT}>This device</span>}
                   </div>
-                  <div className="text-xs text-faint">{d.platform} · seen {ago(d.lastSeenAt)}</div>
+                  <div className="text-xs text-muted">{d.platform} · seen {ago(d.lastSeenAt)}</div>
                 </div>
                 {confirm === d.id ? (
                   <button type="button" className={BTN_DANGER_SM} onClick={() => revoke(d)} onBlur={() => setConfirm(null)} autoFocus>Sign out?</button>
@@ -149,15 +149,19 @@ export function SyncSection() {
 
   const run = async (f: () => Promise<unknown>, okText?: string) => {
     setBusy(true)
+    let answered = false
     try {
       const r = await f()
-      if (r && typeof r === 'object' && 'phase' in r) st.setData(r as SyncStatus)
+      if (r && typeof r === 'object' && 'phase' in r) {
+        st.setData(r as SyncStatus)
+        answered = true
+      }
       if (okText) toast('ok', okText)
     } catch (e) {
       toast('error', isAppError(e) ? e.message : 'Something went wrong')
     } finally {
       setBusy(false)
-      st.reload()
+      if (!answered) st.reload()
     }
   }
 
@@ -171,14 +175,14 @@ export function SyncSection() {
   if (!s)
     return (
       <Group title="Sync" id="sync">
-        <div className="p-5"><Spinner small /></div>
+        <div className="p-4">{st.error ? <ErrorNotice error={st.error} onRetry={st.reload} /> : <Spinner small />}</div>
       </Group>
     )
 
   const state = s.signedIn ? (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
-        s.phase === 'error' ? 'border-warn/40 bg-warn/10 text-warn' : s.phase === 'syncing' ? 'border-celeste/40 bg-celeste/15 text-celeste-soft' : 'border-ok/40 bg-ok/10 text-ok'
+      className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+        s.phase === 'error' ? 'border-warn/40 bg-warn/10 text-warn' : s.phase === 'syncing' ? 'border-accent/40 bg-accent/15 text-accent-soft' : 'border-ok/40 bg-ok/10 text-ok'
       }`}
     >
       {s.phase === 'syncing' ? <><Spinner small /> Syncing</> : s.phase === 'error' ? <><AlertTriangle className="h-3 w-3" aria-hidden="true" /> Retrying</> : <><Check className="h-3 w-3" aria-hidden="true" /> Up to date</>}
@@ -196,7 +200,7 @@ export function SyncSection() {
             help={<>Your own Nimbus sync server, e.g. <span className="font-mono text-mist">https://sync.example.com</span>. Favorites, progress and settings sync through it; extensions, stream links and network approvals never leave this device.</>}
           >
             <form className="flex items-center gap-2" onSubmit={(e) => (e.preventDefault(), server.trim() && run(() => api.syncSetServer(server.trim()), 'Sync server found'))}>
-              <TextField value={server} onChange={(e) => setServer(e.target.value)} placeholder="https://sync.example.com" aria-label="Sync server address" className="w-60 text-xs" />
+              <TextField value={server} onChange={(e) => setServer(e.target.value)} placeholder="https://sync.example.com" aria-label="Sync server address" className="w-60" />
               <button className={BTN_GLASS_SM} disabled={busy || !server.trim() || server.trim() === s.serverUrl}>Connect</button>
             </form>
           </Row>
@@ -204,14 +208,14 @@ export function SyncSection() {
             <Row label="Account" help="Sign in with the identity provider your server uses. Your library on this computer is merged into the account.">
               {s.supportsBrowser && (
                 <button type="button" className={BTN_PRIMARY_SM} disabled={busy} onClick={() => signIn('browser')}>
-                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" /> Sign in
+                  <ExternalLink className="h-4 w-4" aria-hidden="true" /> Sign in
                 </button>
               )}
               {s.supportsDevice && <button type="button" className={BTN_GLASS_SM} disabled={busy} onClick={() => signIn('device')}>Sign in with a code</button>}
             </Row>
           )}
           {s.login && <LoginPanel login={s.login} onCancel={() => run(() => api.syncCancelSignIn())} />}
-          {s.lastError && <div className="px-5 pb-5"><ErrorLine text={s.lastError} /></div>}
+          {s.lastError && <div className="px-4 pb-3"><ErrorLine text={s.lastError} /></div>}
         </>
       ) : (
         <>
@@ -226,7 +230,7 @@ export function SyncSection() {
             }
           >
             <button type="button" className={BTN_GLASS_SM} disabled={busy || s.phase === 'syncing'} onClick={() => run(() => api.syncNow())}>
-              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Sync now
+              <RefreshCw className="h-4 w-4" aria-hidden="true" /> Sync now
             </button>
             <button type="button" className={BTN_GHOST_SM} disabled={busy} onClick={() => run(() => api.syncSignOut(), 'Signed out of sync')}>Sign out</button>
           </Row>
@@ -235,13 +239,13 @@ export function SyncSection() {
             {armDelete ? (
               <>
                 <button type="button" className={BTN_DANGER_SM} disabled={busy} onClick={() => (setArmDelete(false), run(() => api.syncDeleteCloudData(), 'Cloud data deleted'))}>
-                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Yes, delete it
+                  <Trash2 className="h-4 w-4" aria-hidden="true" /> Yes, delete it
                 </button>
                 <button type="button" className={BTN_GHOST_SM} onClick={() => setArmDelete(false)}>Keep it</button>
               </>
             ) : (
               <button type="button" className={BTN_DANGER_GLASS_SM} disabled={busy} onClick={() => setArmDelete(true)}>
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Delete…
+                <Trash2 className="h-4 w-4" aria-hidden="true" /> Delete…
               </button>
             )}
           </Row>

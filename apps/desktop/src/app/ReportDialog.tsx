@@ -25,6 +25,8 @@ export function ReportDialog({ onClose, onSaved }: { onClose: () => void; onSave
   const dialog = useRef<HTMLDivElement>(null)
   useFocusTrap(dialog)
 
+  const latestText = useRef(description)
+  latestText.current = description
   const seq = useRef(0)
   const load = useCallback(async (text: string) => {
     // Only the newest request may fill the preview in; a slower, older one is dropped.
@@ -36,7 +38,8 @@ export function ReportDialog({ onClose, onSaved }: { onClose: () => void; onSave
       const t = await api.diagnosticsPreview(text)
       if (!current()) return
       setPreview(t)
-      setStale(false)
+      // Typed on while this was building: the preview is still behind.
+      setStale(latestText.current !== text)
     } catch (e) {
       if (current()) setProblem(isAppError(e) ? e.message : 'Could not build the preview')
     } finally {
@@ -60,18 +63,18 @@ export function ReportDialog({ onClose, onSaved }: { onClose: () => void; onSave
       onSaved?.(r.path)
       const copied = copy ? await navigator.clipboard.writeText(r.text).then(() => true, () => false) : false
       toast('ok', copied ? 'Report copied and saved. Tokens and private addresses are removed.' : 'Report saved. Tokens and private addresses are removed.')
-      onClose()
+      if (alive.current) onClose()
     } catch (e) {
       toast('error', isAppError(e) ? e.message : 'Could not save the report')
-      setSaving(false)
+      if (alive.current) setSaving(false)
     }
   }
 
-  // In a portal: the stats panel has a blurred backdrop, which would otherwise trap a fixed-position dialog inside it.
+  // In a portal: over the video the stats panel has a blurred backdrop, which would otherwise trap a fixed-position dialog inside it.
   return createPortal(
     <div
       data-overlay
-      className="fixed inset-0 z-[250] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm animate-[nimbus-fade_160ms_ease-out]"
+      className="fixed inset-0 z-[250] flex items-center justify-center bg-black/70 p-4 animate-fade"
       onClick={onClose}
       onDoubleClick={(e) => e.stopPropagation()}
     >
@@ -80,7 +83,7 @@ export function ReportDialog({ onClose, onSaved }: { onClose: () => void; onSave
         role="dialog"
         aria-modal="true"
         aria-labelledby="report-title"
-        className="flex max-h-[90vh] w-full max-w-2xl flex-col gap-4 overflow-hidden rounded-[22px] p-6 nimbus-glass-elevated animate-[nimbus-zoom-in_200ms_ease-out]"
+        className="flex max-h-[calc(100vh-6rem)] w-full max-w-2xl flex-col gap-4 overflow-hidden rounded-[14px] p-6 nimbus-glass-elevated animate-pop shadow-float"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
           e.stopPropagation()
@@ -88,10 +91,10 @@ export function ReportDialog({ onClose, onSaved }: { onClose: () => void; onSave
           if (e.key === 'Escape' && !e.nativeEvent.isComposing) onClose()
         }}
       >
-        <h2 id="report-title" className="font-display text-xl font-semibold tracking-tight text-pearl">Report a problem</h2>
+        <h2 id="report-title" className="text-base font-medium text-pearl">Report a problem</h2>
         <div className="space-y-2">
           <label htmlFor="report-what" className="block text-sm font-medium text-pearl">
-            What happened? <span className="font-normal text-faint">(optional, but it helps a lot)</span>
+            What happened? <span className="font-normal text-muted">(optional, but it helps a lot)</span>
           </label>
           <textarea
             id="report-what"
@@ -104,24 +107,24 @@ export function ReportDialog({ onClose, onSaved }: { onClose: () => void; onSave
               setDescription(e.target.value)
               setStale(true)
             }}
-            className="w-full resize-y rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2.5 text-sm text-pearl outline-none transition-colors placeholder:text-faint hover:border-white/20 focus-visible:border-celeste/60 focus-visible:ring-2 focus-visible:ring-celeste/30"
+            className="w-full resize-y rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2 text-sm text-pearl outline-none transition-colors placeholder:text-muted hover:border-white/20 focus-visible:border-accent/60 focus-visible:ring-2 focus-visible:ring-accent/30"
           />
           <div className="flex items-center justify-between gap-3">
-            <span className="text-[11px] tabular-nums text-faint">{description.length}/{MAX}</span>
+            <span className="text-[11px] tabular-nums text-muted">{description.length}/{MAX}</span>
             <button type="button" className={BTN_GHOST_SM} onClick={() => load(description)} disabled={loading || !stale}>
               {loading ? 'Building…' : stale ? 'Refresh preview' : 'Preview is up to date'}
             </button>
           </div>
         </div>
         <div className="flex min-h-0 flex-1 flex-col gap-2">
-          <div className="text-xs font-semibold uppercase tracking-wider text-muted">
+          <div className="text-xs font-medium text-muted">
             Exactly what will be saved{stale ? ' (without your latest edit until you refresh)' : ''}
           </div>
           <pre
             tabIndex={0}
             role="region"
             aria-label="Report preview"
-            className={`min-h-[8rem] flex-1 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-white/[0.08] bg-black/40 p-3.5 font-mono text-[11px] leading-relaxed nimbus-focus ${problem ? 'text-danger' : 'text-mist'}`}
+            className={`min-h-[8rem] flex-1 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-white/[0.08] bg-black/40 p-3 font-mono text-[11px] leading-relaxed nimbus-focus ${problem ? 'text-danger' : 'text-mist'}`}
           >
             {problem ?? (loading && preview === null ? 'Collecting…' : preview)}
           </pre>

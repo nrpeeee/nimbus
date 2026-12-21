@@ -5,6 +5,7 @@ import { api } from '../services/api'
 import { useAppEvents } from '../app/state'
 import { Avatar, useProfiles } from '../app/profiles'
 import type { EngineStatus } from '../services/types'
+import { isLiveType } from '../services/format'
 import { NimbusLogo } from './NimbusLogo'
 import { openPalette } from './CommandPalette'
 
@@ -24,16 +25,16 @@ const PRIMARY: NavItem[] = [
 ]
 
 const ITEM =
-  'group relative flex h-11 w-11 items-center justify-center rounded-xl transition-all duration-200 nimbus-focus cursor-pointer'
+  'group relative flex h-10 w-10 items-center justify-center rounded-lg transition-colors duration-150 nimbus-focus cursor-pointer'
 const ITEM_IDLE = 'text-muted hover:bg-white/[0.06] hover:text-pearl'
-const ITEM_ACTIVE = 'bg-pearl text-canvas shadow-[0_0_24px_rgba(110,139,255,0.35)]'
+const ITEM_ACTIVE = 'bg-raised text-pearl shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
 
 /** The label that slides out to the right of a rail button on hover or keyboard focus. */
 function Tip({ children }: { children: ReactNode }) {
   return (
     <span
       aria-hidden="true"
-      className="pointer-events-none absolute left-14 z-10 whitespace-nowrap rounded-lg border border-white/10 bg-panel px-2.5 py-1 text-xs font-medium text-pearl opacity-0 shadow-xl transition-all duration-150 -translate-x-1 group-hover:translate-x-0 group-hover:opacity-100 group-focus-visible:translate-x-0 group-focus-visible:opacity-100"
+      className="pointer-events-none absolute left-12 z-10 whitespace-nowrap rounded-md border border-white/10 bg-raised px-2 py-1 text-xs font-medium text-pearl opacity-0 shadow-float transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
     >
       {children}
     </span>
@@ -52,7 +53,7 @@ function useRailCounts() {
         setCounts({
           saved: lib.favorites.length,
           addons: providers.filter((p) => p.enabled).length,
-          live: catalogs.some((c) => c.catalog.mediaType === 'tv' || c.catalog.mediaType === 'channel'),
+          live: catalogs.some((c) => isLiveType(c.catalog.mediaType)),
         }),
       )
       .catch(() => {})
@@ -65,7 +66,7 @@ function useRailCounts() {
 }
 
 /**
- * The floating glass rail on the left: brand, the main sections, then search, profile and settings. Replaces the old
+ * The rail docked to the left edge: brand, the main sections, then search, profile and settings. Replaces the old
  * sidebar; the player status and profile switch that lived in its footer are at the bottom here.
  */
 export const NavRail = memo(function NavRail({ engine }: { engine: EngineStatus | null }) {
@@ -83,18 +84,18 @@ export const NavRail = memo(function NavRail({ engine }: { engine: EngineStatus 
   return (
     <aside
       aria-label="Primary navigation"
-      className="fixed bottom-4 left-4 top-4 z-40 flex w-[68px] flex-col items-center justify-between rounded-[22px] py-5 nimbus-glass shadow-[0_24px_60px_rgba(0,0,0,0.65)]"
+      className="fixed inset-y-0 left-0 z-40 flex w-[var(--rail-w)] flex-col items-center justify-between border-r border-white/[0.08] bg-well pb-2 pt-1"
     >
       <button
         type="button"
         onClick={() => nav('/')}
         aria-label="Nimbus home"
-        className="group relative flex h-12 w-13 cursor-pointer items-center justify-center rounded-xl transition-transform duration-200 hover:scale-105 nimbus-focus"
+        className="group relative flex h-8 w-10 cursor-pointer items-center justify-center rounded-lg transition-colors hover:bg-white/[0.06] nimbus-focus"
       >
-        <NimbusLogo size={44} decorative />
+        <NimbusLogo size={26} decorative />
       </button>
 
-      <nav className="flex flex-col items-center gap-3">
+      <nav className="mb-auto mt-4 flex flex-col items-center gap-1">
         {PRIMARY.filter((item) => item.to !== '/live' || counts?.live).map((item) => (
           <NavLink
             key={item.to}
@@ -105,8 +106,8 @@ export const NavRail = memo(function NavRail({ engine }: { engine: EngineStatus 
           >
             {({ isActive }) => (
               <>
-                <item.icon className="h-5 w-5" strokeWidth={isActive ? 2.25 : 1.75} aria-hidden="true" />
-                {isActive && <span aria-hidden="true" className="absolute -left-3 h-5 w-1 rounded-r-full bg-celeste" />}
+                <item.icon className="h-[18px] w-[18px]" aria-hidden="true" />
+                {isActive && <span aria-hidden="true" className="absolute -left-2 h-5 w-0.5 bg-accent" />}
                 <Tip>{item.label}</Tip>
               </>
             )}
@@ -114,7 +115,7 @@ export const NavRail = memo(function NavRail({ engine }: { engine: EngineStatus 
         ))}
       </nav>
 
-      <div className="flex flex-col items-center gap-3">
+      <div className="flex flex-col items-center gap-1">
         <button
           type="button"
           onClick={openPalette}
@@ -123,15 +124,15 @@ export const NavRail = memo(function NavRail({ engine }: { engine: EngineStatus 
           aria-keyshortcuts="Control+K"
           className={`${ITEM} ${ITEM_IDLE}`}
         >
-          <Search className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+          <Search className="h-[18px] w-[18px]" aria-hidden="true" />
           <Tip>
-            Search <kbd className="ml-1 font-mono text-[10px] text-muted">Ctrl+K</kbd>
+            Search <kbd className="ml-1 font-mono text-[11px] text-muted">Ctrl+K</kbd>
           </Tip>
         </button>
 
         {active && view && view.profiles.length > 1 && (
           <button type="button" onClick={openPicker} aria-label={`${active.name}, switch profile`} className={`${ITEM} ${ITEM_IDLE}`}>
-            <Avatar profile={active} size={28} />
+            <Avatar profile={active} size={24} />
             <Tip>Switch profile</Tip>
           </button>
         )}
@@ -141,11 +142,11 @@ export const NavRail = memo(function NavRail({ engine }: { engine: EngineStatus 
           aria-label={`Settings. ${playerNote}`}
           className={({ isActive }) => `${ITEM} ${isActive ? ITEM_ACTIVE : ITEM_IDLE}`}
         >
-          <Settings className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+          <Settings className="h-[18px] w-[18px]" aria-hidden="true" />
           {/* The player's state, which the old sidebar footer showed: a quiet dot when it's ready, amber when not. */}
           <span
             aria-hidden="true"
-            className={`absolute right-1.5 top-1.5 h-2 w-2 rounded-full ring-2 ring-canvas ${
+            className={`absolute right-1.5 top-1.5 h-2 w-2 rounded-full ring-2 ring-well ${
               !engine ? 'bg-muted' : engine.available ? 'bg-ok' : 'bg-warn'
             }`}
           />

@@ -67,7 +67,7 @@ function editable(el: Element | null) {
 
 /** The element with its box, or null when it isn't on screen. Measured once; layout reads are the costly part. */
 function measureVisible(el: HTMLElement): { el: HTMLElement; box: Box } | null {
-  if (el.offsetParent === null) return null
+  // A hidden element has an empty box. (`offsetParent` would also rule out every `position: fixed` target.)
   const box = el.getBoundingClientRect()
   return box.width > 0 && box.height > 0 ? { el, box } : null
 }
@@ -115,8 +115,9 @@ export function useSpatialNav() {
             .filter(({ box: r }) => r.bottom > view.top && r.top < view.bottom && r.right > view.left && r.left < view.right)
             .sort((a, b) => a.box.top - b.box.top || a.box.left - b.box.left)[0]?.el ?? null
       } else {
-        // Tabs move with left/right themselves (onTabKeys).
-        if (current.getAttribute('role') === 'tab' && (dir === 'left' || dir === 'right')) return
+        // Tabs move with left/right themselves (onTabKeys); a vertical list uses up/down, so left/right leave it.
+        const vertical = current.closest('[role="tablist"]')?.getAttribute('aria-orientation') === 'vertical'
+        if (current.getAttribute('role') === 'tab' && !vertical && (dir === 'left' || dir === 'right')) return
         const from = current.getBoundingClientRect()
         const candidates = measured.filter(({ el }) => el !== current && !current.contains(el)).map(({ el, box }) => ({ box, item: el }))
         target = pickNext(from, candidates, dir)

@@ -28,7 +28,7 @@ export function Switch({
       />
       <span
         aria-hidden="true"
-        className="relative h-5 w-9 rounded-full bg-white/15 transition-colors peer-checked:bg-celeste peer-disabled:opacity-50 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-celeste after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-pearl after:transition-transform peer-checked:after:translate-x-4"
+        className="relative h-5 w-9 rounded-full bg-white/15 transition-colors peer-checked:bg-accent peer-disabled:opacity-50 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-pearl after:transition-transform peer-checked:after:translate-x-4"
       />
     </span>
   )
@@ -37,7 +37,7 @@ export function Switch({
 /** A glass row with a label on the left and a switch on the right; the whole row toggles it. */
 export function SwitchRow({ checked, onChange, children }: { checked: boolean; onChange: (v: boolean) => void; children: ReactNode }) {
   return (
-    <label className="flex cursor-pointer items-center justify-between gap-4 rounded-xl px-4 py-3 nimbus-glass">
+    <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg px-3 py-2 nimbus-glass">
       <span className="text-sm text-pearl">{children}</span>
       <Switch checked={checked} onChange={onChange} />
     </label>
@@ -72,7 +72,7 @@ export function TextField({ className = '', ...rest }: InputHTMLAttributes<HTMLI
   return (
     <input
       {...rest}
-      className={`rounded-xl bg-white/[0.04] px-3.5 py-2 text-sm text-pearl outline-none transition-colors placeholder:text-faint border border-white/10 hover:border-white/20 focus-visible:border-celeste/60 focus-visible:ring-2 focus-visible:ring-celeste/30 disabled:opacity-50 ${className}`}
+      className={`h-8 rounded-lg bg-well px-3 text-[13px] text-pearl outline-none transition-colors placeholder:text-muted border border-white/10 hover:border-white/20 focus-visible:border-accent/60 focus-visible:ring-2 focus-visible:ring-accent/30 disabled:opacity-50 ${className}`}
     />
   )
 }
@@ -81,8 +81,8 @@ export function TextField({ className = '', ...rest }: InputHTMLAttributes<HTMLI
 export function SearchField({ value, onChange, label, placeholder, className = '' }: { value: string; onChange: (v: string) => void; label: string; placeholder?: string; className?: string }) {
   return (
     <div className={`relative ${className}`}>
-      <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" aria-hidden="true" />
-      <TextField type="search" value={value} onChange={(e) => onChange(e.target.value)} aria-label={label} placeholder={placeholder} className="w-full py-2 pl-9 text-xs" />
+      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" aria-hidden="true" />
+      <TextField type="search" value={value} onChange={(e) => onChange(e.target.value)} aria-label={label} placeholder={placeholder} className="w-full pl-9" />
     </div>
   )
 }

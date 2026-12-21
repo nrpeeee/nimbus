@@ -1,8 +1,8 @@
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { Bookmark, Check, Clock, History, Play, Trash2, X } from 'lucide-react'
 import { api } from '../../services/api'
-import { episodeLine, fmtDate, fmtRemaining, fmtTime, pct, titleHref } from '../../services/format'
+import { episodeLine, fmtDate, fmtRemaining, fmtTime, pct, playHref, titleHref } from '../../services/format'
 import type { WatchEntry } from '../../services/types'
 import { useAppEvents, useAsync, useToast } from '../../app/state'
 import { useDetails } from '../../services/detailsCache'
@@ -24,10 +24,10 @@ const ICON_BTN =
 
 function Section({ title, count, tools, children }: { title: string; count: number; tools?: ReactNode; children: ReactNode }) {
   return (
-    <section aria-label={title} className="space-y-4">
+    <section aria-label={title} className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="font-display text-xl font-semibold text-pearl">
-          {title} <span className="text-sm font-normal tabular-nums text-muted">({count})</span>
+        <h2 className="text-base font-medium text-pearl">
+          {title} <span className="ml-1 text-[13px] font-normal tabular-nums text-muted">{count}</span>
         </h2>
         {tools}
       </div>
@@ -38,15 +38,15 @@ function Section({ title, count, tools, children }: { title: string; count: numb
 
 function Quiet({ icon, title, children }: { icon?: ReactNode; title?: string; children: ReactNode }) {
   return (
-    <div className="rounded-[18px] p-8 text-center nimbus-glass">
+    <div className="rounded-xl px-6 py-8 text-center nimbus-glass">
       {icon && <div className="mx-auto mb-3 flex justify-center text-muted">{icon}</div>}
-      {title && <p className="font-display text-lg font-semibold text-pearl">{title}</p>}
-      <p className={`text-sm text-muted ${title ? 'mt-1' : ''}`}>{children}</p>
+      {title && <p className="text-sm font-medium text-pearl">{title}</p>}
+      <p className={`text-[13px] text-muted ${title ? 'mt-1' : ''}`}>{children}</p>
     </div>
   )
 }
 
-/** A Continue Watching entry as the design's progress row: still, title, time left, bar, resume and remove. */
+/** A Continue watching entry as the design's progress row: still, title, time left, bar, resume and remove. */
 function ProgressRow({ entry, onHide }: { entry: WatchEntry; onHide: () => void }) {
   const { summary: s, progress: p } = entry
   // The episode's own still for a series, the backdrop for a movie, the poster when neither exists.
@@ -58,26 +58,26 @@ function ProgressRow({ entry, onHide }: { entry: WatchEntry; onHide: () => void 
   const left = p.durationMs > 0 ? fmtRemaining(p.positionMs, p.durationMs) : null
   const href = titleHref(s.mediaType, s.id, s.providerId)
   return (
-    <div className="group flex items-center gap-4 rounded-[16px] p-3.5 nimbus-glass">
-      <Link to={href} tabIndex={-1} aria-hidden="true" className="relative aspect-video w-32 shrink-0 overflow-hidden rounded-lg border border-white/[0.08]">
-        {image === undefined ? <div className="absolute inset-0 animate-pulse bg-white/[0.05]" /> : <Art src={image} alt="" fallback="" seed={`${s.mediaType}/${s.id}`} position="object-[50%_22%]" />}
+    <div className="group relative flex items-center gap-3 overflow-hidden rounded-xl p-2 pr-3 nimbus-glass">
+      <Link to={href} tabIndex={-1} aria-hidden="true" className="relative aspect-video w-24 shrink-0 overflow-hidden rounded">
+        {image === undefined ? <div className="absolute inset-0 bg-white/[0.05]" /> : <Art src={image} alt="" fallback="" seed={`${s.mediaType}/${s.id}`} position="object-[50%_22%]" />}
       </Link>
       <div className="min-w-0 flex-1">
-        <Link to={href} className="block truncate rounded font-display text-base font-semibold text-pearl hover:underline nimbus-focus">
+        <Link to={href} className="block truncate rounded text-sm font-medium text-pearl hover:underline nimbus-focus">
           {s.name}
         </Link>
         <p className="mt-0.5 truncate text-xs tabular-nums text-muted">{[episode, left].filter(Boolean).join(' · ') || ' '}</p>
-        <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-white/10" aria-hidden="true">
-          <div className="h-full bg-celeste" style={{ width: `${pct(p.positionMs, p.durationMs)}%` }} />
+        <div className="absolute inset-x-0 bottom-0 h-0.5 bg-white/10" aria-hidden="true">
+          <div className="h-full bg-accent" style={{ width: `${pct(p.positionMs, p.durationMs)}%` }} />
         </div>
       </div>
-      <button type="button" onClick={onHide} aria-label={`Remove ${s.name} from Continue Watching`} title="Remove from Continue Watching" className={ICON_BTN}>
+      <button type="button" onClick={onHide} aria-label={`Remove ${s.name} from Continue watching`} title="Remove from Continue watching" className={ICON_BTN}>
         <X className="h-4 w-4" aria-hidden="true" />
       </button>
       <Link
-        to={`${href}${s.providerId ? '&' : '?'}play=1`}
+        to={playHref(href)}
         aria-label={`Resume ${s.name}${left ? `, ${left}` : ''}`}
-        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-pearl text-canvas transition-colors hover:bg-white nimbus-focus"
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-pearl text-canvas transition-colors hover:bg-white nimbus-focus"
       >
         <Play className="ml-0.5 h-4 w-4 fill-canvas" aria-hidden="true" />
       </Link>
@@ -110,15 +110,21 @@ export function LibraryPage() {
   // Correcting a saved position: which row is being edited, and what was typed.
   const [fixing, setFixing] = useState<string | null>(null)
   const [fixText, setFixText] = useState('')
+  // Closing the form hands focus back to the button that opened it.
+  const fixOpener = useRef<HTMLButtonElement | null>(null)
+  const closeFix = () => {
+    setFixing(null)
+    fixOpener.current?.focus()
+  }
 
   const header = (
     <header className="flex flex-col justify-between gap-4 xl:flex-row xl:items-end">
       <div>
         <h1 className={PAGE_TITLE}>Library</h1>
-        <p className={PAGE_SUB}>Your watchlist, progress and history. Stored on this device and works offline.</p>
+        <p className={PAGE_SUB}>Watchlist, progress and history, stored on this device</p>
       </div>
       {lib.data && (
-        <div role="group" aria-label="Filter the library" className="flex flex-wrap items-center gap-3">
+        <div role="group" aria-label="Filter the library" className="flex flex-wrap items-center gap-2">
           <SearchField value={text} onChange={setText} label="Filter by name" placeholder="Filter by name" className="w-56" />
           <Segmented label="Kind" value={kind} onChange={setKind} options={[['all', 'All'], ['movie', 'Movies'], ['series', 'Series']] as const} />
           {(text.trim() !== '' || kind !== 'all' || status !== 'all') && (
@@ -133,7 +139,7 @@ export function LibraryPage() {
 
   if (lib.loading && !lib.data)
     return (
-      <div className="space-y-10 pb-14">
+      <div className="space-y-8 pb-8">
         {header}
         <SkeletonGrid count={10} />
       </div>
@@ -148,17 +154,17 @@ export function LibraryPage() {
   const hist = d.history
     .filter((e) => matches(e.summary.name, e.summary.mediaType, text, kind))
     .filter((e) => status === 'all' || (status === 'watched') === e.progress.completed)
-  const noMatch = <Quiet>Nothing here matches these filters.</Quiet>
+  const noMatch = <Quiet>Nothing here matches these filters</Quiet>
 
   return (
-    <div className="space-y-12 pb-14">
+    <div className="space-y-8 pb-8">
       {header}
 
-      <Section title="Continue Watching" count={cont.length}>
+      <Section title="Continue watching" count={cont.length}>
         {cont.length === 0 ? (
-          filtered && d.continueWatching.length > 0 ? noMatch : <Quiet>Nothing in progress. Start something and it'll appear here so you can pick up where you left off.</Quiet>
+          filtered && d.continueWatching.length > 0 ? noMatch : <Quiet>Nothing in progress. Titles you start appear here.</Quiet>
         ) : (
-          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+          <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
             {cont.map((e) => (
               <ProgressRow
                 key={`${e.summary.mediaType}/${e.summary.id}`}
@@ -179,8 +185,8 @@ export function LibraryPage() {
           filtered && d.favorites.length > 0 ? (
             noMatch
           ) : (
-            <Quiet icon={<Bookmark className="h-7 w-7" aria-hidden="true" />} title="Your Watchlist is empty">
-              Use “Add to Library” on any title to keep it ready here.
+            <Quiet icon={<Bookmark className="h-5 w-5" aria-hidden="true" />} title="Your watchlist is empty">
+              Use “Add to Library” on any title to keep it here
             </Quiet>
           )
         ) : (
@@ -208,33 +214,33 @@ export function LibraryPage() {
           (filtered || status !== 'all') && d.history.length > 0 ? (
             noMatch
           ) : (
-            <Quiet icon={<History className="h-7 w-7" aria-hidden="true" />}>No history yet. Titles you watch are listed here.</Quiet>
+            <Quiet icon={<History className="h-5 w-5" aria-hidden="true" />}>No history yet. Titles you watch are listed here.</Quiet>
           )
         ) : (
-          <ul className="space-y-2.5">
+          <ul className="divide-y divide-white/[0.06] overflow-hidden rounded-xl nimbus-glass">
             {hist.map((e) => {
               const videoId = e.progress.key.videoId || null
               const what = videoId ? 'this episode' : e.summary.name
-              const rowKey = `${e.summary.id}|${videoId ?? ''}`
+              const rowKey = `${e.summary.mediaType}/${e.summary.id}|${videoId ?? ''}`
               return (
-                <li key={`${e.summary.mediaType}/${e.summary.id}`} className="rounded-[16px] nimbus-glass">
-                  <div className="flex items-center gap-4 p-3">
+                <li key={rowKey} className="transition-colors hover:bg-white/[0.03]">
+                  <div className="flex items-center gap-3 px-3 py-2">
                     <Link
                       to={titleHref(e.summary.mediaType, e.summary.id, e.summary.providerId)}
                       data-nav
-                      className="flex min-w-0 flex-1 items-center gap-4 rounded-xl nimbus-focus"
+                      className="flex min-w-0 flex-1 items-center gap-3 rounded-lg nimbus-focus focus-visible:outline-offset-[-2px]!"
                     >
-                      <span className="relative aspect-[2/3] w-11 shrink-0 overflow-hidden rounded-lg border border-white/[0.08]">
+                      <span className="relative aspect-[2/3] w-7 shrink-0 overflow-hidden rounded">
                         <Art src={e.summary.poster} alt="" fallback="" seed={`${e.summary.mediaType}/${e.summary.id}`} />
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-semibold text-pearl">{e.summary.name}</span>
+                        <span className="block truncate text-sm font-medium text-pearl">{e.summary.name}</span>
                         <span className="block truncate text-xs tabular-nums text-muted">
                           {e.videoTitle ? `${e.videoTitle} · ` : ''}
                           {e.progress.completed ? 'Watched' : `${fmtTime(e.progress.positionMs)} of ${fmtTime(e.progress.durationMs)}`}
                         </span>
                       </span>
-                      <span className="hidden shrink-0 items-center gap-2 text-xs text-faint sm:flex">
+                      <span className="hidden shrink-0 items-center gap-2 text-xs text-muted sm:flex">
                         {e.progress.completed && <Check className="h-4 w-4 text-ok" aria-label="Watched" />}
                         {fmtDate(e.progress.updatedAt, false)}
                       </span>
@@ -246,7 +252,8 @@ export function LibraryPage() {
                         title={`Correct where ${what} was left`}
                         aria-label={`Correct where ${what} was left`}
                         aria-expanded={fixing === rowKey}
-                        onClick={() => {
+                        onClick={(ev) => {
+                          fixOpener.current = ev.currentTarget
                           setFixing(rowKey)
                           setFixText(fmtTime(e.progress.positionMs))
                         }}
@@ -270,9 +277,9 @@ export function LibraryPage() {
                       <button
                         type="button"
                         className={`${ICON_BTN} hover:text-danger`}
-                        title={`Remove ${e.summary.name} from history`}
-                        aria-label={`Remove ${e.summary.name} from history`}
-                        onClick={() => run(() => api.removeFromHistory(e.summary.mediaType, e.summary.id, null), 'Removed from history')}
+                        title={`Remove ${what} from history`}
+                        aria-label={`Remove ${what} from history`}
+                        onClick={() => run(() => api.removeFromHistory(e.summary.mediaType, e.summary.id, videoId), 'Removed from history')}
                       >
                         <Trash2 className="h-4 w-4" aria-hidden="true" />
                       </button>
@@ -280,21 +287,21 @@ export function LibraryPage() {
                   </div>
                   {fixing === rowKey && (
                     <form
-                      className="flex flex-wrap items-center gap-2.5 border-t border-white/[0.06] px-4 py-3 text-sm"
+                      className="flex flex-wrap items-center gap-2 border-t border-white/[0.06] px-4 py-3 text-sm"
                       onSubmit={(ev) => {
                         ev.preventDefault()
                         const ms = parseClock(fixText)
                         if (ms === null) return toast('error', 'Enter a time like 42:10 or 1:05:30')
-                        setFixing(null)
+                        closeFix()
                         run(() => api.setPosition(e.summary.mediaType, e.summary.id, videoId, ms), 'Position corrected')
                       }}
-                      onKeyDown={(ev) => ev.key === 'Escape' && setFixing(null)}
+                      onKeyDown={(ev) => ev.key === 'Escape' && closeFix()}
                     >
                       <label htmlFor="fix-position" className="text-muted">Left off at</label>
                       <TextField id="fix-position" className="w-28 tabular-nums" value={fixText} onChange={(ev) => setFixText(ev.target.value)} autoFocus />
-                      <span className="text-faint">of {fmtTime(e.progress.durationMs)}</span>
+                      <span className="text-muted">of {fmtTime(e.progress.durationMs)}</span>
                       <button className={BTN_PRIMARY_SM}>Save</button>
-                      <button type="button" className={BTN_GHOST_SM} onClick={() => setFixing(null)}>Cancel</button>
+                      <button type="button" className={BTN_GHOST_SM} onClick={closeFix}>Cancel</button>
                     </form>
                   )}
                 </li>
