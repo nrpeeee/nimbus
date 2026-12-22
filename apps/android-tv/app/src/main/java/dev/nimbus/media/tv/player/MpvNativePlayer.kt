@@ -8,10 +8,8 @@ import android.os.HandlerThread
 import android.util.Log
 import android.view.Surface
 import dev.jdtech.mpv.MPVLib
-import dev.nimbus.media.tv.core.AudioTuning
 import dev.nimbus.media.tv.core.CoreJson
 import dev.nimbus.media.tv.core.MediaSourceJson
-import dev.nimbus.media.tv.core.SubtitleStyle
 import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +19,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -99,6 +98,17 @@ class MpvNativePlayer(context: Context) : TvPlayer {
             worker.postDelayed(this, 1000)
         }
     }
+
+    /** Download speed and read-ahead, once a second while a video is open, so the core can rank sources by them. */
+    private val netTicker = object : Runnable {
+        override fun run() {
+            reportNetStats()
+            worker.postDelayed(this, 1000)
+        }
+    }
+
+    /** The resume jump lands on a keyframe (see the core's options); exact seeking comes back after it. */
+    private var resumeJumpPending = false
 
     // ── NativePlayer ──
 
@@ -254,6 +264,7 @@ class MpvNativePlayer(context: Context) : TvPlayer {
         resetPlaybackState()
         lastState = null
         source = src
+        resumeJumpPending = (src.startMs ?: 0) > 0
         val id = ++session
 
         val m = try {
@@ -319,6 +330,7 @@ class MpvNativePlayer(context: Context) : TvPlayer {
     private fun teardown() {
         session++
         worker.removeCallbacks(ticker)
+        worker.removeCallbacks(netTicker)
         audioGuard?.release()
         val m = mpv ?: return
         mpv = null
@@ -341,83 +353,12 @@ class MpvNativePlayer(context: Context) : TvPlayer {
         _audioDelayMs.value = 0
     }
 
-    /** The settings screen's subtitle look, as mpv options. Later options win, so these override the defaults above. */
-    private fun subtitleOptions(s: SubtitleStyle): List<Pair<String, String>> {
-        val color = if (Regex("#[0-9A-Fa-f]{6}").matches(s.color)) s.color.uppercase() else "#FFFFFF"
-        val font = s.font.trim().takeIf { it.isNotEmpty() && it.length <= 64 && it.all { c -> c.isLetterOrDigit() || c in " -_.()" } }
-        return listOfNotNull(
-            "sub-scale" to "%.2f".format(java.util.Locale.ROOT, s.sizePercent.coerceIn(50, 200) / 100.0),
-            "sub-pos" to s.position.coerceIn(0, 100).toString(),
-            "sub-outline-size" to s.outline.coerceIn(0, 10).toString(),
-            "sub-shadow-offset" to s.shadow.coerceIn(0, 10).toString(),
-            "sub-border-style" to if (s.background) "background-box" else "outline-and-shadow",
-            "sub-back-color" to if (s.background) "#A0000000" else "#00000000",
-            "sub-color" to color,
-            font?.let { "sub-font" to it },
-        )
-    }
-
-    /** Stereo downmix and the two sound-processing filters. A libmpv without a filter rejects it and the option is just skipped. */
-    private fun audioOptions(a: AudioTuning): List<Pair<String, String>> = listOfNotNull(
-        "audio-channels" to if (a.downmix) "stereo" else "auto-safe",
-        when (a.processing) {
-            "normalize" -> "af" to "lavfi=[dynaudnorm=f=250:g=15:m=8]"
-            "night" -> "af" to "lavfi=[acompressor=threshold=0.05:ratio=6:attack=20:release=300:makeup=2,alimiter=limit=0.95]"
-            else -> null
-        },
-    )
-
+    /** The core works these out, the same way as on the desktop. Only the certificate file is this app's to add. */
     private fun options(src: MediaSourceJson): List<Pair<String, String>> {
-        val o = mutableListOf(
-            // Only what a media player needs: no scripts, no youtube-dl, no auto-loading files.
-            "ytdl" to "no", "sub-auto" to "no", "audio-file-auto" to "no", "cover-art-auto" to "no",
-            "load-unsafe-playlists" to "no",
-            // Streams may only use network protocols: a hostile HLS playlist must not read local files.
-            "stream-lavf-o" to NETWORK_PROTOCOLS, "demuxer-lavf-o" to NETWORK_PROTOCOLS,
-            // Pause at the end instead of closing, so the end of a file is told apart from a failure.
-            "keep-open" to "yes",
-            "cache" to "yes", "demuxer-max-bytes" to "48MiB", "demuxer-max-back-bytes" to "24MiB",
-            // After running dry, wait for a few seconds of video before resuming (fewer, longer pauses).
-            // Both come from the settings below; the cache size is deliberately not: a TV keeps this smaller one.
-            "cache-pause-wait" to src.tuning.buffer.resumeAfterSecs.coerceIn(0, 30).toString(),
-            "network-timeout" to src.tuning.buffer.networkTimeoutSecs.coerceIn(5, 120).toString(),
-            "sid" to "no",
-            // Video out: the Surface from the UI, hardware decoding where the TV supports it.
-            "vo" to "gpu", "gpu-context" to "android", "opengl-es" to "yes",
-            "hwdec" to "mediacodec,mediacodec-copy",
-            "hwdec-codecs" to "h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1",
-            "ao" to "audiotrack,opensles",
-            // The app draws every control; mpv shows only video.
-            "osc" to "no", "osd-level" to "0", "input-default-bindings" to "no", "background-color" to "#000000",
-            // Subtitle fonts come from the system.
-            "sub-fonts-dir" to "/system/fonts", "sub-font" to "Roboto",
-            "tls-verify" to "yes",
-        )
-        CaBundle.file(app)?.let { o += "tls-ca-file" to it.absolutePath }
-        o += subtitleOptions(src.tuning.subtitles)
-        o += audioOptions(src.tuning.audio)
-        if (src.audioLanguages.isNotEmpty()) o += "alang" to src.audioLanguages.joinToString(",")
-        if (src.subtitleLanguages.isNotEmpty()) {
-            o += "slang" to src.subtitleLanguages.joinToString(",")
-            o += "sid" to "auto"
-        }
-        src.startMs?.takeIf { it > 0 }?.let { o += "start" to "%.3f".format(java.util.Locale.ROOT, it / 1000.0) }
-        val extra = mutableListOf<String>()
-        for (h in src.headers) {
-            val value = h.value.replace('\r', ' ').replace('\n', ' ') // a header value stays on one line
-            when (h.name.lowercase()) {
-                "user-agent" -> o += "user-agent" to value
-                "referer" -> o += "referrer" to value
-                else -> extra += "${canonicalHeader(h.name)}: $value"
-            }
-        }
-        // One list option, each entry prefixed with its byte length (`%len%`) so commas in a value stay literal.
-        if (extra.isNotEmpty()) o += "http-header-fields" to extra.joinToString(",") { "%${it.toByteArray().size}%$it" }
-        return o
+        val o = src.mpvOptions.map { it.name to it.value }
+        val ca = CaBundle.file(app) ?: return o
+        return o + ("tls-ca-file" to ca.absolutePath)
     }
-
-    private fun canonicalHeader(name: String) =
-        name.lowercase().split('-').joinToString("-") { p -> p.replaceFirstChar { it.uppercase() } }
 
     private fun setFlag(name: String, value: Boolean) {
         runCatching { mpv?.setPropertyBoolean(name, value) }
@@ -489,8 +430,17 @@ class MpvNativePlayer(context: Context) : TvPlayer {
                 loaded = true
                 addWaitingSubtitles()
                 recompute()
+                worker.removeCallbacks(netTicker)
+                worker.post(netTicker)
             }
-            E.MPV_EVENT_PLAYBACK_RESTART, E.MPV_EVENT_SEEK -> if (loaded) reportPosition()
+            E.MPV_EVENT_PLAYBACK_RESTART -> {
+                if (resumeJumpPending) {
+                    resumeJumpPending = false
+                    runCatching { mpv?.setPropertyString("hr-seek", "absolute") }
+                }
+                if (loaded) reportPosition()
+            }
+            E.MPV_EVENT_SEEK -> if (loaded) reportPosition()
             // With keep-open the end of a file never closes it, so a close we
             // didn't ask for is a failure (can't open, or the stream broke).
             E.MPV_EVENT_END_FILE -> if (!eof && !failed) fail(lastError ?: "Couldn't play this stream")
@@ -579,6 +529,20 @@ class MpvNativePlayer(context: Context) : TvPlayer {
         })
     }
 
+    private fun reportNetStats() {
+        val m = mpv ?: return
+        fun str(name: String) = runCatching { m.getPropertyString(name) }.getOrNull()
+        // Both read as 0 when mpv doesn't report them (a local file, for example).
+        val cache = str("demuxer-cache-state")?.let { runCatching { CoreJson.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+        val rate = (cache?.get("raw-input-rate") as? JsonPrimitive)?.doubleOrNull ?: str("cache-speed")?.toDoubleOrNull() ?: 0.0
+        val secs = str("demuxer-cache-duration")?.toDoubleOrNull() ?: 0.0
+        emit(buildJsonObject {
+            put("type", "netStats")
+            put("bytesPerSec", Math.round(rate.coerceAtLeast(0.0)))
+            put("bufferedMs", Math.round(secs.coerceAtLeast(0.0) * 1000))
+        })
+    }
+
     private fun reportVolume() {
         emit(buildJsonObject {
             put("type", "volumeChanged")
@@ -636,7 +600,6 @@ class MpvNativePlayer(context: Context) : TvPlayer {
     companion object {
         private const val TAG = "NimbusMpv"
         private const val SURFACE_WAIT_MS = 3_000L
-        private const val NETWORK_PROTOCOLS = "protocol_whitelist=[http,https,tcp,tls,crypto,hls,data,httpproxy]"
         private val urlPattern = Regex("""\b[a-z][a-z0-9+.-]*://\S+""", RegexOption.IGNORE_CASE)
 
         /** A message safe to show and store: never a URL (they can carry tokens). */

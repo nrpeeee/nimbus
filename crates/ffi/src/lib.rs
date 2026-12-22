@@ -13,7 +13,7 @@
 //! without blocking.
 
 use nimbus_application::{AppCore, AppError};
-use nimbus_playback::{EventSink, MediaSource, PlaybackState, Player, PlayerError, PlayerEvent, PlayerSnapshot};
+use nimbus_playback::{EventSink, MediaSource, MpvTarget, PlaybackState, Player, PlayerError, PlayerEvent, PlayerSnapshot, mpv_options};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock};
@@ -193,7 +193,14 @@ impl BridgePlayer {
 
 impl Player for BridgePlayer {
     fn prepare(&self, source: MediaSource) -> Result<(), PlayerError> {
-        let json = serde_json::to_string(&source).map_err(|e| PlayerError::Command(e.to_string()))?;
+        let mut json = serde_json::to_value(&source).map_err(|e| PlayerError::Command(e.to_string()))?;
+        // Kotlin's mpv player starts with these; its Media3 player ignores them.
+        let options: Vec<_> = mpv_options(&MpvTarget::Android, &source)
+            .into_iter()
+            .map(|(name, value)| serde_json::json!({ "name": name, "value": value }))
+            .collect();
+        json["mpvOptions"] = options.into();
+        let json = json.to_string();
         let mut current = self.event_lock.lock();
         *current = source.session;
         {
@@ -626,6 +633,7 @@ mod tests {
         core.call("play".into(), json!({"streamId": id, "fromStart": false}).to_string()).unwrap();
         let prepared = native.calls.lock().unwrap().iter().find(|c| c.starts_with("prepare ")).cloned().unwrap();
         let src: Value = serde_json::from_str(prepared.trim_start_matches("prepare ")).unwrap();
+        assert!(src["mpvOptions"].as_array().unwrap().iter().any(|o| o["name"] == "demuxer-lavf-o"));
         assert!(src["url"].as_str().unwrap().contains("/media/"));
 
         // Kotlin reports events; the core sees them and forwards them back out.

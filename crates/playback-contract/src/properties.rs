@@ -42,7 +42,7 @@ pub fn colorspace_hint(video: &VideoTuning) -> &'static str {
     if video.clamped().hdr_output { "yes" } else { "no" }
 }
 
-/// Runtime-changeable video choices. Set one at a time and never fatally, like the subtitle and audio ones.
+/// Video choices, for the start of playback and for changes while it runs. Set one at a time and never fatally, like the subtitle and audio ones.
 pub fn video_properties(video: &VideoTuning) -> Vec<(&'static str, String)> {
     let v = video.clamped();
     let mut p = vec![("tone-mapping", v.tone_mapping.clone()), ("deinterlace", if v.deinterlace { "yes" } else { "no" }.to_owned())];
@@ -50,7 +50,7 @@ pub fn video_properties(video: &VideoTuning) -> Vec<(&'static str, String)> {
     let scalers: &[(&'static str, &str)] = match v.quality.as_str() {
         "fast" => &[("scale", "bilinear"), ("cscale", "bilinear"), ("dscale", "bilinear"), ("deband", "no")],
         "high" => &[("scale", "ewa_lanczossharp"), ("cscale", "ewa_lanczossharp"), ("dscale", "mitchell"), ("deband", "yes")],
-        _ => &[("scale", "bilinear"), ("cscale", "bilinear"), ("dscale", "bilinear"), ("deband", "no")],
+        _ => &[("scale", "lanczos"), ("cscale", "lanczos"), ("dscale", "hermite"), ("deband", "no")],
     };
     p.extend(scalers.iter().map(|(k, val)| (*k, (*val).to_owned())));
     p

@@ -1,142 +1,24 @@
-//! The mpv options and properties a playback is started with, worked out from the settings and the source. Pure
-//! functions, so the hardening (no scripts, no config, network protocols only) is tested without libmpv.
+//! The mpv options a playback is started with on the desktop. The options themselves are worked out by the shared
+//! crate, which the Android app uses too; the tests are here.
 
 use super::*;
 
-const NETWORK_PROTOCOLS: &str = "protocol_whitelist=[http,https,tcp,tls,crypto,hls,data,httpproxy]";
-
-/// What every mpv instance Nimbus creates starts with, the playing one and the throwaway one that lists audio devices:
-/// no user config or scripts, no youtube-dl hook, no terminal, no IPC socket, nothing found next to the media, and
-/// only network protocols. One list, so a new instance can't be made without it.
-pub(crate) const HARDENED: &[(&str, &str)] = &[
-    ("config", "no"),
-    ("load-scripts", "no"),
-    ("ytdl", "no"),
-    ("terminal", "no"),
-    ("input-ipc-server", ""),
-    ("sub-auto", "no"),
-    ("audio-file-auto", "no"),
-    ("cover-art-auto", "no"),
-    ("load-unsafe-playlists", "no"),
-    ("stream-lavf-o", NETWORK_PROTOCOLS),
-    ("demuxer-lavf-o", NETWORK_PROTOCOLS),
-];
+pub(crate) use nimbus_playback::HARDENED;
 
 /// Options applied before `mpv_initialize`.
 pub fn base_options(config: &MpvConfig, source: &MediaSource) -> Vec<(String, String)> {
-    let mut o: Vec<(String, String)> = HARDENED
-        .iter()
-        .chain(&[("idle", "yes"), ("keep-open", "no"), ("cache", "yes"), ("sid", "no")])
-        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-        .collect();
-    // After running dry, wait for a few seconds of video before resuming, so a slow server
-    // gives one longer pause instead of a stutter every few seconds. All three are user
-    // settings (Settings → Playback → Advanced); the values are forced into safe ranges here.
-    let buffer = source.tuning.buffer.clamped();
-    o.push(("cache-pause-wait".into(), buffer.resume_after_secs.to_string()));
-    o.push(("demuxer-max-bytes".into(), format!("{}MiB", buffer.cache_mib)));
-    o.push(("network-timeout".into(), buffer.network_timeout_secs.to_string()));
-    if config.headless {
-        o.push(("vo".into(), "null".into()));
-        o.push(("ao".into(), "null".into()));
-        o.push(("force-window".into(), "no".into()));
-    } else if config.embed_window.is_some() || config.surface.is_some() {
-        // Embedded: the app draws every control, so mpv shows only video and
-        // takes no input (the webview above it receives mouse and keyboard).
-        if config.surface.is_some() {
-            // Drawn by the app into its own GL surface through the render API.
-            o.push(("vo".into(), "libmpv".into()));
-        } else if let Some(wid) = config.embed_window {
-            o.push(("wid".into(), wid.to_string()));
-            o.push(("force-window".into(), "yes".into()));
-        }
-        o.push(("osc".into(), "no".into()));
-        o.push(("osd-level".into(), "0".into()));
-        o.push(("input-default-bindings".into(), "no".into()));
-        o.push(("input-vo-keyboard".into(), "no".into()));
-        o.push(("input-cursor".into(), "no".into()));
-        o.push(("cursor-autohide".into(), "no".into()));
-        // (A black background is set after start, where an older libmpv without `background-color` can ignore it.)
-    } else {
-        o.push(("force-window".into(), "yes".into()));
-        o.push(("osc".into(), "yes".into()));
-        o.push(("input-default-bindings".into(), "yes".into()));
-        o.push(("input-vo-keyboard".into(), "yes".into()));
-        o.push(("autofit-larger".into(), "80%x80%".into()));
-        o.push(("title".into(), format!("{} — Nimbus", source.title.replace('$', ""))));
-    }
-    // Expert video choices. They come from fixed lists (see `VideoTuning::clamped`), and are only sent when changed
-    // from the defaults, so a normal install behaves exactly as before they existed.
-    let video = source.tuning.video.clamped();
-    o.push(("hwdec".into(), if config.hardware_decoding { video.decoder.clone() } else { "no".to_owned() }));
-    if !config.headless && config.surface.is_none() {
-        // (With the app's own surface the render API decides: it always uses the `gpu` renderer over OpenGL.)
-        // HDR output and Dolby Vision both need the newer renderer; an explicit choice in Settings still wins.
-        let renderer =
-            if (video.hdr_output || source.dolby_vision) && video.renderer == "auto" { "gpu-next" } else { video.renderer.as_str() };
-        match renderer {
-            "gpu-next" => o.push(("vo".into(), "gpu-next,gpu".into())), // falls back to gpu on a libmpv without gpu-next
-            "gpu" => o.push(("vo".into(), "gpu".into())),
-            _ => {}
-        }
-        if video.graphics_api != "auto" {
-            o.push(("gpu-api".into(), video.graphics_api.clone()));
-        }
-    }
-    // Blank entries and commas inside an entry would corrupt mpv's comma-separated list.
-    let langs = |v: &[String]| -> Vec<String> { v.iter().map(|l| l.trim().replace(',', "")).filter(|l| !l.is_empty()).collect() };
-    let audio_langs = langs(&source.audio_languages);
-    if !audio_langs.is_empty() {
-        o.push(("alang".into(), audio_langs.join(",")));
-    }
-    let sub_langs = langs(&source.subtitle_languages);
-    if !sub_langs.is_empty() {
-        o.push(("slang".into(), sub_langs.join(",")));
-        o.push(("sid".into(), "auto".into()));
-    }
-    if let Some(ms) = source.start_ms.filter(|ms| *ms > 0) {
-        o.push(("start".into(), format!("{:.3}", ms as f64 / 1000.0)));
-        // Jumping to the resume point lands on the keyframe just before it, not on the exact frame:
-        // an exact jump has to download and decode everything in between, which is seconds on a
-        // slow link. (Resume already rewinds 5 s.) Put back to normal once playback has started.
-        o.push(("hr-seek".into(), "no".into()));
-    }
-    let mut extra_headers: Vec<String> = Vec::new();
-    for h in &source.headers {
-        // A header value must stay on one line.
-        let value = h.value.replace(['\r', '\n', '\0'], " ");
-        let value = value.trim().to_string();
-        // A name that isn't a plain token (or an empty one) would break the header line.
-        let name = h.name.trim();
-        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)) {
-            continue;
-        }
-        match name {
-            "user-agent" => o.push(("user-agent".into(), value)),
-            "referer" => o.push(("referrer".into(), value)),
-            _ => extra_headers.push(format!("{}: {value}", canonical_header(name))),
-        }
-    }
-    if !extra_headers.is_empty() {
-        // One list option, each entry prefixed with its length (`%len%`) so commas inside a value stay
-        // literal. (The `-append` form isn't accepted when options are set through the client API.)
-        o.push(("http-header-fields".into(), extra_headers.iter().map(|h| format!("%{}%{h}", h.len())).collect::<Vec<_>>().join(",")));
-    }
-    o
+    mpv_options(
+        &MpvTarget::Desktop {
+            headless: config.headless,
+            embed_window: config.embed_window,
+            own_surface: config.surface.is_some(),
+            hardware_decoding: config.hardware_decoding,
+        },
+        source,
+    )
 }
 
 pub use nimbus_playback::{audio_properties, colorspace_hint, subtitle_style_properties, video_properties};
-
-fn canonical_header(lower: &str) -> String {
-    lower
-        .split('-')
-        .map(|p| {
-            let mut c = p.chars();
-            c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()
-        })
-        .collect::<Vec<_>>()
-        .join("-")
-}
 
 #[cfg(test)]
 mod tests {
@@ -273,7 +155,9 @@ mod tests {
             (p(&high, "scale").as_str(), p(&high, "deband").as_str(), p(&high, "deinterlace").as_str(), p(&high, "tone-mapping").as_str()),
             ("ewa_lanczossharp", "yes", "yes", "hable")
         );
-        assert_eq!(p(&VideoTuning::default(), "scale"), "bilinear");
+        assert_eq!((p(&VideoTuning::default(), "scale").as_str(), p(&VideoTuning::default(), "dscale").as_str()), ("lanczos", "hermite"));
+        let fast = VideoTuning { quality: "fast".into(), ..Default::default() };
+        assert_eq!(p(&fast, "scale"), "bilinear");
         // HDR output is off unless chosen, and choosing it asks for the newer renderer.
         assert_eq!(colorspace_hint(&VideoTuning::default()), "no");
         let hdr = VideoTuning { hdr_output: true, ..Default::default() };
@@ -343,5 +227,22 @@ mod tests {
         // Headless wins over embedding (tests, CI).
         let headless = MpvConfig { headless: true, embed_window: Some(1), ..Default::default() };
         assert!(base_options(&headless, &source()).iter().all(|(k, _)| k != "wid"));
+    }
+
+    #[test]
+    fn android_gets_the_same_source_options_and_the_video_settings() {
+        let mut src = source();
+        src.tuning.video = VideoTuning { quality: "fast".into(), deinterlace: true, ..Default::default() };
+        src.tuning.audio.device = "wasapi/{x}".into();
+        let o = mpv_options(&MpvTarget::Android, &src);
+        let get = |k: &str| o.iter().filter(|(a, _)| a == k).map(|(_, b)| b.as_str()).collect::<Vec<_>>();
+        for (k, v) in HARDENED {
+            assert!(o.iter().any(|(ok, ov)| ok == k && ov == v), "{k}");
+        }
+        assert_eq!((get("start"), get("hr-seek")), (vec!["65.500"], vec!["no"]));
+        assert_eq!((get("scale"), get("deinterlace")), (vec!["bilinear"], vec!["yes"]));
+        assert_eq!((get("demuxer-max-bytes"), get("keep-open")), (vec!["48MiB"], vec!["yes"]));
+        assert_eq!(get("sub-font"), vec!["Roboto"]);
+        assert!(get("audio-device").is_empty() && get("title").is_empty());
     }
 }

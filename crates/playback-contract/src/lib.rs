@@ -1,7 +1,9 @@
 //! The playback contract. Desktop implements it with libmpv, Android TV with
 //! Media3; the application layer only ever sees these types.
 
+mod mpv_options;
 mod properties;
+pub use mpv_options::{HARDENED, MpvTarget, mpv_options};
 pub use properties::{audio_properties, colorspace_hint, subtitle_style_properties, video_properties};
 
 use nimbus_domain::HttpHeader;

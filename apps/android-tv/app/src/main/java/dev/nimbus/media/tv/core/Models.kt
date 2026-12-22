@@ -456,10 +456,15 @@ data class MediaSourceJson(
     val dolbyVision: Boolean = false,
     /** Which playback this is; every event about it carries the number back, so late ones aren't taken for the next title's. */
     val session: Long = 0,
+    /** What mpv starts with, worked out by the core. */
+    val mpvOptions: List<MpvOption> = emptyList(),
 ) {
     /** A player event about this source. */
     fun tag(event: JsonObject) = JsonObject(event + ("session" to JsonPrimitive(session)))
 }
+
+@Serializable
+data class MpvOption(val name: String, val value: String)
 
 /** Per-device buffering, subtitle look and audio choices that arrive with each video (video choices are mpv-on-desktop only). */
 @Serializable
