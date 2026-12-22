@@ -48,3 +48,11 @@ THIRD_PARTY_LICENSES.md
 # Leftovers from template migrations
 *.pre-template-backup
 *.pre-template-backup/
+CLAUDE.md
+REVIEW.md
+AGENTS.md
+.claude/
+.cursor/
+.agent/
+.agents/
+.unslop-anything/
