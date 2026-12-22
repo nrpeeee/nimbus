@@ -1277,7 +1277,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_nimbus_ffi_checksum_method_nativeplayer_stop() != 63136.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_nimbus_ffi_checksum_method_nativesecrets_get() != 22662.toShort()) {
+    if (lib.uniffi_nimbus_ffi_checksum_method_nativesecrets_get() != 31131.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_nimbus_ffi_checksum_method_nativesecrets_set() != 52483.toShort()) {
@@ -2658,6 +2658,9 @@ public object FfiConverterTypeNativePlayer: FfiConverter<NativePlayer, Pointer> 
  */
 public interface NativeSecrets {
     
+    /**
+     * Null if there is no such secret; throws if the store can't be read just now, so the sign-in is kept.
+     */
     fun `get`(`key`: kotlin.String): kotlin.String?
     
     /**
@@ -2756,10 +2759,14 @@ open class NativeSecretsImpl: Disposable, AutoCloseable, NativeSecrets
         }
     }
 
-    override fun `get`(`key`: kotlin.String): kotlin.String? {
+    
+    /**
+     * Null if there is no such secret; throws if the store can't be read just now, so the sign-in is kept.
+     */
+    @Throws(SecretsException::class)override fun `get`(`key`: kotlin.String): kotlin.String? {
             return FfiConverterOptionalString.lift(
     callWithPointer {
-    uniffiRustCall() { _status ->
+    uniffiRustCallWithError(SecretsException) { _status ->
     UniffiLib.INSTANCE.uniffi_nimbus_ffi_fn_method_nativesecrets_get(
         it, FfiConverterString.lower(`key`),_status)
 }
@@ -2814,7 +2821,12 @@ internal object uniffiCallbackInterfaceNativeSecrets {
                 )
             }
             val writeReturn = { value: kotlin.String? -> uniffiOutReturn.setValue(FfiConverterOptionalString.lower(value)) }
-            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+            uniffiTraitInterfaceCallWithError(
+                uniffiCallStatus,
+                makeCall,
+                writeReturn,
+                { e: SecretsException -> FfiConverterTypeSecretsError.lower(e) }
+            )
         }
     }
     internal object `set`: UniffiCallbackInterfaceNativeSecretsMethod1 {
@@ -3330,6 +3342,65 @@ public object FfiConverterTypeFfiError : FfiConverterRustBuffer<FfiException> {
             is FfiException.App -> {
                 buf.putInt(1)
                 FfiConverterString.write(value.`json`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+
+}
+
+
+
+
+
+sealed class SecretsException: kotlin.Exception() {
+    
+    class Unavailable(
+        
+        val `reason`: kotlin.String
+        ) : SecretsException() {
+        override val message
+            get() = "reason=${ `reason` }"
+    }
+    
+
+    companion object ErrorHandler : UniffiRustCallStatusErrorHandler<SecretsException> {
+        override fun lift(error_buf: RustBuffer.ByValue): SecretsException = FfiConverterTypeSecretsError.lift(error_buf)
+    }
+
+    
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSecretsError : FfiConverterRustBuffer<SecretsException> {
+    override fun read(buf: ByteBuffer): SecretsException {
+        
+
+        return when(buf.getInt()) {
+            1 -> SecretsException.Unavailable(
+                FfiConverterString.read(buf),
+                )
+            else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: SecretsException): ULong {
+        return when(value) {
+            is SecretsException.Unavailable -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`reason`)
+            )
+        }
+    }
+
+    override fun write(value: SecretsException, buf: ByteBuffer) {
+        when(value) {
+            is SecretsException.Unavailable -> {
+                buf.putInt(1)
+                FfiConverterString.write(value.`reason`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }

@@ -40,16 +40,18 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Where the platform keeps secrets (implemented per platform).
 pub trait SecretStore: Send + Sync {
-    fn get(&self, key: &str) -> Option<String>;
+    /// `Ok(None)` means there is no such secret. An error means the store couldn't answer just now (locked, busy, not
+    /// running): the secret may well still be there, so the caller tries again later rather than giving it up.
+    fn get(&self, key: &str) -> Result<Option<String>, String>;
     fn set(&self, key: &str, value: &str) -> Result<(), String>;
     fn delete(&self, key: &str);
 }
 
 // The platform keystore can block (the OS keyring waits on an unlock prompt or a slow daemon), so it is never called
 // on an async worker directly.
-async fn secret_get(s: &Arc<dyn SecretStore>, key: &'static str) -> Option<String> {
+async fn secret_get(s: &Arc<dyn SecretStore>, key: &'static str) -> Result<Option<String>, String> {
     let s = s.clone();
-    tokio::task::spawn_blocking(move || s.get(key)).await.ok().flatten()
+    tokio::task::spawn_blocking(move || s.get(key)).await.map_err(|e| e.to_string())?
 }
 
 async fn secret_set(s: &Arc<dyn SecretStore>, key: &'static str, value: String) -> Result<(), String> {
@@ -67,8 +69,8 @@ async fn secret_delete(s: &Arc<dyn SecretStore>, key: &'static str) {
 pub struct MemorySecrets(Mutex<HashMap<String, String>>);
 
 impl SecretStore for MemorySecrets {
-    fn get(&self, key: &str) -> Option<String> {
-        self.0.lock().get(key).cloned()
+    fn get(&self, key: &str) -> Result<Option<String>, String> {
+        Ok(self.0.lock().get(key).cloned())
     }
     fn set(&self, key: &str, value: &str) -> Result<(), String> {
         self.0.lock().insert(key.into(), value.into());
@@ -480,7 +482,7 @@ impl AppCore {
         let secrets = self.rt().platform.as_ref().map(|p| p.secrets.clone());
         if let (Some(info), Some(secrets)) = (self.sync_prefs().await?.info, secrets) {
             let _guard = self.sync_token_lock.lock().await; // a refresh under way may be replacing it
-            if let Some(refresh) = secret_get(&secrets, REFRESH_SECRET).await {
+            if let Ok(Some(refresh)) = secret_get(&secrets, REFRESH_SECRET).await {
                 match tokio::time::timeout(Duration::from_secs(5), client.revoke_refresh_token(&info, &refresh)).await {
                     Ok(Ok(())) => {}
                     Ok(Err(e)) => tracing::warn!("the identity provider didn't take back the sign-in: {e}"),
@@ -510,7 +512,11 @@ impl AppCore {
             return Ok((info, t.access_token, device));
         }
         let secrets = secrets.ok_or_else(|| AppError::invalid("sync isn't available"))?;
-        let Some(refresh) = secret_get(&secrets, REFRESH_SECRET).await else {
+        // Only a store that says the sign-in is gone signs the user out; one that can't be read is tried again.
+        let stored = secret_get(&secrets, REFRESH_SECRET)
+            .await
+            .map_err(|e| AppError::new(ErrorCode::Storage, format!("can't read the saved sign-in: {e}")))?;
+        let Some(refresh) = stored else {
             self.local_sign_out(Some("Sign in again to keep syncing.".into()), false).await?;
             return Err(AppError::new(ErrorCode::Provider, "not signed in to sync"));
         };

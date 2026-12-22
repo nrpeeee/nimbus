@@ -72,7 +72,7 @@ class CoreBindingTest {
         val player = FakePlayer()
         val secrets = object : NativeSecrets {
             val m = java.util.concurrent.ConcurrentHashMap<String, String>()
-            override fun get(key: String) = m[key]
+            override fun get(key: String): String? = m[key]
             override fun set(key: String, value: String): Boolean { m[key] = value; return true }
             override fun delete(key: String) { m.remove(key) }
         }

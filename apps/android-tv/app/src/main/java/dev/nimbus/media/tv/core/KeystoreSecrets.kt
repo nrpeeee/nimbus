@@ -1,13 +1,18 @@
 package dev.nimbus.media.tv.core
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
 import dev.nimbus.ffi.NativeSecrets
+import dev.nimbus.ffi.SecretsException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.KeyStoreException
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -17,58 +22,77 @@ import javax.crypto.spec.GCMParameterSpec
  * Secrets (the sync refresh token) encrypted with an AES-256-GCM key that
  * lives in the Android Keystore and never leaves it; only the ciphertext is
  * written to the app's private preferences. Uninstalling the app removes both.
+ *
+ * The keystore can fail for a moment (busy after boot, a system service
+ * restarting). A secret is only given up when it can never be read again.
  */
-class KeystoreSecrets(context: Context) : NativeSecrets {
-    private val prefs = context.getSharedPreferences("nimbus-secrets", Context.MODE_PRIVATE)
+class KeystoreSecrets internal constructor(private val prefs: SharedPreferences, private val keys: Keys) : NativeSecrets {
+    constructor(context: Context) : this(context.getSharedPreferences("nimbus-secrets", Context.MODE_PRIVATE), AndroidKeys)
 
-    private fun loadKeyStore(): KeyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+    internal interface Keys {
+        /** The stored key, or null if there is none. Throws if the keystore can't say. */
+        fun existing(): SecretKey?
 
-    private fun generateKey(): SecretKey {
-        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
-        gen.init(
-            KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .build(),
-        )
-        return gen.generateKey()
+        /** A new key, replacing any old one. */
+        fun create(): SecretKey
     }
 
-    private fun key(resetIfCorrupt: Boolean = false): SecretKey {
-        val ks = loadKeyStore()
-        if (!resetIfCorrupt) {
-            (runCatching { ks.getKey(ALIAS, null) }.getOrNull() as? SecretKey)?.let { return it }
+    private object AndroidKeys : Keys {
+        override fun existing(): SecretKey? {
+            val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+            if (!ks.containsAlias(ALIAS)) return null
+            return ks.getKey(ALIAS, null) as? SecretKey ?: throw KeyStoreException("the key can't be loaded")
         }
-        runCatching { if (ks.containsAlias(ALIAS)) ks.deleteEntry(ALIAS) }
-        return generateKey()
+
+        override fun create(): SecretKey {
+            val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
+            gen.init(
+                KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build(),
+            )
+            return gen.generateKey()
+        }
     }
 
     @Synchronized
     override fun get(key: String): String? {
         val stored = prefs.getString(key, null) ?: return null
+        val bytes = runCatching { Base64.decode(stored, Base64.NO_WRAP) }.getOrNull()
+        if (bytes == null || bytes.size <= IV_LEN) return forget(key, "damaged")
         return try {
-            val bytes = Base64.decode(stored, Base64.NO_WRAP)
-            if (bytes.size <= IV_LEN) throw GeneralSecurityException("ciphertext too short")
+            // No key: e.g. restored from a backup to another device.
+            val secretKey = keys.existing() ?: return forget(key, "its key is gone")
             val cipher = Cipher.getInstance(TRANSFORM)
-            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes, 0, IV_LEN))
+            cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(128, bytes, 0, IV_LEN))
             String(cipher.doFinal(bytes, IV_LEN, bytes.size - IV_LEN), Charsets.UTF_8)
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            forget(key, "its key was invalidated")
+        } catch (_: AEADBadTagException) {
+            forget(key, "it was encrypted with another key")
         } catch (e: Exception) {
-            // Key lost or invalidated (e.g. restored from a backup to another device): treat as signed out.
-            Log.w("Nimbus", "stored secret unreadable", e)
-            prefs.edit().remove(key).apply()
-            null
+            Log.w("Nimbus", "the keystore can't be read just now", e)
+            throw SecretsException.Unavailable(e.javaClass.simpleName)
         }
+    }
+
+    private fun forget(key: String, why: String): String? {
+        Log.w("Nimbus", "stored secret unreadable: $why")
+        prefs.edit().remove(key).apply()
+        return null
     }
 
     @Synchronized
     override fun set(key: String, value: String): Boolean = try {
         val cipher = Cipher.getInstance(TRANSFORM)
         try {
-            cipher.init(Cipher.ENCRYPT_MODE, key())
-        } catch (_: GeneralSecurityException) {
-            // Regenerate the keystore entry if a prior key was permanently invalidated.
-            cipher.init(Cipher.ENCRYPT_MODE, key(resetIfCorrupt = true))
+            cipher.init(Cipher.ENCRYPT_MODE, keys.existing() ?: keys.create())
+        } catch (e: GeneralSecurityException) {
+            // Replacing the key loses whatever it encrypted, so only when that is lost already or there is nothing.
+            if (e !is KeyPermanentlyInvalidatedException && prefs.contains(key)) throw e
+            cipher.init(Cipher.ENCRYPT_MODE, keys.create())
         }
         val out = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
         prefs.edit().putString(key, Base64.encodeToString(out, Base64.NO_WRAP)).commit()

@@ -97,17 +97,31 @@ pub trait EventListener: Send + Sync {
 /// for the sync refresh token. Must be safe to call from any thread.
 #[uniffi::export(with_foreign)]
 pub trait NativeSecrets: Send + Sync {
-    fn get(&self, key: String) -> Option<String>;
+    /// Null if there is no such secret; throws if the store can't be read just now, so the sign-in is kept.
+    fn get(&self, key: String) -> Result<Option<String>, SecretsError>;
     /// Returns false if the secret couldn't be stored.
     fn set(&self, key: String, value: String) -> bool;
     fn delete(&self, key: String);
 }
 
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum SecretsError {
+    #[error("{reason}")]
+    Unavailable { reason: String },
+}
+
+/// An exception the Kotlin side didn't declare counts as "can't read it just now" too.
+impl From<uniffi::UnexpectedUniFFICallbackError> for SecretsError {
+    fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Unavailable { reason: e.reason }
+    }
+}
+
 struct SecretsBridge(Arc<dyn NativeSecrets>);
 
 impl nimbus_application::SecretStore for SecretsBridge {
-    fn get(&self, key: &str) -> Option<String> {
-        self.0.get(key.to_owned())
+    fn get(&self, key: &str) -> Result<Option<String>, String> {
+        self.0.get(key.to_owned()).map_err(|e| e.to_string())
     }
     fn set(&self, key: &str, value: &str) -> Result<(), String> {
         if self.0.set(key.to_owned(), value.to_owned()) { Ok(()) } else { Err("the keystore refused to store it".into()) }
@@ -459,8 +473,8 @@ mod tests {
     #[derive(Default)]
     struct MemSecrets(StdMutex<std::collections::HashMap<String, String>>);
     impl NativeSecrets for MemSecrets {
-        fn get(&self, key: String) -> Option<String> {
-            self.0.lock().unwrap().get(&key).cloned()
+        fn get(&self, key: String) -> Result<Option<String>, SecretsError> {
+            Ok(self.0.lock().unwrap().get(&key).cloned())
         }
         fn set(&self, key: String, value: String) -> bool {
             self.0.lock().unwrap().insert(key, value);

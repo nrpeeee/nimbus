@@ -5,7 +5,7 @@
 mod common;
 
 use common::*;
-use nimbus_application::{AppCore, LoginView, MemorySecrets, Settings, SyncPhase, SyncPlatform, Theme};
+use nimbus_application::{AppCore, LoginView, MemorySecrets, SecretStore, Settings, SyncPhase, SyncPlatform, Theme};
 use nimbus_domain::{MediaId, MediaType, PlayableRef};
 use nimbus_playback::{PlaybackState, PlayerEvent};
 use nimbus_sync_server::testing::{TestServer, admin_url, spawn};
@@ -222,6 +222,58 @@ async fn tokens_refresh_and_expired_sign_ins_are_reported() {
     let st = a.sync_status().await.unwrap();
     assert!(!st.signed_in);
     assert!(st.last_error.unwrap().contains("expired"));
+    server.cleanup().await;
+}
+
+/// A keystore that can be told to fail, as a locked or busy one does.
+#[derive(Default)]
+struct FlakySecrets {
+    inner: MemorySecrets,
+    failing: std::sync::atomic::AtomicBool,
+}
+
+impl SecretStore for FlakySecrets {
+    fn get(&self, key: &str) -> Result<Option<String>, String> {
+        if self.failing.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("the keystore is busy".into());
+        }
+        self.inner.get(key)
+    }
+    fn set(&self, key: &str, value: &str) -> Result<(), String> {
+        self.inner.set(key, value)
+    }
+    fn delete(&self, key: &str) {
+        self.inner.delete(key)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_keystore_that_fails_for_a_moment_does_not_sign_out() {
+    let server = server!();
+    let addon = mock().await;
+    // Always "stale", so every call has to read the refresh token.
+    server.oidc.set_token_ttl(Duration::from_secs(30));
+    let (core, _) = core_with_fake().await;
+    core.approve_host(&addon.to_string()).await.unwrap();
+    let secrets = Arc::new(FlakySecrets::default());
+    core.configure_sync(SyncPlatform { device_name: "A".into(), platform: "test".into(), secrets: secrets.clone() }).await.unwrap();
+    core.sync_set_server(&server.url).await.unwrap();
+    sign_in_browser(&core).await;
+    core.sync_now().await.unwrap();
+
+    secrets.failing.store(true, std::sync::atomic::Ordering::SeqCst);
+    let st = core.sync_now().await.unwrap();
+    assert!(st.signed_in, "{:?}", st.last_error);
+    assert_eq!(st.phase, SyncPhase::Error);
+
+    secrets.failing.store(false, std::sync::atomic::Ordering::SeqCst);
+    let st = core.sync_now().await.unwrap();
+    assert!(st.signed_in && st.phase == SyncPhase::Idle, "{:?}", st.last_error);
+
+    // Gone for good is another matter.
+    secrets.delete("sync.refresh_token");
+    let _ = core.sync_now().await;
+    assert!(!core.sync_status().await.unwrap().signed_in);
     server.cleanup().await;
 }
 
