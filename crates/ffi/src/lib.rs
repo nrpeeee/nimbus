@@ -171,6 +171,8 @@ impl Player for BridgePlayer {
             *s = PlayerSnapshot { title: Some(source.title.clone()), ..Self::reset_snapshot(&s, PlaybackState::Buffering) };
         }
         (self.sink)(*current, PlayerEvent::StateChanged { state: PlaybackState::Buffering });
+        // Not while holding the lock: Kotlin may report something from inside this call, on this thread.
+        drop(current);
         self.native.prepare(json);
         Ok(())
     }
@@ -452,6 +454,51 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!("timed out");
+    }
+
+    /// Reports a failure from inside `prepare`, on the same thread.
+    #[derive(Default)]
+    struct FailsAtOnce(OnceLock<std::sync::Weak<BridgePlayer>>);
+    impl NativePlayer for FailsAtOnce {
+        fn prepare(&self, _: String) {
+            if let Some(bridge) = self.0.get().and_then(std::sync::Weak::upgrade) {
+                bridge.record(None, PlayerEvent::Error { message: "Invalid playback source".into() });
+            }
+        }
+        fn play(&self) {}
+        fn pause(&self) {}
+        fn seek(&self, _: i64) {}
+        fn select_audio_track(&self, _: i64) {}
+        fn select_subtitle_track(&self, _: Option<i64>) {}
+        fn set_subtitle_delay(&self, _: i64) {}
+        fn set_volume(&self, _: f64) {}
+        fn set_muted(&self, _: bool) {}
+        fn set_audio_delay(&self, _: i64) {}
+        fn set_properties(&self, _: Vec<PlayerProperty>) {}
+        fn add_subtitle_file(&self, _: String) {}
+        fn stop(&self) {}
+    }
+
+    #[test]
+    fn a_player_that_fails_inside_prepare_does_not_hang_the_app() {
+        let native = Arc::new(FailsAtOnce::default());
+        let bridge = Arc::new(BridgePlayer {
+            native: native.clone(),
+            snap: Mutex::new(PlayerSnapshot::default()),
+            event_lock: Mutex::new(0),
+            sink: Arc::new(|_, _| {}),
+        });
+        let _ = native.0.set(Arc::downgrade(&bridge));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let b = bridge.clone();
+        std::thread::spawn(move || {
+            let source = json!({"url": "https://cdn.test/a.mp4", "headers": [], "title": "A", "startMs": null, "subtitles": [],
+                "audioLanguages": [], "subtitleLanguages": []});
+            b.prepare(serde_json::from_value(source).unwrap()).unwrap();
+            tx.send(()).unwrap();
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(5)).expect("prepare returns");
+        assert_eq!(bridge.snapshot().state, PlaybackState::Failed);
     }
 
     #[test]

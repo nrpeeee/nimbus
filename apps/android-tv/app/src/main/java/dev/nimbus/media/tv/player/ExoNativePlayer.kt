@@ -108,12 +108,17 @@ class ExoNativePlayer(context: Context) : TvPlayer {
         val src = try {
             CoreJson.decodeFromString<MediaSourceJson>(sourceJson)
         } catch (_: Exception) {
-            source = null // the failure isn't about the previous one
-            emit(buildJsonObject {
-                put("type", "error")
-                put("message", "Invalid playback source")
-            })
-            main.post { if (gen == prepareGen.get()) setState("failed") }
+            // Posted, not reported from in here: the core is still inside its call to prepare.
+            main.post {
+                if (gen != prepareGen.get()) return@post
+                source = null // the failure isn't about the previous one
+                lastState = null
+                emit(buildJsonObject {
+                    put("type", "error")
+                    put("message", "Invalid playback source")
+                })
+                setState("failed")
+            }
             return
         }
         main.post {
