@@ -167,7 +167,7 @@ impl AppCore {
 
     async fn with_store(store: Store, data_dir: PathBuf, make_player: impl FnOnce(EventSink) -> Arc<dyn Player>) -> AppResult<Arc<Self>> {
         let network: NetworkSettings = store.get_pref(settings::NETWORK_KEY)?.unwrap_or_default();
-        let remember_delay = store.get_pref::<Settings>(settings::SETTINGS_KEY)?.is_some_and(|s| s.remember_subtitle_delay);
+        let remember_delay = Settings::load(&store)?.is_some_and(|s| s.remember_subtitle_delay);
         let policy = NetworkPolicy::from_strings(&network.approved_hosts).0.shared();
         let http = SafeHttpClient::new(policy.clone());
 

@@ -9,7 +9,7 @@
 //! store (Windows Credential Manager, macOS Keychain, Secret Service, Android
 //! Keystore); access tokens only in memory.
 
-use crate::settings::{LOCAL_ONLY_FIELDS, SETTINGS_KEY, sync_fields};
+use crate::settings::{LOCAL_ONLY_FIELDS, SETTINGS_KEY, stored_sync_fields};
 use crate::{AppCore, AppError, AppEvent, AppResult, ErrorCode};
 use chrono::{DateTime, Utc};
 use nimbus_local_store::{OutboxEntry, Store};
@@ -422,8 +422,8 @@ impl AppCore {
             .map_err(|e| AppError::new(ErrorCode::Storage, format!("can't save the sign-in: {e}")))?;
         self.rt().tokens = Some(tokens);
         // Merge this device's whole library into the account.
-        let fields = sync_fields(&self.main_settings().await?);
-        self.db(move |s| {
+        self.db(|s| {
+            let fields = stored_sync_fields(s)?;
             read_from_the_start(s)?;
             s.set_pref(PROFILE_SYNC_KEY, &false, false)?;
             s.enqueue_full_upload(&fields)
@@ -653,11 +653,6 @@ impl AppCore {
         }
     }
 
-    /// The main profile's settings (the main database's), whichever profile is in use.
-    async fn main_settings(&self) -> AppResult<crate::Settings> {
-        Ok(self.db(|s| s.get_pref::<crate::Settings>(SETTINGS_KEY)).await?.unwrap_or_default())
-    }
-
     /// Whether the server keeps profiles apart. Its configuration is read again once per run, so a server upgraded
     /// after this device signed in is noticed; if that read fails, the saved configuration answers.
     async fn profiles_supported(&self) -> bool {
@@ -683,7 +678,9 @@ impl AppCore {
         for id in self.extra_profile_ids_blocking().await {
             let store = self.store_for_profile_blocking(&id).await?;
             Self::run_on(store, |s| {
-                let fields = s.get_pref::<crate::Settings>(SETTINGS_KEY)?.map(|st| sync_fields(&st)).unwrap_or_default();
+                // A profile that never changed a setting has none to send.
+                let saved = s.get_pref::<serde_json::Value>(SETTINGS_KEY)?.is_some();
+                let fields = if saved { stored_sync_fields(s)? } else { Vec::new() };
                 s.enqueue_full_upload(&fields)
             })
             .await?;

@@ -403,7 +403,7 @@ impl AppCore {
                     *p = ActiveProfile { id: rec.id.clone(), store: Some(store) };
                 }
                 self.profile_chosen.store(true, Ordering::Relaxed);
-                let remember = self.profile_store().lock().get_pref::<Settings>("settings").ok().flatten();
+                let remember = Settings::load(&self.profile_store().lock()).ok().flatten();
                 self.remember_sub_delay.store(remember.is_some_and(|s| s.remember_subtitle_delay), Ordering::Relaxed);
             }
         }
@@ -525,7 +525,7 @@ impl AppCore {
         }
         let id = random_hex(4);
         let store = self.open_profile_store_blocking(&id).await?;
-        let seed: Option<Settings> = self.db(|s| s.get_pref::<Settings>("settings")).await.ok().flatten();
+        let seed: Option<serde_json::Value> = self.db(|s| s.get_pref("settings")).await.ok().flatten();
         if let Some(seed) = seed {
             let mut s = store.lock();
             let _ = s.set_pref("settings", &seed, false);
@@ -712,8 +712,12 @@ pub(crate) mod tests {
         }
     }
 
+    pub(crate) fn silent() -> Arc<dyn Player> {
+        Arc::new(Silent)
+    }
+
     pub(crate) async fn core() -> Arc<AppCore> {
-        AppCore::start_in_memory(|_| Arc::new(Silent)).await.unwrap()
+        AppCore::start_in_memory(|_| silent()).await.unwrap()
     }
 
     async fn favorite_names(core: &AppCore) -> Vec<String> {

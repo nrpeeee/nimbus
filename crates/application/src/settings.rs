@@ -1,4 +1,5 @@
 use crate::{AppCore, AppError, AppResult};
+use nimbus_local_store::Store;
 use nimbus_playback::{AudioProcessing, AudioTuning, BufferTuning, PlayerTuning, SubtitleStyle, VideoTuning};
 use nimbus_security::NetworkPolicy;
 use nimbus_stream_resolver::{CodecPreference, HdrPreference, RankingPreferences, Resolution};
@@ -236,6 +237,29 @@ impl Settings {
         .clamped()
     }
 
+    /// Settings as stored, which may include ones another device synced from a newer version of the app. A value this
+    /// version doesn't know (a theme added later, say) falls back to its default; it must not take the rest with it.
+    pub fn from_value(stored: serde_json::Value) -> Self {
+        if let Ok(s) = serde_json::from_value(stored.clone()) {
+            return s;
+        }
+        let serde_json::Value::Object(mut fields) = stored else { return Self::default() };
+        fields.retain(|k, v| {
+            let one = serde_json::Map::from_iter([(k.clone(), v.clone())]);
+            let known = serde_json::from_value::<Self>(serde_json::Value::Object(one)).is_ok();
+            if !known {
+                tracing::warn!("the setting {k} has a value this version doesn't know; using the default");
+            }
+            known
+        });
+        serde_json::from_value(serde_json::Value::Object(fields)).unwrap_or_default()
+    }
+
+    /// `None` if nothing was ever saved.
+    pub(crate) fn load(s: &Store) -> nimbus_local_store::Result<Option<Self>> {
+        Ok(s.get_pref(SETTINGS_KEY)?.map(Self::from_value))
+    }
+
     fn validate(&mut self) -> AppResult<()> {
         for list in [&mut self.audio_languages, &mut self.subtitle_languages] {
             list.retain(|l| !l.trim().is_empty());
@@ -373,6 +397,19 @@ pub(crate) fn sync_fields(s: &Settings) -> Vec<(String, serde_json::Value)> {
     }
 }
 
+/// [`sync_fields`] of what is stored. A value this version doesn't know goes up as it came, not as the default this
+/// version makes of it.
+pub(crate) fn stored_sync_fields(s: &Store) -> nimbus_local_store::Result<Vec<(String, serde_json::Value)>> {
+    let Some(stored) = s.get_pref::<serde_json::Value>(SETTINGS_KEY)? else { return Ok(sync_fields(&Settings::default())) };
+    let mut fields = sync_fields(&Settings::from_value(stored.clone()));
+    for (k, v) in &mut fields {
+        if let Some(raw) = stored.get(k.as_str()) {
+            *v = raw.clone();
+        }
+    }
+    Ok(fields)
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NetworkSettings {
@@ -388,7 +425,7 @@ impl AppCore {
         {
             return Ok(cached.clone());
         }
-        let loaded = self.pdb(|s| s.get_pref::<Settings>(SETTINGS_KEY)).await?.unwrap_or_default();
+        let loaded = self.pdb(|s| Settings::load(s)).await?.unwrap_or_default();
         {
             let mut c = self.settings_cache.write();
             *c = Some((active, loaded.clone()));
@@ -598,5 +635,36 @@ mod tests {
         let t = s.tuning();
         assert!(t.audio.downmix);
         assert_eq!(t.audio.device, "", "a device name with a line break never goes further");
+    }
+
+    /// What an older version finds after a newer one on the same account chose a theme it doesn't have.
+    fn from_a_newer_version() -> serde_json::Value {
+        serde_json::json!({"theme": "sepia", "autoplayNext": false, "watchedPercent": 80, "holograms": true})
+    }
+
+    #[test]
+    fn a_value_from_a_newer_version_costs_only_that_one_setting() {
+        let s = Settings::from_value(from_a_newer_version());
+        assert_eq!(s, Settings { autoplay_next: false, watched_percent: 80, ..Settings::default() });
+        assert_eq!(Settings::from_value(serde_json::json!(null)), Settings::default());
+        let all = Settings { theme: Theme::Light, max_bitrate_mbps: Some(5), ..Settings::default() };
+        assert_eq!(Settings::from_value(serde_json::to_value(&all).unwrap()), all);
+    }
+
+    #[tokio::test]
+    async fn the_app_starts_and_works_with_settings_from_a_newer_version() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.set_pref(SETTINGS_KEY, &from_a_newer_version(), false).unwrap();
+        let theme = stored_sync_fields(&store).unwrap().into_iter().find(|(k, _)| k == "theme").unwrap();
+        assert_eq!(theme.1, "sepia", "uploading everything doesn't turn it into this version's default");
+        let core = AppCore::with_store(store, std::env::temp_dir().join(format!("nimbus-test-{}", uuid::Uuid::new_v4())), |_| {
+            crate::profiles::tests::silent()
+        })
+        .await
+        .unwrap();
+        let s = core.settings().await.unwrap();
+        assert!(!s.autoplay_next);
+        core.set_settings(Settings { watched_percent: 70, ..s }).await.unwrap();
+        assert_eq!(core.settings().await.unwrap().watched_percent, 70);
     }
 }
