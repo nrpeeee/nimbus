@@ -25,6 +25,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +61,7 @@ import dev.nimbus.media.tv.core.Settings
 import dev.nimbus.media.tv.core.Video
 import dev.nimbus.media.tv.player.Players
 import dev.nimbus.media.tv.ui.LocalNav
+import dev.nimbus.media.tv.ui.PlayStart
 import dev.nimbus.media.tv.ui.Screen
 import dev.nimbus.media.tv.ui.components.Art
 import dev.nimbus.media.tv.ui.components.LoadingBox
@@ -72,6 +74,7 @@ import dev.nimbus.media.tv.ui.screens.SyncPanel
 import dev.nimbus.media.tv.ui.screens.rememberLoad
 import dev.nimbus.media.tv.ui.screens.userMessage
 import dev.nimbus.media.tv.ui.theme.Neon
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 @Composable
@@ -323,12 +326,14 @@ private fun PhoneDetailsContent(core: Core, view: DetailsView) {
 }
 
 @Composable
-fun PhoneSources(core: Core, screen: Screen.Sources) {
+fun PhoneSources(core: Core, screen: Screen.Sources, appScope: CoroutineScope) {
     val nav = LocalNav.current
     val c = Neon.c
-    val scope = rememberCoroutineScope()
     val data = rememberLoad(core, screen) { core.streams(screen.target) to core.settings().quickPlay }
-    var starting by remember(screen) { mutableStateOf<String?>(null) }
+    val starter = remember(screen) { PlayStart(appScope) { core.stop() } }
+    val starting = starter.pending
+    // Back while a source is still loading: it must not start playing behind another screen.
+    DisposableEffect(starter) { onDispose { starter.leave() } }
     var autoPlayed by remember(screen) { mutableStateOf(false) }
 
     val context = LocalContext.current
@@ -339,20 +344,15 @@ fun PhoneSources(core: Core, screen: Screen.Sources) {
     }
 
     fun start(s: RankedStream) {
-        if (starting != null) return
-        starting = s.id
-        scope.launch {
-            try {
+        starter.start(
+            s.id,
+            play = {
                 core.play(s.id, screen.fromStart)
-                nav.replaceWithPlayer()
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                nav.toast(e.userMessage(), true)
-            } finally {
-                starting = null
-            }
-        }
+                true
+            },
+            onStarted = { nav.replaceWithPlayer() },
+            onError = { nav.toast(it.userMessage(), true) },
+        )
     }
 
     Column(Modifier.fillMaxSize()) {

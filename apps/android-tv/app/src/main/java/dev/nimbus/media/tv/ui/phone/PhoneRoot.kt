@@ -132,7 +132,7 @@ fun PhoneRoot(
                                         Screen.Top.Settings -> PhoneSettings(core, onSettingsChanged)
                                     }
                                     is Screen.Details -> PhoneDetails(core, s)
-                                    is Screen.Sources -> PhoneSources(core, s)
+                                    is Screen.Sources -> PhoneSources(core, s, scope)
                                     Screen.Player -> {}
                                     Screen.Discover, Screen.HomeEditor, Screen.AddonBackup -> {}
                                 }

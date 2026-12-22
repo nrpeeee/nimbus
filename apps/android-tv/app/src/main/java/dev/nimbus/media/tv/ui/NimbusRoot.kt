@@ -228,7 +228,7 @@ fun NimbusRoot(
                 Screen.HomeEditor -> HomeEditorScreen(core)
                 Screen.AddonBackup -> AddonBackupScreen(core)
                 is Screen.Details -> DetailsScreen(core, s)
-                is Screen.Sources -> SourcesScreen(core, s)
+                is Screen.Sources -> SourcesScreen(core, s, scope)
                 Screen.Player -> PlayerScreen(core, player, scope)
             }
             }

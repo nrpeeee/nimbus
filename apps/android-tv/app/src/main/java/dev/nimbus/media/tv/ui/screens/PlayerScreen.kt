@@ -53,6 +53,7 @@ import dev.nimbus.media.tv.player.ExoNativePlayer
 import dev.nimbus.media.tv.player.MpvNativePlayer
 import dev.nimbus.media.tv.player.TvPlayer
 import dev.nimbus.media.tv.ui.LocalNav
+import dev.nimbus.media.tv.ui.PlayStart
 import dev.nimbus.media.tv.ui.components.ButtonRow
 import dev.nimbus.media.tv.ui.components.NeonButton
 import dev.nimbus.media.tv.ui.components.ProgressLine
@@ -94,7 +95,9 @@ fun PlayerScreen(core: Core, native: TvPlayer, appScope: CoroutineScope) {
     // carry over and skip the following episode too.
     var dismissedFor by remember { mutableStateOf<String?>(null) }
     var countdown by remember { mutableStateOf<Pair<String?, Int>>(null to COUNTDOWN_S) }
-    var startingNext by remember { mutableStateOf(false) }
+    val nextStart = remember { PlayStart(appScope) { core.stop() } }
+    val startingNext = nextStart.pending != null
+    DisposableEffect(Unit) { onDispose { nextStart.leave() } }
     val upNextFocus = remember { FocusRequester() }
 
     fun focusVideo() {
@@ -105,7 +108,7 @@ fun PlayerScreen(core: Core, native: TvPlayer, appScope: CoroutineScope) {
     fun leave() {
         if (leaving) return
         leaving = true
-        appScope.launch { runCatching { core.stop() } }
+        nextStart.leave(always = true) // also an episode still loading, which would start with no player on screen
         nav.leavePlayer()
     }
 
@@ -147,10 +150,9 @@ fun PlayerScreen(core: Core, native: TvPlayer, appScope: CoroutineScope) {
     fun playNext() {
         val info = np ?: return
         val nv = info.nextVideo ?: return
-        if (startingNext) return
-        startingNext = true
-        appScope.launch {
-            try {
+        nextStart.start(
+            nv.id,
+            play = {
                 val res = core.streams(PlayableRef(info.summary.mediaType, info.summary.id, nv.id))
                 val playable = res.streams.filter { it.playable }
                 val pick = info.bingeGroup?.let { g -> playable.firstOrNull { it.stream.bingeGroup == g } } ?: playable.firstOrNull()
@@ -159,17 +161,19 @@ fun PlayerScreen(core: Core, native: TvPlayer, appScope: CoroutineScope) {
                     dismissedFor = info.videoId
                 } else {
                     core.play(pick.id, false)
-                    position = 0
-                    duration = 0
-                    refreshInfo++
                 }
-            } catch (e: Exception) {
-                nav.toast(e.userMessage(), true)
+                pick != null
+            },
+            onStarted = {
+                position = 0
+                duration = 0
+                refreshInfo++
+            },
+            onError = {
+                nav.toast(it.userMessage(), true)
                 dismissedFor = info.videoId
-            } finally {
-                startingNext = false
-            }
-        }
+            },
+        )
     }
 
     // Countdown: ticks once a second while visible and playing.
@@ -288,7 +292,7 @@ fun PlayerScreen(core: Core, native: TvPlayer, appScope: CoroutineScope) {
                 LaunchedEffect(Unit) { runCatching { f.requestFocus() } }
                 ButtonRow {
                     NeonButton("Try another source", {
-                        appScope.launch { runCatching { core.stop() } }
+                        nextStart.leave(always = true)
                         nav.back() // the sources list is right under the player
                     }, Modifier.focusRequester(f), primary = true)
                     NeonButton("Back to title", { leave() })

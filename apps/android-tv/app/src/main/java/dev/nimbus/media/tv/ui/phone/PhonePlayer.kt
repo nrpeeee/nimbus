@@ -62,6 +62,7 @@ import dev.nimbus.media.tv.player.ExoNativePlayer
 import dev.nimbus.media.tv.player.MpvNativePlayer
 import dev.nimbus.media.tv.player.TvPlayer
 import dev.nimbus.media.tv.ui.LocalNav
+import dev.nimbus.media.tv.ui.PlayStart
 import dev.nimbus.media.tv.ui.components.Spinner
 import dev.nimbus.media.tv.ui.components.episodeLabel
 import dev.nimbus.media.tv.ui.components.formatTime
@@ -109,7 +110,9 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
     var panel by remember { mutableStateOf(false) }
     var tracks by remember { mutableStateOf<List<Track>>(emptyList()) }
     var dragging by remember { mutableStateOf<Float?>(null) }
-    var startingNext by remember { mutableStateOf(false) }
+    val nextStart = remember { PlayStart(appScope) { core.stop() } }
+    val startingNext = nextStart.pending != null
+    DisposableEffect(Unit) { onDispose { nextStart.leave() } }
     var refresh by remember { mutableStateOf(0) }
     var inPip by remember { mutableStateOf(context.findActivity()?.isInPictureInPictureMode == true) }
 
@@ -152,7 +155,7 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
     fun leave() {
         if (leaving) return
         leaving = true
-        appScope.launch { runCatching { core.stop() } }
+        nextStart.leave(always = true) // also an episode still loading, which would start with no player on screen
         nav.leavePlayer()
     }
     fun send(command: String, key: String? = null, value: Long? = null) {
@@ -207,10 +210,9 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
     fun playNext() {
         val info = np ?: return
         val nv = info.nextVideo ?: return
-        if (startingNext) return
-        startingNext = true
-        appScope.launch {
-            try {
+        nextStart.start(
+            nv.id,
+            play = {
                 val res = core.streams(PlayableRef(info.summary.mediaType, info.summary.id, nv.id))
                 val playable = res.streams.filter { it.playable }
                 val pick = info.bingeGroup?.let { g -> playable.firstOrNull { it.stream.bingeGroup == g } } ?: playable.firstOrNull()
@@ -218,16 +220,18 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
                     nav.toast("No playable source for the next episode", true)
                 } else {
                     core.play(pick.id, false)
-                    position = 0
-                    duration = 0
-                    refresh++
                 }
-            } catch (e: Exception) {
-                nav.toast(e.userMessage(), true)
-            } finally {
-                startingNext = false
-            }
-        }
+                pick != null
+            },
+            onStarted = {
+                position = 0
+                duration = 0
+                refresh++
+            },
+            onError = {
+                nav.toast(it.userMessage(), true)
+            },
+        )
     }
     LaunchedEffect(state) {
         if (state == "ended") {
@@ -366,7 +370,7 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
                 Text(error ?: "This source couldn't be played.", style = MaterialTheme.typography.bodyMedium, color = c.text2)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     PButton("Try another source", {
-                        appScope.launch { runCatching { core.stop() } }
+                        nextStart.leave(always = true)
                         nav.back()
                     }, primary = true)
                     PButton("Back to title", { leave() })
