@@ -189,6 +189,12 @@ impl AppCore {
         self.profile.read().store.clone().unwrap_or_else(|| self.store.clone())
     }
 
+    /// The profile in use and its database, taken together so they can't be of two different profiles.
+    pub(crate) fn active_profile_store(&self) -> (String, Arc<Mutex<Store>>) {
+        let p = self.profile.read();
+        (p.id.clone(), p.store.clone().unwrap_or_else(|| self.store.clone()))
+    }
+
     pub(crate) fn active_profile_id(&self) -> String {
         self.profile.read().id.clone()
     }

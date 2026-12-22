@@ -90,6 +90,8 @@ pub struct AppCore {
     /// The settings last read for the active profile. Progress saves happen every few seconds and would otherwise
     /// re-read and re-parse the whole blob each time. Keyed by profile id, so switching profiles reads again.
     pub(crate) settings_cache: RwLock<Option<(String, Settings)>>,
+    /// Goes up whenever the cache is dropped, so a read that began before that can't put old settings back.
+    pub(crate) settings_version: std::sync::atomic::AtomicU64,
     /// Whether someone has picked a profile since the app started (only matters with more than one).
     pub(crate) profile_chosen: std::sync::atomic::AtomicBool,
     pub(crate) pin_guard: Mutex<profiles::PinGuard>,
@@ -182,6 +184,7 @@ impl AppCore {
             store: Arc::new(Mutex::new(store)),
             profile: RwLock::new(profiles::ActiveProfile::default()),
             settings_cache: RwLock::new(None),
+            settings_version: Default::default(),
             profile_chosen: std::sync::atomic::AtomicBool::new(false),
             pin_guard: Mutex::new(profiles::PinGuard::default()),
             policy,

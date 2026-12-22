@@ -744,12 +744,22 @@ impl AppCore {
                 self.push_store(store, Some(id), profiles_ok).await?;
             }
         }
-        // Pull.
+        let mut library = false;
+        let pulled = self.pull(profiles_ok, &mut library).await;
+        // Whatever was applied before a failure is there to be seen.
+        if library {
+            self.emit(AppEvent::LibraryChanged);
+        }
+        pulled?;
+        self.db(|s| s.mark_sync_success()).await?;
+        Ok(())
+    }
+
+    /// Read and apply what changed on the account since the last time. Sets `library` if anything in the library did.
+    async fn pull(&self, profiles_ok: bool, library: &mut bool) -> Result<(), SyncFailure> {
         let mut cursor = self.db(|s| s.sync_snapshot()).await?.cursor.unwrap_or_default();
         let mut skipped: HashSet<String> = self.db(|s| s.get_pref(SKIPPED_PROFILES_KEY)).await?.unwrap_or_default();
         let mut started_over = false;
-        let mut library = false;
-        let mut settings = false;
         loop {
             let c = cursor.clone();
             let page = self
@@ -795,8 +805,13 @@ impl AppCore {
                 };
                 let out = Self::run_on(store, move |s| s.apply_sync_records(&records, SETTINGS_KEY)).await?;
                 if id == active {
-                    library |= out.library_changed;
-                    settings |= out.settings_changed;
+                    *library |= out.library_changed;
+                    // At once, not after the last page: should a later one fail, a save must not start from settings
+                    // that are out of date.
+                    if out.settings_changed {
+                        self.forget_settings();
+                        self.emit(AppEvent::SettingsChanged);
+                    }
                 }
             }
             // The cursor moves only once the whole page is applied: a crash before this re-reads the page, and
@@ -822,14 +837,6 @@ impl AppCore {
             started_over = true;
             skipped.clear();
             cursor.clear();
-        }
-        self.db(|s| s.mark_sync_success()).await?;
-        if library {
-            self.emit(AppEvent::LibraryChanged);
-        }
-        if settings {
-            self.forget_settings();
-            self.emit(AppEvent::SettingsChanged);
         }
         Ok(())
     }

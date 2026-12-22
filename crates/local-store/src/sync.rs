@@ -154,21 +154,30 @@ impl Store {
 
     // ── settings, per field ──
 
-    /// Save a preference blob and enqueue one sync operation per changed
-    /// field (`settings.<field>`), all in one transaction.
-    pub fn set_pref_fields<T: serde::Serialize>(&mut self, key: &str, value: &T, changed: &[(String, serde_json::Value)]) -> Result<()> {
-        let json = to_json(value);
+    /// Change some fields of a preference blob and enqueue one sync operation (`settings.<field>`) for each that
+    /// `syncs`, all in one transaction. The rest stays as stored, whatever the caller last saw: a pull may have changed
+    /// it since. `base` supplies fields that aren't stored yet. Returns the blob as it now is.
+    pub fn set_pref_fields(
+        &mut self,
+        key: &str,
+        base: serde_json::Map<String, serde_json::Value>,
+        changed: &[(String, serde_json::Value)],
+        syncs: impl Fn(&str) -> bool,
+    ) -> Result<serde_json::Value> {
         let ts = now();
         let tx = self.conn.transaction()?;
-        if changed.is_empty() {
+        let stored: Option<String> =
+            tx.query_row("SELECT value_json FROM user_preferences WHERE key = ?1", params![key], |r| r.get(0)).optional()?;
+        let mut blob = base;
+        if let Some(serde_json::Value::Object(stored)) = stored.as_deref().map(from_json).transpose()? {
+            blob.extend(stored);
+        }
+        blob.extend(changed.iter().cloned());
+        let blob = serde_json::Value::Object(blob);
+        let json = blob.to_string();
+        if changed.is_empty() && stored.as_deref() == Some(json.as_str()) {
             // Nothing for sync to carry, and the blob is the same: no write, no new revision.
-            let unchanged: bool = tx
-                .query_row("SELECT value_json = ?2 FROM user_preferences WHERE key = ?1", params![key, json], |r| r.get(0))
-                .optional()?
-                .unwrap_or(false);
-            if unchanged {
-                return Ok(());
-            }
+            return Ok(blob);
         }
         let rev: i64 =
             tx.query_row("SELECT COALESCE(MAX(revision), 0) + 1 FROM user_preferences WHERE key = ?1", params![key], |r| r.get(0))?;
@@ -177,13 +186,13 @@ impl Store {
              ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, revision = excluded.revision, updated_at = excluded.updated_at",
             params![key, json, rev, ts],
         )?;
-        for (field, v) in changed {
+        for (field, v) in changed.iter().filter(|(field, _)| syncs(field)) {
             let k = format!("{key}.{field}");
             tx.execute("INSERT INTO pref_clock (key, at) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET at = excluded.at", params![k, ts])?;
             Self::enqueue(&tx, "preference", &k, serde_json::json!({"key": k, "value": v, "at": ts}))?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(blob)
     }
 
     pub fn video_title(&self, media: &MediaId, video_id: &str) -> Result<Option<String>> {

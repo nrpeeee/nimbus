@@ -3,7 +3,10 @@ use nimbus_local_store::Store;
 use nimbus_playback::{AudioProcessing, AudioTuning, BufferTuning, PlayerTuning, SubtitleStyle, VideoTuning};
 use nimbus_security::NetworkPolicy;
 use nimbus_stream_resolver::{CodecPreference, HdrPreference, RankingPreferences, Resolution};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 pub(crate) const SETTINGS_KEY: &str = "settings";
 /// Local-only: approved hosts are about this machine's network, so they never sync.
@@ -391,9 +394,17 @@ pub(crate) const LOCAL_ONLY_FIELDS: &[&str] = &[
 
 /// The settings fields that follow the account, as `(field, value)`.
 pub(crate) fn sync_fields(s: &Settings) -> Vec<(String, serde_json::Value)> {
+    all_fields(s).into_iter().filter(|(k, _)| syncs(k)).collect()
+}
+
+fn syncs(field: &str) -> bool {
+    !LOCAL_ONLY_FIELDS.contains(&field)
+}
+
+fn all_fields(s: &Settings) -> serde_json::Map<String, serde_json::Value> {
     match serde_json::to_value(s) {
-        Ok(serde_json::Value::Object(m)) => m.into_iter().filter(|(k, _)| !LOCAL_ONLY_FIELDS.contains(&k.as_str())).collect(),
-        _ => vec![],
+        Ok(serde_json::Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
     }
 }
 
@@ -419,52 +430,54 @@ pub struct NetworkSettings {
 
 impl AppCore {
     pub async fn settings(&self) -> AppResult<Settings> {
-        let active = self.active_profile_id();
+        let (active, store) = self.active_profile_store();
+        self.settings_in(&active, store).await
+    }
+
+    /// The settings of `profile`, whose database is `store`.
+    async fn settings_in(&self, profile: &str, store: Arc<Mutex<Store>>) -> AppResult<Settings> {
         if let Some((id, cached)) = self.settings_cache.read().as_ref()
-            && *id == active
+            && *id == profile
         {
             return Ok(cached.clone());
         }
-        let loaded = self.pdb(|s| Settings::load(s)).await?.unwrap_or_default();
-        {
-            let mut c = self.settings_cache.write();
-            *c = Some((active, loaded.clone()));
-        }
+        let version = self.settings_version.load(Ordering::SeqCst);
+        let loaded = Self::run_on(store, |s| Settings::load(s)).await?.unwrap_or_default();
+        self.cache_settings(profile, &loaded, version);
         Ok(loaded)
+    }
+
+    /// Keep what was just read or saved, unless the profile changed or something else wrote settings since `version`.
+    fn cache_settings(&self, profile: &str, settings: &Settings, version: u64) {
+        let active = self.active_profile_id();
+        let mut c = self.settings_cache.write();
+        let current = active == profile && self.settings_version.load(Ordering::SeqCst) == version;
+        *c = current.then(|| (active, settings.clone()));
     }
 
     /// Forget the cached copy, so the next read comes from the database (a sync pull changed them).
     pub(crate) fn forget_settings(&self) {
-        {
-            let mut c = self.settings_cache.write();
-            *c = None;
-        }
+        let mut c = self.settings_cache.write();
+        self.settings_version.fetch_add(1, Ordering::SeqCst);
+        *c = None;
     }
 
     pub async fn set_settings(&self, mut settings: Settings) -> AppResult<Settings> {
         settings.validate()?;
         // The profile this save is for: the active one can change while the write is awaited.
-        let active_profile = self.active_profile_id();
-        let old = self.settings().await?;
-        let changed: Vec<(String, serde_json::Value)> = {
-            let before = sync_fields(&old);
-            sync_fields(&settings)
-                .into_iter()
-                .filter(|(k, v)| before.iter().find(|(bk, _)| bk == k).is_none_or(|(_, bv)| bv != v))
-                .collect()
-        };
+        let (profile, store) = self.active_profile_store();
+        let old = self.settings_in(&profile, store.clone()).await?;
+        let before = all_fields(&old);
+        let changed: Vec<(String, serde_json::Value)> =
+            all_fields(&settings).into_iter().filter(|(k, v)| before.get(k) != Some(v)).collect();
         let presence_changed = old.discord_rich_presence != settings.discord_rich_presence;
-        let s2 = settings.clone();
+        let version = self.settings_version.load(Ordering::SeqCst);
         // One sync operation per changed field, so two devices changing
         // different settings at the same time both keep their change. Each profile queues in its own database; the
         // sync engine tags an extra profile's changes with its id.
-        self.pdb(move |s| s.set_pref_fields(SETTINGS_KEY, &s2, &changed)).await?;
-        {
-            let mut c = self.settings_cache.write();
-            if self.active_profile_id() == active_profile {
-                *c = Some((active_profile, settings.clone()));
-            }
-        }
+        let saved = Self::run_on(store, move |s| s.set_pref_fields(SETTINGS_KEY, before, &changed, syncs)).await?;
+        let settings = Settings::from_value(saved);
+        self.cache_settings(&profile, &settings, version);
         self.clear_streams_view(); // ranking and language preferences feed the source order
         // Subtitle look applies to what is playing right now, not only to the next playback.
         // These go into the player's engine, which can be busy; keep that off the async worker.
@@ -649,6 +662,30 @@ mod tests {
         assert_eq!(Settings::from_value(serde_json::json!(null)), Settings::default());
         let all = Settings { theme: Theme::Light, max_bitrate_mbps: Some(5), ..Settings::default() };
         assert_eq!(Settings::from_value(serde_json::to_value(&all).unwrap()), all);
+    }
+
+    #[tokio::test]
+    async fn saving_one_setting_leaves_what_a_pull_just_changed() {
+        let core = crate::profiles::tests::core().await;
+        let shown = core.settings().await.unwrap(); // what the settings screen has
+        let record = |field: &str, value: serde_json::Value| nimbus_sync_protocol::Record::Preference {
+            key: format!("{SETTINGS_KEY}.{field}"),
+            value,
+            at: chrono::Utc::now(),
+            revision: 1,
+            profile: None,
+        };
+        let pulled = [record("theme", "light".into()), record("watchedPercent", 75.into()), record("autoplayNext", "sometimes".into())];
+        core.store.lock().apply_sync_records(&pulled, SETTINGS_KEY).unwrap();
+
+        let saved = core.set_settings(Settings { watched_percent: 60, audio_downmix: true, ..shown }).await.unwrap();
+        assert_eq!((saved.theme, saved.watched_percent, saved.audio_downmix), (Theme::Light, 60, true));
+        assert_eq!(core.settings().await.unwrap(), saved);
+        let store = core.store.lock();
+        let stored: serde_json::Value = store.get_pref(SETTINGS_KEY).unwrap().unwrap();
+        assert_eq!(stored["autoplayNext"], "sometimes", "a newer version's value survives too");
+        let sent: Vec<String> = store.pending_outbox(10).unwrap().into_iter().map(|e| e.entity_id).collect();
+        assert_eq!(sent, ["settings.watchedPercent"], "one operation, for the one synced field the user changed");
     }
 
     #[tokio::test]
