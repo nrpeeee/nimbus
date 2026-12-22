@@ -114,7 +114,7 @@ struct WireDetails {
     cast: Vec<String>,
     #[serde(default)]
     directors: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "good_ones")]
     videos: Vec<WireVideo>,
 }
 
@@ -141,7 +141,7 @@ struct WireStream {
     binge_group: Option<String>,
     #[serde(default)]
     headers: BTreeMap<String, String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "good_ones")]
     subtitles: Vec<WireSubtitle>,
 }
 
@@ -151,6 +151,11 @@ struct WireSubtitle {
     url: String,
     lang: Option<String>,
     label: Option<String>,
+}
+
+/// A list inside an item, parsed the same way: a bad episode or subtitle is left out, not the title or stream.
+fn good_ones<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Vec<T>, D::Error> {
+    Ok(Vec::<serde_json::Value>::deserialize(d)?.into_iter().filter_map(|v| T::deserialize(v).ok()).collect())
 }
 
 /// Parse list items one by one so a single malformed entry is skipped instead
@@ -472,6 +477,7 @@ impl MediaProvider for CustomProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
     use serde_json::json;
 
     #[test]
@@ -537,5 +543,42 @@ mod tests {
         let items: Vec<_> = each::<WireSummary>(&v, "items", 10).unwrap().into_iter().filter_map(|w| summary(w, "p")).collect();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].rating, None);
+    }
+
+    #[test]
+    fn a_bad_episode_or_subtitle_is_skipped_alone() {
+        let w: WireDetails = serde_json::from_value(json!({
+            "id": "imdb:tt1", "type": "series", "name": "Show",
+            "videos": [{ "id": "a" }, { "title": "no id" }, { "id": "b", "season": "one" }, { "id": "c" }]
+        }))
+        .unwrap();
+        assert_eq!(w.videos.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["a", "c"]);
+        let s: WireStream = serde_json::from_value(json!({
+            "url": "https://cdn.example/a.mp4",
+            "subtitles": [{ "lang": "eng" }, { "url": "https://cdn.example/en.vtt" }]
+        }))
+        .unwrap();
+        assert_eq!(s.subtitles.len(), 1);
+    }
+
+    #[test]
+    fn the_schema_accepts_what_the_documentation_shows() {
+        let schema: Value = serde_json::from_str(include_str!("../../../schemas/custom-provider-v1.json")).unwrap();
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        let docs = include_str!("../../../docs/PROVIDER_PROTOCOL.md").replace("\r\n", "\n");
+        let mut checked = 0;
+        for block in docs.split("```json\n").skip(1) {
+            let block = block.split("```").next().unwrap();
+            let json: String = block.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+            for example in serde_json::Deserializer::from_str(&json).into_iter::<Value>() {
+                let example = example.unwrap();
+                let errors: Vec<String> = validator.iter_errors(&example).map(|e| e.to_string()).collect();
+                assert!(errors.is_empty(), "{example}: {errors:?}");
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 4, "the manifest and three responses");
+        // Live TV.
+        assert!(validator.is_valid(&json!({ "items": [{ "id": "tv:one", "type": "tv", "name": "One" }] })));
     }
 }

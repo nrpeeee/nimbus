@@ -59,7 +59,8 @@ GET /v1/media/{media_id}/subtitles?type=series[&video={video_id}]
   "hasMore": true }
 
 // /v1/media/{id}  (null when unknown)
-{ "media": { "id": "…", "type": "series", "name": "…", "background": "…", "runtime": "50m", "cast": [], "directors": [],
+{ "media": { "id": "imdb:tt123", "type": "series", "name": "…", "posterShape": "poster", "background": "https://…/still.jpg",
+             "logo": "https://…/logo.png", "runtime": "50m", "cast": [], "directors": [],
              "videos": [ { "id": "imdb:tt123:1:1", "title": "Pilot", "season": 1, "episode": 1, "released": "2022-01-01", "overview": "…" } ] } }
 
 // /v1/media/{id}/streams

@@ -3,7 +3,7 @@
   "$id": "https://nimbus.invalid/schemas/custom-provider-v1.json",
   "title": "Nimbus provider API v1",
   "$defs": {
-    "mediaType": { "enum": ["movie", "series", "episode", "channel"] },
+    "mediaType": { "enum": ["movie", "series", "episode", "channel", "tv"] },
     "namespace": { "type": "string", "pattern": "^[a-z0-9_.-]{1,32}$" },
     "mediaId": { "type": "string", "pattern": "^[a-z0-9_.-]{1,32}:[^\\x00-\\x1f\\x7f]{1,256}$" },
     "httpUrl": { "type": "string", "pattern": "^https?://[^\\s/$.?#][^\\s]*$", "maxLength": 4096 },
@@ -79,6 +79,7 @@
         "type": { "$ref": "#/$defs/mediaType" },
         "name": { "type": "string", "minLength": 1, "maxLength": 300 },
         "poster": { "$ref": "#/$defs/httpUrl" },
+        "posterShape": { "enum": ["poster", "regular", "landscape", "square"] },
         "releaseInfo": { "type": "string", "maxLength": 32 },
         "rating": { "type": "number", "minimum": 0, "maximum": 10 },
         "genres": { "type": "array", "items": { "type": "string" }, "maxItems": 16 },
@@ -167,6 +168,11 @@
                 { "$ref": "#/$defs/summary" },
                 {
                   "properties": {
+                    "background": { "$ref": "#/$defs/httpUrl" },
+                    "logo": { "$ref": "#/$defs/httpUrl" },
+                    "runtime": { "type": "string", "maxLength": 32 },
+                    "cast": { "type": "array", "items": { "type": "string" } },
+                    "directors": { "type": "array", "items": { "type": "string" } },
                     "videos": {
                       "type": "array",
                       "items": { "$ref": "#/$defs/video" },

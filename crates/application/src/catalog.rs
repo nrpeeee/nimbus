@@ -209,8 +209,7 @@ impl AppCore {
                             Some(d) => (d, true),
                             None => {
                                 // Last resort: the library snapshot, so saved titles open offline.
-                                let id2 = id.clone();
-                                match self.db(move |s| s.get_media(&id2)).await? {
+                                match self.saved_summary(id).await? {
                                     Some(sum) => (summary_to_details(sum), true),
                                     None => {
                                         return Err(last_err
@@ -234,11 +233,20 @@ impl AppCore {
         if let Some(d) = self.details.lock().get(id).cloned() {
             return Ok(d.summary());
         }
-        let id2 = id.clone();
-        if let Some(s) = self.db(move |s| s.get_media(&id2)).await? {
+        if let Some(s) = self.saved_summary(id).await? {
             return Ok(s);
         }
         Ok(self.details(media_type, id, None).await?.details.summary())
+    }
+
+    /// What a library kept about a title: the profile's own, then the main one.
+    async fn saved_summary(&self, id: &MediaId) -> AppResult<Option<MediaSummary>> {
+        let id2 = id.clone();
+        if let Some(s) = self.pdb(move |s| s.get_media(&id2)).await? {
+            return Ok(Some(s));
+        }
+        let id2 = id.clone();
+        self.db(move |s| s.get_media(&id2)).await
     }
 
     pub async fn set_favorite(&self, media_type: MediaType, id: &MediaId, favorite: bool) -> AppResult<bool> {

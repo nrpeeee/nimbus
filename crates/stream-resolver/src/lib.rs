@@ -200,6 +200,8 @@ re!(RE_AVC, r"(?i)\b(x264|h\.?264|avc)\b");
 re!(RE_AV1, r"(?i)\bav1\b");
 re!(RE_CAM, r"(?i)\b(cam|camrip|hdcam|ts|telesync|hdts|tc|telecine)\b");
 re!(RE_REMUX, r"(?i)\bremux\b");
+// The `.ts` of an MPEG transport stream file, which isn't the `TS` (telesync) of a cinema recording.
+re!(RE_TS_FILE, r"(?i)\.(?:m2)?ts(\s|$)");
 re!(RE_BLURAY, r"(?i)\b(blu[- ]?ray|bdrip|brrip|bd)\b");
 re!(RE_WEB, r"(?i)\b(web[- ]?dl|web[- ]?rip|web)\b");
 re!(RE_ATMOS, r"(?i)\batmos\b");
@@ -285,7 +287,7 @@ pub fn parse_quality(s: &StreamDescriptor) -> QualityInfo {
     } else {
         None
     };
-    let source = if RE_CAM.is_match(&text) {
+    let source = if RE_CAM.is_match(&RE_TS_FILE.replace_all(&text, "$1")) {
         Some(SourceKind::Cam)
     } else if RE_REMUX.is_match(&text) {
         Some(SourceKind::Remux)
@@ -555,6 +557,16 @@ mod tests {
             headers: vec![],
             expires: false,
             subtitles: vec![],
+        }
+    }
+
+    #[test]
+    fn a_transport_stream_file_is_not_a_cinema_recording() {
+        for file in ["Show.S01E01.1080p.ts", "Film.2024.m2ts"] {
+            assert_eq!(parse_quality(&s("p", "https://a", "x", file)).source, None, "{file}");
+        }
+        for release in ["Film.2024.TS.x264", "Film 2024 TS", "Film.2024.HDTS.mkv"] {
+            assert_eq!(parse_quality(&s("p", "https://a", "x", release)).source, Some(SourceKind::Cam), "{release}");
         }
     }
 

@@ -774,6 +774,31 @@ pub(crate) mod tests {
         core.library().await.unwrap().favorites.into_iter().map(|m| m.name).collect()
     }
 
+    #[tokio::test]
+    async fn a_title_saved_in_another_profile_opens_offline() {
+        let core = core().await;
+        let other = core.create_profile("Other", None, None).await.unwrap();
+        core.select_profile(&other.id, None).await.unwrap();
+        let id = MediaId::new("imdb", "tt1").unwrap();
+        let saved = MediaSummary {
+            id: id.clone(),
+            media_type: MediaType::Movie,
+            name: "Saved".into(),
+            poster: None,
+            poster_shape: Default::default(),
+            release_info: None,
+            rating: None,
+            genres: vec![],
+            description: None,
+            provider_id: "gone".into(),
+        };
+        core.pdb(move |s| s.set_favorite(&saved, true)).await.unwrap();
+        // No add-on is installed and nothing is cached.
+        let view = core.details(MediaType::Movie, &id, None).await.unwrap();
+        assert!(view.offline && view.favorite);
+        assert_eq!(view.details.name, "Saved");
+    }
+
     #[test]
     fn pins_are_checked_and_ids_cannot_escape_the_profiles_folder() {
         assert!(valid_pin("1234") && valid_pin("12345678"));
