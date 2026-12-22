@@ -416,6 +416,7 @@ impl AppCore {
             Err(_) => {}
         }
         registered.map_err(sync_err)?;
+        nimbus_local_store::set_clock_offset(client.clock_offset());
         let account = client.account(&info, &tokens.access_token, device).await.map_err(sync_err)?;
         secret_set(&secrets, REFRESH_SECRET, refresh.to_string())
             .await
@@ -849,13 +850,13 @@ impl AppCore {
     {
         let client = self.rt().client.clone();
         let (info, token, device) = self.authed().await.map_err(SyncFailure::App)?;
-        match f(client.clone(), info, token, device).await {
-            Err(SyncError::Unauthorized) => {
-                let (info, token, device) = self.authed_inner(true).await.map_err(SyncFailure::App)?;
-                f(client, info, token, device).await.map_err(SyncFailure::from)
-            }
-            other => other.map_err(SyncFailure::from),
+        let mut answer = f(client.clone(), info, token, device).await;
+        if matches!(answer, Err(SyncError::Unauthorized)) {
+            let (info, token, device) = self.authed_inner(true).await.map_err(SyncFailure::App)?;
+            answer = f(client.clone(), info, token, device).await;
         }
+        nimbus_local_store::set_clock_offset(client.clock_offset());
+        answer.map_err(SyncFailure::from)
     }
 
     // ───────────────────────────── account ─────────────────────────────

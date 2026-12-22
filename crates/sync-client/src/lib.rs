@@ -21,6 +21,8 @@ use nimbus_sync_protocol::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::Url;
@@ -96,6 +98,16 @@ pub fn check_url(raw: &str) -> Result<Url> {
 
 fn join(base: &Url, path: &str) -> String {
     format!("{}{}", base.as_str().trim_end_matches('/'), path)
+}
+
+/// The difference between the server's clock and this device's, from the `Date` of an answer to a request made at `sent`
+/// that came back at `received`. `Date` has whole seconds and the answer took a while, so a difference those could
+/// explain counts as none.
+fn clock_offset(date: &str, sent: DateTime<Utc>, received: DateTime<Utc>) -> Option<chrono::Duration> {
+    let server = DateTime::parse_from_rfc2822(date).ok()?.to_utc() + chrono::Duration::milliseconds(500);
+    let half = (received - sent).max(chrono::Duration::zero()) / 2;
+    let offset = server - (sent + half);
+    Some(if offset.abs() <= half + chrono::Duration::milliseconds(1500) { chrono::Duration::zero() } else { offset })
 }
 
 /// Why a response body couldn't be read.
@@ -211,6 +223,8 @@ impl ServerInfo {
 #[derive(Clone)]
 pub struct SyncClient {
     http: reqwest::Client,
+    /// See [`SyncClient::clock_offset`]; shared by clones.
+    clock_offset_ms: Arc<AtomicI64>,
 }
 
 impl Default for SyncClient {
@@ -229,7 +243,12 @@ impl SyncClient {
             .user_agent(concat!("Nimbus/", env!("CARGO_PKG_VERSION")))
             .build()
             .expect("http client");
-        Self { http }
+        Self { http, clock_offset_ms: Arc::default() }
+    }
+
+    /// What to add to this device's clock to get the sync server's, as of its latest answer. Zero if they agree.
+    pub fn clock_offset(&self) -> chrono::Duration {
+        chrono::Duration::milliseconds(self.clock_offset_ms.load(Ordering::Relaxed))
     }
 
     fn net(e: reqwest::Error) -> SyncError {
@@ -486,8 +505,13 @@ impl SyncClient {
         self.http.request(method, format!("{}{path}", info.base)).bearer_auth(token).header(DEVICE_HEADER, device.to_string())
     }
 
-    async fn send<T: DeserializeOwned>(rb: reqwest::RequestBuilder) -> Result<T> {
+    async fn send<T: DeserializeOwned>(&self, rb: reqwest::RequestBuilder) -> Result<T> {
+        let sent = Utc::now();
         let res = rb.send().await.map_err(Self::net)?;
+        let date = res.headers().get(reqwest::header::DATE).and_then(|d| d.to_str().ok());
+        if let Some(offset) = date.and_then(|d| clock_offset(d, sent, Utc::now())) {
+            self.clock_offset_ms.store(offset.num_milliseconds(), Ordering::Relaxed);
+        }
         let status = res.status();
         let bytes = read_body_limited(res, MAX_RESPONSE_BYTES).await.map_err(Self::body_err)?;
         if status.is_success() {
@@ -509,11 +533,11 @@ impl SyncClient {
     }
 
     pub async fn register(&self, info: &ServerInfo, token: &str, req: &RegisterDevice) -> Result<DeviceInfo> {
-        Self::send(self.api(reqwest::Method::POST, info, "/v1/devices/register", token, req.device_id).json(req)).await
+        self.send(self.api(reqwest::Method::POST, info, "/v1/devices/register", token, req.device_id).json(req)).await
     }
 
     pub async fn push(&self, info: &ServerInfo, token: &str, device: Uuid, req: &PushRequest) -> Result<PushResponse> {
-        Self::send(self.api(reqwest::Method::POST, info, "/v1/sync/changes", token, device).json(req)).await
+        self.send(self.api(reqwest::Method::POST, info, "/v1/sync/changes", token, device).json(req)).await
     }
 
     /// Changes after `cursor`. With `profiles`, every profile's records and the profile list (only ask a server that
@@ -523,25 +547,25 @@ impl SyncClient {
         if profiles {
             rb = rb.query(&[("profiles", "1")]);
         }
-        Self::send(rb).await
+        self.send(rb).await
     }
 
     pub async fn devices(&self, info: &ServerInfo, token: &str, device: Uuid) -> Result<Vec<DeviceInfo>> {
-        Self::send(self.api(reqwest::Method::GET, info, "/v1/devices", token, device)).await
+        self.send(self.api(reqwest::Method::GET, info, "/v1/devices", token, device)).await
     }
 
     pub async fn revoke(&self, info: &ServerInfo, token: &str, device: Uuid, target: Uuid) -> Result<()> {
-        Self::send::<serde_json::Value>(self.api(reqwest::Method::DELETE, info, &format!("/v1/devices/{target}"), token, device))
+        self.send::<serde_json::Value>(self.api(reqwest::Method::DELETE, info, &format!("/v1/devices/{target}"), token, device))
             .await
             .map(|_| ())
     }
 
     pub async fn account(&self, info: &ServerInfo, token: &str, device: Uuid) -> Result<AccountInfo> {
-        Self::send(self.api(reqwest::Method::GET, info, "/v1/account", token, device)).await
+        self.send(self.api(reqwest::Method::GET, info, "/v1/account", token, device)).await
     }
 
     pub async fn delete_account_data(&self, info: &ServerInfo, token: &str, device: Uuid) -> Result<()> {
-        Self::send::<serde_json::Value>(self.api(reqwest::Method::DELETE, info, "/v1/account/data", token, device)).await.map(|_| ())
+        self.send::<serde_json::Value>(self.api(reqwest::Method::DELETE, info, "/v1/account/data", token, device)).await.map(|_| ())
     }
 }
 
@@ -705,6 +729,18 @@ pub fn qr_rows(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wrong_clock_is_noticed_but_not_a_slow_answer() {
+        let at = |t: &str| DateTime::parse_from_rfc3339(t).unwrap().to_utc();
+        let offset = |date, sent, received| clock_offset(date, at(sent), at(received)).map(|d| d.num_seconds());
+        let date = "Tue, 22 Dec 2026 10:00:00 GMT";
+        assert_eq!(offset(date, "2026-12-22T10:00:00.9Z", "2026-12-22T10:00:01.1Z"), Some(0));
+        assert_eq!(offset(date, "2026-12-22T09:59:50Z", "2026-12-22T10:00:10Z"), Some(0));
+        assert_eq!(offset(date, "2026-12-22T09:00:00Z", "2026-12-22T09:00:01Z"), Some(3600), "an hour slow");
+        assert_eq!(offset(date, "2026-12-22T11:00:00Z", "2026-12-22T11:00:01Z"), Some(-3600), "an hour fast");
+        assert_eq!(offset("soon", "2026-12-22T11:00:00Z", "2026-12-22T11:00:01Z"), None);
+    }
 
     #[test]
     fn network_errors_name_the_port() {
@@ -934,11 +970,11 @@ mod tests {
             let url =
                 raw_server(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).into_bytes())
                     .await;
-            let r: Result<()> = SyncClient::send(client.http.get(&url)).await;
+            let r: Result<()> = client.send(client.http.get(&url)).await;
             assert_eq!(r, Ok(()), "{body:?}");
         }
         let url = raw_server(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n".to_vec()).await;
-        assert_eq!(SyncClient::send::<()>(client.http.get(&url)).await, Ok(()));
+        assert_eq!(client.send::<()>(client.http.get(&url)).await, Ok(()));
     }
 
     #[tokio::test]

@@ -4,11 +4,12 @@
 //! transaction, so a crash can never leave saved progress without a pending
 //! sync operation (or the reverse).
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, SubsecRound, Utc};
 use nimbus_domain::{MediaId, MediaSummary, PlaybackProgress, ProgressKey};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::path::Path;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 const MIGRATIONS: &[&str] = &[
     include_str!("../../../migrations/local/0001_init.sql"),
@@ -33,6 +34,28 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 
 fn now() -> String {
     Utc::now().to_rfc3339()
+}
+
+/// How far this device's clock is behind (or, if negative, ahead of) the sync server's, in milliseconds.
+static CLOCK_OFFSET_MS: AtomicI64 = AtomicI64::new(0);
+
+/// Date changes by the sync server's clock from now on. Between devices the newest change wins, so a device whose clock
+/// is wrong would otherwise lose every conflict, or win every one. It is the device's clock, so this is for all stores.
+pub fn set_clock_offset(offset: Duration) {
+    CLOCK_OFFSET_MS.store(offset.num_milliseconds(), Ordering::Relaxed);
+}
+
+/// The time to record for a change to something last changed at `previous`: always later than that, or the change would
+/// look older than what it replaced. In whole microseconds, which is what the sync server keeps.
+pub fn change_time(previous: Option<DateTime<Utc>>) -> DateTime<Utc> {
+    let now = Utc::now().checked_add_signed(Duration::milliseconds(CLOCK_OFFSET_MS.load(Ordering::Relaxed))).unwrap_or_else(Utc::now);
+    let after = previous.and_then(|p| p.checked_add_signed(Duration::microseconds(1)));
+    after.map_or(now, |a| a.max(now)).trunc_subsecs(6)
+}
+
+/// [`change_time`] as stored. `previous` are the times to come after; one that can't be read doesn't count.
+fn stamp_after<'a>(previous: impl IntoIterator<Item = &'a Option<String>>) -> String {
+    change_time(previous.into_iter().flatten().filter_map(|p| parse_time(p).ok()).max()).to_rfc3339()
 }
 
 fn parse_time(s: &str) -> Result<DateTime<Utc>> {
@@ -217,13 +240,17 @@ impl Store {
         Self::upsert_media_tx(&tx, summary)?;
         let id = summary.id.to_string();
         // Nothing to record when the state is already what was asked for (no tombstone for something never a favorite).
-        let existing: Option<bool> =
-            tx.query_row("SELECT deleted_at IS NULL FROM favorites WHERE media_id = ?1", params![id], |r| r.get(0)).optional()?;
+        let row: Option<(bool, Option<String>)> = tx
+            .query_row("SELECT deleted_at IS NULL, COALESCE(updated_at, created_at) FROM favorites WHERE media_id = ?1", params![id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        let (existing, changed_at) = row.map_or((None, None), |(f, at)| (Some(f), at));
         if existing == Some(favorite) || (existing.is_none() && !favorite) {
             tx.commit()?;
             return Ok(());
         }
-        let ts = now();
+        let ts = stamp_after([&changed_at]);
         let rev: i64 =
             tx.query_row("SELECT COALESCE(MAX(revision), 0) + 1 FROM favorites WHERE media_id = ?1", params![id], |r| r.get(0))?;
         tx.execute(
@@ -296,16 +323,24 @@ impl Store {
     ) -> Result<PlaybackProgress> {
         Self::upsert_media_tx(tx, summary)?;
         let id = summary.id.to_string();
-        let known_duration: i64 = tx
-            .query_row("SELECT duration_ms FROM playback_progress WHERE media_id = ?1 AND video_id = ?2", params![id, video_id], |r| {
-                r.get(0)
-            })
+        let (known_duration, changed_at): (i64, Option<String>) = tx
+            .query_row(
+                "SELECT duration_ms, updated_at FROM playback_progress WHERE media_id = ?1 AND video_id = ?2",
+                params![id, video_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()?
-            .unwrap_or(0);
+            .unwrap_or_default();
         let position_ms = position_ms.max(0);
         let duration_ms = if duration_ms > 0 { duration_ms } else { known_duration.max(0) };
         let completed = nimbus_domain::is_completed_at(position_ms, duration_ms, watched_percent);
-        let ts = now();
+        // After any hide of the title as well: watching more of it brings it back to Continue Watching, on every device.
+        let mut times: Vec<Option<String>> = tx
+            .prepare_cached("SELECT hidden_at FROM playback_progress WHERE media_id = ?1 AND hidden_at IS NOT NULL")?
+            .query_map(params![id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        times.push(changed_at);
+        let ts = stamp_after(&times);
         let rev: i64 = tx.query_row(
             "SELECT COALESCE(MAX(revision), 0) + 1 FROM playback_progress WHERE media_id = ?1 AND video_id = ?2",
             params![id, video_id],
@@ -433,7 +468,11 @@ impl Store {
     /// Hide a title from Continue Watching without losing its history.
     pub fn hide_from_continue_watching(&mut self, id: &MediaId) -> Result<()> {
         let tx = self.conn.transaction()?;
-        let ts = now();
+        let times: Vec<Option<String>> = tx
+            .prepare("SELECT updated_at FROM playback_progress WHERE media_id = ?1 UNION ALL SELECT hidden_at FROM playback_progress WHERE media_id = ?1")?
+            .query_map(params![id.to_string()], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let ts = stamp_after(&times);
         let n = tx.execute(
             "UPDATE playback_progress SET hidden = 1, hidden_at = ?2 WHERE media_id = ?1 AND hidden = 0",
             params![id.to_string(), ts],

@@ -275,7 +275,7 @@ impl AppCore {
 
     /// Queue a change to the profile list for sync (servers that keep profiles apart), and record its time.
     fn queue_profile_sync(&self, rec: &mut Record, deleted: bool) {
-        let at = chrono::Utc::now().to_rfc3339();
+        let at = nimbus_local_store::change_time(rec.changed_at()).to_rfc3339();
         rec.updated_at = Some(at.clone());
         let (id, name, color) = (rec.id.clone(), rec.name.clone(), rec.color.clone());
         let queued = self.store.lock().queue_profile_change(&id, &name, &color, deleted, &at);

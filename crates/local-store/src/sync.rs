@@ -5,7 +5,7 @@
 //! wins only if it happened later (event time) than what this device has.
 //! Equal times are this device's own changes coming back and are skipped.
 
-use super::{Result, Store, from_json, now, parse_time, to_json};
+use super::{Result, Store, from_json, now, parse_time, stamp_after, to_json};
 use chrono::{DateTime, Utc};
 use nimbus_domain::{MediaId, MediaSummary};
 use nimbus_sync_protocol::{Record, still_hidden};
@@ -188,6 +188,9 @@ impl Store {
         )?;
         for (field, v) in changed.iter().filter(|(field, _)| syncs(field)) {
             let k = format!("{key}.{field}");
+            let changed_at: Option<String> =
+                tx.query_row("SELECT at FROM pref_clock WHERE key = ?1", params![k], |r| r.get(0)).optional()?;
+            let ts = stamp_after([&changed_at]);
             tx.execute("INSERT INTO pref_clock (key, at) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET at = excluded.at", params![k, ts])?;
             Self::enqueue(&tx, "preference", &k, serde_json::json!({"key": k, "value": v, "at": ts}))?;
         }
