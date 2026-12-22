@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react'
 import { api, isAppError } from '../../services/api'
 import type { NowPlayingInfo, StreamsView } from '../../services/types'
 import { usePlayerActions, useToast } from '../../app/state'
+import { playOnTv } from './cast'
 
 type NextResult = 'started' | 'failed' | 'none'
 
@@ -51,7 +52,7 @@ export async function startEpisode(
   const same = np.bingeGroup ? playable.find((x) => x.stream.bingeGroup === np.bingeGroup) : undefined
   const pick = same ?? playable[0]
   if (!pick) return 'none'
-  return (await play(pick.id, false)) ? 'started' : 'failed'
+  return (await playOnTv(() => play(pick.id, false))) ? 'started' : 'failed'
 }
 
 /** The "Next episode" button's behavior, shared by the overlay and the player page. */

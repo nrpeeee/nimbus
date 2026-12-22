@@ -161,6 +161,30 @@ async function connect(device: CastDevice, np: NowPlayingInfo, positionMs: numbe
   await api.pause().catch(() => {})
 }
 
+/**
+ * Start something else (`play`) while casting: it goes to the same TV, not to this computer's speakers.
+ * Without a cast this is just `play`.
+ */
+export async function playOnTv(play: () => Promise<boolean>): Promise<boolean> {
+  const device = state.active?.device
+  if (!device) return play()
+  if (!(await play())) return false
+  // The player here is only needed to find the video; keep it quiet.
+  await api.pause().catch(() => {})
+  // The cast was stopped meanwhile: leave it paused here.
+  if (state.active?.device.id !== device.id) return true
+  const np = (await api.playerState()).nowPlaying
+  if (!np) return true
+  try {
+    await castTo(device, np, 0)
+  } catch (e) {
+    // Don't leave the TV on the old video with the controls pointing at it.
+    await stopCasting(false)
+    throw e
+  }
+  return true
+}
+
 /** End the cast. `resumeHere` carries on playing on this computer from where the TV got to. */
 export async function stopCasting(resumeHere: boolean): Promise<void> {
   if (!state.active && !connecting) return
