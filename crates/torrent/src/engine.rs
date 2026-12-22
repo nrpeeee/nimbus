@@ -1,3 +1,4 @@
+use crate::disk;
 use crate::http::{self, BadRange};
 use futures::future::BoxFuture;
 use librqbit::api::TorrentIdOrHash;
@@ -65,6 +66,7 @@ struct Shared {
 }
 
 pub struct TorrentEngine {
+    cache_dir: PathBuf,
     upload_bps: Option<u32>,
     session: Arc<Session>,
     shared: Arc<Shared>,
@@ -121,6 +123,7 @@ impl TorrentEngine {
         let server_task = tokio::spawn(accept_loop(listener, shared.clone())).abort_handle();
         tracing::info!(port, "torrent streaming ready");
         Ok(Arc::new(Self {
+            cache_dir: cfg.cache_dir,
             upload_bps: cfg.upload_bytes_per_sec,
             session,
             shared,
@@ -256,6 +259,9 @@ impl TorrentEngine {
         if len == 0 {
             return Err("This torrent file is empty".into());
         }
+        // The whole file ends up on disk while it plays. (Its space isn't taken yet: librqbit makes sparse files.)
+        let dir = self.cache_dir.clone();
+        tokio::task::spawn_blocking(move || disk::check_room(&dir, len)).await.map_err(|e| e.to_string())??;
         if files.len() > 1 {
             // Narrow the fetch to the one file being watched, also when reusing a torrent that was already managed.
             self.session

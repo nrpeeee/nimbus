@@ -9,6 +9,8 @@
 pub mod http;
 
 #[cfg(feature = "engine")]
+mod disk;
+#[cfg(feature = "engine")]
 mod engine;
 #[cfg(feature = "engine")]
 pub use engine::{TorrentConfig, TorrentEngine};

@@ -9,7 +9,7 @@ license.workspace = true
 # workspace builds without pulling in the BitTorrent stack.
 [features]
 default = []
-engine = ["dep:librqbit", "dep:nimbus-application", "dep:tokio", "dep:futures", "dep:uuid", "dep:tracing"]
+engine = ["dep:librqbit", "dep:nimbus-application", "dep:tokio", "dep:futures", "dep:uuid", "dep:tracing", "dep:rustix", "dep:windows-sys"]
 
 [dependencies]
 librqbit = { version = "9", default-features = false, features = ["rust-tls"], optional = true }
@@ -18,6 +18,12 @@ tokio = { workspace = true, features = ["io-util"], optional = true }
 futures = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem"], optional = true }
 
 [lints]
 workspace = true
