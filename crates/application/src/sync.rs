@@ -219,6 +219,17 @@ impl AppCore {
         self.db(move |s| s.set_pref(SYNC_KEY, &p, false)).await
     }
 
+    /// Replace only the saved server configuration, in one step: writing back a copy of the other preferences read
+    /// earlier could undo a sign-out made in between.
+    async fn save_server_info(&self, info: ServerInfo) -> AppResult<()> {
+        self.db(move |s| {
+            let mut prefs = s.get_pref::<SyncPrefs>(SYNC_KEY)?.unwrap_or_default();
+            prefs.info = Some(info);
+            s.set_pref(SYNC_KEY, &prefs, false)
+        })
+        .await
+    }
+
     fn emit_sync(&self) {
         self.emit(AppEvent::SyncChanged);
     }
@@ -662,19 +673,32 @@ impl AppCore {
         }
     }
 
-    /// Whether the server keeps profiles apart. Its configuration is read again once per run, so a server upgraded
-    /// after this device signed in is noticed; if that read fails, the saved configuration answers.
-    async fn profiles_supported(&self) -> bool {
-        let Ok(mut prefs) = self.sync_prefs().await else { return false };
-        let refresh = { !std::mem::replace(&mut self.rt().config_refreshed, true) };
-        if refresh && let Some(base) = prefs.server_url.clone() {
-            let client = self.rt().client.clone();
-            if let Ok(info) = client.discover(&base).await {
-                prefs.info = Some(info);
-                let _ = self.save_sync_prefs(prefs.clone()).await;
-            }
+    /// Read the server's configuration again, once per run, so a server upgraded after this device signed in is
+    /// noticed; if that read fails, the saved configuration stays. The identity provider is pinned at sign-in: the
+    /// refresh token goes wherever that configuration says, so a server that now names another one gets a sign-out
+    /// instead, and the token is never sent there.
+    async fn refresh_server_info(&self) -> AppResult<()> {
+        if std::mem::replace(&mut self.rt().config_refreshed, true) {
+            return Ok(());
         }
-        prefs.info.as_ref().is_some_and(|i| i.config.supports(FEATURE_PROFILES))
+        let Some(base) = self.sync_prefs().await?.server_url else { return Ok(()) };
+        let client = self.rt().client.clone();
+        let Ok(info) = client.discover(&base).await else { return Ok(()) };
+        let _guard = self.sync_token_lock.lock().await; // no token request while the configuration changes
+        let prefs = self.sync_prefs().await?;
+        let moved = prefs.signed_in && prefs.info.as_ref().is_some_and(|old| !same_sign_in(old, &info));
+        if moved {
+            let reason = "The sync server now uses a different sign-in provider. Sign in again to keep syncing.";
+            self.local_sign_out(Some(reason.into()), false).await?;
+        }
+        self.save_server_info(info).await?;
+        if moved { Err(AppError::new(ErrorCode::Provider, "not signed in to sync")) } else { Ok(()) }
+    }
+
+    /// Whether the server keeps profiles apart.
+    async fn profiles_supported(&self) -> AppResult<bool> {
+        self.refresh_server_info().await?;
+        Ok(self.sync_prefs().await?.info.is_some_and(|i| i.config.supports(FEATURE_PROFILES)))
     }
 
     /// The first time this device syncs profiles (after signing in, or after the server gained the feature): queue
@@ -740,7 +764,7 @@ impl AppCore {
     }
 
     async fn sync_cycle_inner(&self) -> Result<(), SyncFailure> {
-        let profiles_ok = self.profiles_supported().await;
+        let profiles_ok = self.profiles_supported().await?;
         if profiles_ok {
             self.start_profile_sync().await?;
         }
@@ -900,6 +924,13 @@ fn read_from_the_start(s: &mut Store) -> nimbus_local_store::Result<()> {
 enum CycleError {
     Stopped,
     Retry,
+}
+
+/// Whether a refresh token from signing in under `old` may be sent under `new`.
+fn same_sign_in(old: &ServerInfo, new: &ServerInfo) -> bool {
+    old.config.issuer.trim_end_matches('/') == new.config.issuer.trim_end_matches('/')
+        && old.config.client_id == new.config.client_id
+        && old.endpoints.token_endpoint == new.endpoints.token_endpoint
 }
 
 enum SyncFailure {

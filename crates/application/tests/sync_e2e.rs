@@ -277,6 +277,32 @@ async fn a_keystore_that_fails_for_a_moment_does_not_sign_out() {
     server.cleanup().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_names_another_sign_in_provider_gets_a_sign_out_not_the_token() {
+    let server = server!();
+    let dir = std::env::temp_dir().join(format!("nimbus-pin-{}", uuid::Uuid::new_v4()));
+    let secrets = Arc::new(MemorySecrets::default());
+    let platform = || SyncPlatform { device_name: "A".into(), platform: "test".into(), secrets: secrets.clone() };
+    let first = core_in(&dir).await;
+    first.configure_sync(platform()).await.unwrap();
+    first.sync_set_server(&server.url).await.unwrap();
+    sign_in_browser(&first).await;
+    first.sync_now().await.unwrap();
+
+    let other = nimbus_test_fixtures::oidc::spawn_oidc("127.0.0.1:0".parse().unwrap()).await.unwrap();
+    *server.advertised_issuer.lock().unwrap() = Some(other.issuer.clone());
+    // The next run reads the configuration again.
+    let second = core_in(&dir).await;
+    second.configure_sync(platform()).await.unwrap();
+    eventually(|| async { !second.sync_status().await.unwrap().signed_in }).await;
+    let st = second.sync_status().await.unwrap();
+    assert!(st.last_error.unwrap().contains("different sign-in provider"));
+    assert_eq!(secrets.get("sync.refresh_token"), Ok(None));
+    assert_eq!(other.refresh_tokens(), 0);
+    server.cleanup().await;
+    std::fs::remove_dir_all(dir).ok();
+}
+
 /// Phase 8 exit criterion: a database from the previous version is upgraded,
 /// used offline, signed in and synchronized to another device.
 #[tokio::test(flavor = "multi_thread")]

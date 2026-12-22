@@ -412,6 +412,8 @@ pub mod testing {
         pub url: String,
         pub oidc: MockOidc,
         pub db: PgPool,
+        /// When set, the client configuration names this identity provider instead.
+        pub advertised_issuer: Arc<std::sync::Mutex<Option<String>>>,
         admin_url: String,
         db_name: String,
     }
@@ -441,10 +443,28 @@ pub mod testing {
         let state = AppState::new(db.clone(), &config).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
+        let advertised_issuer = Arc::new(std::sync::Mutex::new(None));
+        let app = router(state).layer(axum::middleware::map_response_with_state(advertised_issuer.clone(), advertise));
         tokio::spawn(async move {
-            let _ = axum::serve(listener, router(state)).await;
+            let _ = axum::serve(listener, app).await;
         });
-        TestServer { url, oidc, db, admin_url: admin_url.to_owned(), db_name }
+        TestServer { url, oidc, db, advertised_issuer, admin_url: admin_url.to_owned(), db_name }
+    }
+
+    /// Swap the issuer in the client configuration (the only response with that field) if a test asks for it.
+    async fn advertise(State(issuer): State<Arc<std::sync::Mutex<Option<String>>>>, response: Response) -> Response {
+        let Some(issuer) = issuer.lock().unwrap().clone() else { return response };
+        let (mut parts, body) = response.into_parts();
+        let bytes = axum::body::to_bytes(body, 1 << 20).await.unwrap_or_default();
+        let bytes = match serde_json::from_slice::<serde_json::Value>(&bytes) {
+            Ok(mut v) if v.get("issuer").is_some() => {
+                v["issuer"] = issuer.into();
+                parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+                serde_json::to_vec(&v).unwrap().into()
+            }
+            _ => bytes,
+        };
+        Response::from_parts(parts, axum::body::Body::from(bytes))
     }
 
     impl TestServer {

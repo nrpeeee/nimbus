@@ -105,6 +105,23 @@ pub async fn core_with_fake() -> (Arc<nimbus_application::AppCore>, Arc<FakePlay
     (core, fake)
 }
 
+/// A core keeping its data in `dir`, so a test can start it again as the next run would.
+pub async fn core_in(dir: &std::path::Path) -> Arc<nimbus_application::AppCore> {
+    nimbus_application::AppCore::start(dir, move |sink| {
+        Arc::new(FakePlayer {
+            sink,
+            prepared: Mutex::new(vec![]),
+            snap: Mutex::new(PlayerSnapshot::default()),
+            prepare_ms: AtomicU64::new(0),
+            subtitles_later: AtomicBool::new(false),
+            subtitles: Mutex::new(vec![]),
+            stop_fails: AtomicBool::new(false),
+        })
+    })
+    .await
+    .unwrap()
+}
+
 pub async fn mock() -> std::net::SocketAddr {
     nimbus_test_fixtures::spawn("127.0.0.1:0".parse().unwrap(), nimbus_test_fixtures::default_media_path()).await.unwrap()
 }
