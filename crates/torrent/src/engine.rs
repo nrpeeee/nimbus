@@ -8,16 +8,16 @@ use std::collections::{HashMap, HashSet};
 use std::io::SeekFrom;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 
 /// How long to wait for peers and the torrent's file list before giving up.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(75);
 const MAX_CONNECTIONS: usize = 8;
+const SUPERSEDED: &str = "Torrent open was superseded or closed";
 
 #[derive(Debug, Clone)]
 pub struct TorrentConfig {
@@ -69,7 +69,7 @@ pub struct TorrentEngine {
     /// The accept loop, stopped when the engine is dropped.
     server_task: tokio::task::AbortHandle,
     /// Bumped by every `open` and `close`; an `open` that finds it changed has been superseded and backs out.
-    generation: AtomicU64,
+    generation: watch::Sender<u64>,
     /// The torrent being played.
     current: tokio::sync::Mutex<Option<Active>>,
     /// Torrents replaced by a newer `open` whose player has not switched over yet. They keep serving until
@@ -120,10 +120,31 @@ impl TorrentEngine {
             session,
             shared,
             server_task,
-            generation: AtomicU64::new(0),
+            generation: watch::Sender::new(0),
             current: tokio::sync::Mutex::new(None),
             retired: tokio::sync::Mutex::new(Vec::new()),
         }))
+    }
+
+    /// Make every `open` still in flight stale, and return the number of the request that did it.
+    fn next_ticket(&self) -> u64 {
+        let mut ticket = 0;
+        self.generation.send_modify(|g| {
+            *g += 1;
+            ticket = *g;
+        });
+        ticket
+    }
+
+    fn is_stale(&self, ticket: u64) -> bool {
+        *self.generation.borrow() != ticket
+    }
+
+    /// Fails as soon as the `open` with this ticket is stale.
+    async fn superseded<T>(&self, ticket: u64) -> Result<T, String> {
+        let mut rx = self.generation.subscribe();
+        let _ = rx.wait_for(|g| *g != ticket).await;
+        Err(SUPERSEDED.into())
     }
 
     async fn open_inner(&self, req: TorrentRequest) -> Result<TorrentStream, String> {
@@ -131,7 +152,7 @@ impl TorrentEngine {
         let Some(norm_hash) = http::normalize_info_hash(&req.info_hash) else {
             return Err("The add-on gave an invalid torrent hash".into());
         };
-        let ticket = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let ticket = self.next_ticket();
         // Anything still kept from the last switch is done with; what is playing now stays until the new one is ready.
         self.drop_retired().await;
         // Opening the same torrent again (a retry, another episode from a season pack) starts it afresh, as it always has.
@@ -157,33 +178,38 @@ impl TorrentEngine {
             ..Default::default()
         };
         // For a magnet link, adding waits until the torrent's file list has been found.
-        let added = tokio::time::timeout(OPEN_TIMEOUT, self.session.add_torrent(AddTorrent::from_url(magnet), Some(opts)))
-            .await
-            .map_err(|_| "Couldn't find any peers for this torrent".to_owned())?
-            .map_err(|e| format!("Couldn't open the torrent: {e}"))?;
+        // Dropping that wait leaves nothing behind: without session persistence, librqbit registers a torrent and
+        // returns it in one step.
+        let added = tokio::select! {
+            biased;
+            stale = self.superseded(ticket) => return stale,
+            r = tokio::time::timeout(OPEN_TIMEOUT, self.session.add_torrent(AddTorrent::from_url(magnet), Some(opts))) => r
+                .map_err(|_| "Couldn't find any peers for this torrent".to_owned())?
+                .map_err(|e| format!("Couldn't open the torrent: {e}"))?,
+        };
         // Only a torrent this call added is this call's to delete; an already-managed one belongs to another open.
         let (id, handle, ours) = match added {
             AddTorrentResponse::Added(id, h) => (id, h, true),
             AddTorrentResponse::AlreadyManaged(id, h) => (id, h, false),
             AddTorrentResponse::ListOnly(_) => return Err("Couldn't open the torrent".into()),
         };
-        if self.generation.load(Ordering::SeqCst) != ticket {
-            if ours {
-                self.delete_torrent(id).await;
-            }
-            return Err("Torrent open was superseded or closed".into());
-        }
-        match self.start_stream(&handle, &req).await {
+        // (`start_stream` publishes its route as its last act, so one dropped part-way hasn't published any.)
+        let started = tokio::select! {
+            biased;
+            stale = self.superseded(ticket) => stale,
+            r = self.start_stream(&handle, &req) => r,
+        };
+        match started {
             Ok((stream, token)) => {
                 // Checked under the lock `close` and the next `open` also take, so only one of them wins.
                 let mut cur = self.current.lock().await;
-                if self.generation.load(Ordering::SeqCst) != ticket {
+                if self.is_stale(ticket) {
                     drop(cur);
                     self.remove_route(&token);
                     if ours {
                         self.delete_torrent(id).await;
                     }
-                    return Err("Torrent open was superseded or closed".into());
+                    return Err(SUPERSEDED.into());
                 }
                 let old = cur.replace(Active { id, hash: norm_hash, token });
                 drop(cur);
@@ -266,7 +292,7 @@ impl TorrentEngine {
 
     async fn close_inner(&self) {
         // Any `open` still in flight is now stale.
-        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.next_ticket();
         if let Ok(mut routes) = self.shared.routes.lock() {
             routes.clear();
         }
@@ -281,6 +307,10 @@ impl TorrentEngine {
 impl TorrentBackend for TorrentEngine {
     fn open<'a>(&'a self, request: TorrentRequest) -> BoxFuture<'a, Result<TorrentStream, String>> {
         Box::pin(async move { self.open_inner(request).await })
+    }
+
+    fn cancel_open(&self) {
+        self.next_ticket();
     }
 
     fn finish_switch<'a>(&'a self) -> BoxFuture<'a, ()> {
@@ -395,4 +425,59 @@ async fn serve(shared: Arc<Shared>, mut sock: TcpStream) -> std::io::Result<()> 
         remaining -= n as u64;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nimbus_application::TorrentProfile;
+    use std::time::Instant;
+
+    /// An engine of its own, off the network: no DHT, and its cache in a fresh folder.
+    async fn engine(name: &str) -> Arc<TorrentEngine> {
+        let cache_dir = std::env::temp_dir().join(format!("nimbus-torrent-test-{name}-{}", uuid::Uuid::new_v4().simple()));
+        TorrentEngine::start(TorrentConfig {
+            cache_dir,
+            upload_bytes_per_sec: None,
+            bind_device: None,
+            enable_dht: false,
+            dht_persistence: false,
+        })
+        .await
+        .unwrap()
+    }
+
+    /// A torrent nobody has. Its one tracker accepts connections and never answers.
+    async fn no_peers() -> (TcpListener, TorrentRequest) {
+        let tracker = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let url = format!("http://{}/announce", tracker.local_addr().unwrap());
+        let request = TorrentRequest {
+            info_hash: "0123456789abcdef0123456789abcdef01234567".into(),
+            file_idx: None,
+            trackers: vec![url],
+            profile: TorrentProfile::default(),
+        };
+        (tracker, request)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_open_still_looking_for_peers_ends_as_soon_as_it_is_called_off() {
+        let engine = engine("cancel").await;
+        let (_tracker, request) = no_peers().await;
+        for close in [false, true] {
+            let (e, r) = (engine.clone(), request.clone());
+            let opening = tokio::spawn(async move { e.open(r).await.map(|s| s.url) });
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(!opening.is_finished(), "still looking for peers");
+            let asked = Instant::now();
+            if close {
+                engine.close().await;
+            } else {
+                engine.cancel_open();
+            }
+            let r = tokio::time::timeout(Duration::from_secs(5), opening).await.expect("ends at once, not after the peer timeout").unwrap();
+            assert_eq!(r.unwrap_err(), SUPERSEDED);
+            assert!(asked.elapsed() < Duration::from_secs(2));
+        }
+    }
 }

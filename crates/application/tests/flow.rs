@@ -310,6 +310,107 @@ async fn stop_while_a_source_is_starting_keeps_it_from_playing() {
     assert!(core.player_view().now_playing.is_none());
 }
 
+/// A core with the mock add-on, a source of it that plays, and the address of a server that accepts connections and
+/// never answers.
+async fn with_a_hanging_server() -> (
+    std::sync::Arc<nimbus_application::AppCore>,
+    std::sync::Arc<FakePlayer>,
+    Vec<nimbus_stream_resolver::RankedStream>,
+    tokio::net::TcpListener,
+) {
+    let addr = mock().await;
+    let (core, fake) = core_with_fake().await;
+    let hanging = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    core.set_torrent_backend(std::sync::Arc::new(NoPeers::default())); // before the lookup, which leaves torrents out without one
+    core.set_approved_hosts(vec![addr.to_string(), hanging.local_addr().unwrap().to_string()]).await.unwrap();
+    core.install_provider(&format!("http://{addr}/stremio/manifest.json")).await.unwrap();
+    let id = MediaId::new("nmock", "1").unwrap();
+    let sv = core.streams(PlayableRef { media_type: MediaType::Movie, id, video_id: None }).await.unwrap();
+    (core, fake, sv.streams.iter().filter(|s| s.playable).cloned().collect(), hanging)
+}
+
+fn is_torrent(s: &nimbus_stream_resolver::RankedStream) -> bool {
+    matches!(s.stream.source, nimbus_domain::StreamSource::Torrent { .. })
+}
+
+const SOON: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[tokio::test]
+async fn a_newer_choice_does_not_wait_for_a_dead_link_to_time_out() {
+    let (core, fake, mut good, hanging) = with_a_hanging_server().await;
+    good.retain(|s| !is_torrent(s));
+    let dead = format!("http://{}/a.mp4", hanging.local_addr().unwrap());
+    let c = core.clone();
+    let stuck = tokio::spawn(async move { c.play_direct(&dead).await });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(!stuck.is_finished());
+
+    tokio::time::timeout(SOON, core.play(&good[0].id, false)).await.expect("starts at once").unwrap();
+    tokio::time::timeout(SOON, stuck).await.expect("the older request gives way").unwrap().unwrap();
+    assert_eq!(fake.prepared.lock().unwrap().len(), 1);
+    assert_eq!(core.player_view().now_playing.unwrap().stream_id, good[0].id);
+}
+
+/// Never finds any peers, until told to give up.
+#[derive(Default)]
+struct NoPeers {
+    cancelled: tokio::sync::Notify,
+    closed: std::sync::atomic::AtomicBool,
+}
+
+impl nimbus_application::TorrentBackend for NoPeers {
+    fn open<'a>(
+        &'a self,
+        _: nimbus_application::TorrentRequest,
+    ) -> futures::future::BoxFuture<'a, Result<nimbus_application::TorrentStream, String>> {
+        Box::pin(async {
+            self.cancelled.notified().await;
+            Err("called off".into())
+        })
+    }
+    fn cancel_open(&self) {
+        self.cancelled.notify_one();
+    }
+    fn close<'a>(&'a self) -> futures::future::BoxFuture<'a, ()> {
+        self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async {})
+    }
+}
+
+#[tokio::test]
+async fn a_newer_choice_does_not_wait_for_a_torrent_without_peers() {
+    let (core, fake, good, _hanging) = with_a_hanging_server().await;
+    let torrent = good.iter().find(|s| is_torrent(s)).unwrap().id.clone();
+    let direct = good.iter().find(|s| !is_torrent(s)).unwrap().id.clone();
+    let c = core.clone();
+    let stuck = tokio::spawn(async move { c.play(&torrent, false).await });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(!stuck.is_finished());
+
+    tokio::time::timeout(SOON, core.play(&direct, false)).await.expect("starts at once").unwrap();
+    tokio::time::timeout(SOON, stuck).await.expect("the older request gives way").unwrap().expect("quietly, not with an error");
+    assert_eq!(fake.prepared.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn player_events_are_handled_while_a_retry_is_under_way() {
+    let (core, fake, ..) = dropped_connection().await;
+    // The retry is in its pause. What the player says meanwhile reaches the screen, and progress is saved.
+    let mut events = core.subscribe();
+    fake.emit(PlayerEvent::Position { position_ms: 41_000, duration_ms: 90_000 });
+    let seen = tokio::time::timeout(std::time::Duration::from_millis(500), async {
+        loop {
+            if let nimbus_application::AppEvent::Player { event: PlayerEvent::Position { position_ms: 41_000, .. } } =
+                events.recv().await.unwrap()
+            {
+                break;
+            }
+        }
+    });
+    seen.await.expect("not held up by the retry");
+    assert_eq!(fake.prepared.lock().unwrap().len(), 1, "the retry is still waiting");
+}
+
 /// Records what it was asked to open, and pretends to stream it.
 #[derive(Default)]
 struct RecordingTorrents {

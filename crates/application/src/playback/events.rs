@@ -11,7 +11,7 @@ pub(crate) fn spawn_event_pump(core: Arc<AppCore>, mut rx: mpsc::UnboundedReceiv
     drop(core);
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
-        // After a slow write or a source switch, don't fire the missed ticks back to back.
+        // After a slow write, don't fire the missed ticks back to back.
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             let ev = tokio::select! {
@@ -22,7 +22,7 @@ pub(crate) fn spawn_event_pump(core: Arc<AppCore>, mut rx: mpsc::UnboundedReceiv
                 _ = tick.tick() => {
                     let Some(core) = weak.upgrade() else { break };
                     if let Some(reason) = core.watchdog() {
-                        core.switch_source(reason).await;
+                        core.recover(reason);
                     }
                     core.compat_tick().await;
                     continue;
@@ -30,7 +30,7 @@ pub(crate) fn spawn_event_pump(core: Arc<AppCore>, mut rx: mpsc::UnboundedReceiv
             };
             let Some(core) = weak.upgrade() else { break };
             // Everything that queued up while the last event was being handled. If handling stalled (a slow database
-            // write, a source switch), position and speed ticks pile up behind it; only the newest of each matters.
+            // write), position and speed ticks pile up behind it; only the newest of each matters.
             let mut batch = vec![ev];
             while let Ok(more) = rx.try_recv() {
                 batch.push(more);
@@ -151,16 +151,7 @@ async fn handle_event(core: &Arc<AppCore>, ev: PlayerEvent) {
     let failed = matches!(&ev, PlayerEvent::StateChanged { state: PlaybackState::Failed });
     core.emit(AppEvent::Player { event: ev });
     if let Some(reason) = trouble {
-        // A failed retry replaces what is playing, so remember it first: the switch below still needs to know it.
-        let before = core.playing_snapshot();
-        // A drop part-way through gets one quiet retry; everything else (or a second failure) moves on.
-        let retried = match &before {
-            Some(b) if reason == "couldn't be played" => core.retry_same_source(b).await,
-            _ => false,
-        };
-        if !retried {
-            core.switch_source_from(reason, before).await;
-        }
+        core.recover(reason);
     } else if failed {
         // Torrent sources aren't watched for trouble, so nothing else would release one that failed.
         core.close_torrent().await;

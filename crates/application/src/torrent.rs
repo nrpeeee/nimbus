@@ -31,6 +31,9 @@ pub trait TorrentBackend: Send + Sync {
     /// Start streaming one file. What was open before keeps serving, so the player can carry on with it while this
     /// one looks for peers (and if this fails, nothing is lost); [`finish_switch`](Self::finish_switch) removes it.
     fn open<'a>(&'a self, request: TorrentRequest) -> BoxFuture<'a, Result<TorrentStream, String>>;
+    /// Give up on an `open` still under way (its future then returns an error soon after, having cleaned up its own
+    /// torrent). What is playing is left alone. Cancel this way rather than by dropping the future.
+    fn cancel_open(&self) {}
     /// The player has switched to the stream the last `open` returned: clean up the one it replaced.
     fn finish_switch<'a>(&'a self) -> BoxFuture<'a, ()> {
         Box::pin(async {})

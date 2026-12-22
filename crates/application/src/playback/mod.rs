@@ -19,7 +19,6 @@ use nimbus_stream_resolver::{RankedStream, rank_streams};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -224,9 +223,9 @@ impl AppCore {
             *a = AutoSwitch::default();
         }
         // A newer choice wins over one still starting (or an automatic switch under way).
-        let generation = self.play_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let generation = self.new_play_request();
         let r = self.play_inner(stream_id, from_start, start_ms, generation).await;
-        if r.is_err() && self.play_generation.load(Ordering::SeqCst) == generation {
+        if r.is_err() && self.is_current_request(generation) {
             // That choice didn't start and nothing newer came in, so what was playing carries on: it is the current
             // request again, or it would no longer be retried or switched when it runs into trouble.
             if let Some(n) = self.now_playing.lock().as_mut() {
@@ -234,6 +233,27 @@ impl AppCore {
             }
         }
         r
+    }
+
+    /// Count a new request to play (or stop). Whatever was asked for before gives way to it, at once.
+    fn new_play_request(&self) -> u64 {
+        let mut now = 0;
+        self.play_generation.send_modify(|g| {
+            *g += 1;
+            now = *g;
+        });
+        now
+    }
+
+    fn is_current_request(&self, generation: u64) -> bool {
+        *self.play_generation.borrow() == generation
+    }
+
+    /// Resolves once something newer than `generation` has been asked for.
+    async fn superseded(&self, generation: u64) {
+        let mut rx = self.play_generation.subscribe();
+        // Fails only when the sender is gone, and `self` holds it.
+        let _ = rx.wait_for(|g| *g != generation).await;
     }
 
     /// `start_override` (ms) replaces the saved resume point, for switching source mid-episode.
@@ -245,7 +265,7 @@ impl AppCore {
         // One start-up at a time: two at once would each create a player, and the one replaced last would keep
         // playing with nothing left that can stop it (and each would close the other's torrent).
         let _one_at_a_time = self.play_lock.lock().await;
-        if self.play_generation.load(Ordering::SeqCst) != generation {
+        if !self.is_current_request(generation) {
             return Ok(self.player_view());
         }
         let (target, ranked, extra, video_title) = {
@@ -272,7 +292,12 @@ impl AppCore {
                 // Some providers resolve the real address on demand and need well over 20 s when busy, so the check gets
                 // the same allowance as a source gets to start (the connection time-out setting plus a margin).
                 let link_timeout = start_deadline(settings.network_timeout_secs);
-                let resolved = self.http.resolve_playback(url, &headers, Some(link_timeout)).await.map_err(|e| link_error(url, e))?;
+                let resolved = tokio::select! {
+                    biased;
+                    // Don't hold a newer choice up until this link times out.
+                    _ = self.superseded(generation) => return Ok(self.player_view()),
+                    r = self.http.resolve_playback(url, &headers, Some(link_timeout)) => r.map_err(|e| link_error(url, e))?,
+                };
                 tracing::info!(ms = checked.elapsed().as_millis() as u64, "play: link checked");
                 // Only the headers that may go to where the link ended up: credentials meant for the provider's own
                 // origin were dropped if a redirect left it, and the player mustn't send them there either.
@@ -295,10 +320,25 @@ impl AppCore {
                 }
                 // The engine announces to trackers itself, so they go through the same network policy as add-on URLs.
                 let trackers = self.http.allowed_trackers(trackers).await;
-                let opened = backend
-                    .open(TorrentRequest { info_hash: info_hash.clone(), file_idx: *file_idx, trackers, profile: settings.torrent_profile })
-                    .await
-                    .map_err(|m| AppError::new(ErrorCode::Player, m))?;
+                let mut opening = backend.open(TorrentRequest {
+                    info_hash: info_hash.clone(),
+                    file_idx: *file_idx,
+                    trackers,
+                    profile: settings.torrent_profile,
+                });
+                let opened = tokio::select! {
+                    // The open goes first, so that it is under way (and can be called off) before giving up on it.
+                    biased;
+                    r = &mut opening => r.map_err(|m| AppError::new(ErrorCode::Player, m))?,
+                    _ = self.superseded(generation) => {
+                        // Not dropped part-way: the engine has a half-added torrent to clean up.
+                        backend.cancel_open();
+                        if opening.await.is_ok() {
+                            self.close_torrent().await; // it had just finished, and nothing will play it
+                        }
+                        return Ok(self.player_view());
+                    }
+                };
                 // The engine serves this on loopback itself, so the network policy (which is about add-on-supplied URLs) doesn't apply.
                 (opened.url, Vec::new())
             }
@@ -321,10 +361,14 @@ impl AppCore {
             .take(MAX_SUBTITLES_PER_PLAY)
             .collect();
         let http = &self.http;
-        let resolved_subs = join_all(candidates.iter().map(|s| async move {
+        let checks = join_all(candidates.iter().map(|s| async move {
             http.resolve_playback(&s.url, &[], Some(std::time::Duration::from_secs(8))).await.ok().map(|r| r.url.to_string())
-        }))
-        .await;
+        }));
+        let resolved_subs = tokio::select! {
+            r = checks => r,
+            // The check further down gives way (and closes the torrent, if there is one).
+            _ = self.superseded(generation) => Vec::new(),
+        };
         let subtitles: Vec<ExternalSubtitle> = candidates
             .iter()
             .zip(resolved_subs)
@@ -378,7 +422,7 @@ impl AppCore {
 
         // The slow part (the link check, finding torrent peers) is over: if something newer was asked for meanwhile,
         // give way to it rather than start this one.
-        if self.play_generation.load(Ordering::SeqCst) != generation {
+        if !self.is_current_request(generation) {
             tracing::info!("play: a newer request came in while this one was starting; dropping it");
             if matches!(ranked.stream.source, StreamSource::Torrent { .. }) {
                 self.close_torrent().await;
@@ -599,7 +643,7 @@ impl AppCore {
 
     pub async fn stop(&self) -> AppResult<()> {
         // A source still starting shouldn't begin playing after this.
-        self.play_generation.fetch_add(1, Ordering::SeqCst);
+        self.new_play_request();
         self.flush_progress(false).await;
         let player = self.player.clone();
         tokio::task::spawn_blocking(move || player.stop()).await.map_err(|e| AppError::new(ErrorCode::Player, e.to_string()))??;

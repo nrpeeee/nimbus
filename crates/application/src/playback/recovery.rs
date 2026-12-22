@@ -57,7 +57,7 @@ impl Trouble {
 
 /// What was playing when trouble was noticed.
 #[derive(Clone)]
-pub(super) struct Playing {
+struct Playing {
     stream_id: String,
     target: PlayableRef,
     position_ms: i64,
@@ -245,7 +245,7 @@ impl AppCore {
     ///
     /// If the user stops or picks something else meanwhile (the pause below is long enough for that), the retry gives
     /// way: it belongs to the play request in `failed`, not to whichever is newest by the time it runs.
-    pub(super) async fn retry_same_source(&self, failed: &Playing) -> bool {
+    async fn retry_same_source(&self, failed: &Playing) -> bool {
         let Ok(settings) = self.settings().await else { return false };
         if !settings.auto_switch_source || !self.trouble.lock().reached_playing {
             return false;
@@ -259,12 +259,12 @@ impl AppCore {
         }
         tracing::info!(position_ms, "playback failed part-way: retrying the same source once");
         tokio::time::sleep(RETRY_PAUSE).await;
-        if self.play_generation.load(Ordering::SeqCst) != generation {
+        if !self.is_current_request(generation) {
             return true; // stopped or replaced during the pause: nothing left to retry, and nothing to switch
         }
         match self.play_inner(&id, false, Some((position_ms - 2_000).max(0)), generation).await {
             // Something newer was asked for meanwhile; this retry gave way to it.
-            Ok(_) if self.play_generation.load(Ordering::SeqCst) != generation => true,
+            Ok(_) if !self.is_current_request(generation) => true,
             Ok(_) => {
                 self.emit(AppEvent::Notice { message: "The connection dropped, so Nimbus reconnected and carried on.".into() });
                 true
@@ -276,7 +276,6 @@ impl AppCore {
         }
     }
 
-    /// Move to the next-best source, keeping the position, and tell the user.
     /// Remember (or, with `None`, forget) which source works for a title.
     async fn set_last_source(&self, target: &PlayableRef, id: Option<String>) {
         let key = last_source_key(target);
@@ -310,7 +309,7 @@ impl AppCore {
     }
 
     /// What is playing now, for retrying it or switching away from it.
-    pub(super) fn playing_snapshot(&self) -> Option<Playing> {
+    fn playing_snapshot(&self) -> Option<Playing> {
         self.now_playing.lock().as_ref().map(|n| Playing {
             stream_id: n.stream_id.clone(),
             target: n.target.clone(),
@@ -319,21 +318,35 @@ impl AppCore {
         })
     }
 
-    pub(super) async fn switch_source(&self, reason: &'static str) {
-        let current = self.playing_snapshot();
-        self.switch_source_from(reason, current).await;
+    /// Do something about trouble with what is playing now, in a task of its own: it can take minutes, and the player's
+    /// events (what the screen shows, and saved progress) mustn't wait for it.
+    pub(super) fn recover(self: &Arc<Self>, reason: &'static str) {
+        // Taken here, not in the task: a failed retry clears what is playing, and by then it could be something else.
+        let Some(current) = self.playing_snapshot() else { return };
+        let core = self.clone();
+        tokio::spawn(async move {
+            let _one_at_a_time = core.recovery_lock.lock().await;
+            // An earlier recovery may just have replaced the source this is about.
+            if core.playing_snapshot().is_none_or(|n| n.stream_id != current.stream_id) {
+                return;
+            }
+            // A drop part-way through gets one quiet retry; everything else (or a second failure) moves on.
+            if !(reason == "couldn't be played" && core.retry_same_source(&current).await) {
+                core.switch_source_from(reason, current).await;
+            }
+        });
     }
 
-    /// Like `switch_source`, for a caller that already took the snapshot (a failed retry clears what is playing).
+    /// Move to the next-best source, keeping the position, and tell the user.
     /// A candidate that won't even start doesn't end it: the next one is tried, up to `MAX_AUTO_SWITCHES`.
-    pub(super) async fn switch_source_from(&self, reason: &'static str, current: Option<Playing>) {
+    async fn switch_source_from(&self, reason: &'static str, current: Playing) {
         let Ok(settings) = self.settings().await else { return };
         if !settings.auto_switch_source {
             return;
         }
-        let Some(Playing { stream_id: current_id, target, position_ms, generation }) = current else { return };
+        let Playing { stream_id: current_id, target, position_ms, generation } = current;
         self.set_last_source(&target, None).await; // this one let us down; don't prefer it next time
-        if self.play_generation.load(Ordering::SeqCst) != generation {
+        if !self.is_current_request(generation) {
             return; // stopped or replaced meanwhile: the trouble is no longer anyone's
         }
         let size = self.trouble.lock().size_bytes;
@@ -370,13 +383,13 @@ impl AppCore {
             tracing::info!(reason, to = %label, "switching to another source");
             // A couple of seconds back, so nothing is missed around the switch.
             match self.play_inner(&next_id, false, Some((position_ms - 2_000).max(0)), generation).await {
-                Ok(_) if self.play_generation.load(Ordering::SeqCst) != generation => return, // gave way to a newer request
+                Ok(_) if !self.is_current_request(generation) => return, // gave way to a newer request
                 Ok(_) => {
                     self.emit(AppEvent::Notice { message: format!("That source {reason}, so Nimbus switched to another ({label}).") });
                     return;
                 }
                 Err(e) => {
-                    if self.play_generation.load(Ordering::SeqCst) != generation {
+                    if !self.is_current_request(generation) {
                         return; // stopped or replaced meanwhile: don't start anything else
                     }
                     tracing::info!(error = %e.message, to = %label, "alternative source failed to start; checking the next");

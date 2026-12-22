@@ -123,7 +123,9 @@ pub struct AppCore {
     /// Held while a source starts (see `play_inner`), so two start-ups never overlap.
     pub(crate) play_lock: tokio::sync::Mutex<()>,
     /// Moved on by every `play` and `stop`; a start-up that sees it change gives way to the newer request.
-    pub(crate) play_generation: std::sync::atomic::AtomicU64,
+    pub(crate) play_generation: tokio::sync::watch::Sender<u64>,
+    /// Held while recovering from trouble (a retry, a switch), so two never run at once.
+    pub(crate) recovery_lock: tokio::sync::Mutex<()>,
     pub(crate) details: Mutex<cache::Lru<MediaId, MediaDetails>>,
     pub(crate) now_playing: Mutex<Option<NowPlaying>>,
     /// Settings → Subtitles → remember the delay per language (mirrors the saved setting).
@@ -191,7 +193,8 @@ impl AppCore {
             torrent_factory: RwLock::new(None),
             torrent_start: tokio::sync::Mutex::new(()),
             play_lock: tokio::sync::Mutex::new(()),
-            play_generation: std::sync::atomic::AtomicU64::new(0),
+            play_generation: tokio::sync::watch::Sender::new(0),
+            recovery_lock: tokio::sync::Mutex::new(()),
             trouble: Mutex::new(Trouble::idle()),
             auto_switch: Mutex::new(AutoSwitch::default()),
             speed: Mutex::new(SpeedTracker::default()),
