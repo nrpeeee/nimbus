@@ -18,7 +18,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -41,6 +40,7 @@ import dev.nimbus.media.tv.ui.LocalNav
 import dev.nimbus.media.tv.ui.LocalScreenKey
 import dev.nimbus.media.tv.ui.Nav
 import dev.nimbus.media.tv.ui.Screen
+import dev.nimbus.media.tv.ui.rememberScreenStack
 import dev.nimbus.media.tv.ui.screens.ProfilePicker
 import dev.nimbus.media.tv.ui.screens.clearLoadCache
 import dev.nimbus.media.tv.ui.theme.Neon
@@ -56,7 +56,7 @@ fun PhoneRoot(
     onPlaybackActive: (Boolean) -> Unit = {},
     start: List<Screen> = listOf(Screen.Top.Home),
 ) {
-    val stack = remember { mutableStateListOf<Screen>().apply { addAll(start) } }
+    val stack = rememberScreenStack(start)
     var toast by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var toastSeq by remember { mutableIntStateOf(0) }
     val nav = remember { Nav(stack) { m, e -> toast = m to e; toastSeq++ } }

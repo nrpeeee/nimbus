@@ -59,6 +59,12 @@ class MpvNativePlayer(context: Context) : TvPlayer {
 
     // ── worker-thread state ──
     private var mpv: MPVLib? = null
+    /** Null below Android 8, where this player isn't used. */
+    private val audioGuard = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+        AudioGuard(app, worker, pause = { setFlag("pause", true) }, resume = { setFlag("pause", false) })
+    } else {
+        null
+    }
     private var observer: MPVLib.EventObserver? = null
     private var logObserver: MPVLib.LogObserver? = null
     private var session = 0
@@ -110,8 +116,8 @@ class MpvNativePlayer(context: Context) : TvPlayer {
         worker.post { if (gen == prepareGen.get()) start(src) }
     }
 
-    override fun play() { worker.post { setFlag("pause", false) } }
-    override fun pause() { worker.post { setFlag("pause", true) } }
+    override fun play() { worker.post { audioGuard?.userChose(); setFlag("pause", false) } }
+    override fun pause() { worker.post { audioGuard?.userChose(); setFlag("pause", true) } }
 
     override fun seek(positionMs: Long) {
         worker.post {
@@ -257,8 +263,15 @@ class MpvNativePlayer(context: Context) : TvPlayer {
             return
         }
         mpv = m
+        // With no surface yet (the player screen isn't up, or the app is in the background) mpv must not open its video
+        // output: it fails, and the picture stays black once there is a surface.
+        val showing = surface != null
         try {
-            for ((k, v) in options(src)) {
+            val visibility = listOfNotNull(
+                if (showing) null else "vo" to "null",
+                if (AppVisibility.visible) null else "pause" to "yes",
+            )
+            for ((k, v) in options(src) + visibility) {
                 if (m.setOptionString(k, v) < 0) Log.d(TAG, "mpv rejected option $k")
             }
             m.init()
@@ -290,6 +303,7 @@ class MpvNativePlayer(context: Context) : TvPlayer {
             "audio-delay" to F.MPV_FORMAT_DOUBLE,
         )) m.observeProperty(name, fmt)
 
+        voDetached = !showing
         surface?.let { applySurface(m, it) }
         recompute() // "buffering"
         try {
@@ -304,6 +318,7 @@ class MpvNativePlayer(context: Context) : TvPlayer {
     private fun teardown() {
         session++
         worker.removeCallbacks(ticker)
+        audioGuard?.release()
         val m = mpv ?: return
         mpv = null
         runCatching { observer?.let(m::removeObserver) }
@@ -539,7 +554,10 @@ class MpvNativePlayer(context: Context) : TvPlayer {
             put("state", st)
         })
         worker.removeCallbacks(ticker)
-        if (st == "playing") worker.postDelayed(ticker, 1000)
+        if (st == "playing") {
+            worker.postDelayed(ticker, 1000)
+            audioGuard?.playing()
+        }
     }
 
     private fun fail(message: String) {

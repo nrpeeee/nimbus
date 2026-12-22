@@ -26,6 +26,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import dev.nimbus.media.tv.core.Settings
+import dev.nimbus.media.tv.player.AppVisibility
 import dev.nimbus.media.tv.ui.NimbusRoot
 import dev.nimbus.media.tv.ui.components.Spinner
 import dev.nimbus.media.tv.ui.theme.Neon
@@ -108,10 +109,17 @@ class MainActivity : ComponentActivity() {
         }.onFailure { Log.w("Nimbus", "picture-in-picture not available", it) }
     }
 
+    override fun onStart() {
+        super.onStart()
+        AppVisibility.visible = true
+    }
+
     override fun onStop() {
         super.onStop()
-        // PiP is a paused-but-visible state, not leaving the app; keep the video running there.
-        if (isInPictureInPictureMode) return
+        // The activity is only being rebuilt.
+        if (isChangingConfigurations) return
+        // Going into picture-in-picture doesn't stop the activity, but closing that window does.
+        AppVisibility.visible = false
         // Leaving the app (Home button, input switch, screen off) pauses playback;
         // progress is saved by the core when it sees the pause.
         (app.startup.value as? Startup.Ready)?.let { r ->

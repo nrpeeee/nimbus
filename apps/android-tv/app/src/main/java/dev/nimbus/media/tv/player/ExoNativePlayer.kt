@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -99,7 +100,12 @@ class ExoNativePlayer(context: Context) : TvPlayer {
     private fun ensurePlayer(): ExoPlayer = _player.value ?: run {
         // Prefer hardware decoders but fall back to FFmpeg-less software ones.
         val renderers = DefaultRenderersFactory(app).setEnableDecoderFallback(true)
-        ExoPlayer.Builder(app, renderers).build().also {
+        // Audio focus and unplugged headphones: Media3 pauses (and reports it) by itself.
+        val attributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build()
+        ExoPlayer.Builder(app, renderers)
+            .setAudioAttributes(attributes, /* handleAudioFocus = */ true)
+            .setHandleAudioBecomingNoisy(true)
+            .build().also {
             it.addListener(listener)
             _player.value = it
         }
@@ -150,7 +156,7 @@ class ExoNativePlayer(context: Context) : TvPlayer {
                 .setPreferredAudioLanguages(*src.audioLanguages.toTypedArray())
                 .setPreferredTextLanguages(*src.subtitleLanguages.toTypedArray())
                 .build()
-            p.playWhenReady = true
+            p.playWhenReady = AppVisibility.visible
             p.prepare()
         }
     }

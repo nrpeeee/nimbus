@@ -1,5 +1,9 @@
 package dev.nimbus.media.tv.ui
 
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.runtime.toMutableStateList
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -28,7 +32,6 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -96,6 +99,51 @@ sealed interface Screen {
     data object Player : Screen
 }
 
+/** The screens opened, kept when Android rebuilds the activity or restarts the app. */
+@Composable
+fun rememberScreenStack(start: List<Screen>): SnapshotStateList<Screen> =
+    rememberSaveable(saver = listSaver(save = { saveScreens(it) }, restore = { restoreScreens(it).toMutableStateList() })) {
+        start.toMutableStateList()
+    }
+
+/** Tells a rebuilt activity (same process, video still loaded) from a restarted app. */
+private val PROCESS = java.util.UUID.randomUUID().toString()
+
+internal fun saveScreens(stack: List<Screen>, process: String = PROCESS): List<String> = listOf(process) + stack.map { s ->
+    val fields = when (s) {
+        is Screen.Top -> listOf("top", s.name)
+        is Screen.Details -> listOf("details", s.mediaType, s.id, s.providerHint)
+        is Screen.Sources -> listOf(
+            "sources", s.target.mediaType, s.target.id, s.target.videoId, s.title, s.fromStart.toString(), s.allowQuickPlay.toString(),
+        )
+        Screen.Discover -> listOf("discover")
+        Screen.HomeEditor -> listOf("homeEditor")
+        Screen.AddonBackup -> listOf("addonBackup")
+        Screen.Player -> listOf("player")
+    }
+    kotlinx.serialization.json.JsonArray(fields.map { kotlinx.serialization.json.JsonPrimitive(it) }).toString()
+}
+
+internal fun restoreScreens(saved: List<String>, process: String = PROCESS): List<Screen> {
+    val restarted = saved.firstOrNull() != process
+    val screens = saved.drop(1).mapNotNull { line ->
+        val f = (kotlinx.serialization.json.Json.parseToJsonElement(line) as kotlinx.serialization.json.JsonArray)
+            .map { (it as kotlinx.serialization.json.JsonPrimitive).let { p -> if (p.isString) p.content else null } }
+        when (f[0]) {
+            "top" -> Screen.Top.entries.firstOrNull { it.name == f[1] }
+            "details" -> Screen.Details(f[1]!!, f[2]!!, f[3])
+            // A restarted app must not start playing by itself, and has nothing loaded to show in the player.
+            "sources" -> Screen.Sources(PlayableRef(f[1]!!, f[2]!!, f[3]), f[4]!!, f[5].toBoolean(), f[6].toBoolean() && !restarted)
+            "discover" -> Screen.Discover
+            "homeEditor" -> Screen.HomeEditor
+            "addonBackup" -> Screen.AddonBackup
+            "player" -> Screen.Player.takeUnless { restarted }
+            else -> null
+        }
+    }
+    return screens.ifEmpty { listOf(Screen.Top.Home) }
+}
+
 /** Navigation + transient messages, available to every screen. */
 class Nav(private val stack: MutableList<Screen>, private val toastState: (String, Boolean) -> Unit) {
     val current: Screen get() = stack.last()
@@ -147,7 +195,7 @@ fun NimbusRoot(
     onSettingsChanged: (Settings) -> Unit,
     start: List<Screen> = listOf(Screen.Top.Home),
 ) {
-    val stack = remember { mutableStateListOf<Screen>().apply { addAll(start) } }
+    val stack = rememberScreenStack(start)
     var toast by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var toastSeq by remember { mutableStateOf(0) }
     val nav = remember { Nav(stack) { m, e -> toast = m to e; toastSeq++ } }
