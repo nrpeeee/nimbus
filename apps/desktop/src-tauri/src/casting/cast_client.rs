@@ -7,15 +7,12 @@ use rustls::pki_types::{CertificateDer, IpAddr as PkiIpAddr, ServerName, UnixTim
 use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio_rustls::TlsConnector;
-
-pub const EVENT_PLAYBACK_STATUS: &str = "cast://playback-status";
 
 const NS_CONNECTION: &str = "urn:x-cast:com.google.cast.tp.connection";
 const NS_HEARTBEAT: &str = "urn:x-cast:com.google.cast.tp.heartbeat";
@@ -25,6 +22,40 @@ const NS_YOUTUBE: &str = "urn:x-cast:com.google.youtube.mdx";
 
 const SENDER_ID: &str = "sender-0";
 const RECEIVER_ID: &str = "receiver-0";
+
+/// How often the device is pinged, and how long it may say nothing before the connection counts as dead. A device
+/// that was unplugged or left the network closes nothing: only its silence tells.
+#[derive(Debug, Clone, Copy)]
+struct Timing {
+    ping: Duration,
+    silence: Duration,
+}
+
+const TIMING: Timing = Timing { ping: Duration::from_secs(5), silence: Duration::from_secs(16) };
+
+/// Why a cast ended without being asked to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndReason {
+    /// The connection closed, or the device went quiet.
+    Lost,
+    /// The video finished, or the device gave up on it.
+    Finished,
+    /// Our receiver app is gone: the TV was taken over, or the app was closed on it.
+    TakenOver,
+}
+
+/// What a session tells its owner.
+#[derive(Debug, Clone)]
+pub enum SessionEvent {
+    Status(PlaybackStatusEvent),
+    /// The session with this `serial` is over.
+    Ended {
+        serial: u64,
+        reason: EndReason,
+    },
+}
+
+pub type EventSink = Arc<dyn Fn(SessionEvent) + Send + Sync>;
 
 /// CASTV2 CastMessage protobuf wire definition (cast_channel.proto)
 #[derive(Clone, PartialEq, Message)]
@@ -163,10 +194,39 @@ struct SessionRuntime {
     /// Added to the receiver's clock. A remuxed stream starts FFmpeg at the position the cast began (or was last
     /// seeked to), so the TV counts from 0 from there.
     time_offset_secs: f64,
+    /// The receiver app this session launched, and whether it has been seen running since.
+    launched_app: Option<String>,
+    launched_app_seen: bool,
+    /// The media session a newer load replaces: its ending isn't the cast's.
+    replaced_media: Option<i64>,
+}
+
+impl SessionRuntime {
+    /// A `MEDIA_STATUS` entry that says the video is over. (`INTERRUPTED` is a newer load taking its place.)
+    fn ends_the_cast(&self, status: &Value) -> bool {
+        status["playerState"].as_str() == Some("IDLE")
+            && matches!(status["idleReason"].as_str(), Some("FINISHED" | "ERROR" | "CANCELLED"))
+            && status["mediaSessionId"].as_i64().is_none_or(|id| Some(id) != self.replaced_media)
+    }
+
+    /// Given the apps a `RECEIVER_STATUS` lists, whether the one this session launched has gone. Before it has been
+    /// seen, the list may still show what was running earlier.
+    fn lost_the_receiver(&mut self, apps: &[&str]) -> bool {
+        let Some(ours) = &self.launched_app else { return false };
+        if apps.contains(&ours.as_str()) {
+            self.launched_app_seen = true;
+            false
+        } else {
+            std::mem::take(&mut self.launched_app_seen)
+        }
+    }
 }
 
 pub struct CastSessionHandle {
     pub device: CastDevice,
+    /// Tells this connection from any other, so a late event can't end a newer cast.
+    pub serial: u64,
+    alive: Arc<AtomicBool>,
     outbound_tx: mpsc::UnboundedSender<CastMessage>,
     runtime: Arc<Mutex<SessionRuntime>>,
     app_watch_rx: watch::Receiver<Option<ActiveAppInfo>>,
@@ -186,7 +246,7 @@ pub struct StandardLoadParams {
 }
 
 impl CastSessionHandle {
-    pub async fn connect(app: AppHandle, device: CastDevice, trust_anchors: Arc<AuthTrustAnchors>) -> Result<Self, CastError> {
+    pub async fn connect(device: CastDevice, trust_anchors: Arc<AuthTrustAnchors>, events: EventSink) -> Result<Self, CastError> {
         tracing::info!(device = %device.friendly_name, ip = %device.ip, port = device.port, model = %device.model_name, "cast: connecting");
         let captured_peer_cert = Arc::new(std::sync::Mutex::new(None));
         let tls_config = ClientConfig::builder()
@@ -216,12 +276,30 @@ impl CastSessionHandle {
         })?;
         tracing::info!(device = %device.friendly_name, "cast: device authenticated (Google-issued certificate)");
 
-        let (mut reader, mut writer) = tokio::io::split(tls_stream);
+        Self::start(tls_stream, device, events, TIMING)
+    }
+
+    /// Whether the connection is still up, as far as the device's replies tell.
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
+    }
+
+    /// Talk CASTV2 over an established, authenticated stream.
+    fn start(
+        stream: impl AsyncRead + AsyncWrite + Send + 'static,
+        device: CastDevice,
+        events: EventSink,
+        timing: Timing,
+    ) -> Result<Self, CastError> {
+        static SERIAL: AtomicU64 = AtomicU64::new(1);
+        let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+        let (mut reader, mut writer) = tokio::io::split(stream);
         let (outbound_tx, mut outbound_rx) = mpsc::unbounded_channel::<CastMessage>();
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
         let (app_watch_tx, app_watch_rx) = watch::channel::<Option<ActiveAppInfo>>(None);
 
         let runtime = Arc::new(Mutex::new(SessionRuntime { volume_level: 1.0, ..Default::default() }));
+        let alive = Arc::new(AtomicBool::new(true));
 
         // Writer task
         let writer_handle = tokio::spawn(async move {
@@ -238,6 +316,18 @@ impl CastSessionHandle {
             }
         });
 
+        // Reading has a task of its own: a read abandoned halfway, for a ping, would lose its place in the stream.
+        let (frame_tx, mut frame_rx) = mpsc::channel(16);
+        let read_handle = tokio::spawn(async move {
+            loop {
+                let frame = read_cast_frame(&mut reader).await;
+                let failed = frame.is_err();
+                if frame_tx.send(frame).await.is_err() || failed {
+                    break;
+                }
+            }
+        });
+
         // Reader + Heartbeat task
         let reader_tx = outbound_tx.clone();
         let reader_runtime = runtime.clone();
@@ -245,8 +335,10 @@ impl CastSessionHandle {
         let device_name = device.friendly_name.clone();
         let mut last_player_state = String::new();
 
+        let reader_alive = alive.clone();
         tokio::spawn(async move {
-            let mut ping_interval = tokio::time::interval(Duration::from_secs(5));
+            let mut last_heard = tokio::time::Instant::now();
+            let mut ping_interval = tokio::time::interval(timing.ping);
             let mut connected_transports: Vec<String> = Vec::new();
 
             loop {
@@ -256,6 +348,12 @@ impl CastSessionHandle {
                         break;
                     }
                     _ = ping_interval.tick() => {
+                        if last_heard.elapsed() >= timing.silence {
+                            tracing::warn!(device = %device_name, "cast: the device stopped answering");
+                            reader_alive.store(false, Ordering::SeqCst);
+                            events(SessionEvent::Ended { serial, reason: EndReason::Lost });
+                            break;
+                        }
                         let _ = reader_tx.send(build_json_msg(
                             SENDER_ID,
                             RECEIVER_ID,
@@ -263,14 +361,17 @@ impl CastSessionHandle {
                             json!({ "type": "PING" }),
                         ));
                     }
-                    frame_res = read_cast_frame(&mut reader) => {
+                    Some(frame_res) = frame_rx.recv() => {
                         let msg = match frame_res {
                             Ok(m) => m,
                             Err(e) => {
                                 tracing::warn!(device = %device_name, error = %e, "cast: connection to the device closed");
+                                reader_alive.store(false, Ordering::SeqCst);
+                                events(SessionEvent::Ended { serial, reason: EndReason::Lost });
                                 break;
                             }
                         };
+                        last_heard = tokio::time::Instant::now();
                         let Some(raw_json) = msg.payload_utf8 else { continue; };
                         let Ok(payload) = serde_json::from_str::<Value>(&raw_json) else { continue; };
 
@@ -299,6 +400,15 @@ impl CastSessionHandle {
                                         let mut rt = reader_runtime.lock().await;
                                         rt.volume_level = level as f32;
                                         rt.is_muted = muted;
+                                    }
+
+                                    let apps: Vec<&str> = status["applications"]
+                                        .as_array()
+                                        .map(|a| a.iter().filter_map(|app| app["appId"].as_str()).collect())
+                                        .unwrap_or_default();
+                                    if reader_runtime.lock().await.lost_the_receiver(&apps) {
+                                        tracing::info!(device = %device_name, "cast: the receiver app is no longer running");
+                                        events(SessionEvent::Ended { serial, reason: EndReason::TakenOver });
                                     }
 
                                     if let Some(app_obj) = status["applications"].as_array().and_then(|a| a.first())
@@ -333,9 +443,12 @@ impl CastSessionHandle {
                                 }
                                 if kind == "MEDIA_STATUS" && let Some(status_obj) = payload["status"].as_array().and_then(|s| s.first()) {
                                         let mut rt = reader_runtime.lock().await;
-                                        if let Some(msid) = status_obj["mediaSessionId"].as_i64() {
+                                        if let Some(msid) = status_obj["mediaSessionId"].as_i64()
+                                            && Some(msid) != rt.replaced_media
+                                        {
                                             rt.media_session_id = Some(msid);
                                         }
+                                        let ended = rt.ends_the_cast(status_obj);
 
                                         let player_state = status_obj["playerState"]
                                             .as_str()
@@ -366,7 +479,10 @@ impl CastSessionHandle {
                                         };
                                         drop(rt);
 
-                                        let _ = app.emit(EVENT_PLAYBACK_STATUS, &event);
+                                        events(SessionEvent::Status(event));
+                                        if ended {
+                                            events(SessionEvent::Ended { serial, reason: EndReason::Finished });
+                                        }
                                 }
                             }
                             NS_CONNECTION if payload.get("type").and_then(Value::as_str) == Some("CLOSE") => {
@@ -377,9 +493,19 @@ impl CastSessionHandle {
                     }
                 }
             }
+            read_handle.abort();
         });
 
-        let handle = Self { device, outbound_tx, runtime, app_watch_rx, next_req_id: AtomicI64::new(1), shutdown_tx: Some(shutdown_tx) };
+        let handle = Self {
+            device,
+            serial,
+            alive,
+            outbound_tx,
+            runtime,
+            app_watch_rx,
+            next_req_id: AtomicI64::new(1),
+            shutdown_tx: Some(shutdown_tx),
+        };
 
         // Establish initial virtual connection to receiver-0
         handle.send_json(RECEIVER_ID, NS_CONNECTION, json!({ "type": "CONNECT" }))?;
@@ -397,7 +523,20 @@ impl CastSessionHandle {
             .map_err(|_| CastError::Connection("CASTV2 outbound channel closed".into()))
     }
 
+    /// A new video is about to replace what is playing: the old one ending from now on is expected.
+    pub async fn begin_load(&self) {
+        let mut rt = self.runtime.lock().await;
+        if rt.media_session_id.is_some() {
+            rt.replaced_media = rt.media_session_id.take();
+        }
+    }
+
     async fn launch_app(&self, target_app_id: &str) -> Result<String, CastError> {
+        {
+            let mut rt = self.runtime.lock().await;
+            rt.launched_app = Some(target_app_id.to_owned());
+            rt.launched_app_seen = rt.active_app.as_ref().is_some_and(|a| a.app_id == target_app_id);
+        }
         let req_id = self.req_id();
         self.send_json(
             RECEIVER_ID,
@@ -482,7 +621,7 @@ impl CastSessionHandle {
         self.send_json(&transport_id, NS_MEDIA, load_payload)
     }
 
-    pub async fn load_youtube(&self, app: &AppHandle, video_id: &str) -> Result<(), CastError> {
+    pub async fn load_youtube(&self, events: &EventSink, video_id: &str) -> Result<(), CastError> {
         let transport_id = self.launch_app(YOUTUBE_RECEIVER_APP_ID).await?;
 
         self.send_json(
@@ -498,19 +637,16 @@ impl CastSessionHandle {
         )?;
 
         let rt = self.runtime.lock().await;
-        let _ = app.emit(
-            EVENT_PLAYBACK_STATUS,
-            &PlaybackStatusEvent {
-                device_id: self.device.id.clone(),
-                app_id: YOUTUBE_RECEIVER_APP_ID.to_string(),
-                player_state: "BUFFERING".to_string(),
-                current_time: 0.0,
-                duration: None,
-                volume_level: rt.volume_level,
-                is_muted: rt.is_muted,
-                idle_reason: None,
-            },
-        );
+        events(SessionEvent::Status(PlaybackStatusEvent {
+            device_id: self.device.id.clone(),
+            app_id: YOUTUBE_RECEIVER_APP_ID.to_string(),
+            player_state: "BUFFERING".to_string(),
+            current_time: 0.0,
+            duration: None,
+            volume_level: rt.volume_level,
+            is_muted: rt.is_muted,
+            idle_reason: None,
+        }));
 
         Ok(())
     }
@@ -689,6 +825,114 @@ where
     .map_err(|_| CastError::Auth("Timed out waiting for Chromecast device-auth response".into()))??;
 
     verify_auth_message(&auth_resp_bytes, &nonce, peer_cert_der, anchors)
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+    use tokio::io::DuplexStream;
+
+    /// The far end of a session: what a TV would be.
+    struct FakeTv {
+        stream: DuplexStream,
+    }
+
+    impl FakeTv {
+        async fn say(&mut self, namespace: &str, payload: Value) {
+            let encoded = build_json_msg(RECEIVER_ID, SENDER_ID, namespace, payload).encode_to_vec();
+            self.stream.write_u32(encoded.len() as u32).await.unwrap();
+            self.stream.write_all(&encoded).await.unwrap();
+        }
+
+        async fn running(&mut self, app_id: &str) {
+            let apps = json!([{ "appId": app_id, "transportId": "t-1" }]);
+            self.say(NS_RECEIVER, json!({ "type": "RECEIVER_STATUS", "status": { "applications": apps } })).await;
+        }
+
+        async fn media(&mut self, session: i64, state: &str, idle_reason: Option<&str>) {
+            let status = json!([{ "mediaSessionId": session, "playerState": state, "idleReason": idle_reason, "currentTime": 1.0 }]);
+            self.say(NS_MEDIA, json!({ "type": "MEDIA_STATUS", "status": status })).await;
+        }
+    }
+
+    fn session(timing: Timing) -> (CastSessionHandle, FakeTv, mpsc::UnboundedReceiver<SessionEvent>) {
+        let (near, far) = tokio::io::duplex(1 << 16);
+        let (tx, rx) = mpsc::unbounded_channel();
+        let device = CastDevice {
+            id: "tv".into(),
+            friendly_name: "TV".into(),
+            model_name: "Chromecast".into(),
+            ip: std::net::Ipv4Addr::LOCALHOST,
+            port: 8009,
+        };
+        let events: EventSink = Arc::new(move |e| {
+            let _ = tx.send(e);
+        });
+        let handle = CastSessionHandle::start(near, device, events, timing).unwrap();
+        (handle, FakeTv { stream: far }, rx)
+    }
+
+    /// The next reason the session ended for, skipping status reports.
+    async fn ended(rx: &mut mpsc::UnboundedReceiver<SessionEvent>) -> EndReason {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let SessionEvent::Ended { reason, .. } = rx.recv().await.expect("session gone") {
+                    return reason;
+                }
+            }
+        })
+        .await
+        .expect("never ended")
+    }
+
+    async fn next_status(rx: &mut mpsc::UnboundedReceiver<SessionEvent>) -> PlaybackStatusEvent {
+        match tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("no event").expect("session gone") {
+            SessionEvent::Status(s) => s,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_device_that_goes_quiet_or_hangs_up_is_noticed() {
+        let quick = Timing { ping: Duration::from_millis(20), silence: Duration::from_millis(100) };
+        let (handle, _tv, mut rx) = session(quick);
+        assert!(handle.is_alive());
+        assert_eq!(ended(&mut rx).await, EndReason::Lost);
+        assert!(!handle.is_alive());
+
+        let (handle, tv, mut rx) = session(TIMING);
+        drop(tv);
+        assert_eq!(ended(&mut rx).await, EndReason::Lost);
+        assert!(!handle.is_alive());
+    }
+
+    #[tokio::test]
+    async fn the_end_of_a_video_ends_the_cast_but_being_replaced_does_not() {
+        let (handle, mut tv, mut rx) = session(TIMING);
+        tv.media(1, "PLAYING", None).await;
+        next_status(&mut rx).await;
+        handle.begin_load().await;
+        tv.media(1, "IDLE", Some("CANCELLED")).await;
+        tv.media(2, "IDLE", Some("INTERRUPTED")).await;
+        tv.media(2, "PLAYING", None).await;
+        for _ in 0..3 {
+            next_status(&mut rx).await;
+        }
+        tv.media(2, "IDLE", Some("FINISHED")).await;
+        assert_eq!(ended(&mut rx).await, EndReason::Finished);
+    }
+
+    #[tokio::test]
+    async fn another_app_taking_the_tv_ends_the_cast() {
+        let (handle, mut tv, mut rx) = session(TIMING);
+        // As `launch_app` leaves it.
+        handle.runtime.lock().await.launched_app = Some(DEFAULT_MEDIA_RECEIVER_APP_ID.into());
+        tv.running("backdrop").await; // still the idle screen
+        tv.running(DEFAULT_MEDIA_RECEIVER_APP_ID).await;
+        tv.running("some-other-app").await;
+        assert_eq!(ended(&mut rx).await, EndReason::TakenOver);
+        assert!(handle.is_alive());
+    }
 }
 
 #[cfg(test)]

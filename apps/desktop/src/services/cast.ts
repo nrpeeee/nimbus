@@ -52,6 +52,8 @@ export const castService = {
   stop: () => invoke<void>('cast_stop'),
   onDevices: (cb: (devices: CastDevice[]) => void): Promise<UnlistenFn> => listen<CastDevice[]>('cast://devices-updated', (e) => cb(e.payload)),
   onStatus: (cb: (status: CastStatus) => void): Promise<UnlistenFn> => listen<CastStatus>('cast://playback-status', (e) => cb(e.payload)),
+  /** The cast ended without being asked to: the TV is gone, the video finished or something else took the TV over. */
+  onEnded: (cb: (ended: { deviceId: string }) => void): Promise<UnlistenFn> => listen<{ deviceId: string }>('cast://session-ended', (e) => cb(e.payload)),
 }
 
 /** The shell's cast errors arrive as `{ code, message }`; anything else is shown as is. */

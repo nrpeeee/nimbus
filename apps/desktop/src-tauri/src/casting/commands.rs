@@ -1,10 +1,11 @@
-use crate::casting::cast_client::{CastSessionHandle, StandardLoadParams};
+use crate::casting::cast_client::{CastSessionHandle, EndReason, EventSink, SessionEvent, StandardLoadParams};
 use crate::casting::discovery::{DiscoveryController, sorted_devices};
 use crate::casting::media_bridge::{RemuxSession, StreamSession, convert_to_webvtt};
-use crate::casting::{CastDevice, CastError, CastMediaRequest, CastSource, CastState};
+use crate::casting::{CastDevice, CastError, CastMediaRequest, CastSource, CastState, EVENT_PLAYBACK_STATUS, EVENT_SESSION_ENDED};
 use nimbus_application::AppCore;
 use std::collections::HashMap;
-use tauri::{AppHandle, State};
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, Manager, State};
 
 pub async fn start_cast_discovery(app: AppHandle, state: State<'_, CastState>) -> Result<(), CastError> {
     let mut guard = state.discovery.lock().await;
@@ -44,17 +45,19 @@ pub async fn cast_load_media(
 
     tracing::info!(device = %device.friendly_name, source = match &request.source { CastSource::Current => "current video", CastSource::YouTube { .. } => "youtube" }, title = ?request.title, "cast: load requested");
 
-    // Reuse existing session if already connected to the same device; otherwise connect fresh
+    // Reuse existing session if already connected to the same device and it still answers; otherwise connect fresh
     let mut session_guard = state.active_session.lock().await;
-    let needs_reconnect = session_guard.as_ref().map(|s| s.device.id != device.id).unwrap_or(true);
+    let needs_reconnect = session_guard.as_ref().is_none_or(|s| s.device.id != device.id || !s.is_alive());
 
     if needs_reconnect {
         *session_guard = None;
-        let new_session = CastSessionHandle::connect(app.clone(), device.clone(), state.trust_anchors.clone()).await?;
+        let new_session = CastSessionHandle::connect(device.clone(), state.trust_anchors.clone(), session_events(&app)).await?;
         *session_guard = Some(new_session);
     }
 
     let session = session_guard.as_ref().ok_or(CastError::NoActiveSession)?;
+    // Before the old stream is cut off below, which the TV reports as that video ending.
+    session.begin_load().await;
     state.bridge.clear_sessions().await;
     // The bridge answers this TV and nothing else on the network.
     state.bridge.listen_for(device.ip).await?;
@@ -64,7 +67,7 @@ pub async fn cast_load_media(
 
     match request.source {
         CastSource::YouTube { video_id } => {
-            session.load_youtube(&app, &video_id).await?;
+            session.load_youtube(&session_events(&app), &video_id).await?;
         }
         CastSource::Current => {
             // The address and headers come from the core, checked just now; the page supplied neither.
@@ -128,6 +131,37 @@ pub async fn cast_load_media(
     }
 
     Ok(())
+}
+
+/// Passes a session's news on to the page, and closes the session when it ends on its own.
+fn session_events(app: &AppHandle) -> EventSink {
+    let app = app.clone();
+    Arc::new(move |event| match event {
+        SessionEvent::Status(status) => {
+            let _ = app.emit(EVENT_PLAYBACK_STATUS, &status);
+        }
+        SessionEvent::Ended { serial, reason } => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move { end_session(app, serial, reason).await });
+        }
+    })
+}
+
+/// The cast is over without anyone stopping it: let go of the session and the bridge, so the controls (and the media
+/// keys) are this computer's again.
+async fn end_session(app: AppHandle, serial: u64, reason: EndReason) {
+    let Some(state) = app.try_state::<CastState>() else { return };
+    let mut guard = state.active_session.lock().await;
+    // A newer cast may have taken its place in the meantime.
+    let Some(session) = guard.take_if(|s| s.serial == serial) else { return };
+    // The video finished: send the TV back to its home screen. After a takeover the TV is someone else's.
+    if reason == EndReason::Finished {
+        let _ = session.stop().await;
+    }
+    *state.active_remux.lock().await = None;
+    state.bridge.shutdown().await;
+    tracing::info!(?reason, "cast: session ended");
+    let _ = app.emit(EVENT_SESSION_ENDED, serde_json::json!({ "deviceId": session.device.id }));
 }
 
 pub async fn cast_play(state: State<'_, CastState>) -> Result<(), CastError> {

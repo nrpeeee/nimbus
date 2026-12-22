@@ -23,9 +23,6 @@ function set(next: Partial<CastState>) {
   listeners.forEach((l) => l())
 }
 
-/** The end of a cast (the video finished, the receiver gave up, or the TV's own app took over). */
-const ENDED = new Set(['FINISHED', 'ERROR', 'CANCELLED'])
-
 function attach() {
   if (attached || !inTauri) return
   attached = true
@@ -34,13 +31,16 @@ function attach() {
     castService.onDevices((devices) => set({ devices })),
     castService.onStatus((status) => {
       const a = state.active
-      if (!a || a.device.id !== status.deviceId) return
-      if (status.playerState === 'IDLE' && status.idleReason && ENDED.has(status.idleReason)) set({ active: null })
-      else set({ active: { ...a, status } })
+      if (a && a.device.id === status.deviceId) set({ active: { ...a, status } })
+    }),
+    // The shell decides when a cast is over (it knows a replaced video from a finished one, and a silent device).
+    castService.onEnded(({ deviceId }) => {
+      if (connecting && deviceId === connectingTo) endedWhileConnecting = attempt
+      if (state.active?.device.id === deviceId) set({ active: null })
     }),
   ]).then((results) => {
     if (results.every((r) => r.status === 'fulfilled')) return
-    // The backend wasn't ready: drop the one that did register, and try both again at the next cast action.
+    // The backend wasn't ready: drop those that did register, and try them all again at the next cast action.
     results.forEach((r) => r.status === 'fulfilled' && r.value())
     attached = false
   })
@@ -72,12 +72,15 @@ export function stopDiscovery(): void {
 // Bumped by every new cast and every stop, so a cast that is still connecting knows it has been called off.
 let attempt = 0
 let connecting = false
+let connectingTo: string | null = null
+let endedWhileConnecting = 0
 
 /** Send what is playing to `device`, carrying on from the current position, and pause it here. */
 export async function castTo(device: CastDevice, np: NowPlayingInfo, positionMs: number): Promise<void> {
   attach()
   const mine = ++attempt
   connecting = true
+  connectingTo = device.id
   try {
     await connect(device, np, positionMs, mine)
   } finally {
@@ -115,6 +118,8 @@ async function connect(device: CastDevice, np: NowPlayingInfo, positionMs: numbe
     if (!connecting) await castService.stop().catch(() => {})
     return
   }
+  // The TV let go before the load had returned: there is nothing to show as cast.
+  if (endedWhileConnecting === mine) return
   set({ active: { device, status: null } })
   // The picture is on the TV now; stop it playing here too.
   await api.pause().catch(() => {})

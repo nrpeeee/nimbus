@@ -15,6 +15,10 @@ use crate::casting::cast_client::CastSessionHandle;
 use crate::casting::discovery::DiscoveryController;
 use crate::casting::media_bridge::MediaBridge;
 
+pub const EVENT_PLAYBACK_STATUS: &str = "cast://playback-status";
+/// The cast ended without the page asking: the device is gone, the video finished or the TV was taken over.
+pub const EVENT_SESSION_ENDED: &str = "cast://session-ended";
+
 pub const DEFAULT_MEDIA_RECEIVER_APP_ID: &str = "CC1AD845";
 pub const YOUTUBE_RECEIVER_APP_ID: &str = "233637DE";
 
