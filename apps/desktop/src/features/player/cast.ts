@@ -7,6 +7,15 @@ import type { NowPlayingInfo } from '../../services/types'
 export interface CastActive {
   device: CastDevice
   status: CastStatus | null
+  /** When `status` arrived (`Date.now()`): the TV reports every couple of seconds, and the position moves in between. */
+  at: number
+}
+
+/** Where the TV is now, in seconds. */
+export function castPosition({ status, at }: Pick<CastActive, 'status' | 'at'>, now = Date.now()): number {
+  if (!status) return 0
+  const position = status.currentTime + (status.playerState === 'PLAYING' ? Math.max(0, now - at) / 1000 : 0)
+  return status.duration ? Math.min(position, status.duration) : position
 }
 
 interface CastState {
@@ -31,7 +40,7 @@ function attach() {
     castService.onDevices((devices) => set({ devices })),
     castService.onStatus((status) => {
       const a = state.active
-      if (a && a.device.id === status.deviceId) set({ active: { ...a, status } })
+      if (a && a.device.id === status.deviceId) set({ active: { ...a, status, at: Date.now() } })
     }),
     // The shell decides when a cast is over (it knows a replaced video from a finished one, and a silent device).
     castService.onEnded(({ deviceId }) => {
@@ -120,7 +129,7 @@ async function connect(device: CastDevice, np: NowPlayingInfo, positionMs: numbe
   }
   // The TV let go before the load had returned: there is nothing to show as cast.
   if (endedWhileConnecting === mine) return
-  set({ active: { device, status: null } })
+  set({ active: { device, status: null, at: Date.now() } })
   // The picture is on the TV now; stop it playing here too.
   await api.pause().catch(() => {})
 }
@@ -134,11 +143,11 @@ export async function stopCasting(resumeHere: boolean): Promise<void> {
     await castService.stop().catch(() => {})
     return
   }
-  const at = state.active.status?.currentTime
+  const at = castPosition(state.active)
   set({ active: null })
   await castService.stop().catch(() => {})
   if (resumeHere) {
-    if (at != null && at > 0) await api.seek(Math.round(at * 1000)).catch(() => {})
+    if (at > 0) await api.seek(Math.round(at * 1000)).catch(() => {})
     await api.resume().catch(() => {})
   }
 }

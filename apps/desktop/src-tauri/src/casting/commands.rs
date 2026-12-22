@@ -1,8 +1,10 @@
 use crate::casting::cast_client::{CastSessionHandle, EndReason, EventSink, SessionEvent, StandardLoadParams};
 use crate::casting::discovery::{DiscoveryController, sorted_devices};
 use crate::casting::media_bridge::{RemuxSession, StreamSession, convert_to_webvtt};
-use crate::casting::{CastDevice, CastError, CastMediaRequest, CastSource, CastState, EVENT_PLAYBACK_STATUS, EVENT_SESSION_ENDED};
-use nimbus_application::AppCore;
+use crate::casting::{
+    CastDevice, CastError, CastMediaRequest, CastSource, CastState, EVENT_PLAYBACK_STATUS, EVENT_SESSION_ENDED, PlaybackStatusEvent,
+};
+use nimbus_application::{AppCore, CastPlayback};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -96,6 +98,7 @@ async fn load_on(
             let name = media.file_name.clone().unwrap_or_else(|| media.url.clone());
             let should_remux = request.use_ffmpeg_remux || ((request.prefer_ffmpeg_remux || is_mkv_url(&name)) && ffmpeg_available);
             let headers: HashMap<String, String> = media.headers.iter().cloned().collect();
+            session.set_playback(media.playback).await;
 
             let (playback_url, content_type, start_time) = if should_remux {
                 let remux_id = state
@@ -154,18 +157,39 @@ async fn load_on(
     Ok(())
 }
 
-/// Passes a session's news on to the page, and closes the session when it ends on its own.
+/// Passes a session's news on to the page and into watch history, and closes the session when it ends on its own.
 fn session_events(app: &AppHandle) -> EventSink {
     let app = app.clone();
-    Arc::new(move |event| match event {
-        SessionEvent::Status(status) => {
-            let _ = app.emit(EVENT_PLAYBACK_STATUS, &status);
+    // One task per session takes them in turn, so an older position can't be saved after a newer one.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    tauri::async_runtime::spawn(async move {
+        while let Some(event) = rx.recv().await {
+            match event {
+                SessionEvent::Status { status, playback } => {
+                    let _ = app.emit(EVENT_PLAYBACK_STATUS, &status);
+                    if let Some(playback) = playback {
+                        save_progress(&app, playback, &status).await;
+                    }
+                }
+                SessionEvent::Ended { serial, reason } => end_session(app.clone(), serial, reason).await,
+            }
         }
-        SessionEvent::Ended { serial, reason } => {
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move { end_session(app, serial, reason).await });
-        }
+    });
+    Arc::new(move |event| {
+        let _ = tx.send(event);
     })
+}
+
+async fn save_progress(app: &AppHandle, playback: u64, status: &PlaybackStatusEvent) {
+    let state = match (status.player_state.as_str(), status.idle_reason.as_deref()) {
+        ("PLAYING", _) => CastPlayback::Playing,
+        ("PAUSED", _) => CastPlayback::Paused,
+        ("IDLE", Some("FINISHED")) => CastPlayback::Finished,
+        _ => return,
+    };
+    let Some(core) = app.try_state::<Arc<AppCore>>() else { return };
+    let ms = |secs: f64| (secs * 1000.0) as i64;
+    core.cast_progress(playback, ms(status.current_time), status.duration.map_or(0, ms), state).await;
 }
 
 /// The cast is over without anyone stopping it: let go of the session and the bridge, so the controls (and the media

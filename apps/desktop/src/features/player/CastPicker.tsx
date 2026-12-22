@@ -8,7 +8,7 @@ import { Spinner } from '../../components/ui'
 import { Pause, Play } from 'lucide-react'
 import { BTN_GHOST_SM, BTN_GLASS_SM } from '../../components/glass'
 import { Option, Panel, PBTN, SkipTenIcon } from './parts'
-import { castErrorMessage, castTo, startDiscovery, stopCasting, stopDiscovery, useCast } from './cast'
+import { castErrorMessage, castPosition, castTo, startDiscovery, stopCasting, stopDiscovery, useCast } from './cast'
 
 export function CastPicker({ np, positionMs, onClose, fail, controlsProps, className }: {
   np: NowPlayingInfo
@@ -85,13 +85,13 @@ function Controls({ active, fail, controlsProps, onClose, className }: {
         {s?.duration ? ` · ${fmtTime(s.currentTime * 1000)} / ${fmtTime(s.duration * 1000)}` : ''}
       </p>
       <div className="flex items-center justify-center gap-2 py-1">
-        <button type="button" className={PBTN} onClick={() => run(castService.seek(Math.max(0, (s?.currentTime ?? 0) - 10)))} aria-label="Back 10 seconds">
+        <button type="button" className={PBTN} onClick={() => run(castService.seek(Math.max(0, castPosition(active) - 10)))} aria-label="Back 10 seconds">
           <SkipTenIcon direction="back" />
         </button>
         <button type="button" className={`${PBTN} h-9 w-9 rounded-full bg-pearl !text-canvas hover:bg-white`} onClick={() => run(playing ? castService.pause() : castService.play())} aria-label={playing ? 'Pause' : 'Play'}>
           {playing ? <Pause className="h-5 w-5 fill-current" aria-hidden="true" /> : <Play className="ml-0.5 h-5 w-5 fill-current" aria-hidden="true" />}
         </button>
-        <button type="button" className={PBTN} onClick={() => run(castService.seek((s?.currentTime ?? 0) + 10))} aria-label="Forward 10 seconds">
+        <button type="button" className={PBTN} onClick={() => run(castService.seek(castPosition(active) + 10))} aria-label="Forward 10 seconds">
           <SkipTenIcon direction="forward" />
         </button>
       </div>

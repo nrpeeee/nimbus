@@ -570,7 +570,12 @@ impl AppCore {
     /// the page can't point a cast at anything the player itself couldn't open. A torrent's own loopback address is
     /// the one thing allowed to stay local.
     pub async fn cast_media(&self) -> AppResult<crate::CastMedia> {
-        let target = self.cast_target()?;
+        let (target, playback) = self
+            .now_playing
+            .lock()
+            .as_ref()
+            .map(|n| (n.cast.clone(), n.session))
+            .ok_or_else(|| AppError::not_found("Nothing is playing"))?;
         if target.torrent {
             let local = url::Url::parse(&target.url)
                 .ok()
@@ -578,7 +583,7 @@ impl AppCore {
             if local.is_none() {
                 return Err(AppError::new(ErrorCode::Player, "That torrent address isn't local"));
             }
-            return Ok(crate::CastMedia { url: target.url, headers: Vec::new(), torrent: true, file_name: target.file_name });
+            return Ok(crate::CastMedia { url: target.url, headers: Vec::new(), torrent: true, file_name: target.file_name, playback });
         }
         let headers: Vec<(String, String)> = target.headers.into_iter().collect();
         let resolved = self
@@ -586,7 +591,45 @@ impl AppCore {
             .resolve_playback(&target.url, &headers, Some(Duration::from_secs(15)))
             .await
             .map_err(|e| link_error(&target.url, e))?;
-        Ok(crate::CastMedia { url: resolved.url.to_string(), headers: resolved.headers, torrent: false, file_name: target.file_name })
+        Ok(crate::CastMedia {
+            url: resolved.url.to_string(),
+            headers: resolved.headers,
+            torrent: false,
+            file_name: target.file_name,
+            playback,
+        })
+    }
+
+    /// What is being watched on a TV counts like watching it here: it goes down the same throttled path into history
+    /// and sync. `playback` is the [`crate::CastMedia`] it came from, so a report about a title since replaced here is
+    /// dropped. The length known from playing it here is kept; the TV's is for when there is none (a stream being
+    /// converted for the TV doesn't know its own).
+    pub async fn cast_progress(&self, playback: u64, position_ms: i64, duration_ms: i64, state: crate::CastPlayback) {
+        let save = self
+            .now_playing
+            .lock()
+            .as_mut()
+            .filter(|n| n.session == playback)
+            .map(|n| {
+                if n.duration_ms <= 0 {
+                    n.duration_ms = duration_ms;
+                }
+                if state == crate::CastPlayback::Finished {
+                    // A converted stream that broke off also reads as finished: only near the end is it the end.
+                    let ended = n.position_ms >= n.duration_ms - n.duration_ms / 10;
+                    if ended {
+                        n.position_ms = n.duration_ms;
+                    }
+                    return true;
+                }
+                n.position_ms = position_ms;
+                let due = n.throttle.on_position(position_ms, n.duration_ms, Instant::now());
+                due || state == crate::CastPlayback::Paused
+            })
+            .unwrap_or(false);
+        if save {
+            self.flush_progress(false).await;
+        }
     }
 
     /// The text of a subtitle to cast. Only one the player itself loaded (a file or link it was handed, as the track

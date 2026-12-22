@@ -29,6 +29,8 @@ const RECEIVER_ID: &str = "receiver-0";
 struct Timing {
     ping: Duration,
     silence: Duration,
+    /// How often the position is asked for while playing: the device only speaks up when something changes.
+    poll: Duration,
 }
 
 /// How long the TLS handshake may take, and a single message or the last ones before closing may take to be written.
@@ -36,7 +38,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
-const TIMING: Timing = Timing { ping: Duration::from_secs(5), silence: Duration::from_secs(16) };
+const TIMING: Timing = Timing { ping: Duration::from_secs(5), silence: Duration::from_secs(16), poll: Duration::from_secs(2) };
 
 /// Why a cast ended without being asked to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,12 +54,10 @@ pub enum EndReason {
 /// What a session tells its owner.
 #[derive(Debug, Clone)]
 pub enum SessionEvent {
-    Status(PlaybackStatusEvent),
+    /// What the device is doing. `playback` names the title being watched, when this report says where it is.
+    Status { status: PlaybackStatusEvent, playback: Option<u64> },
     /// The session with this `serial` is over.
-    Ended {
-        serial: u64,
-        reason: EndReason,
-    },
+    Ended { serial: u64, reason: EndReason },
 }
 
 pub type EventSink = Arc<dyn Fn(SessionEvent) + Send + Sync>;
@@ -204,9 +204,30 @@ struct SessionRuntime {
     launched_app_seen: bool,
     /// The media session a newer load replaces: its ending isn't the cast's.
     replaced_media: Option<i64>,
+    /// The player session of the title on the TV (see `AppCore::cast_progress`).
+    playback: Option<u64>,
+    /// The last report passed on, and when: updates leave out what hasn't changed.
+    last_status: Option<(PlaybackStatusEvent, tokio::time::Instant)>,
 }
 
 impl SessionRuntime {
+    /// Whether the position is moving, so worth asking for.
+    fn is_playing(&self) -> bool {
+        self.last_status.as_ref().is_some_and(|(s, _)| matches!(s.player_state.as_str(), "PLAYING" | "BUFFERING"))
+    }
+
+    /// The last report again, with the volume as it is now and the position moved on by the time since.
+    fn status_with_new_volume(&mut self) -> Option<PlaybackStatusEvent> {
+        let (status, at) = self.last_status.as_mut()?;
+        if status.player_state == "PLAYING" {
+            status.current_time += at.elapsed().as_secs_f64();
+        }
+        *at = tokio::time::Instant::now();
+        status.volume_level = self.volume_level;
+        status.is_muted = self.is_muted;
+        Some(status.clone())
+    }
+
     /// A `MEDIA_STATUS` entry that says the video is over. (`INTERRUPTED` is a newer load taking its place.)
     fn ends_the_cast(&self, status: &Value) -> bool {
         status["playerState"].as_str() == Some("IDLE")
@@ -237,7 +258,7 @@ pub struct CastSessionHandle {
     writer: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     runtime: Arc<Mutex<SessionRuntime>>,
     app_watch_rx: watch::Receiver<Option<ActiveAppInfo>>,
-    next_req_id: AtomicI64,
+    next_req_id: Arc<AtomicI64>,
     shutdown_tx: Option<oneshot::Sender<()>>,
 }
 
@@ -349,9 +370,12 @@ impl CastSessionHandle {
         let mut last_player_state = String::new();
 
         let reader_alive = alive.clone();
+        let next_req_id = Arc::new(AtomicI64::new(1));
+        let reader_req_id = next_req_id.clone();
         tokio::spawn(async move {
             let mut last_heard = tokio::time::Instant::now();
             let mut ping_interval = tokio::time::interval(timing.ping);
+            let mut poll_interval = tokio::time::interval(timing.poll);
             let mut connected_transports: Vec<String> = Vec::new();
 
             loop {
@@ -370,6 +394,23 @@ impl CastSessionHandle {
                             NS_HEARTBEAT,
                             json!({ "type": "PING" }),
                         )));
+                    }
+                    _ = poll_interval.tick() => {
+                        let rt = reader_runtime.lock().await;
+                        if rt.is_playing()
+                            && let (Some(app), Some(msid)) = (&rt.active_app, rt.media_session_id)
+                        {
+                            let _ = reader_tx.send(Some(build_json_msg(
+                                SENDER_ID,
+                                &app.transport_id,
+                                NS_MEDIA,
+                                json!({
+                                    "type": "GET_STATUS",
+                                    "requestId": reader_req_id.fetch_add(1, Ordering::Relaxed),
+                                    "mediaSessionId": msid
+                                }),
+                            )));
+                        }
                     }
                     Some(frame_res) = frame_rx.recv() => {
                         let msg = match frame_res {
@@ -408,8 +449,14 @@ impl CastSessionHandle {
                                         status["volume"]["muted"].as_bool(),
                                     ) {
                                         let mut rt = reader_runtime.lock().await;
+                                        let changed = rt.volume_level != level as f32 || rt.is_muted != muted;
                                         rt.volume_level = level as f32;
                                         rt.is_muted = muted;
+                                        let status = changed.then(|| rt.status_with_new_volume()).flatten();
+                                        drop(rt);
+                                        if let Some(status) = status {
+                                            events(SessionEvent::Status { status, playback: None });
+                                        }
                                     }
 
                                     let apps: Vec<&str> = status["applications"]
@@ -465,7 +512,10 @@ impl CastSessionHandle {
                                             .unwrap_or("IDLE")
                                             .to_string();
                                         let current_time = status_obj["currentTime"].as_f64().unwrap_or(0.0) + rt.time_offset_secs;
-                                        let duration = status_obj["media"]["duration"].as_f64();
+                                        let replaced = status_obj["mediaSessionId"].as_i64().is_some_and(|id| Some(id) == rt.replaced_media);
+                                        let duration = status_obj["media"]["duration"]
+                                            .as_f64()
+                                            .or_else(|| rt.last_status.as_ref().filter(|_| !replaced).and_then(|(s, _)| s.duration));
                                         let idle_reason = status_obj["idleReason"].as_str().map(ToOwned::to_owned);
                                         let app_id = rt
                                             .active_app
@@ -487,9 +537,13 @@ impl CastSessionHandle {
                                             is_muted: rt.is_muted,
                                             idle_reason,
                                         };
+                                        let playback = rt.playback.filter(|_| !replaced);
+                                        if !replaced {
+                                            rt.last_status = Some((event.clone(), tokio::time::Instant::now()));
+                                        }
                                         drop(rt);
 
-                                        events(SessionEvent::Status(event));
+                                        events(SessionEvent::Status { status: event, playback });
                                         if ended {
                                             events(SessionEvent::Ended { serial, reason: EndReason::Finished });
                                         }
@@ -514,7 +568,7 @@ impl CastSessionHandle {
             writer: std::sync::Mutex::new(Some(writer_handle)),
             runtime,
             app_watch_rx,
-            next_req_id: AtomicI64::new(1),
+            next_req_id,
             shutdown_tx: Some(shutdown_tx),
         };
 
@@ -540,6 +594,13 @@ impl CastSessionHandle {
         if rt.media_session_id.is_some() {
             rt.replaced_media = rt.media_session_id.take();
         }
+        rt.playback = None;
+        rt.last_status = None;
+    }
+
+    /// Report where the TV gets to as this player session's progress.
+    pub async fn set_playback(&self, playback: u64) {
+        self.runtime.lock().await.playback = Some(playback);
     }
 
     async fn launch_app(&self, target_app_id: &str) -> Result<String, CastError> {
@@ -648,7 +709,7 @@ impl CastSessionHandle {
         )?;
 
         let rt = self.runtime.lock().await;
-        events(SessionEvent::Status(PlaybackStatusEvent {
+        let status = PlaybackStatusEvent {
             device_id: self.device.id.clone(),
             app_id: YOUTUBE_RECEIVER_APP_ID.to_string(),
             player_state: "BUFFERING".to_string(),
@@ -657,7 +718,8 @@ impl CastSessionHandle {
             volume_level: rt.volume_level,
             is_muted: rt.is_muted,
             idle_reason: None,
-        }));
+        };
+        events(SessionEvent::Status { status, playback: None });
 
         Ok(())
     }
@@ -911,14 +973,14 @@ mod session_tests {
 
     async fn next_status(rx: &mut mpsc::UnboundedReceiver<SessionEvent>) -> PlaybackStatusEvent {
         match tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("no event").expect("session gone") {
-            SessionEvent::Status(s) => s,
+            SessionEvent::Status { status, .. } => status,
             other => panic!("{other:?}"),
         }
     }
 
     #[tokio::test]
     async fn a_device_that_goes_quiet_or_hangs_up_is_noticed() {
-        let quick = Timing { ping: Duration::from_millis(20), silence: Duration::from_millis(100) };
+        let quick = Timing { ping: Duration::from_millis(20), silence: Duration::from_millis(100), ..TIMING };
         let (handle, _tv, mut rx) = session(quick);
         assert!(handle.is_alive());
         assert_eq!(ended(&mut rx).await, EndReason::Lost);
@@ -944,6 +1006,43 @@ mod session_tests {
         }
         tv.media(2, "IDLE", Some("FINISHED")).await;
         assert_eq!(ended(&mut rx).await, EndReason::Finished);
+    }
+
+    impl FakeTv {
+        async fn hears(&mut self, kind: &str) {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !read_cast_frame(&mut self.stream).await.unwrap().payload_utf8.is_some_and(|p| p.contains(kind)) {}
+            })
+            .await
+            .expect(kind);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_position_is_asked_for_and_a_volume_change_shows() {
+        let quick = Timing { poll: Duration::from_millis(20), ..TIMING };
+        let (handle, mut tv, mut rx) = session(quick);
+        handle.set_playback(7).await;
+        tv.running(DEFAULT_MEDIA_RECEIVER_APP_ID).await;
+        tv.media(1, "PLAYING", None).await;
+        match rx.recv().await.unwrap() {
+            SessionEvent::Status { playback, .. } => assert_eq!(playback, Some(7)),
+            other => panic!("{other:?}"),
+        }
+        tv.hears("GET_STATUS").await;
+        let volume = json!({ "level": 0.25, "muted": false });
+        tv.say(NS_RECEIVER, json!({ "type": "RECEIVER_STATUS", "status": { "volume": volume } })).await;
+        let status = next_status(&mut rx).await;
+        assert_eq!((status.volume_level, status.player_state.as_str()), (0.25, "PLAYING"));
+
+        // The video that was there before says nothing about the one now being loaded.
+        handle.begin_load().await;
+        handle.set_playback(8).await;
+        tv.media(1, "PAUSED", None).await;
+        match rx.recv().await.unwrap() {
+            SessionEvent::Status { playback, .. } => assert_eq!(playback, None),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[tokio::test]

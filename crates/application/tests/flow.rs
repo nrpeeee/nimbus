@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use nimbus_application::ErrorCode;
+use nimbus_application::{CastPlayback, ErrorCode};
 use nimbus_domain::{MediaId, MediaType, PlayableRef};
 use nimbus_playback::{PlaybackState, PlayerEvent};
 
@@ -110,6 +110,19 @@ async fn browse_to_play_vertical_slice() {
     assert_eq!(fake.prepared.lock().unwrap().last().unwrap().subtitles.len(), 3, "2 stream subs + 1 from the subtitles resource");
     core.play(&top.id, true).await.unwrap();
     assert_eq!(fake.prepared.lock().unwrap().last().unwrap().start_ms, None);
+
+    // Watching on a TV counts too, and only for the title it was cast from.
+    let playback = core.cast_media().await.unwrap().playback;
+    core.cast_progress(playback + 1, 80_000, 90_000, CastPlayback::Paused).await;
+    core.cast_progress(playback, 50_000, 90_000, CastPlayback::Paused).await;
+    assert_eq!(core.library().await.unwrap().continue_watching[0].progress.position_ms, 50_000);
+    // A stream that breaks off halfway is not the end of the film.
+    core.cast_progress(playback, 0, 0, CastPlayback::Finished).await;
+    assert_eq!(core.library().await.unwrap().continue_watching.len(), 1);
+    core.cast_progress(playback, 85_000, 90_000, CastPlayback::Paused).await;
+    core.cast_progress(playback, 0, 0, CastPlayback::Finished).await;
+    assert!(core.library().await.unwrap().continue_watching.is_empty());
+    core.play(&top.id, true).await.unwrap();
 
     // Ending marks it watched and clears Continue Watching.
     fake.emit(PlayerEvent::Position { position_ms: 89_000, duration_ms: 90_000 });

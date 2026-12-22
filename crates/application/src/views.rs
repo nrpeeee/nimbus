@@ -129,6 +129,14 @@ pub struct NowPlayingInfo {
     pub provider_name: String,
 }
 
+/// What a TV being cast to is doing, as far as watch history cares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CastPlayback {
+    Playing,
+    Paused,
+    Finished,
+}
+
 /// Where the video that is playing now can be fetched from, for handing it to another device (casting).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -154,6 +162,8 @@ pub struct CastMedia {
     /// `url` is the local torrent engine's.
     pub torrent: bool,
     pub file_name: Option<String>,
+    /// The player session showing it; what is watched on the TV is reported back with this.
+    pub playback: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
