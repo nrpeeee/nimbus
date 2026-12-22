@@ -639,3 +639,32 @@ async fn a_source_list_still_on_screen_keeps_working_after_many_other_lookups() 
     core.play(&pick.id, false).await.unwrap();
     assert_eq!(fake.prepared.lock().unwrap().len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn profile_edits_at_the_same_time_all_survive() {
+    let (core, _fake) = core_with_fake().await;
+    let mut ids = vec![];
+    for n in 0..4 {
+        ids.push(core.create_profile(&format!("P{n}"), None, None).await.unwrap().id);
+    }
+    for round in 0..40 {
+        let ask = round % 2 == 0;
+        let mut edits = tokio::task::JoinSet::new();
+        for (n, id) in ids.iter().cloned().enumerate() {
+            let core = core.clone();
+            edits.spawn(async move { core.update_profile(&id, Some(format!("P{n} v{round}")), None).await.map(|_| ()) });
+        }
+        let c = core.clone();
+        edits.spawn(async move { c.set_ask_at_launch(ask).await.map(|_| ()) });
+        while let Some(done) = edits.join_next().await {
+            done.unwrap().unwrap();
+        }
+        let view = core.profiles_view();
+        let names: Vec<_> = view.profiles.iter().filter(|p| !p.is_default).map(|p| p.name.clone()).collect();
+        assert_eq!(names, (0..4).map(|n| format!("P{n} v{round}")).collect::<Vec<_>>());
+        assert_eq!(view.ask_at_launch, ask);
+    }
+    for id in ids {
+        core.delete_profile(&id, None).await.unwrap();
+    }
+}

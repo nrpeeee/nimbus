@@ -57,6 +57,128 @@ impl Record {
     }
 }
 
+impl Blob {
+    /// With the main profile in it, which always exists.
+    fn with_main(mut self) -> Self {
+        if !self.profiles.iter().any(|p| p.id == DEFAULT_ID) {
+            let main = Record {
+                id: DEFAULT_ID.into(),
+                name: "Main".into(),
+                color: PALETTE[0].into(),
+                pin_salt: None,
+                pin_hash: None,
+                created_at: chrono::Utc::now().to_rfc3339(),
+                updated_at: None,
+            };
+            self.profiles.insert(0, main);
+        }
+        self
+    }
+
+    fn find(&mut self, id: &str) -> AppResult<&mut Record> {
+        self.profiles.iter_mut().find(|p| p.id == id).ok_or_else(|| AppError::not_found("That profile doesn't exist"))
+    }
+
+    /// The profile whose PIN was checked against `checked`, unless its PIN has been changed since.
+    fn find_with_pin_of(&mut self, checked: &Record) -> AppResult<&mut Record> {
+        let rec = self.find(&checked.id)?;
+        if rec.pin_hash != checked.pin_hash {
+            return Err(AppError::invalid("This profile's PIN was just changed. Try again."));
+        }
+        Ok(rec)
+    }
+
+    /// Whether another profile can be added, called `name`.
+    fn room_for(&self, name: &str) -> AppResult<()> {
+        if self.profiles.len() >= MAX_PROFILES {
+            return Err(AppError::invalid(format!("Up to {MAX_PROFILES} profiles")));
+        }
+        if self.profiles.iter().any(|p| p.name.eq_ignore_ascii_case(name)) {
+            return Err(AppError::invalid("There's already a profile with that name"));
+        }
+        Ok(())
+    }
+
+    fn next_color(&self) -> String {
+        PALETTE[self.profiles.len() % PALETTE.len()].to_owned()
+    }
+
+    fn remove(&mut self, id: &str) {
+        self.profiles.retain(|p| p.id != id);
+        if self.last_used == id {
+            self.last_used = DEFAULT_ID.into();
+        }
+    }
+
+    /// See [`AppCore::apply_remote_profiles`]. Returns whether anything changed, and the ids of removed profiles.
+    fn merge(&mut self, remote: Vec<RemoteProfile>) -> (bool, Vec<String>) {
+        let mut changed = false;
+        let mut removed = Vec::new();
+        for r in remote {
+            // Ids name files under profiles/: only ids this app could have made are accepted.
+            if !safe_id(&r.id) || r.id == DEFAULT_ID {
+                continue;
+            }
+            let local = self.profiles.iter_mut().find(|p| p.id == r.id);
+            if let Some(l) = &local
+                && l.changed_at().is_some_and(|t| t >= r.at)
+            {
+                continue;
+            }
+            match (local, r.deleted) {
+                (Some(_), true) => {
+                    self.remove(&r.id);
+                    removed.push(r.id);
+                }
+                (None, true) => continue,
+                (Some(l), false) => {
+                    if let Ok(name) = clean_name(&r.name) {
+                        l.name = name;
+                    }
+                    if let Some(c) = clean_color(&r.color) {
+                        l.color = c;
+                    }
+                    l.updated_at = Some(r.at.to_rfc3339());
+                }
+                (None, false) => {
+                    if self.profiles.len() >= MAX_PROFILES {
+                        tracing::warn!("a synced profile was not added: this device already has {MAX_PROFILES}");
+                        continue;
+                    }
+                    let Ok(name) = clean_name(&r.name) else { continue };
+                    let color = clean_color(&r.color).unwrap_or_else(|| self.next_color());
+                    let at = r.at.to_rfc3339();
+                    self.profiles.push(Record {
+                        id: r.id,
+                        name,
+                        color,
+                        pin_salt: None,
+                        pin_hash: None,
+                        created_at: at.clone(),
+                        updated_at: Some(at),
+                    });
+                }
+            }
+            changed = true;
+        }
+        (changed, removed)
+    }
+}
+
+/// The profile list, as stored in the main database.
+fn read_blob(s: &Store) -> nimbus_local_store::Result<Blob> {
+    Ok(s.get_pref::<Blob>(KEY)?.unwrap_or_default().with_main())
+}
+
+/// Queue a change to the profile list for sync (servers that keep profiles apart), and record its time.
+fn queue_change(s: &mut Store, rec: &mut Record, deleted: bool) {
+    let at = nimbus_local_store::change_time(rec.changed_at()).to_rfc3339();
+    rec.updated_at = Some(at.clone());
+    if let Err(e) = s.queue_profile_change(&rec.id, &rec.name, &rec.color, deleted, &at) {
+        tracing::warn!("couldn't queue a profile change for sync: {e}");
+    }
+}
+
 /// A profile as the sync server describes it.
 pub(crate) struct RemoteProfile {
     pub id: String,
@@ -199,28 +321,28 @@ impl AppCore {
         self.profile.read().id.clone()
     }
 
+    /// The profile list. Reads the database on the calling thread: from async code, use [`Self::blob`].
     fn load_blob(&self) -> Blob {
-        let mut blob: Blob = self.store.lock().get_pref::<Blob>(KEY).ok().flatten().unwrap_or_default();
-        if !blob.profiles.iter().any(|p| p.id == DEFAULT_ID) {
-            blob.profiles.insert(
-                0,
-                Record {
-                    id: DEFAULT_ID.into(),
-                    name: "Main".into(),
-                    color: PALETTE[0].into(),
-                    pin_salt: None,
-                    pin_hash: None,
-                    created_at: chrono::Utc::now().to_rfc3339(),
-                    updated_at: None,
-                },
-            );
-        }
-        blob
+        read_blob(&self.store.lock()).unwrap_or_else(|_| Blob::default().with_main())
     }
 
-    fn save_blob(&self, blob: &Blob) -> AppResult<()> {
-        let mut s = self.store.lock();
-        s.set_pref(KEY, blob, false).map_err(AppError::from)
+    async fn blob(&self) -> AppResult<Blob> {
+        self.db(|s| read_blob(s)).await
+    }
+
+    /// Change the profile list: read, change and save it without letting go of the database, so that two edits at the
+    /// same time (a sync and a rename, say) can't undo each other. Nothing is saved if `f` fails. `f` runs off the async
+    /// workers and gets the database too, to queue the change for sync.
+    async fn update_blob<T: Send + 'static>(&self, f: impl FnOnce(&mut Blob, &mut Store) -> AppResult<T> + Send + 'static) -> AppResult<T> {
+        self.db(move |s| {
+            let mut blob = read_blob(s)?;
+            let result = f(&mut blob, s);
+            if result.is_ok() {
+                s.set_pref(KEY, &blob, false)?;
+            }
+            Ok(result)
+        })
+        .await?
     }
 
     fn profile_path(&self, id: &str) -> AppResult<PathBuf> {
@@ -273,86 +395,24 @@ impl AppCore {
         self.open_profile_store(id)
     }
 
-    /// Queue a change to the profile list for sync (servers that keep profiles apart), and record its time.
-    fn queue_profile_sync(&self, rec: &mut Record, deleted: bool) {
-        let at = nimbus_local_store::change_time(rec.changed_at()).to_rfc3339();
-        rec.updated_at = Some(at.clone());
-        let (id, name, color) = (rec.id.clone(), rec.name.clone(), rec.color.clone());
-        let queued = self.store.lock().queue_profile_change(&id, &name, &color, deleted, &at);
-        if let Err(e) = queued {
-            tracing::warn!("couldn't queue a profile change for sync: {e}");
-        }
-        self.sync_poke();
-    }
-
     /// Every extra profile's name and color, queued as if just changed but with the time they really changed, so the
     /// server (last writer wins) keeps whichever device changed them last. Used when profile sync starts.
-    pub(crate) fn queue_all_profiles_for_sync(&self) -> AppResult<()> {
-        let blob = self.load_blob();
-        let mut s = self.store.lock();
-        for rec in blob.profiles.iter().filter(|p| p.id != DEFAULT_ID) {
-            let at = rec.updated_at.clone().unwrap_or_else(|| rec.created_at.clone());
-            s.queue_profile_change(&rec.id, &rec.name, &rec.color, false, &at)?;
-        }
-        Ok(())
+    pub(crate) async fn queue_all_profiles_for_sync(&self) -> AppResult<()> {
+        self.db(|s| {
+            for rec in read_blob(s)?.profiles.iter().filter(|p| p.id != DEFAULT_ID) {
+                let at = rec.updated_at.as_ref().unwrap_or(&rec.created_at);
+                s.queue_profile_change(&rec.id, &rec.name, &rec.color, false, at)?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// Merge the profile list from the sync server: newer names and colors win, new profiles appear (without a PIN:
     /// PINs never leave a device), removed ones are deleted here too. A profile removed while it is in use here
     /// hands over to the default profile first. Returns whether anything changed.
     pub(crate) async fn apply_remote_profiles(&self, remote: Vec<RemoteProfile>) -> AppResult<bool> {
-        let mut blob = self.load_blob();
-        let mut changed = false;
-        let mut removed = Vec::new();
-        for r in remote {
-            // Ids name files under profiles/: only ids this app could have made are accepted.
-            if !safe_id(&r.id) || r.id == DEFAULT_ID {
-                continue;
-            }
-            let local = blob.profiles.iter_mut().find(|p| p.id == r.id);
-            if let Some(l) = &local
-                && l.changed_at().is_some_and(|t| t >= r.at)
-            {
-                continue;
-            }
-            match (local, r.deleted) {
-                (Some(_), true) => {
-                    blob.profiles.retain(|p| p.id != r.id);
-                    removed.push(r.id);
-                    changed = true;
-                }
-                (None, true) => {}
-                (Some(l), false) => {
-                    if let Ok(name) = clean_name(&r.name) {
-                        l.name = name;
-                    }
-                    if let Some(c) = clean_color(&r.color) {
-                        l.color = c;
-                    }
-                    l.updated_at = Some(r.at.to_rfc3339());
-                    changed = true;
-                }
-                (None, false) => {
-                    if blob.profiles.len() >= MAX_PROFILES {
-                        tracing::warn!("a synced profile was not added: this device already has {MAX_PROFILES}");
-                        continue;
-                    }
-                    let Ok(name) = clean_name(&r.name) else { continue };
-                    let color = clean_color(&r.color).unwrap_or_else(|| PALETTE[blob.profiles.len() % PALETTE.len()].to_owned());
-                    let at = r.at.to_rfc3339();
-                    blob.profiles.push(Record {
-                        id: r.id,
-                        name,
-                        color,
-                        pin_salt: None,
-                        pin_hash: None,
-                        created_at: at.clone(),
-                        updated_at: Some(at),
-                    });
-                    changed = true;
-                }
-            }
-        }
+        let (changed, removed) = self.update_blob(move |blob, _| Ok(blob.merge(remote))).await?;
         if !changed {
             return Ok(false);
         }
@@ -367,10 +427,6 @@ impl AppCore {
             self.emit(AppEvent::LibraryChanged);
             self.emit(AppEvent::SettingsChanged);
         }
-        if removed.contains(&blob.last_used) {
-            blob.last_used = DEFAULT_ID.into();
-        }
-        self.save_blob(&blob)?;
         for id in removed {
             self.remove_profile_files(&id).await;
         }
@@ -393,7 +449,9 @@ impl AppCore {
     /// At start-up: make sure the default profile exists, and decide whether to ask who is watching.
     pub(crate) fn init_profiles(&self) {
         let blob = self.load_blob();
-        let _ = self.save_blob(&blob);
+        if let Err(e) = self.store.lock().set_pref(KEY, &blob, false) {
+            tracing::warn!("couldn't save the profile list: {e}");
+        }
         if blob.profiles.len() <= 1 {
             self.profile_chosen.store(true, Ordering::Relaxed);
             return;
@@ -477,7 +535,7 @@ impl AppCore {
 
     /// Switch to a profile (asking for its PIN if it has one). Whatever is playing is stopped and its progress saved first.
     pub async fn select_profile(&self, id: &str, pin: Option<String>) -> AppResult<ProfilesView> {
-        let blob = self.load_blob();
+        let blob = self.blob().await?;
         let rec = blob.profiles.iter().find(|p| p.id == id).cloned().ok_or_else(|| AppError::not_found("That profile doesn't exist"))?;
         let already = self.profile.read().id == id;
         // Staying on the profile that is already open doesn't need its PIN again, but the first choice at launch does.
@@ -498,17 +556,12 @@ impl AppCore {
             self.clear_streams_view();
         }
         self.profile_chosen.store(true, Ordering::Relaxed);
-        // `stop()` above awaited, so the list may have changed since it was read at the top (a profile added,
-        // renamed or removed meanwhile). Re-read it and change only `last_used`, under one lock, so none of that is lost.
-        {
-            let last_used = id.to_owned();
-            self.db(move |s| {
-                let mut fresh: Blob = s.get_pref::<Blob>(KEY).ok().flatten().unwrap_or(blob);
-                fresh.last_used = last_used;
-                s.set_pref(KEY, &fresh, false)
-            })
-            .await?;
-        }
+        let last_used = id.to_owned();
+        self.update_blob(move |blob, _| {
+            blob.last_used = last_used;
+            Ok(())
+        })
+        .await?;
         self.emit(AppEvent::ProfileChanged);
         self.emit(AppEvent::LibraryChanged);
         self.emit(AppEvent::SettingsChanged);
@@ -519,13 +572,7 @@ impl AppCore {
     /// carry over), then are its own.
     pub async fn create_profile(&self, name: &str, color: Option<String>, pin: Option<String>) -> AppResult<ProfileView> {
         let name = clean_name(name)?;
-        let blob = self.load_blob();
-        if blob.profiles.len() >= MAX_PROFILES {
-            return Err(AppError::invalid(format!("Up to {MAX_PROFILES} profiles")));
-        }
-        if blob.profiles.iter().any(|p| p.name.eq_ignore_ascii_case(&name)) {
-            return Err(AppError::invalid("There's already a profile with that name"));
-        }
+        self.blob().await?.room_for(&name)?;
         if pin.as_deref().is_some_and(|p| !valid_pin(p)) {
             return Err(AppError::invalid("A PIN is 4 to 8 digits"));
         }
@@ -544,48 +591,52 @@ impl AppCore {
             }
             None => (None, None),
         };
-        // The list may have changed while the store was opening and the PIN hashed (another device's sync, another
-        // edit): read it again, so none of that is overwritten, and check the limits against what is there now.
-        let mut blob = self.load_blob();
-        if blob.profiles.len() >= MAX_PROFILES || blob.profiles.iter().any(|p| p.name.eq_ignore_ascii_case(&name)) {
+        let new = id.clone();
+        let added = self
+            .update_blob(move |blob, s| {
+                // Checked again: the list may have changed while the store was opening and the PIN hashed.
+                blob.room_for(&name)?;
+                let color = color.as_deref().and_then(clean_color).unwrap_or_else(|| blob.next_color());
+                let created_at = chrono::Utc::now().to_rfc3339();
+                let mut rec = Record { id: new, name, color, pin_salt, pin_hash, created_at, updated_at: None };
+                queue_change(s, &mut rec, false);
+                let view = Self::view_of(&rec);
+                blob.profiles.push(rec);
+                Ok(view)
+            })
+            .await;
+        if added.is_err() {
             self.remove_profile_files(&id).await;
-            return Err(AppError::invalid(if blob.profiles.len() >= MAX_PROFILES {
-                format!("Up to {MAX_PROFILES} profiles")
-            } else {
-                "There's already a profile with that name".to_owned()
-            }));
         }
-        let color = color.as_deref().and_then(clean_color).unwrap_or_else(|| PALETTE[blob.profiles.len() % PALETTE.len()].to_owned());
-        let mut rec = Record { id, name, color, pin_salt, pin_hash, created_at: chrono::Utc::now().to_rfc3339(), updated_at: None };
-        self.queue_profile_sync(&mut rec, false);
-        let view = Self::view_of(&rec);
-        blob.profiles.push(rec);
-        self.save_blob(&blob)?;
+        let view = added?;
+        self.sync_poke();
         self.emit(AppEvent::ProfileChanged);
         Ok(view)
     }
 
     pub async fn update_profile(&self, id: &str, name: Option<String>, color: Option<String>) -> AppResult<ProfileView> {
-        let mut blob = self.load_blob();
         let new_name = name.as_deref().map(clean_name).transpose()?;
-        if let Some(n) = &new_name
-            && blob.profiles.iter().any(|p| p.id != id && p.name.eq_ignore_ascii_case(n))
-        {
-            return Err(AppError::invalid("There's already a profile with that name"));
-        }
-        let rec = blob.profiles.iter_mut().find(|p| p.id == id).ok_or_else(|| AppError::not_found("That profile doesn't exist"))?;
-        if let Some(n) = new_name {
-            rec.name = n;
-        }
-        if let Some(c) = color.as_deref().and_then(clean_color) {
-            rec.color = c;
-        }
-        // The main profile's name and color stay on this device: every install has its own "default" profile.
-        if id != DEFAULT_ID {
-            self.queue_profile_sync(rec, false);
-        }
-        let view = Self::view_of(rec);
-        self.save_blob(&blob)?;
+        let id = id.to_owned();
+        let view = self
+            .update_blob(move |blob, s| {
+                if new_name.as_ref().is_some_and(|n| blob.profiles.iter().any(|p| p.id != id && p.name.eq_ignore_ascii_case(n))) {
+                    return Err(AppError::invalid("There's already a profile with that name"));
+                }
+                let rec = blob.find(&id)?;
+                if let Some(n) = new_name {
+                    rec.name = n;
+                }
+                if let Some(c) = color.as_deref().and_then(clean_color) {
+                    rec.color = c;
+                }
+                // The main profile's name and color stay on this device: every install has its own "default" profile.
+                if id != DEFAULT_ID {
+                    queue_change(s, rec, false);
+                }
+                Ok(Self::view_of(rec))
+            })
+            .await?;
+        self.sync_poke();
         self.emit(AppEvent::ProfileChanged);
         Ok(view)
     }
@@ -595,32 +646,24 @@ impl AppCore {
         if new_pin.as_deref().is_some_and(|p| !valid_pin(p)) {
             return Err(AppError::invalid("A PIN is 4 to 8 digits"));
         }
-        let snapshot =
-            self.load_blob().profiles.into_iter().find(|p| p.id == id).ok_or_else(|| AppError::not_found("That profile doesn't exist"))?;
-        self.verify_pin(&snapshot, current_pin.as_deref())?;
-        let next_pin = match new_pin {
+        let checked = self.blob().await?.find(id)?.clone();
+        self.verify_pin(&checked, current_pin.as_deref())?;
+        let (pin_salt, pin_hash) = match new_pin {
             Some(p) => {
                 let salt = random_hex(16);
                 let hash = hash_pin_blocking(salt.clone(), p).await?;
-                Some((salt, hash))
+                (Some(salt), Some(hash))
             }
-            None => None,
+            None => (None, None),
         };
-        // Hashing took a moment: read the list again so only this PIN changes in it.
-        let mut blob = self.load_blob();
-        let rec = blob.profiles.iter_mut().find(|p| p.id == id).ok_or_else(|| AppError::not_found("That profile doesn't exist"))?;
-        match next_pin {
-            Some((salt, hash)) => {
-                rec.pin_salt = Some(salt);
-                rec.pin_hash = Some(hash);
-            }
-            None => {
-                rec.pin_salt = None;
-                rec.pin_hash = None;
-            }
-        }
-        let view = Self::view_of(rec);
-        self.save_blob(&blob)?;
+        let view = self
+            .update_blob(move |blob, _| {
+                let rec = blob.find_with_pin_of(&checked)?;
+                rec.pin_salt = pin_salt;
+                rec.pin_hash = pin_hash;
+                Ok(Self::view_of(rec))
+            })
+            .await?;
         self.emit(AppEvent::ProfileChanged);
         Ok(view)
     }
@@ -634,17 +677,16 @@ impl AppCore {
         if self.profile.read().id == id {
             return Err(AppError::invalid("Switch to another profile before deleting this one"));
         }
-        let mut blob = self.load_blob();
-        let mut rec =
-            blob.profiles.iter().find(|p| p.id == id).cloned().ok_or_else(|| AppError::not_found("That profile doesn't exist"))?;
-        self.verify_pin(&rec, pin.as_deref())?;
-        // Removing it removes it on the account's other devices too (with a server that keeps profiles apart).
-        self.queue_profile_sync(&mut rec, true);
-        blob.profiles.retain(|p| p.id != id);
-        if blob.last_used == id {
-            blob.last_used = DEFAULT_ID.into();
-        }
-        self.save_blob(&blob)?;
+        let checked = self.blob().await?.find(id)?.clone();
+        self.verify_pin(&checked, pin.as_deref())?;
+        self.update_blob(move |blob, s| {
+            // Removing it removes it on the account's other devices too (with a server that keeps profiles apart).
+            queue_change(s, blob.find_with_pin_of(&checked)?, true);
+            blob.remove(&checked.id);
+            Ok(())
+        })
+        .await?;
+        self.sync_poke();
         self.profile_path(id)?;
         self.remove_profile_files(id).await;
         self.emit(AppEvent::ProfileChanged);
@@ -652,9 +694,11 @@ impl AppCore {
     }
 
     pub async fn set_ask_at_launch(&self, ask: bool) -> AppResult<ProfilesView> {
-        let mut blob = self.load_blob();
-        blob.ask_at_launch = ask;
-        self.save_blob(&blob)?;
+        self.update_blob(move |blob, _| {
+            blob.ask_at_launch = ask;
+            Ok(())
+        })
+        .await?;
         Ok(self.profiles_view())
     }
 }

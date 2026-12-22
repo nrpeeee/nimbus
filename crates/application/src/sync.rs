@@ -688,7 +688,7 @@ impl AppCore {
             })
             .await?;
         }
-        self.queue_all_profiles_for_sync()?;
+        self.queue_all_profiles_for_sync().await?;
         self.db(|s| {
             read_from_the_start(s)?;
             s.set_pref(PROFILE_SYNC_KEY, &true, false)
