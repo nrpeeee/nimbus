@@ -171,7 +171,7 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// Delete idempotency records older than 30 days, now and then daily.
+/// Delete idempotency records older than 30 days and expired ended sessions, now and then daily.
 pub fn spawn_maintenance(db: PgPool) {
     tokio::spawn(async move {
         loop {
@@ -179,6 +179,9 @@ pub fn spawn_maintenance(db: PgPool) {
                 Ok(n) if n > 0 => tracing::info!(pruned = n, "old operation ids removed"),
                 Ok(_) => {}
                 Err(e) => tracing::warn!("maintenance failed: {e}"),
+            }
+            if let Err(e) = db::prune_ended_sessions(&db).await {
+                tracing::warn!("maintenance failed: {e}");
             }
             tokio::time::sleep(std::time::Duration::from_secs(24 * 3600)).await;
         }
@@ -260,6 +263,12 @@ impl FromRequestParts<AppState> for Authed {
     }
 }
 
+impl Authed {
+    fn session_of(&self) -> Option<db::SessionOf<'_>> {
+        self.session.as_deref().map(|id| db::SessionOf { issuer: &self.issuer, subject: &self.subject, id })
+    }
+}
+
 /// A verified user on a registered, unrevoked device.
 pub struct OnDevice {
     user: Uuid,
@@ -271,7 +280,7 @@ impl FromRequestParts<AppState> for OnDevice {
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> ApiResult<Self> {
         let a = Authed::from_request_parts(parts, state).await?;
         let device = a.device.ok_or_else(|| ApiFailure::bad(format!("{DEVICE_HEADER} header required")))?;
-        match db::touch_device(&state.db, a.user, device, a.session.as_deref()).await? {
+        match db::touch_device(&state.db, a.user, device, a.session_of()).await? {
             db::DeviceState::Active => Ok(Self { user: a.user, device }),
             db::DeviceState::Revoked => {
                 Err(ApiFailure(StatusCode::FORBIDDEN, ErrorCode::DeviceRevoked, "this device was signed out".into()))
@@ -300,9 +309,9 @@ async fn register(State(s): State<AppState>, mut a: Authed, Json(req): Json<Regi
     if a.device.is_some_and(|d| d != req.device_id) {
         return Err(ApiFailure::bad("device header and body disagree"));
     }
-    if let Some(session) = a.session.as_deref()
-        && let Some(revoked_at) = db::session_revoked_at(&s.db, a.user, session).await?
-        && !signed_in_since(&s, &a, session, req.id_token.as_deref(), revoked_at).await
+    if let Some(session) = a.session_of()
+        && let Some(revoked_at) = db::session_revoked_at(&s.db, session).await?
+        && !signed_in_since(&s, &a, session.id, req.id_token.as_deref(), revoked_at).await
     {
         return Err(ApiFailure(
             StatusCode::FORBIDDEN,

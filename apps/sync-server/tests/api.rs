@@ -548,6 +548,29 @@ async fn a_signed_out_device_can_neither_wipe_the_account_nor_come_back_under_a_
 }
 
 #[tokio::test]
+async fn deleting_cloud_data_does_not_give_a_removed_device_its_access_back() {
+    let s = server!();
+    let a = Dev::in_session(&s, "lena", "Laptop", "sid-a").await;
+    let lost = Dev::in_session(&s, "lena", "Lost TV", "sid-b").await;
+    let r = a.req(reqwest::Method::DELETE, &format!("/v1/devices/{}", lost.id)).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = a.req(reqwest::Method::DELETE, "/v1/account/data").send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+
+    let r = lost.as_new_device().register(None).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert_eq!(r.json::<Value>().await.unwrap()["error"], "sessionRevoked");
+    // The same session name under another account is another session.
+    let other = Dev::in_session(&s, "mona", "Phone", "sid-b").await;
+    assert_eq!(other.as_new_device().register(None).await.status(), StatusCode::OK);
+
+    // A year without anyone trying it, and it is forgotten.
+    sqlx::query("UPDATE ended_sessions SET expires_at = now() - interval '1 second'").execute(&s.db).await.unwrap();
+    assert_eq!(lost.as_new_device().register(None).await.status(), StatusCode::OK);
+    s.cleanup().await;
+}
+
+#[tokio::test]
 async fn signing_out_on_the_device_itself_leaves_its_session_alone() {
     let s = server!();
     let a = Dev::in_session(&s, "kate", "Laptop", "sid-k").await;

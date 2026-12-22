@@ -75,7 +75,8 @@ type DeviceSeen = (Option<DateTime<Utc>>, DateTime<Utc>, Option<String>);
 /// Check that a device is registered and not revoked. Its "last seen" time is brought up to date at most every few
 /// minutes, and the identity-provider session it uses is remembered when it changes (a device that signs in again
 /// gets a new one). Usually this is one read and no write.
-pub async fn touch_device(pool: &PgPool, user: Uuid, device: Uuid, session: Option<&str>) -> Result<DeviceState> {
+pub async fn touch_device(pool: &PgPool, user: Uuid, device: Uuid, session: Option<SessionOf<'_>>) -> Result<DeviceState> {
+    let sid = session.map(|s| s.id);
     let row: Option<DeviceSeen> = sqlx::query_as("SELECT revoked_at, last_seen_at, session_id FROM devices WHERE user_id = $1 AND id = $2")
         .bind(user)
         .bind(device)
@@ -86,11 +87,11 @@ pub async fn touch_device(pool: &PgPool, user: Uuid, device: Uuid, session: Opti
         return Ok(DeviceState::Revoked);
     }
     let stale = Utc::now() - last_seen >= chrono::Duration::seconds(LAST_SEEN_EVERY_SECS);
-    let new_session = session.is_some_and(|s| known_session.as_deref() != Some(s));
+    let new_session = sid.is_some_and(|s| known_session.as_deref() != Some(s));
     // A device must not adopt a session that was already signed out from another device.
     if new_session
-        && let Some(sid) = session
-        && session_revoked_at(pool, user, sid).await?.is_some()
+        && let Some(session) = session
+        && session_revoked_at(pool, session).await?.is_some()
     {
         sqlx::query("UPDATE devices SET revoked_at = COALESCE(revoked_at, now()) WHERE user_id = $1 AND id = $2")
             .bind(user)
@@ -107,7 +108,7 @@ pub async fn touch_device(pool: &PgPool, user: Uuid, device: Uuid, session: Opti
         )
         .bind(user)
         .bind(device)
-        .bind(session)
+        .bind(sid)
         .fetch_optional(pool)
         .await?;
         if still_active.is_none() {
@@ -191,8 +192,8 @@ pub async fn revoke_device(pool: &PgPool, user: Uuid, device: Uuid, by: Uuid) ->
     {
         // Revoking a device that is still active after a fresh sign-in moves the cut-off forward.
         sqlx::query(
-            "INSERT INTO revoked_sessions (user_id, session_id) VALUES ($1, $2)
-             ON CONFLICT (user_id, session_id) DO UPDATE SET revoked_at = now()",
+            "INSERT INTO ended_sessions (session_key) SELECT session_key(issuer, subject, $2) FROM users WHERE id = $1
+             ON CONFLICT (session_key) DO UPDATE SET revoked_at = now(), expires_at = DEFAULT",
         )
         .bind(user)
         .bind(&sid)
@@ -208,13 +209,31 @@ pub async fn revoke_device(pool: &PgPool, user: Uuid, device: Uuid, by: Uuid) ->
     Ok(true)
 }
 
-/// When this identity-provider session was signed out from another device, if it was.
-pub async fn session_revoked_at(pool: &PgPool, user: Uuid, session: &str) -> Result<Option<DateTime<Utc>>> {
-    Ok(sqlx::query_scalar("SELECT revoked_at FROM revoked_sessions WHERE user_id = $1 AND session_id = $2")
-        .bind(user)
-        .bind(session)
-        .fetch_optional(pool)
-        .await?)
+/// An identity-provider session, and whose it is as the provider names them: that outlives the account row.
+#[derive(Debug, Clone, Copy)]
+pub struct SessionOf<'a> {
+    pub issuer: &'a str,
+    pub subject: &'a str,
+    pub id: &'a str,
+}
+
+/// When this identity-provider session was signed out from another device, if it was. Asking about it keeps the answer
+/// around for another year, so a copy of the sign-in that is still being used never outlasts it.
+pub async fn session_revoked_at(pool: &PgPool, session: SessionOf<'_>) -> Result<Option<DateTime<Utc>>> {
+    Ok(sqlx::query_scalar(
+        "UPDATE ended_sessions SET expires_at = now() + interval '1 year'
+         WHERE session_key = session_key($1, $2, $3) AND expires_at > now() RETURNING revoked_at",
+    )
+    .bind(session.issuer)
+    .bind(session.subject)
+    .bind(session.id)
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// Forget ended sessions nobody has tried for a year.
+pub async fn prune_ended_sessions(pool: &PgPool) -> Result<u64> {
+    Ok(sqlx::query("DELETE FROM ended_sessions WHERE expires_at <= now()").execute(pool).await?.rows_affected())
 }
 
 // ───────────────────────────── push ─────────────────────────────
@@ -711,7 +730,9 @@ pub async fn account(pool: &PgPool, user: Uuid) -> Result<AccountInfo> {
 }
 
 /// Delete everything stored for this user, including the account row and
-/// every device registration. Returns the number of records removed.
+/// every device registration. Returns the number of records removed. Which
+/// sessions were ended stays (hashed, see `ended_sessions`): deleting data
+/// must not give a removed device its access back.
 pub async fn delete_account_data(pool: &PgPool, user: Uuid) -> Result<i64> {
     let requested = Utc::now();
     let mut tx = pool.begin().await?;

@@ -73,7 +73,7 @@ Removing *another* device also ends the identity-provider session it signed in w
 
 Reading the account or deleting its data needs a registered device that is still signed in, so a removed device can do neither.
 
-**Delete cloud data** removes everything the server holds for the account (an `account_deletion_jobs` row records that it happened, with no identifying data) and signs every device out. Devices keep their own libraries.
+**Delete cloud data** removes everything the server holds for the account (an `account_deletion_jobs` row records that it happened, with no identifying data) and signs every device out. Devices keep their own libraries. Which sessions were ended by removing a device is kept, as hashes that name nobody, so deleting data doesn't give a removed device its access back.
 
 ## Running a server
 

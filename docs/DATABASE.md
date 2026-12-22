@@ -24,13 +24,13 @@ Schema 4 (`0004_constraints_and_indexes.sql`) adds indexes and keeps `favorites.
 
 ## Sync server (PostgreSQL)
 
-Schema in [`migrations/sync/`](../migrations/sync/) (`0001_init.sql`, `0002_session_revocation.sql`), applied by the server on start (sqlx migrations).
+Schema in [`migrations/sync/`](../migrations/sync/) (`0001_init.sql`, `0002_session_revocation.sql`, `0003_profiles.sql`, `0004_revocations_outlive_accounts.sql`), applied by the server on start (sqlx migrations).
 
 | Table | Purpose |
 |---|---|
 | `users` | One row per (issuer, subject) from the identity provider; `change_seq` is the user's change counter |
 | `devices` | Registered devices; `revoked_at` retires an id for good; `session_id` is the identity-provider session (`sid`) it last used |
-| `revoked_sessions` | Identity-provider sessions ended by removing a device, and when; registering under one needs a newer password entry |
+| `ended_sessions` | Identity-provider sessions ended by removing a device, and when, under a hash of issuer, subject and session; registering under one needs a newer password entry. Not removed with the account; expires a year after it was last tried |
 | `favorites`, `playback_progress`, `user_preferences` | Current state per record: event time, device, revision and the `seq` it last changed at |
 | `progress_hides` | "Removed from Continue Watching" per title, so it also covers progress that arrives late |
 | `sync_operations` | Operation ids seen (idempotency), pruned after 30 days |
