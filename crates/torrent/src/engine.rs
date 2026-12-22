@@ -10,7 +10,7 @@ use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, watch};
 
@@ -55,6 +55,8 @@ struct Route {
     file_idx: usize,
     len: u64,
     mime: &'static str,
+    /// Dropped with the route, which ends the connections still reading from it.
+    open: watch::Sender<()>,
 }
 
 struct Shared {
@@ -101,6 +103,9 @@ impl TorrentEngine {
         let mut opts = SessionOptions {
             bind_device_name: cfg.bind_device.clone(),
             ratelimits: LimitsConfig { upload_bps: cfg.upload_bytes_per_sec.and_then(NonZeroU32::new), download_bps: None },
+            // How many disk jobs may run at once (it starts no threads). Every open stream holds one of these for as long
+            // as it lives, so the default of 8 would leave none for writing downloaded pieces, and playback would hang.
+            runtime_worker_threads: Some(MAX_CONNECTIONS + 8),
             ..Default::default()
         };
         if cfg.enable_dht {
@@ -263,7 +268,7 @@ impl TorrentEngine {
         let leaf = http::safe_name(&name);
         let mime = http::mime_for(&leaf);
         if let Ok(mut routes) = self.shared.routes.lock() {
-            routes.insert(token.clone(), Route { handle: handle.clone(), file_idx: idx, len, mime });
+            routes.insert(token.clone(), Route { handle: handle.clone(), file_idx: idx, len, mime, open: watch::Sender::new(()) });
         }
         let stream = TorrentStream { url: format!("http://127.0.0.1:{}/t/{token}/{leaf}", self.shared.port), title: handle.name() };
         Ok((stream, token))
@@ -391,9 +396,10 @@ async fn serve(shared: Arc<Shared>, mut sock: TcpStream) -> std::io::Result<()> 
     if req.browser_headers || !http::host_ok(req.host.as_deref(), shared.port) {
         return reply(&mut sock, "403 Forbidden", "").await;
     }
-    let route = http::route_token(&req.path)
-        .and_then(|t| shared.routes.lock().ok().and_then(|r| r.get(t).map(|r| (r.handle.clone(), r.file_idx, r.len, r.mime))));
-    let Some((handle, idx, len, mime)) = route else { return reply(&mut sock, "404 Not Found", "").await };
+    let route = http::route_token(&req.path).and_then(|t| {
+        shared.routes.lock().ok().and_then(|r| r.get(t).map(|r| (r.handle.clone(), r.file_idx, r.len, r.mime, r.open.subscribe())))
+    });
+    let Some((handle, idx, len, mime, mut open)) = route else { return reply(&mut sock, "404 Not Found", "").await };
 
     let (start, end, partial) = match http::resolve_range(req.range.as_deref(), len) {
         Ok(r) => r,
@@ -410,10 +416,25 @@ async fn serve(shared: Arc<Shared>, mut sock: TcpStream) -> std::io::Result<()> 
         return Ok(());
     }
 
-    let stream = handle.stream(idx).await.map_err(std::io::Error::other)?;
-    let mut stream = Box::pin(stream);
+    // Waiting for a piece can take forever (no peers have it), and a player opens a new connection for every seek. So give
+    // up as soon as the player hangs up or the torrent is closed, or the abandoned ones would use up every slot.
+    let (mut from_player, mut to_player) = sock.split();
+    tokio::select! {
+        r = send_file(&handle, idx, start, body_len, &mut to_player) => r,
+        _ = hung_up(&mut from_player) => Ok(()),
+        _ = open.changed() => Ok(()), // only ever "fails", when the route is dropped
+    }
+}
+
+async fn send_file(
+    handle: &Arc<ManagedTorrent>,
+    idx: usize,
+    start: u64,
+    mut remaining: u64,
+    out: &mut (impl AsyncWrite + Unpin),
+) -> std::io::Result<()> {
+    let mut stream = Box::pin(handle.clone().stream(idx).await.map_err(std::io::Error::other)?);
     stream.seek(SeekFrom::Start(start)).await?;
-    let mut remaining = body_len;
     let mut buf = vec![0u8; 64 * 1024];
     while remaining > 0 {
         let want = remaining.min(buf.len() as u64) as usize;
@@ -421,10 +442,16 @@ async fn serve(shared: Arc<Shared>, mut sock: TcpStream) -> std::io::Result<()> 
         if n == 0 {
             break;
         }
-        sock.write_all(&buf[..n]).await?;
+        out.write_all(&buf[..n]).await?;
         remaining -= n as u64;
     }
     Ok(())
+}
+
+/// Resolves when the other side closes the connection. Whatever it still sends is ignored: one request per connection.
+async fn hung_up(from: &mut (impl AsyncRead + Unpin)) {
+    let mut ignored = [0u8; 256];
+    while matches!(from.read(&mut ignored).await, Ok(n) if n > 0) {}
 }
 
 #[cfg(test)]
@@ -479,5 +506,67 @@ mod tests {
             assert_eq!(r.unwrap_err(), SUPERSEDED);
             assert!(asked.elapsed() < Duration::from_secs(2));
         }
+    }
+
+    /// Serve a file whose data never arrives: the torrent is known, but nobody has it. Returns its route key.
+    async fn stuck_file(engine: &TorrentEngine, content: u8) -> String {
+        let dir = std::env::temp_dir().join(format!("nimbus-torrent-src-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let film = dir.join(format!("film-{content}.mp4"));
+        std::fs::write(&film, vec![content; 300_000]).unwrap();
+        let spawner = librqbit::spawn_utils::BlockingSpawner::new(1);
+        let made = librqbit::create_torrent(&film, Default::default(), &spawner).await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let added = engine.session.add_torrent(AddTorrent::from_bytes(made.as_bytes().unwrap()), None).await.unwrap();
+        let AddTorrentResponse::Added(_, handle) = added else { panic!("not added") };
+        let request = TorrentRequest { info_hash: String::new(), file_idx: None, trackers: vec![], profile: TorrentProfile::default() };
+        engine.start_stream(&handle, &request).await.unwrap().1
+    }
+
+    /// Ask for the file; returns the connection once the answer's status line is in.
+    async fn ask(engine: &TorrentEngine, token: &str) -> (TcpStream, String) {
+        let port = engine.shared.port;
+        let mut sock = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let request = format!("GET /t/{token}/film.mp4 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        sock.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = vec![0u8; 1024];
+        let n = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut answer)).await.expect("an answer").unwrap();
+        (sock, String::from_utf8_lossy(&answer[..n]).lines().next().unwrap_or_default().to_owned())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn connections_the_player_gave_up_on_do_not_use_up_the_slots() {
+        let engine = engine("slots").await;
+        let token = stuck_file(&engine, 1).await;
+        // A player seeking around in a part that isn't there yet: twice as many connections as there are slots.
+        for i in 0..MAX_CONNECTIONS * 2 {
+            let (sock, status) = ask(&engine, &token).await;
+            assert_eq!(status, "HTTP/1.1 200 OK", "connection {i}");
+            drop(sock);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_slot_can_wait_for_data_and_the_engine_can_still_write() {
+        let engine = engine("permits").await;
+        let token = stuck_file(&engine, 1).await;
+        let mut open = Vec::new();
+        for _ in 0..MAX_CONNECTIONS {
+            open.push(ask(&engine, &token).await);
+        }
+        // Adding a torrent needs one of the same permits that saving a downloaded piece does.
+        tokio::time::timeout(Duration::from_secs(5), stuck_file(&engine, 2)).await.expect("not out of permits");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn closing_a_torrent_ends_the_connections_reading_it() {
+        let engine = engine("close").await;
+        let token = stuck_file(&engine, 1).await;
+        let (mut sock, _) = ask(&engine, &token).await;
+        engine.remove_route(&token);
+        let mut rest = [0u8; 16];
+        let n = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut rest)).await.expect("ends at once");
+        assert!(matches!(n, Ok(0) | Err(_)));
     }
 }
