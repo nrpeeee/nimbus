@@ -63,7 +63,9 @@ The server validates every access token's signature (keys from the provider's JW
 
 Each install registers a device (name and platform). **Settings → Sync → Devices** lists them; removing one signs it out. Its "last seen" time is updated at most every 5 minutes, so the server isn't writing to the database on every request. A removed device id is never accepted again: that device keeps its library and can sign in again as a new device.
 
-Removing a device also ends the identity-provider session it signed in with, when the provider names sessions in its access tokens (the `sid` claim; Keycloak does). Otherwise whoever holds that device's refresh token could register a fresh device id and carry on. After a removal:
+Signing out on a device retires only that device, and hands its refresh token back to the identity provider if the provider supports that (`revocation_endpoint`, RFC 7009). The next sign-in from the same browser works as usual.
+
+Removing *another* device also ends the identity-provider session it signed in with, when the provider names sessions in its access tokens (the `sid` claim; Keycloak does). Otherwise whoever holds that device's refresh token could register a fresh device id and carry on. After a removal:
 
 - Other devices of the account that signed in through the same session are signed out too. That happens when two desktop apps signed in through the same browser while it was still logged in to the provider.
 - Registering a device with that session's tokens needs an ID token showing the password was entered again since (`auth_time`). The desktop app asks the provider for the password (`prompt=login`) on the next browser sign-in after it was signed out, so for the person at that computer it's just one password entry. A TV code approved in a browser that's still logged in carries the old session; sign out of the provider in that browser first.

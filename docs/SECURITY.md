@@ -61,7 +61,7 @@ Responses are size-capped while streaming (manifest 512 KB, catalog 4 MB, meta 8
 - The server accepts only asymmetrically signed JWTs from the configured issuer with the expected audience, checks expiry, and takes the user id from the token. Unknown key ids trigger at most one JWKS refetch a minute.
 - Synced data is deliberately small: no extension URLs, stream links, network approvals, or poster URLs that could carry a secret. Every operation is validated (sizes, ranges, key allowlist) and future timestamps are clamped.
 - Revoked device ids are never accepted again; "Delete cloud data" removes the account's rows in one transaction.
-- Revoking a device also ends its identity-provider session (`sid`), so its tokens can't register a new device id without a fresh password entry (ID token `auth_time`). Reading or deleting the account needs a registered, unrevoked device. See [SYNC.md](SYNC.md#devices).
+- Signing out revokes that device only, and hands its refresh token back to the identity provider if it supports that (RFC 7009); otherwise a stolen copy works until it expires. Removing *another* device also ends its identity-provider session (`sid`), so its tokens can't register a new device id without a fresh password entry (ID token `auth_time`). Reading or deleting the account needs a registered, unrevoked device. See [SYNC.md](SYNC.md#devices).
 - The test identity provider in `test-fixtures` has its signing key in the repository. It's for tests and local trials only.
 
 ## Crash reports

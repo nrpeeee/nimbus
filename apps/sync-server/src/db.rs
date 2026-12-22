@@ -165,7 +165,10 @@ pub async fn devices(pool: &PgPool, user: Uuid, current: Uuid) -> Result<Vec<Dev
 /// The identity-provider session it signed in with is revoked too: no new device can be registered with that
 /// session's tokens without a fresh sign-in (see [`session_revoked_at`]), and other devices of this account that
 /// signed in through the same session (e.g. two apps in one browser) are signed out with it.
-pub async fn revoke_device(pool: &PgPool, user: Uuid, device: Uuid) -> Result<bool> {
+///
+/// Unless the device does it to itself (`by`): that is an ordinary sign-out. Nobody lost a device, and ending the
+/// browser's session would have the next sign-in there refused.
+pub async fn revoke_device(pool: &PgPool, user: Uuid, device: Uuid, by: Uuid) -> Result<bool> {
     let mut tx = pool.begin().await?;
     // `was_active` makes a retried revoke of an already revoked device a no-op, so it can't move the session's
     // cut-off past a sign-in that happened in between.
@@ -182,7 +185,10 @@ pub async fn revoke_device(pool: &PgPool, user: Uuid, device: Uuid) -> Result<bo
     .fetch_optional(&mut *tx)
     .await?;
     let Some((session, was_active)) = row else { return Ok(false) };
-    if was_active && let Some(sid) = session {
+    if was_active
+        && device != by
+        && let Some(sid) = session
+    {
         // Revoking a device that is still active after a fresh sign-in moves the cut-off forward.
         sqlx::query(
             "INSERT INTO revoked_sessions (user_id, session_id) VALUES ($1, $2)

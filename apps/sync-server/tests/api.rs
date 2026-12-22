@@ -548,6 +548,21 @@ async fn a_signed_out_device_can_neither_wipe_the_account_nor_come_back_under_a_
 }
 
 #[tokio::test]
+async fn signing_out_on_the_device_itself_leaves_its_session_alone() {
+    let s = server!();
+    let a = Dev::in_session(&s, "kate", "Laptop", "sid-k").await;
+    let twin = Dev::in_session(&s, "kate", "Laptop, other app", "sid-k").await;
+    let r = a.req(reqwest::Method::DELETE, &format!("/v1/devices/{}", a.id)).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = a.req(reqwest::Method::GET, "/v1/sync/changes").send().await.unwrap();
+    assert_eq!(r.json::<Value>().await.unwrap()["error"], "deviceRevoked");
+    let r = twin.req(reqwest::Method::GET, "/v1/sync/changes").send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK, "nobody signed that one out");
+    assert_eq!(a.as_new_device().register(None).await.status(), StatusCode::OK, "the next sign-in works");
+    s.cleanup().await;
+}
+
+#[tokio::test]
 async fn without_a_session_claim_revocation_works_per_device_as_before() {
     let s = server!();
     let a = Dev::new(&s, "judy", "A").await;

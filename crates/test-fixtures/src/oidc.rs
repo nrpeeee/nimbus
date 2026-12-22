@@ -3,7 +3,8 @@
 //! It speaks just enough of the real protocols for the sync client and server
 //! to be tested end to end without an external identity provider:
 //! discovery, JWKS, authorization code + PKCE (S256, loopback redirects),
-//! the device authorization grant (RFC 8628) and refresh-token rotation.
+//! the device authorization grant (RFC 8628) refresh-token rotation
+//! and revocation (RFC 7009).
 //! Tokens are RS256 JWTs signed with a key that is **for tests only** and
 //! published in this repository.
 //!
@@ -127,6 +128,11 @@ impl MockOidc {
         self.inner.lock().unwrap().refresh.clear();
     }
 
+    /// How many refresh tokens still work.
+    pub fn refresh_tokens(&self) -> usize {
+        self.inner.lock().unwrap().refresh.len()
+    }
+
     /// A token that expired `ago` seconds ago (for server tests).
     pub fn expired_token(&self, subject: &str, audience: &str, ago: u64) -> String {
         let g = self.inner.lock().unwrap();
@@ -207,6 +213,7 @@ pub async fn spawn_oidc_as(addr: SocketAddr, issuer: Option<String>) -> std::io:
         .route("/device_authorization", post(device_authorization))
         .route("/device", get(device_page))
         .route("/token", post(token))
+        .route("/revoke", post(revoke))
         .with_state(mock.clone());
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
@@ -221,6 +228,7 @@ async fn discovery(State(m): State<MockOidc>) -> Json<Value> {
         "authorization_endpoint": format!("{i}/authorize"),
         "token_endpoint": format!("{i}/token"),
         "device_authorization_endpoint": format!("{i}/device_authorization"),
+        "revocation_endpoint": format!("{i}/revoke"),
         "jwks_uri": format!("{i}/jwks"),
         "response_types_supported": ["code"],
         "grant_types_supported": ["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code"],
@@ -437,6 +445,21 @@ async fn token(State(m): State<MockOidc>, Form(f): Form<TokenForm>) -> Response 
         }
         _ => oauth_error(StatusCode::BAD_REQUEST, "unsupported_grant_type"),
     }
+}
+
+#[derive(Deserialize)]
+struct RevokeForm {
+    client_id: String,
+    token: String,
+}
+
+/// RFC 7009: an unknown token is fine too.
+async fn revoke(State(m): State<MockOidc>, Form(f): Form<RevokeForm>) -> Response {
+    if f.client_id != TEST_CLIENT_ID {
+        return oauth_error(StatusCode::UNAUTHORIZED, "invalid_client");
+    }
+    m.inner.lock().unwrap().refresh.remove(&f.token);
+    StatusCode::OK.into_response()
 }
 
 #[cfg(test)]

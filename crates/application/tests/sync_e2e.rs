@@ -329,6 +329,24 @@ async fn a_signed_out_computer_signs_back_in_only_with_the_password() {
     server.cleanup().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn after_an_ordinary_sign_out_the_next_sign_in_just_works() {
+    let server = server!();
+    let addon = mock().await;
+    let (laptop, _) = device(&server, addon, "Laptop").await;
+    sign_in_browser(&laptop).await;
+    assert_eq!(server.oidc.refresh_tokens(), 1);
+    assert!(!laptop.sync_sign_out().await.unwrap().signed_in);
+    assert_eq!(server.oidc.refresh_tokens(), 0, "a copy of the old sign-in is worthless");
+
+    // Same browser, same session, and no password asked.
+    sign_in_browser(&laptop).await;
+    assert!(laptop.sync_now().await.unwrap().signed_in);
+    let active = laptop.sync_devices().await.unwrap().into_iter().filter(|d| d.revoked_at.is_none()).count();
+    assert_eq!(active, 1);
+    server.cleanup().await;
+}
+
 async fn profile_id(core: &Arc<AppCore>, name: &str) -> Option<String> {
     core.profiles_view().profiles.into_iter().find(|p| p.name == name).map(|p| p.id)
 }

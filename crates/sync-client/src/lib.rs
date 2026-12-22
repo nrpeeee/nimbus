@@ -183,6 +183,9 @@ pub struct OidcEndpoints {
     pub token_endpoint: String,
     #[serde(default)]
     pub device_authorization_endpoint: Option<String>,
+    /// Where to hand back a refresh token (RFC 7009). Not every provider has it.
+    #[serde(default)]
+    pub revocation_endpoint: Option<String>,
 }
 
 /// A sync server and how to sign in to it.
@@ -324,6 +327,18 @@ impl SyncClient {
             Err(e) if e.starts_with("network") => Err(SyncError::Network(host_of(&info.endpoints.token_endpoint))),
             Err(e) => Err(SyncError::Server(format!("token refresh failed: {e}"))),
         }
+    }
+
+    /// Tell the provider that a refresh token is done with, so a copy of it is worthless. Does nothing if the provider
+    /// has no way to say so.
+    pub async fn revoke_refresh_token(&self, info: &ServerInfo, refresh_token: &str) -> Result<()> {
+        let Some(endpoint) = &info.endpoints.revocation_endpoint else { return Ok(()) };
+        let form = [("token", refresh_token), ("token_type_hint", "refresh_token"), ("client_id", &info.config.client_id)];
+        let res = self.http.post(check_url(endpoint)?).form(&form).send().await.map_err(Self::net)?;
+        if !res.status().is_success() {
+            return Err(SyncError::Server(format!("the identity provider answered {}", res.status())));
+        }
+        Ok(())
     }
 
     // ── browser sign-in (authorization code + PKCE, loopback redirect) ──
@@ -865,6 +880,7 @@ mod tests {
                 authorization_endpoint: None,
                 token_endpoint: "http://127.0.0.1:1/token".into(),
                 device_authorization_endpoint: None,
+                revocation_endpoint: None,
             },
         }
     }

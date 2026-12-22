@@ -345,7 +345,7 @@ async fn list_devices(State(s): State<AppState>, d: OnDevice) -> ApiResult<Json<
 }
 
 async fn revoke(State(s): State<AppState>, d: OnDevice, Path(id): Path<Uuid>) -> ApiResult<StatusCode> {
-    if db::revoke_device(&s.db, d.user, id).await? {
+    if db::revoke_device(&s.db, d.user, id, d.device).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiFailure(StatusCode::NOT_FOUND, ErrorCode::NotFound, "no such device".into()))

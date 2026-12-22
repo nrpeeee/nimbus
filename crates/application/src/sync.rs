@@ -465,10 +465,22 @@ impl AppCore {
     }
 
     pub async fn sync_sign_out(&self) -> AppResult<SyncStatusView> {
-        // Best effort: remove this device from the account's list.
+        let client = self.rt().client.clone();
+        // Best effort: remove this device from the account's list...
         if let Ok((info, token, device)) = self.authed().await {
-            let client = self.rt().client.clone();
             let _ = tokio::time::timeout(Duration::from_secs(5), client.revoke(&info, &token, device, device)).await;
+        }
+        // ...and have the provider void the sign-in it kept, which the server doesn't do for a device's own sign-out.
+        let secrets = self.rt().platform.as_ref().map(|p| p.secrets.clone());
+        if let (Some(info), Some(secrets)) = (self.sync_prefs().await?.info, secrets) {
+            let _guard = self.sync_token_lock.lock().await; // a refresh under way may be replacing it
+            if let Some(refresh) = secret_get(&secrets, REFRESH_SECRET).await {
+                match tokio::time::timeout(Duration::from_secs(5), client.revoke_refresh_token(&info, &refresh)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => tracing::warn!("the identity provider didn't take back the sign-in: {e}"),
+                    Err(_) => tracing::warn!("the identity provider didn't take back the sign-in in time"),
+                }
+            }
         }
         self.local_sign_out(None, true).await?;
         self.sync_status().await
