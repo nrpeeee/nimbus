@@ -1,7 +1,6 @@
 import { useEffect, useRef } from 'react'
-import { api } from '../../services/api'
 import type { PlayerSnapshot } from '../../services/types'
-import { skip, togglePause } from './controls'
+import { changeVolume, skip, toggleMute, togglePause } from './controls'
 
 interface Hotkeys {
   s?: PlayerSnapshot
@@ -57,15 +56,15 @@ export function useHotkeys(h: Hotkeys) {
         case 'ArrowUp':
           if (!volumeKeys) return
           e.preventDefault()
-          api.setVolume(Math.min(130, s.volume + 5)).catch(fail)
+          changeVolume(s, 5).catch(fail)
           break
         case 'ArrowDown':
           if (!volumeKeys) return
           e.preventDefault()
-          api.setVolume(Math.max(0, s.volume - 5)).catch(fail)
+          changeVolume(s, -5).catch(fail)
           break
         case 'm':
-          api.setMuted(!s.muted).catch(fail)
+          toggleMute(s).catch(fail)
           break
         case 'i':
           onInfo()

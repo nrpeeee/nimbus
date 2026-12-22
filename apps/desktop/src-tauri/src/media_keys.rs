@@ -5,12 +5,14 @@
 //! threads. The rest of the app sends it small updates over a channel; button presses come back through a
 //! callback that calls the same core functions as the on-screen controls.
 
-use nimbus_application::{AppCore, PlayerView};
+use crate::casting::cast_client::CastSessionHandle;
+use crate::casting::{CastState, EVENT_SESSION_ENDED, commands};
+use nimbus_application::{AppCore, AppResult, PlayerView};
 use nimbus_playback::PlaybackState;
 use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, PlatformConfig};
 use std::ffi::c_void;
 use std::sync::{Arc, mpsc};
-use tauri::{Emitter, Manager};
+use tauri::{Emitter, Manager, State};
 
 /// What the system card should show.
 #[derive(Clone, PartialEq, Eq)]
@@ -99,81 +101,77 @@ fn show(controls: &mut MediaControls, shown: &Shown) {
 }
 
 fn on_event(core: &Arc<AppCore>, app: &tauri::AppHandle, event: MediaControlEvent) {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    // What the keys last did to the TV; a Chromecast's play state isn't read back here.
-    static CAST_PLAYING: AtomicBool = AtomicBool::new(true);
-
     let core = core.clone();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         // While casting, the keys steer the TV; the picture on this computer is paused behind it.
-        if let Some(cast) = app.try_state::<crate::casting::CastState>() {
-            let guard = cast.active_session.lock().await;
-            if guard.is_some() {
-                match event {
-                    MediaControlEvent::Play => {
-                        CAST_PLAYING.store(true, Ordering::SeqCst);
-                        if let Some(s) = guard.as_ref() {
-                            let _ = s.play().await;
-                        }
-                    }
-                    MediaControlEvent::Pause => {
-                        CAST_PLAYING.store(false, Ordering::SeqCst);
-                        if let Some(s) = guard.as_ref() {
-                            let _ = s.pause().await;
-                        }
-                    }
-                    MediaControlEvent::Toggle => {
-                        let was_playing = CAST_PLAYING.fetch_xor(true, Ordering::SeqCst);
-                        if let Some(s) = guard.as_ref() {
-                            let _ = if was_playing { s.pause().await } else { s.play().await };
-                        }
-                    }
-                    MediaControlEvent::Previous => {
-                        if let Some(s) = guard.as_ref() {
-                            let _ = s.seek(0.0).await;
-                        }
-                    }
-                    MediaControlEvent::Stop => {
-                        CAST_PLAYING.store(true, Ordering::SeqCst);
-                        let device = guard.as_ref().map(|s| s.device.id.clone());
-                        drop(guard);
-                        let _ = crate::casting::commands::cast_stop(cast.clone()).await;
-                        // The page didn't ask for this stop, so it has to be told.
-                        let _ = app.emit(crate::casting::EVENT_SESSION_ENDED, serde_json::json!({ "deviceId": device }));
-                    }
-                    // The next episode is picked by the page, as for local playback.
-                    MediaControlEvent::Next => {
-                        let _ = app.emit("nimbus://media-key", "next");
-                    }
-                    _ => {}
-                }
+        if let Some(cast) = app.try_state::<CastState>() {
+            let session = cast.active_session.lock().await.clone();
+            if let Some(session) = session {
+                on_cast_event(&core, &app, cast, &session, event).await;
                 return;
             }
         }
-
+        // The player calls can block, so they are kept off the async workers.
         match event {
-            MediaControlEvent::Play => {
-                let _ = core.resume_playback();
-            }
-            MediaControlEvent::Pause => {
-                let _ = core.pause();
-            }
+            MediaControlEvent::Play => player(core, |c| c.resume_playback()).await,
+            MediaControlEvent::Pause => player(core, |c| c.pause()).await,
             MediaControlEvent::Toggle => {
-                let _ = if core.player_view().snapshot.state == PlaybackState::Paused { core.resume_playback() } else { core.pause() };
+                player(core, |c| if c.player_view().snapshot.state == PlaybackState::Paused { c.resume_playback() } else { c.pause() })
+                    .await;
             }
             // The next episode is picked by the page (it knows the binge group and the sources), so hand it over.
             MediaControlEvent::Next => {
                 let _ = app.emit("nimbus://media-key", "next");
             }
             // Like most players, Previous goes back to the start of what is playing.
-            MediaControlEvent::Previous => {
-                let _ = core.seek(0);
-            }
+            MediaControlEvent::Previous => player(core, |c| c.seek(0)).await,
             MediaControlEvent::Stop => {
                 let _ = core.stop().await;
             }
             _ => {}
         }
     });
+}
+
+async fn player(core: Arc<AppCore>, call: impl FnOnce(&AppCore) -> AppResult<()> + Send + 'static) {
+    let _ = tauri::async_runtime::spawn_blocking(move || call(&core)).await;
+}
+
+/// The same commands the page's controls use while casting.
+async fn on_cast_event(
+    core: &AppCore,
+    app: &tauri::AppHandle,
+    cast: State<'_, CastState>,
+    session: &CastSessionHandle,
+    event: MediaControlEvent,
+) {
+    let result = match event {
+        MediaControlEvent::Play => commands::cast_play(cast).await,
+        MediaControlEvent::Pause => commands::cast_pause(cast).await,
+        // What the TV last reported, whoever paused it (these keys, the page or the TV's remote).
+        MediaControlEvent::Toggle => {
+            if session.is_playing().await {
+                commands::cast_pause(cast).await
+            } else {
+                commands::cast_play(cast).await
+            }
+        }
+        MediaControlEvent::Previous => commands::cast_seek(app.clone(), cast, core, 0.0).await,
+        MediaControlEvent::Stop => {
+            let stopped = commands::cast_stop(cast).await;
+            // The page didn't ask for this stop, so it has to be told.
+            let _ = app.emit(EVENT_SESSION_ENDED, serde_json::json!({ "deviceId": session.device.id }));
+            stopped
+        }
+        // The next episode is picked by the page, as for local playback.
+        MediaControlEvent::Next => {
+            let _ = app.emit("nimbus://media-key", "next");
+            Ok(())
+        }
+        _ => Ok(()),
+    };
+    if let Err(e) = result {
+        tracing::debug!(error = %e, "media key not passed to the TV");
+    }
 }

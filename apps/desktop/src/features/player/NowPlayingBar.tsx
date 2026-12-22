@@ -4,10 +4,10 @@ import { Maximize2, Pause, Play, Square } from 'lucide-react'
 import { usePlayer } from '../../app/state'
 import { usePlayerFail } from './usePlayerFail'
 import { fmtTime, pct } from '../../services/format'
-import { api } from '../../services/api'
 import { Art } from '../../components/ui'
 import { BTN_GLASS_SM } from '../../components/glass'
-import { skip, stateLabel, togglePause } from './controls'
+import { shownSnapshot, useCast } from './cast'
+import { skip, stateLabel, stopPlayback, togglePause } from './controls'
 import { PBTN, SkipTenIcon } from './parts'
 
 export function StatePill({ state }: { state: string }) {
@@ -36,9 +36,10 @@ export function StatePill({ state }: { state: string }) {
 export function NowPlayingBar() {
   const { view } = usePlayer()
   const fail = usePlayerFail()
+  const casting = useCast().active
   const np = view?.nowPlaying
   if (!view || !np) return null
-  const s = view.snapshot
+  const s = shownSnapshot(view.snapshot, casting)
   const paused = s.state === 'paused'
   return (
     <div
@@ -74,7 +75,7 @@ export function NowPlayingBar() {
           <button type="button" className={PBTN} onClick={() => skip(s, 10_000).catch(fail)} aria-label="Forward 10 seconds">
             <SkipTenIcon direction="forward" />
           </button>
-          <button type="button" className={`${PBTN} hover:!text-danger`} onClick={() => api.stop().catch(fail)} aria-label="Stop">
+          <button type="button" className={`${PBTN} hover:!text-danger`} onClick={() => stopPlayback().catch(fail)} aria-label="Stop">
             <Square className="h-4 w-4 fill-current" aria-hidden="true" />
           </button>
         </div>

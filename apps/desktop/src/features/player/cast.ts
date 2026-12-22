@@ -2,7 +2,7 @@
 import { useSyncExternalStore } from 'react'
 import { api, inTauri } from '../../services/api'
 import { castErrorMessage, castService, type CastDevice, type CastSource, type CastStatus } from '../../services/cast'
-import type { NowPlayingInfo } from '../../services/types'
+import type { NowPlayingInfo, PlayerSnapshot } from '../../services/types'
 
 export interface CastActive {
   device: CastDevice
@@ -63,6 +63,26 @@ export function useCast(): CastState {
     },
     () => state,
   )
+}
+
+/** The cast under way, for code outside React. */
+export const castNow = (): CastActive | null => state.active
+
+export const tvPlaying = ({ status }: CastActive) => status?.playerState === 'PLAYING' || status?.playerState === 'BUFFERING'
+
+/** What the player's controls should show: the TV's state while casting, this computer's otherwise. */
+export function shownSnapshot(s: PlayerSnapshot, active: CastActive | null): PlayerSnapshot {
+  const tv = active?.status
+  if (!active || !tv) return s
+  return {
+    ...s,
+    state: tvPlaying(active) ? 'playing' : 'paused',
+    positionMs: Math.round(castPosition(active) * 1000),
+    durationMs: tv.duration ? Math.round(tv.duration * 1000) : s.durationMs,
+    bufferedMs: 0,
+    volume: Math.round(tv.volumeLevel * 100),
+    muted: tv.isMuted,
+  }
 }
 
 export const castAvailable = inTauri

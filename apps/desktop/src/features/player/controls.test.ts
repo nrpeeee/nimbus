@@ -1,10 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('../../services/api', () => ({ api: { seek: vi.fn(), pause: vi.fn(), resume: vi.fn() } }))
+vi.mock('../../services/api', () => ({ api: { seek: vi.fn(), pause: vi.fn(), resume: vi.fn(), setVolume: vi.fn() }, inTauri: false }))
+vi.mock('../../services/cast', () => ({ castService: { play: vi.fn(), pause: vi.fn(), seek: vi.fn(), setVolume: vi.fn() } }))
+vi.mock('./cast', async (original) => ({ ...(await original<typeof import('./cast')>()), castNow: vi.fn(() => null) }))
 
 import { api } from '../../services/api'
 import type { PlayerSnapshot } from '../../services/types'
-import { isActive, skip, stateLabel, togglePause } from './controls'
+import { castService } from '../../services/cast'
+import { castNow, type CastActive } from './cast'
+import { changeVolume, isActive, skip, stateLabel, togglePause } from './controls'
 
 const snap = (s: Record<string, unknown>) => s as unknown as PlayerSnapshot
 
@@ -20,6 +24,24 @@ describe('isActive', () => {
   })
   it('is false once stopped, finished or failed', () => {
     for (const state of ['idle', 'ended', 'failed']) expect(isActive(snap({ state }))).toBe(false)
+  })
+})
+
+describe('while casting', () => {
+  it('acts on the TV, from where the TV is', () => {
+    const tv = { at: Date.now(), status: { playerState: 'PAUSED', currentTime: 60, duration: 100, volumeLevel: 0.98, isMuted: false } } as CastActive
+    vi.mocked(castNow).mockReturnValue(tv)
+    // This computer's player is paused behind the cast, and far behind the TV.
+    const local = snap({ state: 'paused', positionMs: 5_000, durationMs: 100_000, volume: 40 })
+    togglePause(local)
+    skip(local, 10_000)
+    changeVolume(local, 5)
+    expect(castService.play).toHaveBeenCalled()
+    expect(castService.seek).toHaveBeenCalledWith(70)
+    expect(castService.setVolume).toHaveBeenCalledWith(1, false)
+    expect(api.resume).not.toHaveBeenCalled()
+    expect(api.seek).not.toHaveBeenCalled()
+    vi.mocked(castNow).mockReturnValue(null)
   })
 })
 

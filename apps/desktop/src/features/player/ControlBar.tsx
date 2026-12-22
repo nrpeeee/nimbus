@@ -6,6 +6,7 @@ import { fmtTime } from '../../services/format'
 import type { NowPlayingInfo, PlayerSnapshot } from '../../services/types'
 import { Spinner } from '../../components/ui'
 import { isLiveType } from '../discover/useCatalog'
+import { shownSnapshot, useCast } from './cast'
 import { skip, togglePause } from './controls'
 import { PBTN, PBTN_ON, PICON, SeekBar, SkipTenIcon, VolumeControl } from './parts'
 
@@ -24,7 +25,7 @@ export function PlayerTitle({ np, className = '' }: { np: NowPlayingInfo; classN
   )
 }
 
-export function ControlBar({ s, np, fail, next, panel, onPanel, status, extra, castAvailable, castLabel, showValue }: {
+export function ControlBar({ s: local, np, fail, next, panel, onPanel, status, extra, castAvailable, castLabel, showValue }: {
   s: PlayerSnapshot
   np: NowPlayingInfo
   fail: (e: unknown) => void
@@ -40,6 +41,8 @@ export function ControlBar({ s, np, fail, next, panel, onPanel, status, extra, c
   castLabel?: string
   showValue?: boolean
 }) {
+  const casting = useCast().active
+  const s = shownSnapshot(local, casting)
   const live = isLiveNow(np, s)
   const paused = s.state === 'paused'
   const btn = (p: Exclude<PlayerPanel, null>, on = false) => `${PBTN} ${panel === p || on ? PBTN_ON : ''}`
@@ -67,7 +70,7 @@ export function ControlBar({ s, np, fail, next, panel, onPanel, status, extra, c
             </>
           )}
           <div className="ml-1 hidden sm:block">
-            <VolumeControl volume={s.volume} muted={s.muted} showValue={showValue} fail={fail} />
+            <VolumeControl volume={s.volume} muted={s.muted} max={casting ? 100 : 130} showValue={showValue} fail={fail} />
           </div>
           {live ? (
             <span className="ml-2 inline-flex items-center gap-1.5 text-xs font-medium text-live">

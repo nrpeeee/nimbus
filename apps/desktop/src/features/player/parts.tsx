@@ -1,10 +1,9 @@
 // The design's player pieces, shared by the overlay drawn over the video and the controls page.
 import { useEffect, useRef, useState, type HTMLAttributes, type ReactNode } from 'react'
 import { Volume1, Volume2, VolumeX, X } from 'lucide-react'
-import { api } from '../../services/api'
 import { fmtTime, langName, pct } from '../../services/format'
 import type { PlayerSnapshot, Track } from '../../services/types'
-import { skip } from './controls'
+import { seek, setMuted, setVolume, skip } from './controls'
 
 /** Square transport button; `on` marks a panel that is open or a mode that is active. */
 export const PBTN =
@@ -70,8 +69,8 @@ export function SeekBar({ s }: { s: PlayerSnapshot }) {
         // Handled here only: the player's own arrow-key shortcuts (10 s, volume) must not also fire from this control.
         if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') skip(s, -5000)
         else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') skip(s, 5000)
-        else if (e.key === 'Home' && dur > 0) api.seek(0).catch(() => {})
-        else if (e.key === 'End' && dur > 0) api.seek(Math.max(0, dur - 1000)).catch(() => {})
+        else if (e.key === 'Home' && dur > 0) seek(0).catch(() => {})
+        else if (e.key === 'End' && dur > 0) seek(Math.max(0, dur - 1000)).catch(() => {})
         else return
         e.preventDefault()
         e.stopPropagation()
@@ -91,7 +90,7 @@ export function SeekBar({ s }: { s: PlayerSnapshot }) {
         if (drag == null) return
         const f = frac(e.clientX)
         setDrag(null)
-        api.seek(f * dur).catch(() => {})
+        seek(f * dur).catch(() => {})
       }}
       onPointerCancel={() => setDrag(null)}
       onPointerLeave={() => setHover(null)}
@@ -116,25 +115,25 @@ export function SeekBar({ s }: { s: PlayerSnapshot }) {
   )
 }
 
-/** Mute button and volume slider (0 to 130). `showValue` adds the percentage after the slider. */
-export function VolumeControl({ volume, muted, showValue, fail }: { volume: number; muted: boolean; showValue?: boolean; fail: (e: unknown) => void }) {
+/** Mute button and volume slider (0 to `max`). `showValue` adds the percentage after the slider. */
+export function VolumeControl({ volume, muted, max = 130, showValue, fail }: { volume: number; muted: boolean; max?: number; showValue?: boolean; fail: (e: unknown) => void }) {
   const level = muted ? 0 : Math.round(volume)
-  const fill = (Math.min(130, level) / 130) * 100
+  const fill = (Math.min(max, level) / max) * 100
   const Glyph = level === 0 ? VolumeX : level < 50 ? Volume1 : Volume2
   return (
     <div className="flex items-center gap-2">
-      <button type="button" className={PBTN} onClick={() => api.setMuted(!muted).catch(fail)} aria-label={muted ? 'Unmute' : 'Mute'}>
+      <button type="button" className={PBTN} onClick={() => setMuted(!muted).catch(fail)} aria-label={muted ? 'Unmute' : 'Mute'}>
         <Glyph className="h-4 w-4" aria-hidden="true" />
       </button>
       <input
         type="range"
         min={0}
-        max={130}
+        max={max}
         step={1}
         value={Math.round(volume)}
         aria-label="Volume"
         aria-valuetext={`${Math.round(volume)}%${muted ? ', muted' : ''}`}
-        onChange={(e) => api.setVolume(Number(e.target.value)).catch(fail)}
+        onChange={(e) => setVolume(Number(e.target.value)).catch(fail)}
         style={{ background: `linear-gradient(to right, var(--color-pearl) ${fill}%, rgba(255,255,255,0.22) ${fill}%)` }}
         className="h-1 w-24 cursor-pointer appearance-none rounded-full nimbus-focus [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-pearl [&::-moz-range-thumb]:h-3 [&::-moz-range-thumb]:w-3 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-pearl"
       />

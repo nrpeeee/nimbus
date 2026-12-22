@@ -598,6 +598,11 @@ impl CastSessionHandle {
         rt.last_status = None;
     }
 
+    /// Whether the TV last said it was playing.
+    pub async fn is_playing(&self) -> bool {
+        self.runtime.lock().await.is_playing()
+    }
+
     /// Report where the TV gets to as this player session's progress.
     pub async fn set_playback(&self, playback: u64) {
         self.runtime.lock().await.playback = Some(playback);

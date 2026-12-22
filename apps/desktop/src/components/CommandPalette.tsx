@@ -2,7 +2,9 @@ import { Suspense, lazy, useEffect, useMemo, useRef, useState, type KeyboardEven
 import { useNavigate } from 'react-router-dom'
 import { api } from '../services/api'
 import { isLiveType, titleHref, typeLabel } from '../services/format'
-import type { MediaSummary, MediaType, ProviderInfo } from '../services/types'
+import type { MediaSummary, MediaType, PlayerSnapshot, ProviderInfo } from '../services/types'
+import { castNow, tvPlaying } from '../features/player/cast'
+import { stopPlayback, togglePause } from '../features/player/controls'
 import { addTitles, findTitles, matchScore } from '../services/titleIndex'
 import { usePlaybackSession } from '../app/state'
 import { useProfiles } from '../app/profiles'
@@ -176,7 +178,8 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
       list.push({ id: `set:${id}`, group: 'Settings', label: `Settings: ${label}`, icon: <Settings className={ICON} />, keywords, run: () => go(id === 'general' ? '/settings' : `/settings?tab=${id}`) })
     }
     if (playing) {
-      const paused = playState === 'paused'
+      const tv = castNow()
+      const paused = tv ? !tvPlaying(tv) : playState === 'paused'
       list.push({
         id: 'act:pause',
         group: 'Actions',
@@ -185,10 +188,10 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
         keywords: 'play pause',
         run: () => {
           onClose()
-          ;(paused ? api.resume() : api.pause()).catch(() => {})
+          ;togglePause({ state: paused ? 'paused' : 'playing' } as PlayerSnapshot).catch(() => {})
         },
       })
-      list.push({ id: 'act:stop', group: 'Actions', label: 'Stop playback', icon: <Square className={ICON} />, run: () => (onClose(), api.stop().catch(() => {})) })
+      list.push({ id: 'act:stop', group: 'Actions', label: 'Stop playback', icon: <Square className={ICON} />, run: () => (onClose(), stopPlayback().catch(() => {})) })
     }
     list.push({ id: 'act:addon', group: 'Actions', label: 'Add an extension', icon: <Puzzle className={ICON} />, keywords: 'add-on addon install manifest url provider', run: () => go('/addons') })
     if (profiles && profiles.profiles.length > 1) {

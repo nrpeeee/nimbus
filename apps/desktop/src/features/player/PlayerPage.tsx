@@ -3,7 +3,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AppWindow, Square } from 'lucide-react'
-import { api } from '../../services/api'
 import { artUrl } from '../../services/artwork'
 import { titleHref } from '../../services/format'
 import { usePlayer } from '../../app/state'
@@ -17,6 +16,7 @@ import { NetMeter } from './NetMeter'
 import { QualityPicker } from './QualityPicker'
 import { CastPicker } from './CastPicker'
 import { castAvailable, useCast } from './cast'
+import { stopPlayback } from './controls'
 import { EpisodesPanel, InfoPanel, TracksPanel } from './panels'
 import { ControlBar, type PlayerPanel } from './ControlBar'
 import { pill } from './parts'
@@ -107,7 +107,7 @@ export function PlayerPage() {
           extra={
             <button
               type="button"
-              onClick={() => api.stop().catch(fail)}
+              onClick={() => stopPlayback().catch(fail)}
               className={`${BTN_DANGER_GLASS_SM} ml-1`}
             >
               <Square className="h-4 w-4 fill-current" aria-hidden="true" /> Stop
