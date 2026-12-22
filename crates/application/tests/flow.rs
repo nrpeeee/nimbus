@@ -393,6 +393,34 @@ async fn a_newer_choice_does_not_wait_for_a_torrent_without_peers() {
 }
 
 #[tokio::test]
+async fn stop_while_the_player_is_opening_a_source_leaves_nothing_playing() {
+    let (core, fake, good, _hanging) = with_a_hanging_server().await;
+    fake.prepare_ms.store(600, std::sync::atomic::Ordering::SeqCst);
+    let (c, id) = (core.clone(), good.iter().find(|s| !is_torrent(s)).unwrap().id.clone());
+    let starting = tokio::spawn(async move { c.play(&id, false).await });
+    eventually(|| async { core.player_view().now_playing.is_some() }).await;
+    core.stop().await.unwrap();
+    starting.await.unwrap().unwrap();
+    assert_eq!(fake.prepared.lock().unwrap().len(), 1, "the player did get the source, after Stop");
+    let view = core.player_view();
+    assert!(view.now_playing.is_none());
+    assert_eq!(view.snapshot.state, PlaybackState::Idle, "and was stopped again");
+}
+
+#[tokio::test]
+async fn stop_cleans_up_even_when_the_player_reports_an_error() {
+    let (core, fake, good, _hanging) = with_a_hanging_server().await;
+    let torrents = std::sync::Arc::new(NoPeers::default());
+    core.set_torrent_backend(torrents.clone());
+    core.play(&good.iter().find(|s| !is_torrent(s)).unwrap().id, false).await.unwrap();
+    torrents.closed.store(false, std::sync::atomic::Ordering::SeqCst);
+    fake.stop_fails.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(core.stop().await.is_err(), "the error is still reported");
+    assert!(core.player_view().now_playing.is_none());
+    assert!(torrents.closed.load(std::sync::atomic::Ordering::SeqCst), "torrents are closed too");
+}
+
+#[tokio::test]
 async fn player_events_are_handled_while_a_retry_is_under_way() {
     let (core, fake, ..) = dropped_connection().await;
     // The retry is in its pause. What the player says meanwhile reaches the screen, and progress is saved.

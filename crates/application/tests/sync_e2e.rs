@@ -247,7 +247,13 @@ async fn an_upgraded_install_works_offline_then_syncs() {
     let holder = std::sync::Arc::new(std::sync::Mutex::new(None));
     let h2 = holder.clone();
     let old = AppCore::start(&dir, move |sink| {
-        let p = Arc::new(FakePlayer { sink, prepared: Default::default(), snap: Default::default() });
+        let p = Arc::new(FakePlayer {
+            sink,
+            prepared: Default::default(),
+            snap: Default::default(),
+            prepare_ms: Default::default(),
+            stop_fails: Default::default(),
+        });
         *h2.lock().unwrap() = Some(p.clone());
         p
     })

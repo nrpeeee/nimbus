@@ -228,8 +228,16 @@ impl AppCore {
         if r.is_err() && self.is_current_request(generation) {
             // That choice didn't start and nothing newer came in, so what was playing carries on: it is the current
             // request again, or it would no longer be retried or switched when it runs into trouble.
-            if let Some(n) = self.now_playing.lock().as_mut() {
-                n.generation = generation;
+            let nothing_playing = match self.now_playing.lock().as_mut() {
+                Some(n) => {
+                    n.generation = generation;
+                    false
+                }
+                None => true,
+            };
+            // Stopped (or ended) while this was starting: that left the torrent to whatever would play next.
+            if nothing_playing {
+                self.close_torrent().await;
             }
         }
         r
@@ -485,6 +493,13 @@ impl AppCore {
             self.close_torrent().await;
             return Err(e.into());
         }
+        // Stop, or a newer choice, can also come in while the player is opening (seconds, on a slow server). Stop has
+        // then told the player already, perhaps before it had this source, so take it back.
+        if !self.is_current_request(generation) {
+            tracing::info!("play: a newer request came in while the player was opening this one; stopping it");
+            self.stop_player().await?;
+            return Ok(self.player_view());
+        }
         // The player has the new source: whatever streamed before is done with.
         if is_torrent {
             if let Some(b) = self.torrent_backend() {
@@ -643,17 +658,36 @@ impl AppCore {
 
     pub async fn stop(&self) -> AppResult<()> {
         // A source still starting shouldn't begin playing after this.
-        self.new_play_request();
+        let generation = self.new_play_request();
         self.flush_progress(false).await;
-        let player = self.player.clone();
-        tokio::task::spawn_blocking(move || player.stop()).await.map_err(|e| AppError::new(ErrorCode::Player, e.to_string()))??;
+        // Cleared before the player is told, which can take a while: something picked meanwhile must not be cleared.
         {
             let mut np = self.now_playing.lock();
             *np = None;
         }
-        self.presence_sync(Some(PlaybackState::Idle), true).await;
+        let stopped = self.tell_player_to_stop().await;
+        // The rest happens even if the player failed to stop, or the app would go on showing (and downloading) it.
+        if self.is_current_request(generation) {
+            self.presence_sync(Some(PlaybackState::Idle), true).await;
+            self.close_torrent().await;
+        }
+        stopped
+    }
+
+    async fn tell_player_to_stop(&self) -> AppResult<()> {
+        let player = self.player.clone();
+        Ok(tokio::task::spawn_blocking(move || player.stop()).await.map_err(|e| AppError::new(ErrorCode::Player, e.to_string()))??)
+    }
+
+    /// Stop what this play request handed to the player. Only while holding `play_lock`, so it can't be anyone else's.
+    async fn stop_player(&self) -> AppResult<()> {
+        {
+            let mut np = self.now_playing.lock();
+            *np = None;
+        }
+        let stopped = self.tell_player_to_stop().await;
         self.close_torrent().await;
-        Ok(())
+        stopped
     }
 
     pub fn pause(&self) -> AppResult<()> {

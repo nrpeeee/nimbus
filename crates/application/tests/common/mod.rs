@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 use nimbus_playback::{EventSink, MediaSource, PlaybackState, Player, PlayerError, PlayerEvent, PlayerSnapshot};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Records what the application asks of it; tests drive events through `sink`.
@@ -7,6 +8,10 @@ pub struct FakePlayer {
     pub sink: EventSink,
     pub prepared: Mutex<Vec<MediaSource>>,
     pub snap: Mutex<PlayerSnapshot>,
+    /// How long `prepare` takes, like a player opening a slow stream.
+    pub prepare_ms: AtomicU64,
+    /// Make `stop` stop, but report an error.
+    pub stop_fails: AtomicBool,
 }
 
 impl FakePlayer {
@@ -25,6 +30,7 @@ impl FakePlayer {
 
 impl Player for FakePlayer {
     fn prepare(&self, source: MediaSource) -> Result<(), PlayerError> {
+        std::thread::sleep(std::time::Duration::from_millis(self.prepare_ms.load(Ordering::SeqCst)));
         self.prepared.lock().unwrap().push(source);
         self.snap.lock().unwrap().state = PlaybackState::Playing;
         Ok(())
@@ -55,7 +61,7 @@ impl Player for FakePlayer {
     }
     fn stop(&self) -> Result<(), PlayerError> {
         self.snap.lock().unwrap().state = PlaybackState::Idle;
-        Ok(())
+        if self.stop_fails.load(Ordering::SeqCst) { Err(PlayerError::Command("stop".into())) } else { Ok(()) }
     }
     fn snapshot(&self) -> PlayerSnapshot {
         self.snap.lock().unwrap().clone()
@@ -66,7 +72,13 @@ pub async fn core_with_fake() -> (Arc<nimbus_application::AppCore>, Arc<FakePlay
     let holder: Arc<Mutex<Option<Arc<FakePlayer>>>> = Arc::new(Mutex::new(None));
     let h2 = holder.clone();
     let core = nimbus_application::AppCore::start_in_memory(move |sink| {
-        let p = Arc::new(FakePlayer { sink, prepared: Mutex::new(vec![]), snap: Mutex::new(PlayerSnapshot::default()) });
+        let p = Arc::new(FakePlayer {
+            sink,
+            prepared: Mutex::new(vec![]),
+            snap: Mutex::new(PlayerSnapshot::default()),
+            prepare_ms: AtomicU64::new(0),
+            stop_fails: AtomicBool::new(false),
+        });
         *h2.lock().unwrap() = Some(p.clone());
         p
     })
