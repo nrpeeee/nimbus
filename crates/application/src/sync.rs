@@ -157,6 +157,8 @@ pub(crate) struct SyncRuntime {
     last_error: Option<String>,
     login: Option<(LoginView, tokio::task::AbortHandle)>,
     engine: bool,
+    /// Sync was (re)started while the engine was already running: it shouldn't sit out an earlier failure's delay.
+    restart: bool,
     /// The last sign-in was refused because it continued a session that was signed out from another device: the next
     /// browser sign-in asks the identity provider for the password instead of reusing the browser's session.
     ask_password: bool,
@@ -175,6 +177,7 @@ impl Default for SyncRuntime {
             last_error: None,
             login: None,
             engine: false,
+            restart: false,
             ask_password: false,
             config_refreshed: false,
         }
@@ -593,6 +596,7 @@ impl AppCore {
         {
             let mut rt = self.rt();
             if rt.engine {
+                rt.restart = true;
                 self.sync_poke();
                 return;
             }
@@ -605,9 +609,8 @@ impl AppCore {
             // A cycle that ends the engine while still signed in must not restart it at once, or it would spin.
             let mut stopped_while_signed_in = false;
             loop {
-                tokio::select! {
-                    _ = tokio::time::sleep(delay) => {}
-                    _ = core.sync_wake.notified() => tokio::time::sleep(DEBOUNCE).await,
+                if core.wait_for_next_cycle(delay, failures > 0).await {
+                    failures = 0;
                 }
                 if !core.sync_prefs().await.map(|p| p.signed_in).unwrap_or(false) {
                     break;
@@ -634,6 +637,25 @@ impl AppCore {
                 core.start_sync_engine();
             }
         });
+    }
+
+    /// Wait until the next cycle is due: after `delay`, or shortly after a local change. While backing off after a
+    /// failure, changes don't cut the delay short. `true`: sync was restarted, so earlier failures no longer count.
+    async fn wait_for_next_cycle(&self, delay: Duration, backing_off: bool) -> bool {
+        let due = tokio::time::sleep(delay);
+        tokio::pin!(due);
+        loop {
+            tokio::select! {
+                () = &mut due => return false,
+                () = self.sync_wake.notified() => {
+                    let restarted = std::mem::take(&mut self.rt().restart);
+                    if restarted || !backing_off {
+                        tokio::time::sleep(DEBOUNCE).await;
+                        return restarted;
+                    }
+                }
+            }
+        }
     }
 
     /// Sync now and wait for the result.
@@ -1103,6 +1125,20 @@ fn build_ops(s: &Store, entries: &[OutboxEntry], profile: Option<&str>, profiles
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_local_change_does_not_cut_a_retry_delay_short() {
+        let core = crate::profiles::tests::core().await;
+        let delay = Duration::from_millis(400);
+        core.sync_poke();
+        let began = std::time::Instant::now();
+        assert!(!core.wait_for_next_cycle(delay, true).await);
+        assert!(began.elapsed() >= delay);
+        // Signing in again does.
+        core.rt().restart = true;
+        core.sync_poke();
+        assert!(core.wait_for_next_cycle(Duration::from_secs(600), true).await);
+    }
 
     #[test]
     fn a_long_or_multi_line_episode_title_does_not_cost_the_progress() {

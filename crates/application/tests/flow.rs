@@ -708,3 +708,21 @@ async fn quick_skips_add_up_before_the_player_catches_up() {
     core.seek_by(-500_000).unwrap();
     assert_eq!(headed(), 0);
 }
+
+#[tokio::test]
+async fn a_checkpoint_while_playing_does_not_make_every_screen_reload() {
+    use nimbus_application::AppEvent;
+    let (core, fake, good, _hanging) = with_a_hanging_server().await;
+    core.play(&good.iter().find(|s| !is_torrent(s)).unwrap().id, false).await.unwrap();
+    let mut events = core.subscribe();
+    let mut next_save = async || loop {
+        let e = tokio::time::timeout(SOON, events.recv()).await.expect("saved").unwrap();
+        if matches!(e, AppEvent::LibraryChanged | AppEvent::ProgressChanged) {
+            return e;
+        }
+    };
+    fake.emit(PlayerEvent::Position { position_ms: 20_000, duration_ms: 90_000 });
+    assert!(matches!(next_save().await, AppEvent::ProgressChanged));
+    fake.emit(PlayerEvent::StateChanged { state: PlaybackState::Paused });
+    assert!(matches!(next_save().await, AppEvent::LibraryChanged));
+}

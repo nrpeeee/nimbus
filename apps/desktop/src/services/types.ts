@@ -311,6 +311,7 @@ export type PlayerEvent =
 export type AppEvent =
   | { kind: 'player'; event: PlayerEvent }
   | { kind: 'libraryChanged' }
+  | { kind: 'progressChanged' }
   | { kind: 'homeChanged' }
   | { kind: 'providersChanged' }
   | { kind: 'settingsChanged' }

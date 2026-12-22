@@ -106,7 +106,7 @@ export function LibraryPage() {
       () => toast('ok', ok),
       (e) => toast('error', (e as { message?: string })?.message ?? 'That did not work'),
     )
-  useAppEvents((e) => e.kind === 'libraryChanged' && lib.reload())
+  useAppEvents((e) => (e.kind === 'libraryChanged' || e.kind === 'progressChanged') && lib.reload())
   // Correcting a saved position: which row is being edited, and what was typed.
   const [fixing, setFixing] = useState<string | null>(null)
   const [fixText, setFixText] = useState('')

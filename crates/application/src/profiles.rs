@@ -269,6 +269,20 @@ fn open_store_at(path: &std::path::Path) -> AppResult<Arc<Mutex<Store>>> {
     Ok(Arc::new(Mutex::new(Store::open_profile(path)?)))
 }
 
+/// Open connections to extra profiles' databases, by profile id.
+pub(crate) type ProfileStores = Arc<Mutex<std::collections::HashMap<String, Arc<Mutex<Store>>>>>;
+
+/// The open connection for `id`, or a new one.
+fn cached_store(stores: &ProfileStores, id: &str, path: &std::path::Path) -> AppResult<Arc<Mutex<Store>>> {
+    let mut stores = stores.lock();
+    if let Some(store) = stores.get(id) {
+        return Ok(store.clone());
+    }
+    let store = open_store_at(path)?;
+    stores.insert(id.to_owned(), store.clone());
+    Ok(store)
+}
+
 fn valid_pin(pin: &str) -> bool {
     (4..=8).contains(&pin.len()) && pin.bytes().all(|b| b.is_ascii_digit())
 }
@@ -353,13 +367,16 @@ impl AppCore {
     }
 
     fn open_profile_store(&self, id: &str) -> AppResult<Arc<Mutex<Store>>> {
-        open_store_at(&self.profile_path(id)?)
+        cached_store(&self.profile_stores, id, &self.profile_path(id)?)
     }
 
     /// [`Self::open_profile_store`] on the blocking pool, for use from async code (it touches the disk and migrates).
     async fn open_profile_store_blocking(&self, id: &str) -> AppResult<Arc<Mutex<Store>>> {
         let path = self.profile_path(id)?;
-        tokio::task::spawn_blocking(move || open_store_at(&path)).await.map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))?
+        let (stores, id) = (self.profile_stores.clone(), id.to_owned());
+        tokio::task::spawn_blocking(move || cached_store(&stores, &id, &path))
+            .await
+            .map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))?
     }
 
     /// `extra_profile_ids` without touching the database on the async worker.
@@ -436,6 +453,8 @@ impl AppCore {
 
     async fn remove_profile_files(&self, id: &str) {
         let Ok(path) = self.profile_path(id) else { return };
+        // Closed first: an open database can't be deleted.
+        self.profile_stores.lock().remove(id);
         let _ = tokio::task::spawn_blocking(move || {
             for suffix in ["", "-wal", "-shm"] {
                 let mut p = path.clone().into_os_string();

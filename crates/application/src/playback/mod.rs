@@ -114,6 +114,8 @@ pub(crate) struct NowPlaying {
     pub binge_group: Option<String>,
     pub next_video: Option<NextVideo>,
     pub throttle: ProgressThrottle,
+    /// The TV last reported being paused (it says so every couple of seconds).
+    pub cast_paused: bool,
     pub position_ms: i64,
     pub duration_ms: i64,
     /// The play request this belongs to (see `AppCore::play_generation`).
@@ -472,6 +474,7 @@ impl AppCore {
             binge_group: ranked.stream.binge_group.clone(),
             next_video,
             throttle: ProgressThrottle::new(PROGRESS_INTERVAL),
+            cast_paused: false,
             position_ms: start_ms.unwrap_or(0),
             duration_ms: 0,
             generation,
@@ -609,30 +612,29 @@ impl AppCore {
     /// dropped. The length known from playing it here is kept; the TV's is for when there is none (a stream being
     /// converted for the TV doesn't know its own).
     pub async fn cast_progress(&self, playback: u64, position_ms: i64, duration_ms: i64, state: crate::CastPlayback) {
-        let save = self
-            .now_playing
-            .lock()
-            .as_mut()
-            .filter(|n| n.session == playback)
-            .map(|n| {
-                if n.duration_ms <= 0 {
-                    n.duration_ms = duration_ms;
+        let save = self.now_playing.lock().as_mut().filter(|n| n.session == playback).and_then(|n| {
+            if n.duration_ms <= 0 {
+                n.duration_ms = duration_ms;
+            }
+            if state == crate::CastPlayback::Finished {
+                // A converted stream that broke off also reads as finished: only near the end is it the end.
+                let ended = n.position_ms >= n.duration_ms - n.duration_ms / 10;
+                if ended {
+                    n.position_ms = n.duration_ms;
                 }
-                if state == crate::CastPlayback::Finished {
-                    // A converted stream that broke off also reads as finished: only near the end is it the end.
-                    let ended = n.position_ms >= n.duration_ms - n.duration_ms / 10;
-                    if ended {
-                        n.position_ms = n.duration_ms;
-                    }
-                    return true;
-                }
-                n.position_ms = position_ms;
-                let due = n.throttle.on_position(position_ms, n.duration_ms, Instant::now());
-                due || state == crate::CastPlayback::Paused
-            })
-            .unwrap_or(false);
-        if save {
-            self.flush_progress(false).await;
+                return Some(true);
+            }
+            n.position_ms = position_ms;
+            let due = n.throttle.on_position(position_ms, n.duration_ms, Instant::now());
+            let paused = state == crate::CastPlayback::Paused;
+            let just_paused = paused && !n.cast_paused;
+            n.cast_paused = paused;
+            (due || just_paused).then_some(just_paused)
+        });
+        match save {
+            Some(true) => self.flush_progress(false).await,
+            Some(false) => self.checkpoint_progress().await,
+            None => {}
         }
     }
 
@@ -689,8 +691,25 @@ impl AppCore {
         PlayerView { snapshot: self.player.snapshot(), now_playing }
     }
 
-    /// Persist the current position. `ended` marks the item finished.
+    /// Persist the position where playback paused, stopped or ended: screens reload and it syncs at once. `ended`
+    /// marks the item finished.
     pub(crate) async fn flush_progress(&self, ended: bool) {
+        if self.save_progress(ended).await {
+            self.emit(AppEvent::LibraryChanged);
+            self.sync_poke();
+        }
+    }
+
+    /// Persist the position while playing, against a crash or a power cut. It happens every few seconds, so it doesn't
+    /// start a sync (the regular one picks it up) or make every screen reload.
+    pub(crate) async fn checkpoint_progress(&self) {
+        if self.save_progress(false).await {
+            self.emit(AppEvent::ProgressChanged);
+        }
+    }
+
+    /// Whether anything was saved.
+    async fn save_progress(&self, ended: bool) -> bool {
         let job = self.now_playing.lock().as_mut().and_then(|n| {
             // A link or magnet pasted into the palette isn't a title: nothing of it goes into the library or history.
             if n.target.id.namespace() == DIRECT_NAMESPACE {
@@ -711,13 +730,11 @@ impl AppCore {
         if let Some((summary, vid, vtitle, pos, dur)) = job {
             let watched_percent = self.settings().await.map_or(nimbus_domain::DEFAULT_WATCHED_PERCENT, |s| s.watched_percent);
             match self.pdb(move |s| s.save_progress_at(&summary, &vid, vtitle.as_deref(), pos, dur, watched_percent)).await {
-                Ok(_) => {
-                    self.emit(AppEvent::LibraryChanged);
-                    self.sync_poke();
-                }
+                Ok(_) => return true,
                 Err(e) => tracing::warn!("progress not saved: {e}"),
             }
         }
+        false
     }
 
     pub async fn stop(&self) -> AppResult<()> {

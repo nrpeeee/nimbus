@@ -126,7 +126,7 @@ async fn handle_event(core: &Arc<AppCore>, session: u64, ev: PlayerEvent) {
                 })
                 .unwrap_or(false);
             if save {
-                core.flush_progress(false).await;
+                core.checkpoint_progress().await;
             }
         }
         PlayerEvent::StateChanged { state: PlaybackState::Paused } => core.flush_progress(false).await,

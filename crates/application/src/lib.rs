@@ -64,6 +64,8 @@ pub enum AppEvent {
         event: PlayerEvent,
     },
     LibraryChanged,
+    /// The position in what is playing was saved; nothing else about the library changed.
+    ProgressChanged,
     /// Home's rows have newer (or no longer reachable) content than what was returned.
     HomeChanged,
     ProvidersChanged,
@@ -106,6 +108,8 @@ pub struct AppCore {
     pub(crate) policy: SharedPolicy,
     pub(crate) http: SafeHttpClient,
     pub(crate) providers: RwLock<Vec<Installed>>,
+    /// Extra profiles' databases opened so far, so each is opened (and migrated) once.
+    pub(crate) profile_stores: profiles::ProfileStores,
     /// Home catalogs being fetched behind what is on screen.
     pub(crate) home_fetches: Arc<catalog::HomeFetches>,
     pub(crate) player: Arc<dyn Player>,
@@ -200,6 +204,7 @@ impl AppCore {
             policy,
             http,
             providers: RwLock::new(Vec::new()),
+            profile_stores: Default::default(),
             home_fetches: Default::default(),
             player,
             events,
