@@ -451,6 +451,103 @@ async fn late_events_from_the_previous_title_do_not_touch_the_next_one() {
     eventually(|| async { core.library().await.unwrap().history.len() == 1 }).await;
 }
 
+/// A film with subtitles in several languages, for a player that takes them while playing.
+async fn film_with_subtitles() -> (std::sync::Arc<nimbus_application::AppCore>, std::sync::Arc<FakePlayer>, String) {
+    let (core, fake, sources, _hanging) = with_a_hanging_server().await;
+    fake.subtitles_later.store(true, std::sync::atomic::Ordering::SeqCst);
+    let id = sources.iter().find(|s| s.stream.subtitles.len() == 2 && !is_torrent(s)).unwrap().id.clone();
+    let mut settings = core.settings().await.unwrap();
+    settings.subtitle_languages = vec!["es".into(), "en".into()];
+    core.set_settings(settings).await.unwrap();
+    (core, fake, id)
+}
+
+#[tokio::test]
+async fn subtitles_follow_as_files_with_the_preferred_language_first() {
+    let (core, fake, id) = film_with_subtitles().await;
+    core.play(&id, false).await.unwrap();
+    let source = fake.prepared.lock().unwrap()[0].clone();
+    assert!(source.subtitles.is_empty(), "the video didn't wait for them");
+    eventually_within(5, || async { fake.subtitles.lock().unwrap().len() == 3 }).await;
+    let subs = fake.subtitles.lock().unwrap().clone();
+    let order: Vec<_> = subs.iter().map(|s| (s.lang.as_str(), s.select)).collect();
+    assert_eq!(order, [("spa", true), ("eng", true), ("fre", false)]);
+    assert!(subs.iter().all(|s| s.session == source.session));
+    assert!(std::fs::read_to_string(&subs[0].path).unwrap().starts_with("WEBVTT"));
+}
+
+/// An add-on with one film that needs a login, and two subtitles: Spanish, which only arrives once `release` is
+/// notified, and English. Keeps the head of every request it got.
+async fn addon_with_a_slow_subtitle(
+    release: std::sync::Arc<tokio::sync::Notify>,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let heads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (b, h) = (base.clone(), heads.clone());
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let (base, heads, release) = (b.clone(), h.clone(), release.clone());
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                let path = head.split(' ').nth(1).unwrap_or_default().to_owned();
+                heads.lock().unwrap().push(head);
+                let body = if path.starts_with("/manifest.json") {
+                    r#"{"id":"slow","name":"Slow","version":"1.0.0","resources":["meta","stream"],"types":["movie"],"idPrefixes":["nmock"],"catalogs":[]}"#.to_owned()
+                } else if path.starts_with("/meta/") {
+                    r#"{"meta":{"id":"nmock:1","type":"movie","name":"Film"}}"#.to_owned()
+                } else if path.starts_with("/stream/") {
+                    format!(
+                        r#"{{"streams":[{{"url":"{base}/film.mp4","name":"Film","behaviorHints":{{"notWebReady":true,"proxyHeaders":{{"request":{{"Authorization":"Bearer secret"}}}}}},
+                        "subtitles":[{{"id":"es","url":"{base}/es.srt","lang":"spa"}},{{"id":"en","url":"{base}/en.srt","lang":"eng"}}]}}]}}"#
+                    )
+                } else {
+                    if path == "/es.srt" {
+                        release.notified().await;
+                    }
+                    "1\n00:00:01,000 --> 00:00:02,000\nHi\n".to_owned()
+                };
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(answer.as_bytes()).await;
+            });
+        }
+    });
+    (base, heads)
+}
+
+#[tokio::test]
+async fn a_dead_subtitle_host_holds_nothing_up_gets_no_login_and_cannot_undo_the_users_choice() {
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let (base, heads) = addon_with_a_slow_subtitle(release.clone()).await;
+    let (core, fake) = core_with_fake().await;
+    fake.subtitles_later.store(true, std::sync::atomic::Ordering::SeqCst);
+    core.approve_host(base.trim_start_matches("http://")).await.unwrap();
+    core.install_provider(&format!("{base}/manifest.json")).await.unwrap();
+    let mut settings = core.settings().await.unwrap();
+    settings.subtitle_languages = vec!["es".into(), "en".into()];
+    core.set_settings(settings).await.unwrap();
+    let id = MediaId::new("nmock", "1").unwrap();
+    let sv = core.streams(PlayableRef { media_type: MediaType::Movie, id, video_id: None }).await.unwrap();
+
+    tokio::time::timeout(SOON, core.play(&sv.streams[0].id, false)).await.expect("doesn't wait for the subtitle").unwrap();
+    assert_eq!(fake.prepared.lock().unwrap().len(), 1);
+    core.select_subtitle_track(None).unwrap(); // the user wants none
+    release.notify_one();
+    eventually_within(5, || async { fake.subtitles.lock().unwrap().len() == 2 }).await;
+    assert!(fake.subtitles.lock().unwrap().iter().all(|s| !s.select), "added to the list, but not turned on");
+
+    let heads = heads.lock().unwrap();
+    let asked = |path: &str| heads.iter().filter(|h| h.starts_with(&format!("get {path} "))).cloned().collect::<Vec<_>>();
+    assert!(asked("/film.mp4").iter().any(|h| h.contains("authorization: bearer secret")), "the video gets its login");
+    assert!(asked("/es.srt").iter().chain(&asked("/en.srt")).all(|h| !h.contains("authorization")), "the subtitles don't");
+}
+
 #[tokio::test]
 async fn player_events_are_handled_while_a_retry_is_under_way() {
     let (core, fake, ..) = dropped_connection().await;

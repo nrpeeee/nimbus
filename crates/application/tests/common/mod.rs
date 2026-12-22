@@ -10,6 +10,9 @@ pub struct FakePlayer {
     pub snap: Mutex<PlayerSnapshot>,
     /// How long `prepare` takes, like a player opening a slow stream.
     pub prepare_ms: AtomicU64,
+    /// Take subtitles while playing, like mpv, instead of with the source.
+    pub subtitles_later: AtomicBool,
+    pub subtitles: Mutex<Vec<nimbus_playback::SubtitleFile>>,
     /// Make `stop` stop, but report an error.
     pub stop_fails: AtomicBool,
 }
@@ -55,6 +58,13 @@ impl Player for FakePlayer {
     fn select_subtitle_track(&self, _: Option<i64>) -> Result<(), PlayerError> {
         Ok(())
     }
+    fn adds_subtitles_while_playing(&self) -> bool {
+        self.subtitles_later.load(Ordering::SeqCst)
+    }
+    fn add_subtitle(&self, s: nimbus_playback::SubtitleFile) -> Result<(), PlayerError> {
+        self.subtitles.lock().unwrap().push(s);
+        Ok(())
+    }
     fn set_subtitle_delay(&self, _: i64) -> Result<(), PlayerError> {
         Ok(())
     }
@@ -82,6 +92,8 @@ pub async fn core_with_fake() -> (Arc<nimbus_application::AppCore>, Arc<FakePlay
             prepared: Mutex::new(vec![]),
             snap: Mutex::new(PlayerSnapshot::default()),
             prepare_ms: AtomicU64::new(0),
+            subtitles_later: AtomicBool::new(false),
+            subtitles: Mutex::new(vec![]),
             stop_fails: AtomicBool::new(false),
         });
         *h2.lock().unwrap() = Some(p.clone());

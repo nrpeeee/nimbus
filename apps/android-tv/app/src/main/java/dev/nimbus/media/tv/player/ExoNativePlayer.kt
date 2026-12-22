@@ -1,5 +1,6 @@
 package dev.nimbus.media.tv.player
 
+import dev.nimbus.ffi.AddonSubtitleFile
 import dev.nimbus.ffi.PlayerProperty
 import android.content.Context
 import android.net.Uri
@@ -15,6 +16,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -132,9 +134,14 @@ class ExoNativePlayer(context: Context) : TvPlayer {
                 .setConnectTimeoutMs(timeoutMs)
                 .setReadTimeoutMs(timeoutMs)
                 .setUserAgent(headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: defaultUserAgent)
-                .setDefaultRequestProperties(headers.filterKeys { !it.equals("User-Agent", true) })
+            // The video's headers can hold a login, which its subtitles' hosts must not get.
+            val videoHeaders = headers.filterKeys { !it.equals("User-Agent", true) }
+            val subtitleUris = src.subtitles.mapTo(HashSet()) { Uri.parse(it.url) }
+            val source = ResolvingDataSource.Factory(http) { spec ->
+                if (spec.uri in subtitleUris) spec else spec.withAdditionalHeaders(videoHeaders)
+            }
             p.setMediaSource(
-                DefaultMediaSourceFactory(http).createMediaSource(mediaItem(src)),
+                DefaultMediaSourceFactory(source).createMediaSource(mediaItem(src)),
                 src.startMs ?: 0L,
             )
             p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
@@ -229,6 +236,9 @@ class ExoNativePlayer(context: Context) : TvPlayer {
     override fun setAudioDelay(delayMs: Long) {}
     override fun setProperties(properties: List<PlayerProperty>) {}
     override fun addSubtitleFile(path: String) {}
+    /** Media3 has to know every subtitle when it opens the video, so they come with the source. */
+    override fun addsSubtitlesWhilePlaying() = false
+    override fun addSubtitle(subtitle: AddonSubtitleFile) {}
 
     override fun stop() {
         prepareGen.incrementAndGet()

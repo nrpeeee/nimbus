@@ -694,6 +694,12 @@ internal interface UniffiCallbackInterfaceNativePlayerMethod11 : com.sun.jna.Cal
     fun callback(`uniffiHandle`: Long,`path`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceNativePlayerMethod12 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceNativePlayerMethod13 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`subtitle`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceNativePlayerMethod14 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceNativeSecretsMethod0 : com.sun.jna.Callback {
@@ -721,7 +727,7 @@ internal open class UniffiVTableCallbackInterfaceEventListener(
     }
 
 }
-@Structure.FieldOrder("prepare", "play", "pause", "seek", "selectAudioTrack", "selectSubtitleTrack", "setSubtitleDelay", "setVolume", "setMuted", "setAudioDelay", "setProperties", "addSubtitleFile", "stop", "uniffiFree")
+@Structure.FieldOrder("prepare", "play", "pause", "seek", "selectAudioTrack", "selectSubtitleTrack", "setSubtitleDelay", "setVolume", "setMuted", "setAudioDelay", "setProperties", "addSubtitleFile", "addsSubtitlesWhilePlaying", "addSubtitle", "stop", "uniffiFree")
 internal open class UniffiVTableCallbackInterfaceNativePlayer(
     @JvmField internal var `prepare`: UniffiCallbackInterfaceNativePlayerMethod0? = null,
     @JvmField internal var `play`: UniffiCallbackInterfaceNativePlayerMethod1? = null,
@@ -735,7 +741,9 @@ internal open class UniffiVTableCallbackInterfaceNativePlayer(
     @JvmField internal var `setAudioDelay`: UniffiCallbackInterfaceNativePlayerMethod9? = null,
     @JvmField internal var `setProperties`: UniffiCallbackInterfaceNativePlayerMethod10? = null,
     @JvmField internal var `addSubtitleFile`: UniffiCallbackInterfaceNativePlayerMethod11? = null,
-    @JvmField internal var `stop`: UniffiCallbackInterfaceNativePlayerMethod12? = null,
+    @JvmField internal var `addsSubtitlesWhilePlaying`: UniffiCallbackInterfaceNativePlayerMethod12? = null,
+    @JvmField internal var `addSubtitle`: UniffiCallbackInterfaceNativePlayerMethod13? = null,
+    @JvmField internal var `stop`: UniffiCallbackInterfaceNativePlayerMethod14? = null,
     @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
 ) : Structure() {
     class UniffiByValue(
@@ -751,9 +759,11 @@ internal open class UniffiVTableCallbackInterfaceNativePlayer(
         `setAudioDelay`: UniffiCallbackInterfaceNativePlayerMethod9? = null,
         `setProperties`: UniffiCallbackInterfaceNativePlayerMethod10? = null,
         `addSubtitleFile`: UniffiCallbackInterfaceNativePlayerMethod11? = null,
-        `stop`: UniffiCallbackInterfaceNativePlayerMethod12? = null,
+        `addsSubtitlesWhilePlaying`: UniffiCallbackInterfaceNativePlayerMethod12? = null,
+        `addSubtitle`: UniffiCallbackInterfaceNativePlayerMethod13? = null,
+        `stop`: UniffiCallbackInterfaceNativePlayerMethod14? = null,
         `uniffiFree`: UniffiCallbackInterfaceFree? = null,
-    ): UniffiVTableCallbackInterfaceNativePlayer(`prepare`,`play`,`pause`,`seek`,`selectAudioTrack`,`selectSubtitleTrack`,`setSubtitleDelay`,`setVolume`,`setMuted`,`setAudioDelay`,`setProperties`,`addSubtitleFile`,`stop`,`uniffiFree`,), Structure.ByValue
+    ): UniffiVTableCallbackInterfaceNativePlayer(`prepare`,`play`,`pause`,`seek`,`selectAudioTrack`,`selectSubtitleTrack`,`setSubtitleDelay`,`setVolume`,`setMuted`,`setAudioDelay`,`setProperties`,`addSubtitleFile`,`addsSubtitlesWhilePlaying`,`addSubtitle`,`stop`,`uniffiFree`,), Structure.ByValue
 
    internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceNativePlayer) {
         `prepare` = other.`prepare`
@@ -768,6 +778,8 @@ internal open class UniffiVTableCallbackInterfaceNativePlayer(
         `setAudioDelay` = other.`setAudioDelay`
         `setProperties` = other.`setProperties`
         `addSubtitleFile` = other.`addSubtitleFile`
+        `addsSubtitlesWhilePlaying` = other.`addsSubtitlesWhilePlaying`
+        `addSubtitle` = other.`addSubtitle`
         `stop` = other.`stop`
         `uniffiFree` = other.`uniffiFree`
     }
@@ -795,6 +807,10 @@ internal open class UniffiVTableCallbackInterfaceNativeSecrets(
     }
 
 }
+
+
+
+
 
 
 
@@ -947,6 +963,10 @@ fun uniffi_nimbus_ffi_checksum_method_nativeplayer_set_properties(
 ): Short
 fun uniffi_nimbus_ffi_checksum_method_nativeplayer_add_subtitle_file(
 ): Short
+fun uniffi_nimbus_ffi_checksum_method_nativeplayer_adds_subtitles_while_playing(
+): Short
+fun uniffi_nimbus_ffi_checksum_method_nativeplayer_add_subtitle(
+): Short
 fun uniffi_nimbus_ffi_checksum_method_nativeplayer_stop(
 ): Short
 fun uniffi_nimbus_ffi_checksum_method_nativesecrets_get(
@@ -1052,6 +1072,10 @@ fun uniffi_nimbus_ffi_fn_method_nativeplayer_set_audio_delay(`ptr`: Pointer,`del
 fun uniffi_nimbus_ffi_fn_method_nativeplayer_set_properties(`ptr`: Pointer,`properties`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_nimbus_ffi_fn_method_nativeplayer_add_subtitle_file(`ptr`: Pointer,`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_nimbus_ffi_fn_method_nativeplayer_adds_subtitles_while_playing(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
+fun uniffi_nimbus_ffi_fn_method_nativeplayer_add_subtitle(`ptr`: Pointer,`subtitle`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_nimbus_ffi_fn_method_nativeplayer_stop(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
@@ -1244,7 +1268,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_nimbus_ffi_checksum_method_nativeplayer_add_subtitle_file() != 50828.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_nimbus_ffi_checksum_method_nativeplayer_stop() != 44027.toShort()) {
+    if (lib.uniffi_nimbus_ffi_checksum_method_nativeplayer_adds_subtitles_while_playing() != 51858.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_nimbus_ffi_checksum_method_nativeplayer_add_subtitle() != 7377.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_nimbus_ffi_checksum_method_nativeplayer_stop() != 63136.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_nimbus_ffi_checksum_method_nativesecrets_get() != 22662.toShort()) {
@@ -1987,6 +2017,16 @@ public interface NativePlayer {
      */
     fun `addSubtitleFile`(`path`: kotlin.String)
     
+    /**
+     * Whether `add_subtitle` works. If not, subtitles come with the source instead.
+     */
+    fun `addsSubtitlesWhilePlaying`(): kotlin.Boolean
+    
+    /**
+     * Add a subtitle to the playback in progress, or once it has opened.
+     */
+    fun `addSubtitle`(`subtitle`: AddonSubtitleFile)
+    
     fun `stop`()
     
     companion object
@@ -2224,6 +2264,35 @@ open class NativePlayerImpl: Disposable, AutoCloseable, NativePlayer
     
     
 
+    
+    /**
+     * Whether `add_subtitle` works. If not, subtitles come with the source instead.
+     */override fun `addsSubtitlesWhilePlaying`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_nimbus_ffi_fn_method_nativeplayer_adds_subtitles_while_playing(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Add a subtitle to the playback in progress, or once it has opened.
+     */override fun `addSubtitle`(`subtitle`: AddonSubtitleFile)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_nimbus_ffi_fn_method_nativeplayer_add_subtitle(
+        it, FfiConverterTypeAddonSubtitleFile.lower(`subtitle`),_status)
+}
+    }
+    
+    
+
     override fun `stop`()
         = 
     callWithPointer {
@@ -2388,7 +2457,30 @@ internal object uniffiCallbackInterfaceNativePlayer {
             uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
         }
     }
-    internal object `stop`: UniffiCallbackInterfaceNativePlayerMethod12 {
+    internal object `addsSubtitlesWhilePlaying`: UniffiCallbackInterfaceNativePlayerMethod12 {
+        override fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeNativePlayer.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`addsSubtitlesWhilePlaying`(
+                )
+            }
+            val writeReturn = { value: kotlin.Boolean -> uniffiOutReturn.setValue(FfiConverterBoolean.lower(value)) }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+    internal object `addSubtitle`: UniffiCallbackInterfaceNativePlayerMethod13 {
+        override fun callback(`uniffiHandle`: Long,`subtitle`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeNativePlayer.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`addSubtitle`(
+                    FfiConverterTypeAddonSubtitleFile.lift(`subtitle`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+    internal object `stop`: UniffiCallbackInterfaceNativePlayerMethod14 {
         override fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeNativePlayer.handleMap.get(uniffiHandle)
             val makeCall = { ->
@@ -2419,6 +2511,8 @@ internal object uniffiCallbackInterfaceNativePlayer {
         `setAudioDelay`,
         `setProperties`,
         `addSubtitleFile`,
+        `addsSubtitlesWhilePlaying`,
+        `addSubtitle`,
         `stop`,
         uniffiFree,
     )
@@ -3090,6 +3184,59 @@ public object FfiConverterTypeNimbusCore: FfiConverter<NimbusCore, Pointer> {
         // The Rust code always expects pointers written as 8 bytes,
         // and will fail to compile if they don't fit.
         buf.putLong(Pointer.nativeValue(lower(value)))
+    }
+}
+
+
+
+/**
+ * An add-on's subtitle, saved to an app-private path.
+ */
+data class AddonSubtitleFile (
+    val `path`: kotlin.String, 
+    val `lang`: kotlin.String, 
+    val `title`: kotlin.String, 
+    /**
+     * Show it, unless a subtitle is showing already.
+     */
+    val `select`: kotlin.Boolean, 
+    /**
+     * The `session` of the source it is for; ignore it when playing another.
+     */
+    val `session`: kotlin.Long
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAddonSubtitleFile: FfiConverterRustBuffer<AddonSubtitleFile> {
+    override fun read(buf: ByteBuffer): AddonSubtitleFile {
+        return AddonSubtitleFile(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AddonSubtitleFile) = (
+            FfiConverterString.allocationSize(value.`path`) +
+            FfiConverterString.allocationSize(value.`lang`) +
+            FfiConverterString.allocationSize(value.`title`) +
+            FfiConverterBoolean.allocationSize(value.`select`) +
+            FfiConverterLong.allocationSize(value.`session`)
+    )
+
+    override fun write(value: AddonSubtitleFile, buf: ByteBuffer) {
+            FfiConverterString.write(value.`path`, buf)
+            FfiConverterString.write(value.`lang`, buf)
+            FfiConverterString.write(value.`title`, buf)
+            FfiConverterBoolean.write(value.`select`, buf)
+            FfiConverterLong.write(value.`session`, buf)
     }
 }
 

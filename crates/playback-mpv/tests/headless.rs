@@ -1,7 +1,7 @@
 //! Runs real libmpv (no window, no audio) against the mock provider.
 //! Skipped automatically when libmpv isn't installed.
 
-use nimbus_playback::{ExternalSubtitle, MediaSource, PlaybackState, Player, PlayerEvent, TrackKind};
+use nimbus_playback::{MediaSource, PlaybackState, Player, PlayerEvent, SubtitleFile, TrackKind};
 use nimbus_playback_mpv::{MpvConfig, MpvPlayer};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -36,13 +36,13 @@ fn wait_for(p: &MpvPlayer, what: &str, timeout: Duration, f: impl Fn(&nimbus_pla
     panic!("timed out waiting for {what}: {:?}", p.snapshot());
 }
 
-fn source(url: String, base: &str) -> MediaSource {
+fn source(url: String) -> MediaSource {
     MediaSource {
         url,
         headers: vec![],
         title: "Test".into(),
         start_ms: Some(10_000),
-        subtitles: vec![ExternalSubtitle { url: format!("{base}/subs/en.vtt"), lang: "eng".into(), title: Some("English".into()) }],
+        subtitles: vec![],
         audio_languages: vec!["spa".into()],
         subtitle_languages: vec!["eng".into()],
         tuning: Default::default(),
@@ -57,18 +57,31 @@ async fn plays_seeks_switches_tracks_and_ends() {
     let addr = nimbus_test_fixtures::spawn("127.0.0.1:0".parse().unwrap(), nimbus_test_fixtures::default_media_path()).await.unwrap();
     let base = format!("http://{addr}");
     tokio::task::spawn_blocking(move || {
-        p.prepare(source(format!("{base}/media/1080/sample.mp4"), &base)).unwrap();
+        p.prepare(source(format!("{base}/media/1080/sample.mp4"))).unwrap();
+        // While the video is still opening: they wait their turn. The French one comes first but isn't wanted.
+        let subtitle = |lang: &str, select| {
+            let path = std::env::temp_dir().join(format!("nimbus-headless-{}-{lang}.srt", std::process::id()));
+            std::fs::write(&path, "1\n00:00:01,000 --> 00:01:20,000\nHello\n").unwrap();
+            SubtitleFile { path, lang: lang.into(), title: lang.into(), select, session: 1 }
+        };
+        p.add_subtitle(subtitle("fre", false)).unwrap();
+        p.add_subtitle(subtitle("eng", true)).unwrap();
+        p.add_subtitle(subtitle("ger", true)).unwrap(); // something is showing by then
+        p.add_subtitle(SubtitleFile { session: 7, ..subtitle("ita", true) }).unwrap(); // for some other video
         wait_for(&p, "playing", Duration::from_secs(15), |s| s.state == PlaybackState::Playing);
         wait_for(&p, "resume position", Duration::from_secs(5), |s| s.position_ms >= 10_000 && s.duration_ms > 89_000);
 
-        wait_for(&p, "tracks", Duration::from_secs(5), |s| s.tracks.iter().any(|t| t.kind == TrackKind::Subtitle && t.external));
+        wait_for(&p, "tracks", Duration::from_secs(5), |s| {
+            s.tracks.iter().filter(|t| t.kind == TrackKind::Subtitle && t.external).count() == 3
+                && s.tracks.iter().any(|t| t.kind == TrackKind::Subtitle && t.selected)
+        });
         let snap = p.snapshot();
         let audio: Vec<_> = snap.tracks.iter().filter(|t| t.kind == TrackKind::Audio).collect();
         assert_eq!(audio.len(), 2);
         let selected = audio.iter().find(|t| t.selected).unwrap();
         assert_eq!(selected.lang.as_deref(), Some("spa"), "alang preference applied");
-        let sub = snap.tracks.iter().find(|t| t.kind == TrackKind::Subtitle).unwrap();
-        assert!(sub.selected, "slang preference selects the external subtitle");
+        let subs: Vec<_> = snap.tracks.iter().filter(|t| t.kind == TrackKind::Subtitle).map(|t| (t.lang.as_deref(), t.selected)).collect();
+        assert_eq!(subs, [(Some("fre"), false), (Some("eng"), true), (Some("ger"), false)]);
 
         let english = audio.iter().find(|t| t.lang.as_deref() == Some("eng")).unwrap().id;
         p.select_audio_track(english).unwrap();
@@ -113,7 +126,7 @@ async fn failed_source_reports_an_error() {
     let Some((p, _)) = player() else { return };
     let addr = nimbus_test_fixtures::spawn("127.0.0.1:0".parse().unwrap(), nimbus_test_fixtures::default_media_path()).await.unwrap();
     tokio::task::spawn_blocking(move || {
-        p.prepare(source(format!("http://{addr}/does-not-exist.mp4"), "http://x")).unwrap();
+        p.prepare(source(format!("http://{addr}/does-not-exist.mp4"))).unwrap();
         wait_for(&p, "failure", Duration::from_secs(15), |s| s.state == PlaybackState::Failed && s.error.is_some());
         p.stop().unwrap();
     })
@@ -145,7 +158,7 @@ async fn hls_playlist_cannot_read_local_files() {
         }
     });
     tokio::task::spawn_blocking(move || {
-        let mut s = source(format!("http://127.0.0.1:{port}/index.m3u8"), "http://x");
+        let mut s = source(format!("http://127.0.0.1:{port}/index.m3u8"));
         s.subtitles.clear();
         s.start_ms = None;
         p.prepare(s).unwrap();

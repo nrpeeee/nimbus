@@ -252,6 +252,8 @@ async fn an_upgraded_install_works_offline_then_syncs() {
             prepared: Default::default(),
             snap: Default::default(),
             prepare_ms: Default::default(),
+            subtitles_later: Default::default(),
+            subtitles: Default::default(),
             stop_fails: Default::default(),
         });
         *h2.lock().unwrap() = Some(p.clone());

@@ -57,6 +57,10 @@ pub trait NativePlayer: Send + Sync {
     fn set_properties(&self, properties: Vec<PlayerProperty>);
     /// A subtitle file already on disk (an app-private path); the player loads and selects it.
     fn add_subtitle_file(&self, path: String);
+    /// Whether `add_subtitle` works. If not, subtitles come with the source instead.
+    fn adds_subtitles_while_playing(&self) -> bool;
+    /// Add a subtitle to the playback in progress, or once it has opened.
+    fn add_subtitle(&self, subtitle: AddonSubtitleFile);
     fn stop(&self);
 }
 
@@ -65,6 +69,18 @@ pub trait NativePlayer: Send + Sync {
 pub struct PlayerProperty {
     pub name: String,
     pub value: String,
+}
+
+/// An add-on's subtitle, saved to an app-private path.
+#[derive(uniffi::Record)]
+pub struct AddonSubtitleFile {
+    pub path: String,
+    pub lang: String,
+    pub title: String,
+    /// Show it, unless a subtitle is showing already.
+    pub select: bool,
+    /// The `session` of the source it is for; ignore it when playing another.
+    pub session: i64,
 }
 
 fn properties(list: Vec<(&'static str, String)>) -> Vec<PlayerProperty> {
@@ -235,6 +251,19 @@ impl Player for BridgePlayer {
     }
     fn add_subtitle_file(&self, path: &std::path::Path) -> Result<(), PlayerError> {
         self.native.add_subtitle_file(path.to_string_lossy().into_owned());
+        Ok(())
+    }
+    fn adds_subtitles_while_playing(&self) -> bool {
+        self.native.adds_subtitles_while_playing()
+    }
+    fn add_subtitle(&self, s: nimbus_playback::SubtitleFile) -> Result<(), PlayerError> {
+        self.native.add_subtitle(AddonSubtitleFile {
+            path: s.path.to_string_lossy().into_owned(),
+            lang: s.lang,
+            title: s.title,
+            select: s.select,
+            session: s.session as i64,
+        });
         Ok(())
     }
     fn stop(&self) -> Result<(), PlayerError> {
@@ -418,6 +447,10 @@ mod tests {
         fn set_audio_delay(&self, _: i64) {}
         fn set_properties(&self, _: Vec<PlayerProperty>) {}
         fn add_subtitle_file(&self, _: String) {}
+        fn adds_subtitles_while_playing(&self) -> bool {
+            false
+        }
+        fn add_subtitle(&self, _: AddonSubtitleFile) {}
         fn stop(&self) {
             self.calls.lock().unwrap().push("stop".into());
         }
@@ -476,6 +509,10 @@ mod tests {
         fn set_audio_delay(&self, _: i64) {}
         fn set_properties(&self, _: Vec<PlayerProperty>) {}
         fn add_subtitle_file(&self, _: String) {}
+        fn adds_subtitles_while_playing(&self) -> bool {
+            false
+        }
+        fn add_subtitle(&self, _: AddonSubtitleFile) {}
         fn stop(&self) {}
     }
 

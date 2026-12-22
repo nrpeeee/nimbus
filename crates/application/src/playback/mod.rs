@@ -4,6 +4,7 @@
 mod events;
 mod recovery;
 mod sources;
+mod subtitles;
 
 use crate::catalog::timed;
 use crate::settings::expand_language;
@@ -58,6 +59,7 @@ struct ConnectionSpeed {
 
 pub(crate) use events::spawn_event_pump;
 pub(crate) use recovery::{AutoSwitch, SpeedTracker, Trouble, start_deadline};
+pub(crate) use subtitles::SubtitleLoad;
 
 /// A link check that ran out of time says so in plain words, naming where it was waiting, instead of showing a long
 /// address. Everything else keeps its usual message.
@@ -363,10 +365,7 @@ impl AppCore {
         let policy = self.policy.read().map(|p| p.clone()).unwrap_or_default();
         let provider_names: std::collections::HashMap<String, String> =
             self.enabled_providers().iter().map(|p| (p.provider_id().to_owned(), p.manifest().name.clone())).collect();
-        // Subtitles get the same treatment as the video: every redirect hop and DNS answer is checked here, and the
-        // player is handed the final address, so it never follows an unvalidated redirect itself. Ones that fail are
-        // dropped (a missing subtitle must never block playback).
-        let candidates: Vec<_> = ranked
+        let mut subtitles: Vec<ExternalSubtitle> = ranked
             .stream
             .subtitles
             .iter()
@@ -374,29 +373,33 @@ impl AppCore {
             .filter(|_| settings.addon_subtitles)
             .filter(|s| policy.check_url(&s.url).is_ok())
             .take(MAX_SUBTITLES_PER_PLAY)
-            .collect();
-        let http = &self.http;
-        let checks = join_all(candidates.iter().map(|s| async move {
-            http.resolve_playback(&s.url, &[], Some(std::time::Duration::from_secs(8))).await.ok().map(|r| r.url.to_string())
-        }));
-        let resolved_subs = tokio::select! {
-            r = checks => r,
-            // The check further down gives way (and closes the torrent, if there is one).
-            _ = self.superseded(generation) => Vec::new(),
-        };
-        let subtitles: Vec<ExternalSubtitle> = candidates
-            .iter()
-            .zip(resolved_subs)
-            .filter_map(|(s, url)| {
-                Some(ExternalSubtitle {
-                    url: url?,
-                    lang: s.lang.clone(),
-                    // Label the track with where it came from, so several subtitles
-                    // in one language can be told apart.
-                    title: s.label.clone().or_else(|| provider_names.get(&s.provider_id).cloned()),
-                })
+            .map(|s| ExternalSubtitle {
+                url: s.url.clone(),
+                lang: s.lang.clone(),
+                // Label the track with where it came from, so several subtitles
+                // in one language can be told apart.
+                title: s.label.clone().or_else(|| provider_names.get(&s.provider_id).cloned()),
             })
             .collect();
+        // Usually they are fetched once the video is on its way, so that no subtitle host can hold it up.
+        let mut subtitles_later = Vec::new();
+        if self.player.adds_subtitles_while_playing() {
+            subtitles_later = std::mem::take(&mut subtitles);
+        } else {
+            // This player fetches them itself. They get the same treatment as the video: every redirect hop and DNS answer
+            // is checked here, and the player is handed the final address, so it never follows an unvalidated redirect
+            // itself. Ones that fail are dropped (a missing subtitle must never block playback).
+            let http = &self.http;
+            let checks = join_all(subtitles.into_iter().map(|s| async move {
+                let r = http.resolve_playback(&s.url, &[], Some(std::time::Duration::from_secs(8))).await.ok()?;
+                Some(ExternalSubtitle { url: r.url.to_string(), ..s })
+            }));
+            subtitles = tokio::select! {
+                r = checks => r.into_iter().flatten().collect(),
+                // The check further down gives way (and closes the torrent, if there is one).
+                _ = self.superseded(generation) => Vec::new(),
+            };
+        }
 
         let summary = if target.id.namespace() == DIRECT_NAMESPACE {
             direct_summary(&target, &ranked)
@@ -451,6 +454,8 @@ impl AppCore {
 
         // From here on, whatever the player still has to say about the previous source is ignored.
         source.session = self.player_session.fetch_add(1, Ordering::SeqCst) + 1;
+        self.cancel_subtitles();
+        let (session, subtitle_languages) = (source.session, source.subtitle_languages.clone());
         let label = stream_label(&ranked);
         let next_video = self.next_video(&target);
         *self.now_playing.lock() = Some(NowPlaying {
@@ -511,6 +516,7 @@ impl AppCore {
             self.stop_player().await?;
             return Ok(self.player_view());
         }
+        self.load_subtitles(session, subtitles_later, &subtitle_languages);
         // The player has the new source: whatever streamed before is done with.
         if is_torrent {
             if let Some(b) = self.torrent_backend() {
@@ -686,6 +692,7 @@ impl AppCore {
     }
 
     async fn tell_player_to_stop(&self) -> AppResult<()> {
+        self.cancel_subtitles();
         let player = self.player.clone();
         Ok(tokio::task::spawn_blocking(move || player.stop()).await.map_err(|e| AppError::new(ErrorCode::Player, e.to_string()))??)
     }
@@ -719,6 +726,7 @@ impl AppCore {
         Ok(self.player.select_audio_track(id)?)
     }
     pub fn select_subtitle_track(&self, id: Option<i64>) -> AppResult<()> {
+        self.note_subtitle_choice();
         Ok(self.player.select_subtitle_track(id)?)
     }
     pub fn set_subtitle_delay(&self, ms: i64) -> AppResult<()> {

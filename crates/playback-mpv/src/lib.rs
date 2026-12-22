@@ -25,7 +25,7 @@ mod tracks;
 use ffi::*;
 use nimbus_playback::{
     AudioDevice, AudioTuning, EventSink, MediaSource, PlaybackState, PlaybackStats, Player, PlayerError, PlayerEvent, PlayerSnapshot,
-    SubtitleStyle, Track, TrackKind, VideoTuning,
+    SubtitleFile, SubtitleStyle, Track, TrackKind, VideoTuning,
 };
 use parking_lot::Mutex;
 use std::ffi::{CStr, c_int};
@@ -65,11 +65,21 @@ struct Handle(*mut mpv_handle);
 unsafe impl Send for Handle {}
 unsafe impl Sync for Handle {}
 
+/// What the rest of the player asks of a session's event thread.
+#[derive(Default)]
+struct Requests {
+    stop: AtomicBool,
+    /// Subtitles to add once the video is open.
+    subtitles: Mutex<Vec<SubtitleFile>>,
+}
+
 struct Session {
     handle: Handle,
     /// Holds this player's render context until the player is destroyed.
     surface: Option<render::SurfaceHandle>,
-    stop: Arc<AtomicBool>,
+    /// Which source it plays (`MediaSource::session`).
+    source: u64,
+    requests: Arc<Requests>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -167,8 +177,10 @@ impl MpvPlayer {
 
     /// Stop a session's event thread and destroy its player.
     fn end_session(&self, mut s: Session) {
-        s.stop.store(true, Ordering::SeqCst);
+        s.requests.stop.store(true, Ordering::SeqCst);
         if let Ok(lib) = self.lib() {
+            // First, so that whatever mpv is busy with on the event thread's behalf (or opening) is broken off.
+            let _ = run_command(&lib, s.handle, &["stop"]);
             // SAFETY: handle is still alive; wakeup is thread-safe.
             unsafe { (lib.wakeup)(s.handle.0) };
             if let Some(t) = s.thread.take() {
@@ -379,16 +391,17 @@ impl MpvPlayer {
             return Err(fail(e.to_string()));
         }
 
-        let stop = Arc::new(AtomicBool::new(false));
+        let requests = Arc::new(Requests::default());
+        let source_session = source.session;
         let embed = if config.headless || surface.is_some() { None } else { config.embed_window };
         let thread = {
-            let (lib, snap, sink, stop) = (lib.clone(), self.snap.clone(), self.sink.clone(), stop.clone());
+            let (lib, snap, sink, requests) = (lib.clone(), self.snap.clone(), self.sink.clone(), requests.clone());
             std::thread::Builder::new()
                 .name("mpv-events".into())
-                .spawn(move || event_loop(lib, h, snap, sink, stop, source, embed))
+                .spawn(move || event_loop(lib, h, snap, sink, requests, source, embed))
                 .map_err(|e| fail(e.to_string()))?
         };
-        let session = Session { handle: h, surface, stop, thread: Some(thread) };
+        let session = Session { handle: h, surface, source: source_session, requests, thread: Some(thread) };
         let replaced = self.session.lock().replace(session);
         // Another `prepare` finished while this one ran (the app core runs one at a time, so this shouldn't happen):
         // shut that player down rather than leave it playing with nothing that can stop it.
@@ -497,6 +510,19 @@ impl Player for MpvPlayer {
         let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Subtitles".into());
         let path = path.to_string_lossy().into_owned();
         self.command(&["sub-add", &path, "select", &title])
+    }
+    fn adds_subtitles_while_playing(&self) -> bool {
+        true
+    }
+    fn add_subtitle(&self, subtitle: SubtitleFile) -> Result<(), PlayerError> {
+        if let Some(s) = self.session.lock().as_ref().filter(|s| s.source == subtitle.session) {
+            s.requests.subtitles.lock().push(subtitle);
+            if let Ok(lib) = self.lib() {
+                // SAFETY: the session, and so its handle, is alive under the lock; wakeup is thread-safe.
+                unsafe { (lib.wakeup)(s.handle.0) };
+            }
+        }
+        Ok(())
     }
     fn set_subtitle_style(&self, style: SubtitleStyle) -> Result<(), PlayerError> {
         self.with_handle(|m, h| {

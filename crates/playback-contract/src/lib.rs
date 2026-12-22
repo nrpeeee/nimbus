@@ -55,6 +55,18 @@ pub struct ExternalSubtitle {
     pub title: Option<String>,
 }
 
+/// A subtitle for what is already playing, saved to disk.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubtitleFile {
+    pub path: std::path::PathBuf,
+    pub lang: String,
+    pub title: String,
+    /// Show it, unless a subtitle is showing already.
+    pub select: bool,
+    /// The `MediaSource::session` it is for; a player on to another source ignores it.
+    pub session: u64,
+}
+
 /// Everything a player needs to open a source. URLs have already passed the
 /// network policy and redirect resolution by the time they get here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -64,6 +76,8 @@ pub struct MediaSource {
     pub headers: Vec<HttpHeader>,
     pub title: String,
     pub start_ms: Option<i64>,
+    /// Only for a player that can't add subtitles later (see `Player::adds_subtitles_while_playing`). Their hosts have
+    /// nothing to do with the video's, so they must not be sent its `headers`.
     pub subtitles: Vec<ExternalSubtitle>,
     /// ISO 639 codes, most preferred first.
     pub audio_languages: Vec<String>,
@@ -427,6 +441,15 @@ pub trait Player: Send + Sync {
     /// Load a subtitle file from disk and select it. Players without support say so.
     fn add_subtitle_file(&self, _path: &std::path::Path) -> Result<(), PlayerError> {
         Err(PlayerError::Command("this player can't load subtitle files".into()))
+    }
+    /// Whether `add_subtitle` works. If so the video starts right away and its subtitles follow; if not, they have to be
+    /// known before `prepare`.
+    fn adds_subtitles_while_playing(&self) -> bool {
+        false
+    }
+    /// Add a subtitle track to the playback in progress, even one that is still opening.
+    fn add_subtitle(&self, _subtitle: SubtitleFile) -> Result<(), PlayerError> {
+        Err(PlayerError::Command("this player can't add subtitles while playing".into()))
     }
     /// Shift the sound against the picture (milliseconds; positive is later). Players without support say so.
     fn set_audio_delay(&self, _delay_ms: i64) -> Result<(), PlayerError> {

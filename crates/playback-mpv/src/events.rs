@@ -19,7 +19,7 @@ pub(super) fn event_loop(
     h: Handle,
     snap: Arc<Mutex<PlayerSnapshot>>,
     sink: EventSink,
-    stop: Arc<AtomicBool>,
+    requests: Arc<Requests>,
     source: MediaSource,
     embed: Option<i64>,
 ) {
@@ -58,7 +58,7 @@ pub(super) fn event_loop(
         }
     };
 
-    while !stop.load(Ordering::SeqCst) {
+    while !requests.stop.load(Ordering::SeqCst) {
         if let Some(pos) = pending_pos
             && last_pos_emit.elapsed() >= Duration::from_millis(400)
         {
@@ -79,6 +79,17 @@ pub(super) fn event_loop(
             });
             sink(PlayerEvent::NetStats { bytes_per_sec, buffered_ms });
         }
+        // Subtitles that have arrived (files on disk by now, so this is quick). mpv takes them once the video is open.
+        let arrived = if loaded { std::mem::take(&mut *requests.subtitles.lock()) } else { Vec::new() };
+        for s in arrived {
+            // Adding a track doesn't re-run mpv's slang selection, so the preferred one is selected here, unless a track
+            // (an embedded one in a preferred language, say) is already showing.
+            let nothing_showing = get_string(&lib, h, "sid").is_none_or(|s| s == "no" || s == "auto");
+            let flag = if s.select && nothing_showing { "select" } else { "auto" };
+            if let Err(e) = run_command(&lib, h, &["sub-add", &s.path.to_string_lossy(), flag, &s.title, &s.lang]) {
+                tracing::warn!("subtitle not added: {e}");
+            }
+        }
         // SAFETY: only this thread waits on the handle, which outlives the loop.
         let ev = unsafe { &*(lib.wait_event)(h.0, 0.1) };
         match ev.event_id {
@@ -97,22 +108,6 @@ pub(super) fn event_loop(
                 tracing::info!(ms = started.elapsed().as_millis() as u64, "mpv opened the stream");
                 keep_below();
                 loaded = true;
-                // Adding a track doesn't re-run mpv's slang selection, so pick the
-                // preferred external subtitle ourselves, unless an embedded track
-                // in a preferred language is already showing.
-                let nothing_selected = get_string(&lib, h, "sid").is_none_or(|s| s == "no" || s == "auto");
-                let preferred = nothing_selected
-                    .then(|| {
-                        source.subtitle_languages.iter().find_map(|p| source.subtitles.iter().position(|s| s.lang.eq_ignore_ascii_case(p)))
-                    })
-                    .flatten();
-                for (i, s) in source.subtitles.iter().enumerate() {
-                    let title = s.title.clone().unwrap_or_else(|| s.lang.clone());
-                    let flag = if Some(i) == preferred { "select" } else { "auto" };
-                    if let Err(e) = run_command(&lib, h, &["sub-add", &s.url, flag, &title, &s.lang]) {
-                        tracing::warn!("subtitle not added: {e}");
-                    }
-                }
                 set_state(if paused { PlaybackState::Paused } else { PlaybackState::Playing });
             }
             MPV_EVENT_SEEK => seek_began = Some(Instant::now()),

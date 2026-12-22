@@ -146,8 +146,7 @@ async fn handle_event(core: &Arc<AppCore>, session: u64, ev: PlayerEvent) {
             if let Ok(_nothing_starting) = core.play_lock.try_lock()
                 && core.is_current_session(session)
             {
-                let player = core.player.clone();
-                let _ = tokio::task::spawn_blocking(move || player.stop()).await;
+                let _ = core.tell_player_to_stop().await;
                 core.close_torrent().await;
             }
         }

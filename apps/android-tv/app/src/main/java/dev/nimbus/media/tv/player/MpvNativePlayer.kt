@@ -1,9 +1,10 @@
 package dev.nimbus.media.tv.player
 
+import dev.nimbus.ffi.AddonSubtitleFile
 import dev.nimbus.ffi.PlayerProperty
 import android.content.Context
 import android.os.Handler
-import android.os.Looper
+import android.os.HandlerThread
 import android.util.Log
 import android.view.Surface
 import dev.jdtech.mpv.MPVLib
@@ -11,8 +12,10 @@ import dev.nimbus.media.tv.core.AudioTuning
 import dev.nimbus.media.tv.core.CoreJson
 import dev.nimbus.media.tv.core.MediaSourceJson
 import dev.nimbus.media.tv.core.SubtitleStyle
+import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -23,6 +26,8 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -31,14 +36,15 @@ import java.util.concurrent.atomic.AtomicInteger
  * [Players] for when Media3 is used instead.
  *
  * The Rust core calls these methods from its own threads. Each one hands its
- * work to the main looper and returns, and libmpv's callbacks (which arrive on
- * mpv's own thread) are bounced back to the main looper too, so all state here
- * is main-thread only. Like the desktop adapter, every `prepare` creates a
+ * work to the player's own thread and returns, and libmpv's callbacks (which
+ * arrive on mpv's own thread) are bounced to it too, so all state here belongs
+ * to that one thread. Like the desktop adapter, every `prepare` creates a
  * fresh mpv instance and `stop` destroys it.
  */
 class MpvNativePlayer(context: Context) : TvPlayer {
     private val app = context.applicationContext
-    private val main = Handler(Looper.getMainLooper())
+    /** Every call into mpv happens here: some wait for the network or the decoder, which would freeze the app's screen. */
+    private val worker = Handler(HandlerThread("nimbus-mpv").apply { start() }.looper)
     private val emitLock = Any()
 
     @Volatile override var eventSink: ((String) -> Unit)? = null
@@ -51,7 +57,7 @@ class MpvNativePlayer(context: Context) : TvPlayer {
     /** Current audio/video sync offset; positive plays the sound later than the picture. */
     val audioDelayMs: StateFlow<Long> = _audioDelayMs
 
-    // ── main-thread state ──
+    // ── worker-thread state ──
     private var mpv: MPVLib? = null
     private var observer: MPVLib.EventObserver? = null
     private var logObserver: MPVLib.LogObserver? = null
@@ -59,7 +65,8 @@ class MpvNativePlayer(context: Context) : TvPlayer {
     /** Bumped by every prepare() and stop(), so a queued start that was overtaken does nothing. */
     private val prepareGen = AtomicInteger(0)
     @Volatile private var source: MediaSourceJson? = null
-    private var surface: Surface? = null
+    /** The surface the screen has right now; the one field the main thread sets. */
+    @Volatile private var surface: Surface? = null
     private var surfaceSize: String? = null
     private var voDetached = false
 
@@ -76,11 +83,13 @@ class MpvNativePlayer(context: Context) : TvPlayer {
     private var lastError: String? = null
     /** Track ids we reported -> (kind, mpv's own id for that kind). */
     private var trackMap: Map<Long, Pair<String, Long>> = emptyMap()
+    /** Subtitles that arrived before the video was open. */
+    private val waitingSubtitles = mutableListOf<AddonSubtitleFile>()
 
     private val ticker = object : Runnable {
         override fun run() {
             reportPosition()
-            main.postDelayed(this, 1000)
+            worker.postDelayed(this, 1000)
         }
     }
 
@@ -91,59 +100,59 @@ class MpvNativePlayer(context: Context) : TvPlayer {
         val src = try {
             CoreJson.decodeFromString<MediaSourceJson>(sourceJson)
         } catch (_: Exception) {
-            main.post {
+            worker.post {
                 if (gen != prepareGen.get()) return@post
                 source = null // the failure isn't about the previous one
                 fail("Invalid playback source")
             }
             return
         }
-        main.post { if (gen == prepareGen.get()) start(src) }
+        worker.post { if (gen == prepareGen.get()) start(src) }
     }
 
-    override fun play() { main.post { setFlag("pause", false) } }
-    override fun pause() { main.post { setFlag("pause", true) } }
+    override fun play() { worker.post { setFlag("pause", false) } }
+    override fun pause() { worker.post { setFlag("pause", true) } }
 
     override fun seek(positionMs: Long) {
-        main.post {
+        worker.post {
             val secs = "%.3f".format(java.util.Locale.ROOT, positionMs.coerceAtLeast(0) / 1000.0)
             runCatching { mpv?.command(arrayOf("seek", secs, "absolute")) }
         }
     }
 
     override fun selectAudioTrack(trackId: Long) {
-        main.post {
+        worker.post {
             val t = trackMap[trackId]?.takeIf { it.first == "audio" } ?: return@post
             runCatching { mpv?.setPropertyString("aid", t.second.toString()) }
         }
     }
 
     override fun selectSubtitleTrack(trackId: Long?) {
-        main.post {
+        worker.post {
             val value = if (trackId == null) "no" else trackMap[trackId]?.takeIf { it.first == "subtitle" }?.second?.toString() ?: return@post
             runCatching { mpv?.setPropertyString("sid", value) }
         }
     }
 
     override fun setSubtitleDelay(delayMs: Long) {
-        main.post { runCatching { mpv?.setPropertyDouble("sub-delay", delayMs / 1000.0) } }
+        worker.post { runCatching { mpv?.setPropertyDouble("sub-delay", delayMs / 1000.0) } }
     }
 
     override fun setVolume(volume: Double) {
-        main.post { runCatching { mpv?.setPropertyDouble("volume", volume.coerceIn(0.0, 130.0)) } }
+        worker.post { runCatching { mpv?.setPropertyDouble("volume", volume.coerceIn(0.0, 130.0)) } }
     }
 
     override fun setMuted(muted: Boolean) {
-        main.post { setFlag("mute", muted) }
+        worker.post { setFlag("mute", muted) }
     }
 
     override fun setAudioDelay(delayMs: Long) {
-        main.post { runCatching { mpv?.setPropertyDouble("audio-delay", delayMs / 1000.0) } }
+        worker.post { runCatching { mpv?.setPropertyDouble("audio-delay", delayMs / 1000.0) } }
     }
 
     /** Subtitle style, audio and video tuning: the core works out the mpv values, each is applied on its own. */
     override fun setProperties(properties: List<PlayerProperty>) {
-        main.post {
+        worker.post {
             val m = mpv ?: return@post
             for (p in properties) {
                 runCatching { m.setPropertyString(p.name, p.value) }.onFailure { Log.d(TAG, "mpv rejected property ${p.name}") }
@@ -152,7 +161,7 @@ class MpvNativePlayer(context: Context) : TvPlayer {
     }
 
     override fun addSubtitleFile(path: String) {
-        main.post {
+        worker.post {
             // Local files only: sub-add would also accept a URL.
             val file = java.io.File(path)
             if (!file.isFile) return@post
@@ -160,9 +169,19 @@ class MpvNativePlayer(context: Context) : TvPlayer {
         }
     }
 
+    override fun addsSubtitlesWhilePlaying() = true
+
+    override fun addSubtitle(subtitle: AddonSubtitleFile) {
+        worker.post {
+            if (subtitle.session != source?.session) return@post
+            waitingSubtitles += subtitle
+            if (loaded) addWaitingSubtitles()
+        }
+    }
+
     override fun stop() {
         prepareGen.incrementAndGet()
-        main.post {
+        worker.post {
             teardown()
             resetPlaybackState()
             lastState = null
@@ -171,27 +190,42 @@ class MpvNativePlayer(context: Context) : TvPlayer {
 
     // ── surface (called by the UI's SurfaceView, on the main thread) ──
 
-    fun attachSurface(s: Surface) = onMain {
+    fun attachSurface(s: Surface) {
         surface = s
-        mpv?.let { applySurface(it, s) }
-    }
-
-    fun surfaceSize(width: Int, height: Int) = onMain {
-        surfaceSize = "${width}x$height"
-        mpv?.let { m -> runCatching { m.setPropertyString("android-surface-size", surfaceSize!!) } }
-    }
-
-    /** Must release the surface before returning: Android frees it right after this callback. */
-    fun detachSurface() = onMain {
-        surface = null
-        mpv?.let { m ->
-            runCatching {
-                m.setPropertyString("vo", "null")
-                m.setOptionString("force-window", "no")
-                m.detachSurface()
-            }
-            voDetached = true
+        worker.post {
+            // Already gone again: detachSurface skips the queue.
+            if (surface === s) mpv?.let { applySurface(it, s) }
         }
+    }
+
+    fun surfaceSize(width: Int, height: Int) {
+        worker.post {
+            val size = "${width}x$height"
+            surfaceSize = size
+            mpv?.let { m -> runCatching { m.setPropertyString("android-surface-size", size) } }
+        }
+    }
+
+    /**
+     * Must release the surface before returning: Android frees it right after this callback. The wait has a limit, because
+     * the system closes an app whose main thread doesn't answer for 5 seconds.
+     */
+    fun detachSurface() {
+        surface = null
+        val released = CountDownLatch(1)
+        // Ahead of whatever else is queued (a start or a stop can take a while, and neither needs this surface).
+        worker.postAtFrontOfQueue {
+            mpv?.let { m ->
+                runCatching {
+                    m.setPropertyString("vo", "null")
+                    m.setOptionString("force-window", "no")
+                    m.detachSurface()
+                }
+                voDetached = true
+            }
+            released.countDown()
+        }
+        if (!released.await(SURFACE_WAIT_MS, TimeUnit.MILLISECONDS)) Log.w(TAG, "mpv was slow to release the surface")
     }
 
     private fun applySurface(m: MPVLib, s: Surface) {
@@ -204,10 +238,6 @@ class MpvNativePlayer(context: Context) : TvPlayer {
             }
             surfaceSize?.let { m.setPropertyString("android-surface-size", it) }
         }
-    }
-
-    private inline fun onMain(crossinline f: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) f() else main.post { f() }
     }
 
     // ── session ──
@@ -273,7 +303,7 @@ class MpvNativePlayer(context: Context) : TvPlayer {
     /** Invalidates mpv's callbacks, then destroys the instance (frees the hardware decoder). */
     private fun teardown() {
         session++
-        main.removeCallbacks(ticker)
+        worker.removeCallbacks(ticker)
         val m = mpv ?: return
         mpv = null
         runCatching { observer?.let(m::removeObserver) }
@@ -290,6 +320,7 @@ class MpvNativePlayer(context: Context) : TvPlayer {
         positionMs = 0; durationMs = 0
         lastError = null
         trackMap = emptyMap()
+        waitingSubtitles.clear()
         _subDelayMs.value = 0
         _audioDelayMs.value = 0
     }
@@ -376,10 +407,10 @@ class MpvNativePlayer(context: Context) : TvPlayer {
         runCatching { mpv?.setPropertyBoolean(name, value) }
     }
 
-    // ── events from mpv (already on the main thread, for the current session) ──
+    // ── events from mpv (already on the worker thread, for the current session) ──
 
     private inner class Observer(private val id: Int) : MPVLib.EventObserver {
-        private fun post(f: () -> Unit) { main.post { if (id == session) f() } }
+        private fun post(f: () -> Unit) { worker.post { if (id == session) f() } }
         override fun eventProperty(property: String) = post { onProperty(property, null) }
         override fun eventProperty(property: String, value: Long) = post { onProperty(property, value) }
         override fun eventProperty(property: String, value: Double) = post { onProperty(property, value) }
@@ -392,7 +423,7 @@ class MpvNativePlayer(context: Context) : TvPlayer {
         override fun logMessage(prefix: String, level: Int, text: String) {
             if (level > MPVLib.MpvLogLevel.MPV_LOG_LEVEL_ERROR) return
             val msg = sanitize(text.trim())
-            main.post { if (id == session && msg.isNotBlank()) lastError = msg }
+            worker.post { if (id == session && msg.isNotBlank()) lastError = msg }
         }
     }
 
@@ -439,7 +470,7 @@ class MpvNativePlayer(context: Context) : TvPlayer {
             E.MPV_EVENT_START_FILE -> recompute()
             E.MPV_EVENT_FILE_LOADED -> {
                 loaded = true
-                addExternalSubtitles()
+                addWaitingSubtitles()
                 recompute()
             }
             E.MPV_EVENT_PLAYBACK_RESTART, E.MPV_EVENT_SEEK -> if (loaded) reportPosition()
@@ -449,24 +480,18 @@ class MpvNativePlayer(context: Context) : TvPlayer {
         }
     }
 
-    /** Adding a track doesn't re-run mpv's slang selection, so pick the preferred one ourselves. */
-    private fun addExternalSubtitles() {
+    /** Files on disk by now, so this is quick. mpv takes them once the video is open. */
+    private fun addWaitingSubtitles() {
         val m = mpv ?: return
-        val src = source ?: return
-        if (src.subtitles.isEmpty()) return
-        val sid = runCatching { m.getPropertyString("sid") }.getOrNull()
-        val nothingSelected = sid == null || sid == "no" || sid == "auto"
-        val preferred = if (nothingSelected) {
-            src.subtitleLanguages.firstNotNullOfOrNull { p ->
-                src.subtitles.indexOfFirst { it.lang.equals(p, ignoreCase = true) }.takeIf { it >= 0 }
-            }
-        } else null
-        src.subtitles.forEachIndexed { i, s ->
-            val title = s.title ?: s.lang
-            val flag = if (i == preferred) "select" else "auto"
-            runCatching { m.command(arrayOf("sub-add", s.url, flag, title, s.lang)) }
-                .onFailure { Log.w(TAG, "subtitle not added") }
+        for (s in waitingSubtitles) {
+            // Adding a track doesn't re-run mpv's slang selection, so the preferred one is selected here, unless a track
+            // (an embedded one in a preferred language, say) is already showing.
+            val sid = runCatching { m.getPropertyString("sid") }.getOrNull()
+            val nothingShowing = sid == null || sid == "no" || sid == "auto"
+            val flag = if (s.select && nothingShowing) "select" else "auto"
+            runCatching { m.command(arrayOf("sub-add", s.path, flag, s.title, s.lang)) }.onFailure { Log.w(TAG, "subtitle not added") }
         }
+        waitingSubtitles.clear()
     }
 
     // ── stats ──
@@ -475,14 +500,14 @@ class MpvNativePlayer(context: Context) : TvPlayer {
      * What mpv is doing right now, for the stats overlay. Read on demand (about once a second while the overlay is
      * open), so nothing runs when it isn't. Anything mpv doesn't report is null.
      */
-    fun readStats(): TvStats? {
-        val m = mpv ?: return null
+    suspend fun readStats(): TvStats? = withContext(worker.asCoroutineDispatcher()) {
+        val m = mpv ?: return@withContext null
         fun str(name: String) = runCatching { m.getPropertyString(name) }.getOrNull()?.takeIf { it.isNotBlank() && it != "no" }
         fun num(name: String) = str(name)?.toDoubleOrNull()
         val w = num("video-params/w")?.toInt()
         val h = num("video-params/h")?.toInt()
         val gamma = str("video-params/gamma")
-        return TvStats(
+        TvStats(
             decoder = str("hwdec-current"),
             codec = str("video-format"),
             size = if (w != null && h != null && w > 0 && h > 0) "${w}×$h" else null,
@@ -513,8 +538,8 @@ class MpvNativePlayer(context: Context) : TvPlayer {
             put("type", "stateChanged")
             put("state", st)
         })
-        main.removeCallbacks(ticker)
-        if (st == "playing") main.postDelayed(ticker, 1000)
+        worker.removeCallbacks(ticker)
+        if (st == "playing") worker.postDelayed(ticker, 1000)
     }
 
     private fun fail(message: String) {
@@ -590,6 +615,7 @@ class MpvNativePlayer(context: Context) : TvPlayer {
 
     companion object {
         private const val TAG = "NimbusMpv"
+        private const val SURFACE_WAIT_MS = 3_000L
         private const val NETWORK_PROTOCOLS = "protocol_whitelist=[http,https,tcp,tls,crypto,hls,data,httpproxy]"
         private val urlPattern = Regex("""\b[a-z][a-z0-9+.-]*://\S+""", RegexOption.IGNORE_CASE)
 

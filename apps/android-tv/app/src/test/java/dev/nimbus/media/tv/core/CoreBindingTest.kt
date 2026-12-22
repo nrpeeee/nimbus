@@ -1,5 +1,6 @@
 package dev.nimbus.media.tv.core
 
+import dev.nimbus.ffi.AddonSubtitleFile
 import dev.nimbus.ffi.NativePlayer
 import dev.nimbus.ffi.NativeSecrets
 import dev.nimbus.ffi.PlayerProperty
@@ -43,6 +44,8 @@ class CoreBindingTest {
         override fun setAudioDelay(delayMs: Long) {}
         override fun setProperties(properties: List<PlayerProperty>) {}
         override fun addSubtitleFile(path: String) {}
+        override fun addsSubtitlesWhilePlaying() = false
+        override fun addSubtitle(subtitle: AddonSubtitleFile) {}
         override fun stop() { calls += "stop" }
     }
 

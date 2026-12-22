@@ -126,6 +126,8 @@ pub struct AppCore {
     pub(crate) play_generation: tokio::sync::watch::Sender<u64>,
     /// The `MediaSource::session` last handed to the player; events about any other are out of date.
     pub(crate) player_session: std::sync::atomic::AtomicU64,
+    /// Add-on subtitles on their way to what is playing.
+    pub(crate) subtitle_load: Mutex<Option<playback::SubtitleLoad>>,
     /// Held while recovering from trouble (a retry, a switch), so two never run at once.
     pub(crate) recovery_lock: tokio::sync::Mutex<()>,
     pub(crate) details: Mutex<cache::Lru<MediaId, MediaDetails>>,
@@ -156,9 +158,11 @@ impl AppCore {
         Self::with_store(store, data_dir.to_path_buf(), make_player).await
     }
 
-    /// In-memory database, for tests.
+    /// In-memory database, for tests. Each gets a data folder of its own (created when first used), so that two
+    /// "devices" don't share files.
     pub async fn start_in_memory(make_player: impl FnOnce(EventSink) -> Arc<dyn Player>) -> AppResult<Arc<Self>> {
-        Self::with_store(Store::open_in_memory()?, std::env::temp_dir(), make_player).await
+        let data_dir = std::env::temp_dir().join(format!("nimbus-test-{}", uuid::Uuid::new_v4()));
+        Self::with_store(Store::open_in_memory()?, data_dir, make_player).await
     }
 
     async fn with_store(store: Store, data_dir: PathBuf, make_player: impl FnOnce(EventSink) -> Arc<dyn Player>) -> AppResult<Arc<Self>> {
@@ -197,6 +201,7 @@ impl AppCore {
             play_lock: tokio::sync::Mutex::new(()),
             play_generation: tokio::sync::watch::Sender::new(0),
             player_session: std::sync::atomic::AtomicU64::new(0),
+            subtitle_load: Mutex::new(None),
             recovery_lock: tokio::sync::Mutex::new(()),
             trouble: Mutex::new(Trouble::idle()),
             auto_switch: Mutex::new(AutoSwitch::default()),
@@ -216,6 +221,7 @@ impl AppCore {
         core.reload_providers()?;
         core.init_profiles();
         core.clear_subtitle_imports();
+        core.clear_addon_subtitles();
         playback::spawn_event_pump(core.clone(), rx);
         Ok(core)
     }
