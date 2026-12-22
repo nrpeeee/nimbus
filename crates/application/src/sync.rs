@@ -484,6 +484,10 @@ impl AppCore {
     }
 
     pub async fn sync_sign_out(&self) -> AppResult<SyncStatusView> {
+        // Let a sync that is under way finish, and start no other: it would find this device revoked, take that for
+        // another device's doing, and drop the sign-in before it has been handed back. One stuck on the network
+        // doesn't hold up signing out for long.
+        let _cycle = tokio::time::timeout(Duration::from_secs(10), self.sync_cycle_lock.lock()).await;
         let client = self.rt().client.clone();
         // Best effort: remove this device from the account's list...
         if let Ok((info, token, device)) = self.authed().await {
@@ -643,6 +647,10 @@ impl AppCore {
 
     async fn sync_cycle(&self) -> Result<(), CycleError> {
         let _cycle = self.sync_cycle_lock.lock().await;
+        // Signed out while waiting for it.
+        if !self.sync_prefs().await.map(|p| p.signed_in).unwrap_or(false) {
+            return Err(CycleError::Stopped);
+        }
         self.rt().phase = SyncPhase::Syncing;
         self.emit_sync();
         let r = self.sync_cycle_inner().await;
