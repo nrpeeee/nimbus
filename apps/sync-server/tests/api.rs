@@ -746,6 +746,20 @@ async fn profiles_keep_their_own_library_and_old_clients_see_only_the_main_one()
 }
 
 #[tokio::test]
+async fn an_episode_title_from_an_older_app_is_mended_not_refused() {
+    let s = server!();
+    let a = Dev::new(&s, "liam", "A").await;
+    let (op_id, mut op) = prog("nmock:101", "e1", 5_000, 1);
+    let Operation::Progress { video_title, .. } = &mut op else { unreachable!() };
+    *video_title = Some(format!("One\n{}", "long ".repeat(100)));
+    assert_eq!(a.push(vec![(op_id, op)]).await.results[0].status, OpStatus::Applied);
+    let all = a.pull_all().await;
+    let Some(Record::Progress { video_title: Some(title), position_ms: 5_000, .. }) = all.first() else { panic!("{all:?}") };
+    assert!(title.starts_with("One long long") && title.len() <= 300);
+    s.cleanup().await;
+}
+
+#[tokio::test]
 async fn an_account_can_hold_only_so_many_profiles() {
     let s = server!();
     let a = Dev::new(&s, "user-cap", "A").await;

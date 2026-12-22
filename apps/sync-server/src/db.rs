@@ -282,6 +282,7 @@ pub async fn push(pool: &PgPool, user: Uuid, device: Uuid, ops: Vec<PushOp>, pos
             results.push(OpResult { operation_id, status: OpStatus::Duplicate, revision: *revision, error: None });
             continue;
         }
+        op.clean();
         let checked = if valid_profile_id(&profile) {
             op.validate().map_err(|e| e.to_string())
         } else {

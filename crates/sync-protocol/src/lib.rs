@@ -127,6 +127,13 @@ fn truncate(s: &str, max: usize) -> String {
     s[..end].to_owned()
 }
 
+/// An episode title as it may be sent: on one line and not too long. `None` if nothing is left.
+pub fn clean_title(title: &str) -> Option<String> {
+    let one_line: String = title.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let short = truncate(one_line.trim(), MAX_NAME);
+    (!short.is_empty()).then(|| short.trim_end().to_owned())
+}
+
 // ───────────────────────────── operations ─────────────────────────────
 
 /// One change made on a device.
@@ -195,6 +202,14 @@ impl Operation {
             | Self::HideProgress { at, .. }
             | Self::Preference { at, .. }
             | Self::Profile { at, .. } => at,
+        }
+    }
+
+    /// Mend what is only for show, so that it can't get a change refused in [`Self::validate`]: an episode's progress is
+    /// worth more than its title.
+    pub fn clean(&mut self) {
+        if let Self::Progress { video_title, .. } = self {
+            *video_title = video_title.as_deref().and_then(clean_title);
         }
     }
 
@@ -569,6 +584,14 @@ mod tests {
             poster_shape: PosterShape::Poster,
             release_info: Some("1994".into()),
         }
+    }
+
+    #[test]
+    fn titles_are_mended_rather_than_refused() {
+        assert_eq!(clean_title(" Part 1:\r\nThe\tEnd \n").as_deref(), Some("Part 1:  The End"));
+        assert_eq!(clean_title("\n\u{0}"), None);
+        let long = clean_title(&"é".repeat(400)).unwrap();
+        assert!(long.len() <= MAX_NAME && long.chars().all(|c| c == 'é'), "cut between letters");
     }
 
     #[test]

@@ -14,7 +14,9 @@ use crate::{AppCore, AppError, AppEvent, AppResult, ErrorCode};
 use chrono::{DateTime, Utc};
 use nimbus_local_store::{OutboxEntry, Store};
 use nimbus_sync_client::{ServerInfo, SyncClient, SyncError, TokenSet, qr_rows};
-use nimbus_sync_protocol::{DeviceInfo, FEATURE_PROFILES, OpStatus, Operation, PushOp, PushRequest, Record, RegisterDevice, SyncMedia};
+use nimbus_sync_protocol::{
+    DeviceInfo, FEATURE_PROFILES, OpStatus, Operation, PushOp, PushRequest, Record, RegisterDevice, SyncMedia, clean_title,
+};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -977,7 +979,7 @@ fn build_ops(s: &Store, entries: &[OutboxEntry], profile: Option<&str>, profiles
                         op: Operation::Progress {
                             media: m,
                             video_id,
-                            video_title,
+                            video_title: video_title.as_deref().and_then(clean_title),
                             position_ms: num("positionMs"),
                             duration_ms: num("durationMs"),
                             completed: p.get("completed").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -1051,4 +1053,29 @@ fn build_ops(s: &Store, entries: &[OutboxEntry], profile: Option<&str>, profiles
         }
     }
     (ops, drop, sent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_or_multi_line_episode_title_does_not_cost_the_progress() {
+        let mut s = Store::open_in_memory().unwrap();
+        let id: nimbus_domain::MediaId = "nmock:101".parse().unwrap();
+        let show = SyncMedia {
+            id,
+            media_type: nimbus_domain::MediaType::Series,
+            name: "Show".into(),
+            poster: None,
+            poster_shape: Default::default(),
+            release_info: None,
+        };
+        s.save_progress(&show.to_summary(), "e1", Some(&format!("One\n{}", "long ".repeat(100))), 5_000, 10_000).unwrap();
+        let (ops, dropped, _) = build_ops(&s, &s.pending_outbox(10).unwrap(), None, true);
+        assert!(dropped.is_empty());
+        ops[0].validate().unwrap();
+        let Operation::Progress { video_title: Some(title), position_ms: 5_000, .. } = &ops[0].op else { panic!("{ops:?}") };
+        assert!(title.starts_with("One long long"));
+    }
 }
