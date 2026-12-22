@@ -186,11 +186,13 @@ fn run_worker(handle: Handle, config: DiscordRpcConfig, mut rx: watch::Receiver<
     }
 }
 
-/// Discord's servers fetch this address, so it has to be a plain https link with a host and no credentials in it.
+/// Discord's servers fetch this address, so it has to be a plain https link, and one that may leave this device: the
+/// rule sync uses, which refuses add-on addresses carrying an API key.
 fn is_safe_image_url(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("https://") else { return false };
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    url.len() <= MAX_URL_LEN && !host.is_empty() && !host.contains('@') && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+    url.starts_with("https://")
+        && url.len() <= MAX_URL_LEN
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+        && nimbus_security::is_shareable_url(url)
 }
 
 /// Discord shows the registered application's name ("Nimbus") as the activity name; 0.2 can't set it.
@@ -227,4 +229,22 @@ fn is_duplicate(prev: &Option<AppliedActivity>, next: &AppliedActivity) -> bool 
         && prev.poster_url == next.poster_url
         && end_matches
         && prev.start_secs.abs_diff(next.start_secs) <= TIMESTAMP_DRIFT_TOLERANCE_SECS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_poster_link_that_carries_a_key_is_not_sent() {
+        assert!(is_safe_image_url("https://image.tmdb.org/t/p/w500/kXfqcdQKsToO0OUXHcrrNCHDBzO.jpg"));
+        for private in [
+            "https://cdn.example/p.jpg?apikey=abc",
+            "https://addon.example/eyJhcGlLZXkiOiJzZWNyZXQifQ/poster/1.jpg",
+            "https://user:pw@cdn.example/p.jpg",
+            "http://image.tmdb.org/p.jpg",
+        ] {
+            assert!(!is_safe_image_url(private), "{private}");
+        }
+    }
 }
