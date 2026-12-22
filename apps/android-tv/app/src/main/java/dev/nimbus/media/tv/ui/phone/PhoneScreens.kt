@@ -82,18 +82,19 @@ import kotlinx.coroutines.launch
 @Composable
 fun PhoneHome(core: Core) {
     val nav = LocalNav.current
-    val d = rememberLoad(core, "home", setOf(CoreEvent.LibraryChanged, CoreEvent.HomeChanged, CoreEvent.ProvidersChanged)) { core.home() }
+    val d = rememberLoad(core, "home", setOf(CoreEvent.LibraryChanged, CoreEvent.HomeChanged, CoreEvent.ProvidersChanged, CoreEvent.SettingsChanged)) { core.home() }
     when (val s = d.state) {
         Load.Loading -> LoadingBox(Modifier.fillMaxSize())
         is Load.Err -> MessageBox("Couldn't load Home", s.message) { PButton("Try again", d.reload, primary = true) }
         is Load.Ok -> {
             val v = s.value
-            if (v.rows.isEmpty() && v.continueWatching.isEmpty()) {
+            val rows = v.rows.filter { !it.hidden }
+            if (rows.isEmpty() && v.continueWatching.isEmpty()) {
                 MessageBox("Nothing to watch yet", "Install an extension to fill Home with catalogs.") {
                     PButton("Open Extensions", { nav.top(Screen.Top.Addons) }, primary = true)
                 }
             } else {
-                val hero = remember(v.rows) { v.rows.firstOrNull { it.items.isNotEmpty() }?.items?.firstOrNull() }
+                val hero = remember(v.rows) { rows.firstOrNull { it.items.isNotEmpty() }?.items?.firstOrNull() }
                 LazyColumn(contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
                     if (hero != null) item("hero") {
                         PhoneHero(
@@ -107,7 +108,7 @@ fun PhoneHome(core: Core) {
                             v.continueWatching.firstOrNull { it.summary.id == m.id }?.progress?.fraction
                         }
                     }
-                    items(v.rows, key = { it.providerId + it.catalogId + it.mediaType }) { r -> PRow(r.title, r.items, { nav.openItem(it) }) }
+                    items(rows, key = { it.key }) { r -> PRow(r.title, r.items, { nav.openItem(it) }) }
                 }
             }
         }

@@ -35,6 +35,7 @@ import dev.nimbus.media.tv.ui.components.formatTime
 import dev.nimbus.media.tv.ui.components.typeLabel
 import dev.nimbus.media.tv.ui.theme.Neon
 
+/** The core arranges the rows by the settings, so a change there reloads them too. */
 private val homeRefresh = setOf(CoreEvent.LibraryChanged, CoreEvent.HomeChanged, CoreEvent.ProvidersChanged, CoreEvent.SettingsChanged)
 
 fun detailsOf(m: MediaSummary) = Screen.Details(m.mediaType, m.id, m.providerId.ifBlank { null })
@@ -42,14 +43,14 @@ fun detailsOf(m: MediaSummary) = Screen.Details(m.mediaType, m.id, m.providerId.
 @Composable
 fun HomeScreen(core: Core) {
     val nav = LocalNav.current
-    val home = rememberLoad(core, "home", homeRefresh) { core.home() to core.settings() }
+    val home = rememberLoad(core, "home", homeRefresh) { core.home() }
     when (val s = home.state) {
         Load.Loading -> LoadingBox(Modifier.fillMaxSize())
         is Load.Err -> MessageBox("Couldn't load Home", s.message) { NeonButton("Try again", home.reload, primary = true) }
         is Load.Ok -> {
-            val (v, settings) = s.value
-            val rows = arrangeHomeRows(v.rows, settings.homeRowOrder, settings.homeRowsHidden).shown
-            val showContinue = settings.homeShowContinue && v.continueWatching.isNotEmpty()
+            val v = s.value
+            val rows = v.rows.filter { !it.hidden }
+            val showContinue = v.continueWatching.isNotEmpty()
             if (rows.isEmpty() && !showContinue) {
                 MessageBox("Nothing on Home", "Install an extension, or choose which rows Home should show.") {
                     NeonButton("Customize Home", { nav.open(Screen.HomeEditor) })
@@ -67,7 +68,7 @@ fun HomeScreen(core: Core) {
                     item("continue") { ContinueRow(v.continueWatching, initialFocus = true) { nav.open(detailsOf(it.summary)) } }
                 }
                 val firstRow = rows.indexOfFirst { it.items.isNotEmpty() }.takeIf { !showContinue }
-                itemsIndexed(rows, key = { _, r -> homeRowKey(r) }) { i, row ->
+                itemsIndexed(rows, key = { _, r -> r.key }) { i, row ->
                     when {
                         row.error != null && row.items.isEmpty() -> Column(Modifier.padding(horizontal = 48.dp)) {
                             SectionTitle(row.title, trailing = row.providerName)

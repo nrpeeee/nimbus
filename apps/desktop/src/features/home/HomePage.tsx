@@ -5,7 +5,7 @@ import { api, isAppError } from '../../services/api'
 import { episodeLine, fmtRemaining, playHref, titleHref, typeLabel } from '../../services/format'
 import type { CatalogRow, MediaSummary, WatchEntry } from '../../services/types'
 import { useAppEvents, useAsync, useSettings, useToast } from '../../app/state'
-import { arrangeRows, moveRow, pickFeatured, rowKey } from './layout'
+import { moveRow, pickFeatured } from './layout'
 import { Hero } from './Hero'
 import { invalidateDetails, useDetails } from '../../services/detailsCache'
 import { addTitles } from '../../services/titleIndex'
@@ -99,14 +99,13 @@ function Welcome({ onInstalled }: { onInstalled: () => void }) {
 }
 
 /** Choose which rows Home shows and in what order, and whether the hero and Continue watching appear. */
-function Customize({ rows, onDone }: { rows: CatalogRow[]; onDone: () => void }) {
+function Customize({ rows, onSaved, onDone }: { rows: CatalogRow[]; onSaved: () => void; onDone: () => void }) {
   const { settings, save } = useSettings()
   const toast = useToast()
   if (!settings) return null
-  const { all } = arrangeRows(rows, settings.homeRowOrder, settings.homeRowsHidden)
-  const keys = all.map(rowKey)
+  const keys = rows.map((r) => r.key)
   const hidden = new Set(settings.homeRowsHidden)
-  const update = (patch: Partial<typeof settings>) => save({ ...settings, ...patch }).catch(() => toast('error', 'Could not save the layout'))
+  const update = (patch: Partial<typeof settings>) => save({ ...settings, ...patch }).then(onSaved).catch(() => toast('error', 'Could not save the layout'))
   const toggle = (k: string) => update({ homeRowsHidden: hidden.has(k) ? settings.homeRowsHidden.filter((x) => x !== k) : [...settings.homeRowsHidden, k] })
   const icon = 'flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-muted transition-colors hover:bg-white/[0.08] hover:text-pearl disabled:cursor-not-allowed disabled:opacity-30 nimbus-focus'
   return (
@@ -130,9 +129,8 @@ function Customize({ rows, onDone }: { rows: CatalogRow[]; onDone: () => void })
         <SwitchRow checked={settings.homeShowContinue} onChange={(v) => update({ homeShowContinue: v })}>Continue watching</SwitchRow>
       </div>
       <ol className="divide-y divide-white/[0.06] overflow-hidden rounded-lg border border-white/[0.08]">
-        {all.map((r, i) => {
-          const k = keys[i]
-          if (k === undefined) return null
+        {rows.map((r, i) => {
+          const k = r.key
           const off = hidden.has(k)
           return (
             <li key={k} className={`flex items-center gap-2 px-3 py-1.5 ${off ? 'opacity-55' : ''}`}>
@@ -142,7 +140,7 @@ function Customize({ rows, onDone }: { rows: CatalogRow[]; onDone: () => void })
               <button type="button" className={icon} disabled={i === 0} aria-label={`Move ${r.title} up`} onClick={() => update({ homeRowOrder: moveRow(keys, k, -1) })}>
                 <ArrowUp className="h-4 w-4" aria-hidden="true" />
               </button>
-              <button type="button" className={icon} disabled={i === all.length - 1} aria-label={`Move ${r.title} down`} onClick={() => update({ homeRowOrder: moveRow(keys, k, 1) })}>
+              <button type="button" className={icon} disabled={i === rows.length - 1} aria-label={`Move ${r.title} down`} onClick={() => update({ homeRowOrder: moveRow(keys, k, 1) })}>
                 <ArrowDown className="h-4 w-4" aria-hidden="true" />
               </button>
               <button type="button" className={`${BTN_GLASS_SM} w-16`} aria-pressed={!off} aria-label={`${off ? 'Show' : 'Hide'} ${r.title}`} onClick={() => toggle(k)}>
@@ -203,7 +201,8 @@ export function HomePage() {
   const library = useAsync(() => api.library(), [])
   const toast = useToast()
   useAppEvents((e) => {
-    if (e.kind === 'homeChanged') home.reload()
+    // The layout is part of the settings, and the core arranges the rows by it.
+    if (e.kind === 'homeChanged' || e.kind === 'settingsChanged') home.reload()
     if (e.kind === 'libraryChanged') {
       home.reload()
       library.reload()
@@ -247,9 +246,9 @@ export function HomePage() {
       />
     )
   const data = home.data!
-  const layout = arrangeRows(data.rows, settings?.homeRowOrder ?? [], settings?.homeRowsHidden ?? [])
-  const featured = settings?.homeShowFeatured === false ? [] : pickFeatured(layout.shown)
-  const showContinue = settings?.homeShowContinue !== false && data.continueWatching.length > 0
+  const shown = data.rows.filter((r) => !r.hidden)
+  const featured = settings?.homeShowFeatured === false ? [] : pickFeatured(shown)
+  const showContinue = data.continueWatching.length > 0
 
   return (
     <div className={"space-y-8 pb-8"}>
@@ -267,8 +266,8 @@ export function HomePage() {
         </Carousel>
       )}
 
-      {layout.shown.map((r) => (
-        <CatalogSection key={rowKey(r)} row={r} />
+      {shown.map((r) => (
+        <CatalogSection key={r.key} row={r} />
       ))}
 
       {/* At the end of the rows, where rearranging them is the next thing to want. */}
@@ -278,7 +277,7 @@ export function HomePage() {
           {editing ? 'Close customization' : 'Customize Home'}
         </button>
       </div>
-      {editing && <Customize rows={data.rows} onDone={() => setEditing(false)} />}
+      {editing && <Customize rows={data.rows} onSaved={home.reload} onDone={() => setEditing(false)} />}
     </div>
   )
 }

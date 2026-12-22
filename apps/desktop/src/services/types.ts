@@ -147,6 +147,10 @@ export interface CatalogRow {
   items: MediaSummary[]
   error?: string | null
   stale: boolean
+  /** Stable identity of the row: what the saved Home layout lists. */
+  key: string
+  /** Hidden from Home; listed so that it can be shown again. */
+  hidden: boolean
 }
 
 export interface HomeView {

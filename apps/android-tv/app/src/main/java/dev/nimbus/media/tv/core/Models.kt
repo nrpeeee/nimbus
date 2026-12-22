@@ -82,6 +82,10 @@ data class CatalogRow(
     val items: List<MediaSummary> = emptyList(),
     val error: String? = null,
     val stale: Boolean = false,
+    /** Stable identity of the row: what the saved Home layout lists. */
+    val key: String = "",
+    /** Hidden from Home; listed so that it can be shown again. */
+    val hidden: Boolean = false,
 )
 
 @Serializable

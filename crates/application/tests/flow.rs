@@ -194,6 +194,28 @@ async fn the_next_episode_keeps_the_binge_group_and_gives_way_to_a_stop() {
 }
 
 #[tokio::test]
+async fn home_comes_in_the_saved_order_with_hidden_rows_marked() {
+    let addr = mock().await;
+    let (core, _) = core_with_fake().await;
+    core.approve_host(&addr.to_string()).await.unwrap();
+    core.install_provider(&format!("http://{addr}/custom/v1/manifest")).await.unwrap();
+    let usual: Vec<String> = core.home().await.unwrap().rows.into_iter().map(|r| r.key).collect();
+    assert!(usual.len() >= 2);
+
+    let mut settings = core.settings().await.unwrap();
+    let last = usual.last().unwrap().clone();
+    settings.home_row_order = vec!["gone/movie/x".into(), last.clone()];
+    settings.home_rows_hidden = vec![usual[0].clone()];
+    core.set_settings(settings).await.unwrap();
+
+    let rows = core.home().await.unwrap().rows;
+    let mut expected = vec![last];
+    expected.extend(usual[..usual.len() - 1].iter().cloned());
+    assert_eq!(rows.iter().map(|r| r.key.clone()).collect::<Vec<_>>(), expected);
+    assert!(rows.iter().all(|r| r.hidden == (r.key == usual[0])));
+}
+
+#[tokio::test]
 async fn offline_falls_back_to_cache() {
     let addr = mock().await;
     let (core, _) = core_with_fake().await;

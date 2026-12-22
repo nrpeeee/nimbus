@@ -1,31 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { arrangeRows, moveRow, pickFeatured, rowKey } from './layout'
-
-const row = (catalogId: string) => ({ providerId: 'p', mediaType: 'movie' as const, catalogId })
-const keys = (rows: { catalogId: string }[]) => rows.map((r) => r.catalogId)
-
-describe('rowKey', () => {
-  it('joins provider, type and catalog', () => expect(rowKey(row('a'))).toBe('p/movie/a'))
-})
-
-describe('arrangeRows', () => {
-  const rows = ['a', 'b', 'c', 'd'].map(row)
-
-  it('keeps the usual order with no saved order', () => {
-    expect(keys(arrangeRows(rows, [], []).all)).toEqual(['a', 'b', 'c', 'd'])
-  })
-  it('follows the saved order and puts unlisted rows after, in their usual order', () => {
-    expect(keys(arrangeRows(rows, [rowKey(row('c'))], []).all)).toEqual(['c', 'a', 'b', 'd'])
-  })
-  it('splits off hidden rows', () => {
-    const r = arrangeRows(rows, [rowKey(row('c')), rowKey(row('a'))], [rowKey(row('a'))])
-    expect(keys(r.shown)).toEqual(['c', 'b', 'd'])
-    expect(keys(r.hidden)).toEqual(['a'])
-  })
-  it('ignores saved keys for rows that no longer exist', () => {
-    expect(keys(arrangeRows(rows, ['gone/movie/x', rowKey(row('b'))], []).all)).toEqual(['b', 'a', 'c', 'd'])
-  })
-})
+import { moveRow, pickFeatured } from './layout'
 
 describe('moveRow', () => {
   it('swaps with a neighbor', () => {

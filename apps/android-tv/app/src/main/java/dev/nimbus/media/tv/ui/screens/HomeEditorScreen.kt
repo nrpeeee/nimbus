@@ -47,11 +47,12 @@ fun HomeEditorScreen(core: Core) {
     var hidden by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showContinue by remember { mutableStateOf(true) }
     var initialized by remember { mutableStateOf(false) }
+    var moved by remember { mutableStateOf(false) }
 
     val data = (loaded.state as? Load.Ok)?.value
     LaunchedEffect(data) {
         if (!initialized && data != null) {
-            order = data.second.homeRowOrder
+            order = data.first.rows.map { it.key } // already in the saved order
             hidden = data.second.homeRowsHidden.toSet()
             showContinue = data.second.homeShowContinue
             initialized = true
@@ -67,8 +68,10 @@ fun HomeEditorScreen(core: Core) {
         return
     }
     val (home, settings) = data
-    val all = arrangeHomeRows(home.rows, order, hidden.toList()).all
-    val keys = all.map(::homeRowKey)
+    val byKey = home.rows.associateBy { it.key }
+    // Rows that appeared since the screen opened go last.
+    val all = order.mapNotNull(byKey::get) + home.rows.filter { it.key !in order }
+    val keys = all.map { it.key }
 
     if (all.isEmpty()) {
         MessageBox("No Home rows yet", "Install an extension that provides catalogs, then come back.") {
@@ -97,8 +100,8 @@ fun HomeEditorScreen(core: Core) {
                 NeonButton(if (showContinue) "Shown" else "Hidden", { showContinue = !showContinue }, selected = showContinue)
             }
         }
-        itemsIndexed(all, key = { _, row -> homeRowKey(row) }) { index, row ->
-            val key = homeRowKey(row)
+        itemsIndexed(all, key = { _, row -> row.key }) { index, row ->
+            val key = row.key
             val isHidden = key in hidden
             Row(
                 Modifier.fillMaxWidth().widthIn(max = 1200.dp)
@@ -118,8 +121,8 @@ fun HomeEditorScreen(core: Core) {
                     )
                 }
                 ButtonRow {
-                    NeonButton("Up", { order = moveHomeRow(keys, key, -1) }, enabled = index > 0)
-                    NeonButton("Down", { order = moveHomeRow(keys, key, 1) }, enabled = index < all.lastIndex)
+                    NeonButton("Up", { order = moveHomeRow(keys, key, -1); moved = true }, enabled = index > 0)
+                    NeonButton("Down", { order = moveHomeRow(keys, key, 1); moved = true }, enabled = index < all.lastIndex)
                     NeonButton(if (isHidden) "Show" else "Hide", {
                         hidden = if (isHidden) hidden - key else hidden + key
                     })
@@ -133,7 +136,7 @@ fun HomeEditorScreen(core: Core) {
                         attempt {
                             core.saveSettings(
                                 settings.copy(
-                                    homeRowOrder = order,
+                                    homeRowOrder = if (moved) keys else settings.homeRowOrder,
                                     homeRowsHidden = hidden.toList(),
                                     homeShowContinue = showContinue,
                                 ),
@@ -144,10 +147,16 @@ fun HomeEditorScreen(core: Core) {
                         }.onFailure { nav.toast(it.userMessage(), true) }
                     }
                 }, primary = true)
+                // Saved at once: only the core knows the rows' usual order.
                 NeonButton("Reset to default", {
-                    order = emptyList()
-                    hidden = emptySet()
-                    showContinue = true
+                    scope.launch {
+                        attempt {
+                            core.saveSettings(settings.copy(homeRowOrder = emptyList(), homeRowsHidden = emptyList(), homeShowContinue = true))
+                        }.onSuccess {
+                            nav.toast("Home layout reset")
+                            nav.back()
+                        }.onFailure { nav.toast(it.userMessage(), true) }
+                    }
                 })
                 NeonButton("Cancel", { nav.back() })
             }

@@ -8,7 +8,7 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use nimbus_domain::{MediaDetails, MediaId, MediaSummary, MediaType};
 use nimbus_provider_api::{CatalogPage, CatalogRequest, MediaProvider, Resource};
 use parking_lot::Mutex;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
@@ -215,16 +215,31 @@ impl AppCore {
                 wanted.push((p.clone(), c.name.clone(), req, key));
             }
         }
+        let settings = self.settings().await?;
+        // In the user's order, each row once. Rows the saved order doesn't mention (a new add-on, say) keep their usual
+        // order and come after the listed ones.
+        let mut wanted: Vec<_> = wanted
+            .into_iter()
+            .map(|w| {
+                let key = format!("{}/{}/{}", w.0.provider_id(), w.2.media_type.as_str(), w.2.catalog_id);
+                (key, w)
+            })
+            .collect();
+        let mut seen = HashSet::new();
+        wanted.retain(|(key, _)| seen.insert(key.clone()));
+        let order = &settings.home_row_order;
+        wanted.sort_by_cached_key(|(key, _)| order.iter().position(|k| k == key).unwrap_or(order.len()));
         // With saved rows to show, the others aren't waited for long; with none, there is nothing to show until they
         // answer.
         let mut patience = None;
-        for (.., key) in &wanted {
+        for (_, (.., key)) in &wanted {
             if self.saved_catalog(key).await.is_some() {
                 patience = Some(PATIENCE);
                 break;
             }
         }
-        let jobs = wanted.into_iter().map(|(p, title, req, key)| async move {
+        let hidden_keys = &settings.home_rows_hidden;
+        let jobs = wanted.into_iter().map(|(row_key, (p, title, req, key))| async move {
             let (result, stale) = self.home_catalog(p.clone(), req.clone(), key, patience).await?;
             let m = p.manifest();
             let (items, error) = match result {
@@ -240,10 +255,15 @@ impl AppCore {
                 items,
                 error,
                 stale,
+                hidden: hidden_keys.contains(&row_key),
+                key: row_key,
             })
         });
         // The local list doesn't wait for the add-ons' answers.
-        let (rows, continue_watching) = tokio::join!(join_all(jobs), self.pdb(|s| s.continue_watching(20)));
+        let show_continue = settings.home_show_continue;
+        let (rows, continue_watching) = tokio::join!(join_all(jobs), async {
+            if show_continue { self.pdb(|s| s.continue_watching(20)).await } else { Ok(Vec::new()) }
+        });
         Ok(HomeView { continue_watching: continue_watching?, rows: rows.into_iter().flatten().collect() })
     }
 

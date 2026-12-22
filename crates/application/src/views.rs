@@ -48,6 +48,10 @@ pub struct CatalogRow {
     pub error: Option<String>,
     /// Served from cache because the provider couldn't be reached.
     pub stale: bool,
+    /// Stable identity of the row, the same on every launch: what the saved Home layout lists.
+    pub key: String,
+    /// Hidden from Home. Still listed, so that it can be shown again.
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
