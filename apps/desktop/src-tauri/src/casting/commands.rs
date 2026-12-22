@@ -4,7 +4,7 @@ use crate::casting::media_bridge::{RemuxSession, StreamSession, convert_to_webvt
 use crate::casting::{
     CastDevice, CastError, CastMediaRequest, CastSource, CastState, EVENT_PLAYBACK_STATUS, EVENT_SESSION_ENDED, PlaybackStatusEvent,
 };
-use nimbus_application::{AppCore, CastPlayback};
+use nimbus_application::{AppCore, CastMedia, CastPlayback};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -61,6 +61,16 @@ async fn load_on(
     request: CastMediaRequest,
     original_request: CastMediaRequest,
 ) -> Result<(), CastError> {
+    // Find out whether it can be cast at all before anything on a TV is touched.
+    let castable = match request.source {
+        CastSource::Current => {
+            // The address and headers come from the core, checked just now; the page supplied neither.
+            let media = core.cast_media().await.map_err(|e| CastError::MediaBridge(e.message))?;
+            let remux = wants_remux(&request, &media, state.bridge.is_ffmpeg_available())?;
+            Some((media, remux))
+        }
+        CastSource::YouTube { .. } => None,
+    };
     let _loading = state.loading.lock().await;
 
     // Reuse existing session if already connected to the same device and it still answers; otherwise connect fresh
@@ -85,7 +95,6 @@ async fn load_on(
     // The bridge answers this TV and nothing else on the network.
     state.bridge.listen_for(device.ip).await?;
     *state.active_remux.lock().await = None;
-    let ffmpeg_available = state.bridge.is_ffmpeg_available();
     session.set_time_offset(0.0).await;
 
     match request.source {
@@ -93,10 +102,8 @@ async fn load_on(
             session.load_youtube(&session_events(app), &video_id).await?;
         }
         CastSource::Current => {
-            // The address and headers come from the core, checked just now; the page supplied neither.
-            let media = core.cast_media().await.map_err(|e| CastError::MediaBridge(e.message))?;
+            let Some((media, should_remux)) = castable else { return Err(CastError::NoActiveSession) };
             let name = media.file_name.clone().unwrap_or_else(|| media.url.clone());
-            let should_remux = request.use_ffmpeg_remux || ((request.prefer_ffmpeg_remux || is_mkv_url(&name)) && ffmpeg_available);
             let headers: HashMap<String, String> = media.headers.iter().cloned().collect();
             session.set_playback(media.playback).await;
 
@@ -287,6 +294,23 @@ async fn prepare_subtitle_url(
     }
 }
 
+/// Whether the video has to go through FFmpeg. A playlist that needs headers does: the bridge serves only the
+/// address it was given, so the TV's requests for the segments the playlist names would fail.
+fn wants_remux(request: &CastMediaRequest, media: &CastMedia, ffmpeg: bool) -> Result<bool, CastError> {
+    let name = media.file_name.as_deref().unwrap_or(&media.url);
+    let content_type = request.content_type.as_deref().unwrap_or("").to_ascii_lowercase();
+    let playlist = content_type.contains("mpegurl")
+        || content_type.contains("dash+xml")
+        || [name, &media.url].iter().any(|s| matches!(infer_mime_type(s).as_str(), "application/x-mpegURL" | "application/dash+xml"));
+    let needed = playlist && !media.headers.is_empty();
+    if needed && !ffmpeg {
+        return Err(CastError::MediaBridge(
+            "This stream can only be cast with FFmpeg installed. Install FFmpeg, or pick another source.".into(),
+        ));
+    }
+    Ok(needed || request.use_ffmpeg_remux || ((request.prefer_ffmpeg_remux || is_mkv_url(name)) && ffmpeg))
+}
+
 fn is_mkv_url(url: &str) -> bool {
     url.split('?').next().unwrap_or(url).to_ascii_lowercase().ends_with(".mkv")
 }
@@ -303,5 +327,28 @@ fn infer_mime_type(url: &str) -> String {
         "video/x-matroska".to_string()
     } else {
         "video/mp4".to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn media(url: &str, headers: bool) -> CastMedia {
+        let headers = if headers { vec![("authorization".into(), "Bearer x".into())] } else { vec![] };
+        CastMedia { url: url.into(), headers, torrent: false, file_name: None, playback: 1 }
+    }
+
+    #[test]
+    fn a_playlist_that_needs_headers_goes_through_ffmpeg_or_says_why_not() {
+        let request: CastMediaRequest = serde_json::from_value(serde_json::json!({ "source": "current" })).unwrap();
+        for playlist in ["https://cdn.example/live/index.m3u8?token=1", "https://cdn.example/manifest.mpd"] {
+            assert!(wants_remux(&request, &media(playlist, true), true).unwrap());
+            assert!(wants_remux(&request, &media(playlist, true), false).unwrap_err().to_string().contains("FFmpeg"));
+            // Without headers the TV fetches it all itself.
+            assert!(!wants_remux(&request, &media(playlist, false), false).unwrap());
+        }
+        // A single file with headers is what the bridge is for.
+        assert!(!wants_remux(&request, &media("https://cdn.example/film.mp4", true), false).unwrap());
     }
 }
