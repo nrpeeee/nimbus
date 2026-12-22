@@ -6,10 +6,11 @@ pub mod media_bridge;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::future::Future;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 use thiserror::Error;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock, watch};
 
 use crate::casting::cast_client::CastSessionHandle;
 use crate::casting::discovery::DiscoveryController;
@@ -166,11 +167,48 @@ pub struct ActiveRemuxContext {
     pub request: CastMediaRequest,
 }
 
+/// Which load or stop is the newest.
+#[derive(Debug)]
+pub struct Requests(watch::Sender<u64>);
+
+impl Default for Requests {
+    fn default() -> Self {
+        Self(watch::Sender::new(0))
+    }
+}
+
+impl Requests {
+    /// Start a new one, calling off those before it.
+    pub fn next(&self) -> u64 {
+        let mut mine = 0;
+        self.0.send_modify(|n| {
+            *n += 1;
+            mine = *n;
+        });
+        mine
+    }
+
+    /// Run `work` for request `mine`, dropping it where it is as soon as a newer request comes. `None` if it was.
+    pub async fn unless_superseded<T>(&self, mine: u64, work: impl Future<Output = T>) -> Option<T> {
+        let mut newest = self.0.subscribe();
+        tokio::select! {
+            biased;
+            _ = newest.wait_for(|n| *n != mine) => None,
+            done = work => Some(done),
+        }
+    }
+}
+
 pub struct CastState {
     pub devices: Arc<RwLock<HashMap<String, CastDevice>>>,
     pub discovery: Mutex<Option<DiscoveryController>>,
     pub bridge: Arc<MediaBridge>,
-    pub active_session: Mutex<Option<CastSessionHandle>>,
+    /// Held only to look at or swap the session, never across anything that waits for the TV.
+    pub active_session: Mutex<Option<Arc<CastSessionHandle>>>,
+    /// Held by the load under way, so loading and stopping don't set up and tear down the bridge at once.
+    pub loading: Mutex<()>,
+    /// Counts loads and stops; a newer one calls off the load under way.
+    pub requests: Requests,
     pub active_remux: Mutex<Option<ActiveRemuxContext>>,
     pub trust_anchors: Arc<device_auth::AuthTrustAnchors>,
 }
@@ -188,8 +226,28 @@ impl CastState {
             discovery: Mutex::new(None),
             bridge: Arc::new(bridge),
             active_session: Mutex::new(None),
+            loading: Mutex::new(()),
+            requests: Requests::default(),
             active_remux: Mutex::new(None),
             trust_anchors,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_newer_request_calls_off_the_one_under_way() {
+        let requests = Requests::default();
+        let first = requests.next();
+        let (result, ()) = tokio::join!(requests.unless_superseded(first, std::future::pending::<()>()), async {
+            tokio::task::yield_now().await;
+            requests.next();
+        });
+        assert_eq!(result, None);
+        assert_eq!(requests.unless_superseded(first, async { 1 }).await, None, "already called off");
+        assert_eq!(requests.unless_superseded(requests.next(), async { 1 }).await, Some(1));
     }
 }

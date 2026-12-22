@@ -108,7 +108,7 @@ fn on_event(core: &Arc<AppCore>, app: &tauri::AppHandle, event: MediaControlEven
     tauri::async_runtime::spawn(async move {
         // While casting, the keys steer the TV; the picture on this computer is paused behind it.
         if let Some(cast) = app.try_state::<crate::casting::CastState>() {
-            let mut guard = cast.active_session.lock().await;
+            let guard = cast.active_session.lock().await;
             if guard.is_some() {
                 match event {
                     MediaControlEvent::Play => {
@@ -136,11 +136,11 @@ fn on_event(core: &Arc<AppCore>, app: &tauri::AppHandle, event: MediaControlEven
                     }
                     MediaControlEvent::Stop => {
                         CAST_PLAYING.store(true, Ordering::SeqCst);
-                        *cast.active_remux.lock().await = None;
-                        if let Some(s) = guard.take() {
-                            let _ = s.stop().await;
-                        }
-                        cast.bridge.clear_sessions().await;
+                        let device = guard.as_ref().map(|s| s.device.id.clone());
+                        drop(guard);
+                        let _ = crate::casting::commands::cast_stop(cast.clone()).await;
+                        // The page didn't ask for this stop, so it has to be told.
+                        let _ = app.emit(crate::casting::EVENT_SESSION_ENDED, serde_json::json!({ "deviceId": device }));
                     }
                     // The next episode is picked by the page, as for local playback.
                     MediaControlEvent::Next => {

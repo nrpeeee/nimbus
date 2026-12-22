@@ -31,6 +31,11 @@ struct Timing {
     silence: Duration,
 }
 
+/// How long the TLS handshake may take, and a single message or the last ones before closing may take to be written.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+
 const TIMING: Timing = Timing { ping: Duration::from_secs(5), silence: Duration::from_secs(16) };
 
 /// Why a cast ended without being asked to.
@@ -227,7 +232,9 @@ pub struct CastSessionHandle {
     /// Tells this connection from any other, so a late event can't end a newer cast.
     pub serial: u64,
     alive: Arc<AtomicBool>,
-    outbound_tx: mpsc::UnboundedSender<CastMessage>,
+    /// `None` tells the writer to close the connection, after what is queued ahead of it.
+    outbound_tx: mpsc::UnboundedSender<Option<CastMessage>>,
+    writer: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     runtime: Arc<Mutex<SessionRuntime>>,
     app_watch_rx: watch::Receiver<Option<ActiveAppInfo>>,
     next_req_id: AtomicI64,
@@ -261,8 +268,10 @@ impl CastSessionHandle {
             .map_err(|e| CastError::Connection(format!("TCP connect failed: {e}")))?;
 
         let server_name = ServerName::IpAddress(PkiIpAddr::V4(device.ip.octets().into()));
-        let mut tls_stream =
-            connector.connect(server_name, tcp).await.map_err(|e| CastError::Connection(format!("TLS handshake failed: {e}")))?;
+        let mut tls_stream = tokio::time::timeout(HANDSHAKE_TIMEOUT, connector.connect(server_name, tcp))
+            .await
+            .map_err(|_| CastError::Connection("Timed out securing the connection to the Chromecast".into()))?
+            .map_err(|e| CastError::Connection(format!("TLS handshake failed: {e}")))?;
         tracing::info!(device = %device.friendly_name, "cast: TLS handshake ok");
         let peer_cert_der = captured_peer_cert
             .lock()
@@ -294,7 +303,7 @@ impl CastSessionHandle {
         static SERIAL: AtomicU64 = AtomicU64::new(1);
         let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
         let (mut reader, mut writer) = tokio::io::split(stream);
-        let (outbound_tx, mut outbound_rx) = mpsc::unbounded_channel::<CastMessage>();
+        let (outbound_tx, mut outbound_rx) = mpsc::unbounded_channel::<Option<CastMessage>>();
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
         let (app_watch_tx, app_watch_rx) = watch::channel::<Option<ActiveAppInfo>>(None);
 
@@ -303,17 +312,21 @@ impl CastSessionHandle {
 
         // Writer task
         let writer_handle = tokio::spawn(async move {
-            while let Some(msg) = outbound_rx.recv().await {
+            while let Some(Some(msg)) = outbound_rx.recv().await {
                 let encoded = msg.encode_to_vec();
                 let mut frame = BytesMut::with_capacity(4 + encoded.len());
                 frame.put_u32(encoded.len() as u32);
                 frame.extend_from_slice(&encoded);
 
-                if writer.write_all(&frame).await.is_err() {
+                let written = async {
+                    writer.write_all(&frame).await?;
+                    writer.flush().await
+                };
+                if !matches!(tokio::time::timeout(WRITE_TIMEOUT, written).await, Ok(Ok(()))) {
                     break;
                 }
-                let _ = writer.flush().await;
             }
+            let _ = tokio::time::timeout(WRITE_TIMEOUT, writer.shutdown()).await;
         });
 
         // Reading has a task of its own: a read abandoned halfway, for a ping, would lose its place in the stream.
@@ -343,10 +356,7 @@ impl CastSessionHandle {
 
             loop {
                 tokio::select! {
-                    _ = &mut shutdown_rx => {
-                        writer_handle.abort();
-                        break;
-                    }
+                    _ = &mut shutdown_rx => break,
                     _ = ping_interval.tick() => {
                         if last_heard.elapsed() >= timing.silence {
                             tracing::warn!(device = %device_name, "cast: the device stopped answering");
@@ -354,12 +364,12 @@ impl CastSessionHandle {
                             events(SessionEvent::Ended { serial, reason: EndReason::Lost });
                             break;
                         }
-                        let _ = reader_tx.send(build_json_msg(
+                        let _ = reader_tx.send(Some(build_json_msg(
                             SENDER_ID,
                             RECEIVER_ID,
                             NS_HEARTBEAT,
                             json!({ "type": "PING" }),
-                        ));
+                        )));
                     }
                     Some(frame_res) = frame_rx.recv() => {
                         let msg = match frame_res {
@@ -378,12 +388,12 @@ impl CastSessionHandle {
                         match msg.namespace.as_str() {
                             NS_HEARTBEAT => {
                                 if payload.get("type").and_then(Value::as_str) == Some("PING") {
-                                    let _ = reader_tx.send(build_json_msg(
+                                    let _ = reader_tx.send(Some(build_json_msg(
                                         SENDER_ID,
                                         RECEIVER_ID,
                                         NS_HEARTBEAT,
                                         json!({ "type": "PONG" }),
-                                    ));
+                                    )));
                                 }
                             }
                             NS_RECEIVER => {
@@ -416,12 +426,12 @@ impl CastSessionHandle {
                                     {
                                             if !connected_transports.iter().any(|t| t == transport_id) {
                                                 connected_transports.push(transport_id.to_string());
-                                                let _ = reader_tx.send(build_json_msg(
+                                                let _ = reader_tx.send(Some(build_json_msg(
                                                     SENDER_ID,
                                                     transport_id,
                                                     NS_CONNECTION,
                                                     json!({ "type": "CONNECT" }),
-                                                ));
+                                                )));
                                             }
 
                                             if reader_runtime.lock().await.active_app.as_ref().map(|a| a.app_id.as_str()) != Some(app_id) {
@@ -501,6 +511,7 @@ impl CastSessionHandle {
             serial,
             alive,
             outbound_tx,
+            writer: std::sync::Mutex::new(Some(writer_handle)),
             runtime,
             app_watch_rx,
             next_req_id: AtomicI64::new(1),
@@ -519,7 +530,7 @@ impl CastSessionHandle {
 
     fn send_json(&self, destination_id: &str, namespace: &str, payload: Value) -> Result<(), CastError> {
         self.outbound_tx
-            .send(build_json_msg(SENDER_ID, destination_id, namespace, payload))
+            .send(Some(build_json_msg(SENDER_ID, destination_id, namespace, payload)))
             .map_err(|_| CastError::Connection("CASTV2 outbound channel closed".into()))
     }
 
@@ -712,7 +723,19 @@ impl CastSessionHandle {
         )
     }
 
-    pub async fn stop(&self) -> Result<(), CastError> {
+    /// Stop the receiver app and close the connection, once the TV has been sent that.
+    pub async fn close(&self) {
+        if let Err(e) = self.stop().await {
+            tracing::debug!(error = %e, "cast: the device couldn't be told to stop");
+        }
+        let _ = self.outbound_tx.send(None);
+        let writer = self.writer.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(writer) = writer {
+            let _ = tokio::time::timeout(CLOSE_TIMEOUT, writer).await;
+        }
+    }
+
+    async fn stop(&self) -> Result<(), CastError> {
         let rt = self.runtime.lock().await;
         if let (Some(app), Some(msid)) = (&rt.active_app, rt.media_session_id) {
             let _ = self.send_json(
@@ -754,6 +777,7 @@ impl Drop for CastSessionHandle {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
+        let _ = self.outbound_tx.send(None);
     }
 }
 
@@ -932,6 +956,53 @@ mod session_tests {
         tv.running("some-other-app").await;
         assert_eq!(ended(&mut rx).await, EndReason::TakenOver);
         assert!(handle.is_alive());
+    }
+}
+
+#[cfg(test)]
+mod close_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn closing_delivers_the_stop_before_hanging_up() {
+        let (near, mut far) = tokio::io::duplex(1 << 16);
+        let device = CastDevice {
+            id: "tv".into(),
+            friendly_name: "TV".into(),
+            model_name: "Chromecast".into(),
+            ip: std::net::Ipv4Addr::LOCALHOST,
+            port: 8009,
+        };
+        let handle = CastSessionHandle::start(near, device, Arc::new(|_| {}), TIMING).unwrap();
+        handle.close().await;
+        drop(handle);
+        let mut stopped = false;
+        while let Ok(msg) = read_cast_frame(&mut far).await {
+            stopped |= msg.namespace == NS_RECEIVER && msg.payload_utf8.is_some_and(|p| p.contains("\"STOP\""));
+        }
+        assert!(stopped, "the connection closed without the STOP");
+    }
+
+    #[tokio::test]
+    async fn a_device_that_never_answers_the_handshake_is_given_up_on() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let silent = tokio::spawn(async move {
+            let _held = listener.accept().await;
+            std::future::pending::<()>().await;
+        });
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let anchors = Arc::new(AuthTrustAnchors::from_pem_bytes(include_bytes!("../../certs/cast_root_cas.pem")).unwrap());
+        let device = CastDevice {
+            id: "tv".into(),
+            friendly_name: "TV".into(),
+            model_name: "Chromecast".into(),
+            ip: std::net::Ipv4Addr::LOCALHOST,
+            port,
+        };
+        let result = tokio::time::timeout(Duration::from_secs(20), CastSessionHandle::connect(device, anchors, Arc::new(|_| {}))).await;
+        assert!(matches!(result, Ok(Err(CastError::Connection(_)))), "still waiting");
+        silent.abort();
     }
 }
 

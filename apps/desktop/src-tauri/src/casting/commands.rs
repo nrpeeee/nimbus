@@ -45,17 +45,38 @@ pub async fn cast_load_media(
 
     tracing::info!(device = %device.friendly_name, source = match &request.source { CastSource::Current => "current video", CastSource::YouTube { .. } => "youtube" }, title = ?request.title, "cast: load requested");
 
+    // A later load or a stop calls this one off wherever it is waiting, so neither waits for this one.
+    let mine = state.requests.next();
+    let load = load_on(&app, &state, core, device, request, original_request);
+    state.requests.unless_superseded(mine, load).await.unwrap_or(Ok(()))
+}
+
+async fn load_on(
+    app: &AppHandle,
+    state: &CastState,
+    core: &AppCore,
+    device: CastDevice,
+    request: CastMediaRequest,
+    original_request: CastMediaRequest,
+) -> Result<(), CastError> {
+    let _loading = state.loading.lock().await;
+
     // Reuse existing session if already connected to the same device and it still answers; otherwise connect fresh
-    let mut session_guard = state.active_session.lock().await;
-    let needs_reconnect = session_guard.as_ref().is_none_or(|s| s.device.id != device.id || !s.is_alive());
-
-    if needs_reconnect {
-        *session_guard = None;
-        let new_session = CastSessionHandle::connect(device.clone(), state.trust_anchors.clone(), session_events(&app)).await?;
-        *session_guard = Some(new_session);
-    }
-
-    let session = session_guard.as_ref().ok_or(CastError::NoActiveSession)?;
+    let current = state.active_session.lock().await.clone();
+    let session = match current {
+        Some(s) if s.device.id == device.id && s.is_alive() => s,
+        _ => {
+            // Stop the old TV before moving to another: once its connection is gone, nothing here can.
+            let old = state.active_session.lock().await.take();
+            if let Some(old) = old {
+                // In a task of its own, so that calling this load off doesn't leave the old TV playing.
+                let _ = tauri::async_runtime::spawn(async move { old.close().await }).await;
+            }
+            let new = Arc::new(CastSessionHandle::connect(device.clone(), state.trust_anchors.clone(), session_events(app)).await?);
+            *state.active_session.lock().await = Some(new.clone());
+            new
+        }
+    };
     // Before the old stream is cut off below, which the TV reports as that video ending.
     session.begin_load().await;
     state.bridge.clear_sessions().await;
@@ -67,7 +88,7 @@ pub async fn cast_load_media(
 
     match request.source {
         CastSource::YouTube { video_id } => {
-            session.load_youtube(&session_events(&app), &video_id).await?;
+            session.load_youtube(&session_events(app), &video_id).await?;
         }
         CastSource::Current => {
             // The address and headers come from the core, checked just now; the page supplied neither.
@@ -113,7 +134,7 @@ pub async fn cast_load_media(
                 (resolved_url, ct, request.start_position_secs)
             };
 
-            let (subtitle_url, subtitle_lang, subtitle_label) = prepare_subtitle_url(&state, core, request.subtitle).await;
+            let (subtitle_url, subtitle_lang, subtitle_label) = prepare_subtitle_url(state, core, request.subtitle).await;
 
             session
                 .load_standard_media(StandardLoadParams {
@@ -156,7 +177,7 @@ async fn end_session(app: AppHandle, serial: u64, reason: EndReason) {
     let Some(session) = guard.take_if(|s| s.serial == serial) else { return };
     // The video finished: send the TV back to its home screen. After a takeover the TV is someone else's.
     if reason == EndReason::Finished {
-        let _ = session.stop().await;
+        session.close().await;
     }
     *state.active_remux.lock().await = None;
     state.bridge.shutdown().await;
@@ -201,9 +222,15 @@ pub async fn cast_set_volume(state: State<'_, CastState>, level: f32, muted: boo
 
 pub async fn cast_stop(state: State<'_, CastState>) -> Result<(), CastError> {
     tracing::info!("cast: stop");
-    let mut guard = state.active_session.lock().await;
-    if let Some(session) = guard.take() {
-        let _ = session.stop().await;
+    state.requests.next();
+    let session = state.active_session.lock().await.take();
+    if let Some(session) = session {
+        session.close().await;
+    }
+    // A load that was under way has let go by now, unless a newer one has started: that one's bridge is left alone.
+    let _loading = state.loading.lock().await;
+    if state.active_session.lock().await.is_some() {
+        return Ok(());
     }
     // Stopping ends the FFmpeg processes, forgets every session and closes the bridge.
     *state.active_remux.lock().await = None;

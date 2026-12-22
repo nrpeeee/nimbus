@@ -261,8 +261,9 @@ pub fn run() {
                     }
                     if let Some(cast_state) = window.try_state::<casting::CastState>() {
                         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                            if let Some(session) = cast_state.active_session.lock().await.take() {
-                                let _ = session.stop().await;
+                            let session = cast_state.active_session.lock().await.take();
+                            if let Some(session) = session {
+                                session.close().await;
                             }
                             if let Some(mut disc) = cast_state.discovery.lock().await.take() {
                                 disc.stop();
