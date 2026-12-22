@@ -54,6 +54,7 @@ import dev.nimbus.media.tv.player.MpvNativePlayer
 import dev.nimbus.media.tv.player.TvPlayer
 import dev.nimbus.media.tv.ui.LocalNav
 import dev.nimbus.media.tv.ui.PlayStart
+import dev.nimbus.media.tv.ui.PlaybackEvents
 import dev.nimbus.media.tv.ui.components.ButtonRow
 import dev.nimbus.media.tv.ui.components.NeonButton
 import dev.nimbus.media.tv.ui.components.ProgressLine
@@ -122,22 +123,6 @@ fun PlayerScreen(core: Core, native: TvPlayer, appScope: CoroutineScope) {
             duration = v.snapshot.durationMs
         }
     }
-    LaunchedEffect(Unit) {
-        core.events.collect { e ->
-            when (e) {
-                is CoreEvent.State -> {
-                    state = e.state
-                    if (e.state == "buffering" || e.state == "playing") error = null
-                }
-                is CoreEvent.Position -> {
-                    position = e.positionMs
-                    if (e.durationMs > 0) duration = e.durationMs
-                }
-                is CoreEvent.Error -> error = e.message
-                else -> {}
-            }
-        }
-    }
 
     val np = nowPlaying
     val next = np?.nextVideo
@@ -192,9 +177,18 @@ fun PlayerScreen(core: Core, native: TvPlayer, appScope: CoroutineScope) {
     }
 
     // Finished: go to the next episode if Up next would have, otherwise back to the title.
-    LaunchedEffect(state) {
-        if (state == "ended") {
-            if (autoplayNext && next != null && dismissedFor != currentVideo) playNext() else leave()
+    PlaybackEvents(core.events, onEnded = { if (autoplayNext && next != null && dismissedFor != currentVideo) playNext() else leave() }) { e ->
+        when (e) {
+            is CoreEvent.State -> {
+                state = e.state
+                if (e.state == "buffering" || e.state == "playing") error = null
+            }
+            is CoreEvent.Position -> {
+                position = e.positionMs
+                if (e.durationMs > 0) duration = e.durationMs
+            }
+            is CoreEvent.Error -> error = e.message
+            else -> {}
         }
     }
 

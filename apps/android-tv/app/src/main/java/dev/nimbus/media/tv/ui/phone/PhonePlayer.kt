@@ -63,6 +63,7 @@ import dev.nimbus.media.tv.player.MpvNativePlayer
 import dev.nimbus.media.tv.player.TvPlayer
 import dev.nimbus.media.tv.ui.LocalNav
 import dev.nimbus.media.tv.ui.PlayStart
+import dev.nimbus.media.tv.ui.PlaybackEvents
 import dev.nimbus.media.tv.ui.components.Spinner
 import dev.nimbus.media.tv.ui.components.episodeLabel
 import dev.nimbus.media.tv.ui.components.formatTime
@@ -179,23 +180,6 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
             tracks = v.snapshot.tracks
         }
     }
-    LaunchedEffect(Unit) {
-        core.events.collect { e ->
-            when (e) {
-                is CoreEvent.State -> {
-                    state = e.state
-                    if (e.state == "buffering" || e.state == "playing") error = null
-                }
-                is CoreEvent.Position -> {
-                    if (dragging == null) position = e.positionMs
-                    if (e.durationMs > 0) duration = e.durationMs
-                }
-                is CoreEvent.Error -> error = e.message
-                CoreEvent.TracksChanged -> runCatching { core.playerState().snapshot.tracks }.onSuccess { tracks = it }
-                else -> {}
-            }
-        }
-    }
     // Controls fade after a few seconds of playing.
     LaunchedEffect(controls, touch, state, panel) {
         if (controls && state == "playing" && !panel && dragging == null) {
@@ -233,9 +217,20 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
             },
         )
     }
-    LaunchedEffect(state) {
-        if (state == "ended") {
-            if (autoplayNext && next != null) playNext() else leave()
+    // Finished: go to the next episode if Up next would have, otherwise back to the title.
+    PlaybackEvents(core.events, onEnded = { if (autoplayNext && next != null) playNext() else leave() }) { e ->
+        when (e) {
+            is CoreEvent.State -> {
+                state = e.state
+                if (e.state == "buffering" || e.state == "playing") error = null
+            }
+            is CoreEvent.Position -> {
+                if (dragging == null) position = e.positionMs
+                if (e.durationMs > 0) duration = e.durationMs
+            }
+            is CoreEvent.Error -> error = e.message
+            CoreEvent.TracksChanged -> runCatching { core.playerState().snapshot.tracks }.onSuccess { tracks = it }
+            else -> {}
         }
     }
 
