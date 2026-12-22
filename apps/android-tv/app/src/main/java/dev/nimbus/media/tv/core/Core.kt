@@ -89,8 +89,11 @@ class Core(dataDir: String, player: NativePlayer, secrets: NativeSecrets, device
         }
     }
 
-    suspend inline fun <reified T> call(command: String, args: JsonObject = JsonObject(emptyMap())): T =
-        CoreJson.decodeFromString(raw(command, args))
+    /** A large library or catalog takes a weak TV a while to decode, so that too is kept off the caller's thread. */
+    suspend inline fun <reified T> call(command: String, args: JsonObject = JsonObject(emptyMap())): T {
+        val json = raw(command, args)
+        return withContext(Dispatchers.Default) { CoreJson.decodeFromString<T>(json) }
+    }
 
     // ── catalog ──
     suspend fun home(): HomeView = call("home")

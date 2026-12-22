@@ -67,7 +67,7 @@ class MpvNativePlayer(context: Context) : TvPlayer {
     }
     private var observer: MPVLib.EventObserver? = null
     private var logObserver: MPVLib.LogObserver? = null
-    private var session = 0
+    @Volatile private var session = 0
     /** Bumped by every prepare() and stop(), so a queued start that was overtaken does nothing. */
     private val prepareGen = AtomicInteger(0)
     @Volatile private var source: MediaSourceJson? = null
@@ -81,7 +81,8 @@ class MpvNativePlayer(context: Context) : TvPlayer {
     private var buffering = false
     private var eof = false
     private var failed = false
-    private var positionMs = 0L
+    /** Written straight from mpv's thread: it changes many times a second, and is only read when reporting. */
+    @Volatile private var positionMs = 0L
     private var durationMs = 0L
     private var volume = 100.0
     private var muted = false
@@ -428,7 +429,9 @@ class MpvNativePlayer(context: Context) : TvPlayer {
         private fun post(f: () -> Unit) { worker.post { if (id == session) f() } }
         override fun eventProperty(property: String) = post { onProperty(property, null) }
         override fun eventProperty(property: String, value: Long) = post { onProperty(property, value) }
-        override fun eventProperty(property: String, value: Double) = post { onProperty(property, value) }
+        override fun eventProperty(property: String, value: Double) {
+            if (property != "time-pos") post { onProperty(property, value) } else if (id == session) positionMs = (value * 1000).toLong().coerceAtLeast(0)
+        }
         override fun eventProperty(property: String, value: Boolean) = post { onProperty(property, value) }
         override fun eventProperty(property: String, value: String) = post { onProperty(property, value) }
         override fun event(eventId: Int) = post { onEvent(eventId) }
@@ -444,7 +447,6 @@ class MpvNativePlayer(context: Context) : TvPlayer {
 
     private fun onProperty(name: String, value: Any?) {
         when (name) {
-            "time-pos" -> (value as? Double)?.let { positionMs = (it * 1000).toLong().coerceAtLeast(0) }
             "duration" -> (value as? Double)?.let { durationMs = (it * 1000).toLong().coerceAtLeast(0) }
             "pause" -> (value as? Boolean)?.let {
                 paused = it

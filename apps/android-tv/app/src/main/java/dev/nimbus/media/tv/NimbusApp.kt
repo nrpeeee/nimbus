@@ -38,10 +38,11 @@ class NimbusApp : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         CrashReports.install(this)
-        val player = Players.create(this)
-        // Opening the database and loading add-ons blocks, so keep it off the main thread.
+        // Loading the player's libraries, opening the database and loading add-ons all block, so they stay off the main
+        // thread.
         scope.launch(Dispatchers.IO) {
             _startup.value = try {
+                val player = Players.create(this@NimbusApp)
                 val core = Core(File(filesDir, "nimbus").absolutePath, player, KeystoreSecrets(this@NimbusApp), deviceName())
                 player.eventSink = core::reportPlayerEvent
                 // Artwork is fetched by Coil, outside the core, so it gets the approved-host list from here.
