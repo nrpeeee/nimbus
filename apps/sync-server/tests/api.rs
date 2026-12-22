@@ -760,6 +760,37 @@ async fn an_episode_title_from_an_older_app_is_mended_not_refused() {
 }
 
 #[tokio::test]
+async fn one_bad_change_does_not_hold_up_the_others() {
+    let s = server!();
+    let a = Dev::new(&s, "mia", "A").await;
+    a.push(vec![profile_op("kid1", "Kids", false, 0)]).await;
+    let bare_removal = |id: &str| {
+        (Uuid::new_v4(), Operation::Profile { profile_id: id.into(), name: String::new(), color: String::new(), deleted: true, at: t(5) })
+    };
+    // PostgreSQL can't store a NUL character.
+    let nul = (Uuid::new_v4(), Operation::Preference { key: "settings.theme".into(), value: json!("a\u{0}b"), at: t(1) });
+    let batch = vec![fav("nmock:1", true, 1), nul.clone(), bare_removal("kid1"), bare_removal("never-seen"), fav("nmock:2", true, 1)];
+    let r = a.push(batch).await;
+    let statuses: Vec<_> = r.results.iter().map(|x| x.status).collect();
+    use OpStatus::{Applied, Rejected};
+    assert_eq!(statuses, [Applied, Rejected, Applied, Applied, Applied]);
+
+    let all = a.pull_all_profiles().await;
+    assert_eq!(all.iter().filter(|r| matches!(r, Record::Favorite { .. })).count(), 2);
+    let gone: Vec<_> = all
+        .iter()
+        .filter_map(|r| match r {
+            Record::Profile { profile_id, name, deleted: true, .. } => Some((profile_id.as_str(), name.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(gone, [("kid1", "Kids"), ("never-seen", "Removed")]);
+    // It was answered for good: the same change again is a duplicate, not another try.
+    assert_eq!(a.push(vec![nul]).await.results[0].status, OpStatus::Duplicate);
+    s.cleanup().await;
+}
+
+#[tokio::test]
 async fn an_account_can_hold_only_so_many_profiles() {
     let s = server!();
     let a = Dev::new(&s, "user-cap", "A").await;

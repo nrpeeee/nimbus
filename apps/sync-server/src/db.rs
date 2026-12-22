@@ -6,7 +6,7 @@ use nimbus_sync_protocol::{
     AccountInfo, ChangesPage, DEFAULT_PROFILE, DeviceInfo, MAX_ACCOUNT_PROFILES, OpResult, OpStatus, Operation, PushOp, PushResponse,
     Record, Stamp, SyncMedia, clamp_at, encode_cursor, valid_profile_id,
 };
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Acquire, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 pub type Tx<'a> = Transaction<'a, Postgres>;
@@ -294,13 +294,28 @@ pub async fn push(pool: &PgPool, user: Uuid, device: Uuid, ops: Vec<PushOp>, pos
             Ok(()) => {
                 *op.at_mut() = clamp_at(op.at(), now);
                 strip_poster(&mut op, &poster_ok);
-                let (s, r) = apply(&mut tx, user, device, &profile, &op, &mut seq).await?;
-                if let Operation::Profile { profile_id, deleted: true, .. } = &op
-                    && s == OpStatus::Applied
-                {
-                    removed.insert(profile_id.clone());
+                // In a savepoint, so that a value the database won't take costs this operation and not the whole batch,
+                // which the device would then send again forever.
+                let before = seq.0;
+                let mut one = tx.begin().await?;
+                match apply(&mut one, user, device, &profile, &op, &mut seq).await {
+                    Ok((s, r)) => {
+                        one.commit().await?;
+                        if let Operation::Profile { profile_id, deleted: true, .. } = &op
+                            && s == OpStatus::Applied
+                        {
+                            removed.insert(profile_id.clone());
+                        }
+                        (s, r, None)
+                    }
+                    Err(e) if is_data_error(&e) => {
+                        one.rollback().await?;
+                        seq = Seq(before);
+                        tracing::warn!("refused a change the database can't hold: {e}");
+                        (OpStatus::Rejected, None, Some("the change holds a value that can't be stored".to_owned()))
+                    }
+                    Err(e) => return Err(e),
                 }
-                (s, r, None)
             }
         };
         seen.insert(operation_id, revision);
@@ -328,6 +343,13 @@ pub async fn push(pool: &PgPool, user: Uuid, device: Uuid, ops: Vec<PushOp>, pos
     }
     tx.commit().await?;
     Ok(PushResponse { results, cursor: encode_cursor(seq.0) })
+}
+
+/// Whether the database refused the values themselves (SQLSTATE classes 22, data exception, and 23, constraint
+/// violation), as opposed to being unreachable or busy: trying again would change nothing.
+fn is_data_error(e: &DbError) -> bool {
+    let DbError::Sql(sqlx::Error::Database(e)) = e else { return false };
+    e.code().is_some_and(|c| c.starts_with("22") || c.starts_with("23"))
 }
 
 /// A poster URL that might carry a secret is dropped rather than stored.
@@ -506,16 +528,16 @@ async fn apply(tx: &mut Tx<'_>, user: Uuid, device: Uuid, profile: &str, op: &Op
             Ok((OpStatus::Applied, Some(rev)))
         }
         Operation::Profile { profile_id, name, color, deleted, at } => {
-            let stored: Option<(DateTime<Utc>, Uuid, i64)> =
-                sqlx::query_as("SELECT at, device_id, revision FROM profiles WHERE user_id = $1 AND profile_id = $2")
+            let stored: Option<(DateTime<Utc>, Uuid, i64, String, String)> =
+                sqlx::query_as("SELECT at, device_id, revision, name, color FROM profiles WHERE user_id = $1 AND profile_id = $2")
                     .bind(user)
                     .bind(profile_id)
                     .fetch_optional(&mut **tx)
                     .await?;
-            if let Some((sat, sdev, rev)) = stored
-                && !incoming.beats(&Stamp::new(sat, sdev))
+            if let Some((sat, sdev, rev, ..)) = &stored
+                && !incoming.beats(&Stamp::new(*sat, *sdev))
             {
-                return Ok((OpStatus::Superseded, Some(rev)));
+                return Ok((OpStatus::Superseded, Some(*rev)));
             }
             if stored.is_none() && !deleted {
                 let count: i64 = sqlx::query_scalar("SELECT count(*) FROM profiles WHERE user_id = $1 AND NOT deleted")
@@ -526,6 +548,12 @@ async fn apply(tx: &mut Tx<'_>, user: Uuid, device: Uuid, profile: &str, op: &Op
                     return Ok((OpStatus::Rejected, None));
                 }
             }
+            // A removal may come without a name and color, but the table wants them: they stay as they were.
+            let (name, color) = match stored {
+                Some((.., name, color)) if *deleted => (name, color),
+                None if *deleted => ("Removed".to_owned(), "#000000".to_owned()),
+                _ => (name.trim().to_owned(), color.to_ascii_uppercase()),
+            };
             let rev: i64 = sqlx::query_scalar(
                 "INSERT INTO profiles (user_id, profile_id, name, color, deleted, at, device_id, revision, seq)
                  VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8)
@@ -535,8 +563,8 @@ async fn apply(tx: &mut Tx<'_>, user: Uuid, device: Uuid, profile: &str, op: &Op
             )
             .bind(user)
             .bind(profile_id)
-            .bind(name.trim())
-            .bind(color.to_ascii_uppercase())
+            .bind(name)
+            .bind(color)
             .bind(deleted)
             .bind(at)
             .bind(device)
