@@ -290,6 +290,13 @@ export interface NowPlayingInfo {
   streamId: string
   streamLabel: string
   providerName: string
+  /** When "Up next" should appear. */
+  upNext: { leadSecs: number; shortLeadSecs: number; shortUpToSecs: number }
+}
+
+export interface EpisodeStart {
+  outcome: 'started' | 'noSource' | 'superseded'
+  player: PlayerView
 }
 
 export interface PlayerView {

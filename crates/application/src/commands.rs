@@ -50,6 +50,11 @@ pub async fn dispatch(core: &std::sync::Arc<AppCore>, cmd: &str, a: &Value) -> R
                 arg::<Option<i64>>(a, "startMs")?,
             )
             .await?),
+        "player_play_episode" => ok(core.play_episode(arg(a, "videoId")?).await?),
+        "player_prefetch_next" => {
+            core.prefetch_next_episode().await;
+            ok(())
+        }
         "player_state" => ok(core.player_view()),
         "player_cast_target" => ok(core.cast_target()?),
         "player_pause" => ok(core.pause()?),

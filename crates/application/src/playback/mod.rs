@@ -8,6 +8,7 @@ mod subtitles;
 
 use crate::catalog::timed;
 use crate::settings::expand_language;
+use crate::views::{EpisodeOutcome, EpisodeStart, UP_NEXT};
 use crate::{
     AppCore, AppError, AppEvent, AppResult, ErrorCode, NextVideo, NowPlayingInfo, PlayerView, ProviderFailure, StreamsView, TorrentRequest,
 };
@@ -236,22 +237,83 @@ impl AppCore {
         // A newer choice wins over one still starting (or an automatic switch under way).
         let generation = self.new_play_request();
         let r = self.play_inner(stream_id, from_start, start_ms, generation).await;
-        if r.is_err() && self.is_current_request(generation) {
-            // That choice didn't start and nothing newer came in, so what was playing carries on: it is the current
-            // request again, or it would no longer be retried or switched when it runs into trouble.
-            let nothing_playing = match self.now_playing.lock().as_mut() {
-                Some(n) => {
-                    n.generation = generation;
-                    false
-                }
-                None => true,
-            };
-            // Stopped (or ended) while this was starting: that left the torrent to whatever would play next.
-            if nothing_playing {
-                self.close_torrent().await;
-            }
+        if r.is_err() {
+            self.request_came_to_nothing(generation).await;
         }
         r
+    }
+
+    /// Play another episode of the series that is playing (`None`: the one after it), preferring a source from the
+    /// same binge group, so it matches the current one in release and quality.
+    pub async fn play_episode(&self, video_id: Option<String>) -> AppResult<EpisodeStart> {
+        let (target, binge_group) = {
+            let playing = self.now_playing.lock();
+            let n = playing.as_ref().ok_or_else(|| AppError::not_found("Nothing is playing"))?;
+            let video_id = video_id
+                .or_else(|| n.next_video.as_ref().map(|v| v.id.clone()))
+                .ok_or_else(|| AppError::not_found("There is no next episode"))?;
+            (PlayableRef { video_id: Some(video_id), ..n.target.clone() }, n.binge_group.clone())
+        };
+        *self.auto_switch.lock() = AutoSwitch::default();
+        // Claimed before the lookup, so that closing the player or choosing something else meanwhile wins.
+        let generation = self.new_play_request();
+        let found = tokio::select! {
+            found = self.streams(target) => found,
+            () = self.superseded(generation) => {
+                return Ok(EpisodeStart { outcome: EpisodeOutcome::Superseded, player: self.player_view() });
+            }
+        };
+        let pick = found.map(|view| {
+            let playable = || view.streams.iter().filter(|s| s.playable);
+            let same = binge_group.and_then(|g| playable().find(|s| s.stream.binge_group.as_ref() == Some(&g)));
+            same.or_else(|| playable().next()).map(|s| s.id.clone())
+        });
+        let started = match pick {
+            Ok(Some(id)) => self.play_inner(&id, false, None, generation).await.map(Some),
+            Ok(None) => Ok(None),
+            Err(e) => Err(e),
+        };
+        if !matches!(started, Ok(Some(_))) {
+            self.request_came_to_nothing(generation).await;
+        }
+        Ok(match started? {
+            Some(player) if self.is_current_request(generation) => EpisodeStart { outcome: EpisodeOutcome::Started, player },
+            Some(player) => EpisodeStart { outcome: EpisodeOutcome::Superseded, player },
+            None => EpisodeStart { outcome: EpisodeOutcome::NoSource, player: self.player_view() },
+        })
+    }
+
+    /// Look up the next episode's sources ahead of time (they are kept for a minute), so that moving on to it doesn't
+    /// wait on the add-ons. A failure shows when it is played.
+    pub async fn prefetch_next_episode(&self) {
+        let target = self.now_playing.lock().as_ref().and_then(|n| {
+            let next = n.next_video.as_ref()?;
+            Some(PlayableRef { video_id: Some(next.id.clone()), ..n.target.clone() })
+        });
+        if let Some(target) = target
+            && let Err(e) = self.streams(target).await
+        {
+            tracing::debug!("next episode's sources not fetched ahead: {}", e.message);
+        }
+    }
+
+    /// A request that started nothing: unless something newer came in, what was playing carries on, so it is the current
+    /// request again (or it would no longer be retried or switched when it runs into trouble).
+    async fn request_came_to_nothing(&self, generation: u64) {
+        if !self.is_current_request(generation) {
+            return;
+        }
+        let nothing_playing = match self.now_playing.lock().as_mut() {
+            Some(n) => {
+                n.generation = generation;
+                false
+            }
+            None => true,
+        };
+        // Stopped (or ended) while this was starting: that left the torrent to whatever would play next.
+        if nothing_playing {
+            self.close_torrent().await;
+        }
     }
 
     /// Count a new request to play (or stop). Whatever was asked for before gives way to it, at once.
@@ -687,6 +749,7 @@ impl AppCore {
             stream_id: n.stream_id.clone(),
             stream_label: n.stream_label.clone(),
             provider_name: n.provider_name.clone(),
+            up_next: UP_NEXT,
         });
         PlayerView { snapshot: self.player.snapshot(), now_playing }
     }

@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { isAppError } from '../../services/api'
 import { episodeLabel } from '../../services/format'
-import type { PlayerView } from '../../services/types'
+import type { NowPlayingInfo, PlayerView } from '../../services/types'
 import { usePlayerActions, useSettings, useToast } from '../../app/state'
 import { Spinner } from '../../components/ui'
 import { Play } from 'lucide-react'
@@ -14,15 +14,14 @@ import { prefetchNextEpisode, startNextEpisode } from './useNextEpisode'
 const COUNTDOWN_S = 10
 
 /** Seconds before the end at which the card appears. */
-function showAt(durationMs: number): number {
-  // Credits on a full episode vs. a short clip.
-  return durationMs > 10 * 60_000 ? 40 : 20
+function showAt(durationMs: number, timing: NowPlayingInfo['upNext']): number {
+  return durationMs > timing.shortUpToSecs * 1000 ? timing.leadSecs : timing.shortLeadSecs
 }
 
 /** `suspended` (a panel is open over it) hides the card and holds the countdown without forgetting a Cancel. */
 export function UpNext({ view, suspended = false, className = '' }: { view: PlayerView; suspended?: boolean; className?: string }) {
   const { settings } = useSettings()
-  const { play } = usePlayerActions()
+  const { refresh } = usePlayerActions()
   const toast = useToast()
   const np = view.nowPlaying
   const s = view.snapshot
@@ -41,12 +40,12 @@ export function UpNext({ view, suspended = false, className = '' }: { view: Play
     !!currentVideo &&
     dismissedFor !== currentVideo &&
     s.state !== 'failed' &&
-    remainingS <= showAt(s.durationMs)
+    remainingS <= showAt(s.durationMs, np.upNext)
 
   // Fetch the next episode's sources ahead of time, a little before the card appears.
-  const prefetchNow = !!settings?.autoplayNext && !!next && !!currentVideo && s.state !== 'failed' && remainingS <= showAt(s.durationMs) + 30
+  const prefetchNow = !!settings?.autoplayNext && !!next && !!currentVideo && s.state !== 'failed' && remainingS <= showAt(s.durationMs, np.upNext) + 30
   useEffect(() => {
-    if (prefetchNow && np) prefetchNextEpisode(np)
+    if (prefetchNow) prefetchNextEpisode()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefetchNow, currentVideo])
 
@@ -54,7 +53,7 @@ export function UpNext({ view, suspended = false, className = '' }: { view: Play
     if (!np || !next || busy) return
     setBusy(true)
     try {
-      const result = await startNextEpisode(np, play)
+      const result = await startNextEpisode(refresh)
       if (result === 'none') toast('error', 'No playable source for the next episode')
       // `failed` has already been explained by the player; either way, don't try again on our own.
       if (result !== 'started') setDismissedFor(currentVideo)
@@ -64,7 +63,7 @@ export function UpNext({ view, suspended = false, className = '' }: { view: Play
     } finally {
       setBusy(false)
     }
-  }, [np, next, busy, play, toast, currentVideo])
+  }, [np, next, busy, refresh, toast, currentVideo])
 
   // Position updates re-render this several times a second, so the countdown
   // runs on its own interval and calls the latest playNext through a ref.

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-player-prefetch-next"
+description = "Enables the player_prefetch_next command without any pre-configured scope."
+commands.allow = ["player_prefetch_next"]
+
+[[permission]]
+identifier = "deny-player-prefetch-next"
+description = "Denies the player_prefetch_next command without any pre-configured scope."
+commands.deny = ["player_prefetch_next"]

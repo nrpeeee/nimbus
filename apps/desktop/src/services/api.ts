@@ -154,6 +154,9 @@ export const api = {
   userListsGet: () => call<unknown | null>('user_lists_get'),
   userListsSet: (lists: unknown) => call<void>('user_lists_set', { lists }),
   playDirect: (source: string) => call<T.PlayerView>('play_direct', { source }),
+  /** `null` plays the episode after the current one. */
+  playEpisode: (videoId: string | null) => call<T.EpisodeStart>('player_play_episode', { videoId }),
+  prefetchNextEpisode: () => call<void>('player_prefetch_next'),
   playerState: () => call<T.PlayerView>('player_state'),
   /** Where the video that is playing now comes from, for casting. */
   castTarget: () => call<T.CastTarget>('player_cast_target'),

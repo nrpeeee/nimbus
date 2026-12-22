@@ -69,9 +69,6 @@ import kotlinx.coroutines.launch
 
 private const val COUNTDOWN_S = 10
 
-/** Seconds before the end at which "Up next" appears (credits vs. a short clip). */
-private fun showAt(durationMs: Long) = if (durationMs > 10 * 60_000) 35 else 20
-
 @OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(core: Core, native: TvPlayer, appScope: CoroutineScope) {
@@ -130,7 +127,10 @@ fun PlayerScreen(core: Core, native: TvPlayer, appScope: CoroutineScope) {
     val currentVideo = np?.videoId
     val remainingS = if (duration > 0) (duration - position) / 1000 else Long.MAX_VALUE
     val upNextVisible = autoplayNext && next != null && currentVideo != null && dismissedFor != currentVideo &&
-        state != "failed" && error == null && remainingS <= showAt(duration)
+        state != "failed" && error == null && remainingS <= np.upNextAtS(duration)
+    // The next episode's sources are fetched a little before the card appears.
+    val prefetchNow = autoplayNext && next != null && currentVideo != null && remainingS <= np.upNextAtS(duration) + 30
+    LaunchedEffect(prefetchNow, currentVideo) { if (prefetchNow) attempt { core.prefetchNextEpisode() } }
     val left = if (countdown.first == currentVideo) countdown.second else COUNTDOWN_S
 
     fun playNext() {
@@ -139,16 +139,12 @@ fun PlayerScreen(core: Core, native: TvPlayer, appScope: CoroutineScope) {
         nextStart.start(
             nv.id,
             play = {
-                val res = core.streams(PlayableRef(info.summary.mediaType, info.summary.id, nv.id))
-                val playable = res.streams.filter { it.playable }
-                val pick = info.bingeGroup?.let { g -> playable.firstOrNull { it.stream.bingeGroup == g } } ?: playable.firstOrNull()
-                if (pick == null) {
+                val outcome = core.playNextEpisode().outcome
+                if (outcome == "noSource") {
                     nav.toast("No playable source for the next episode", true)
                     dismissedFor = info.videoId
-                } else {
-                    core.play(pick.id, false)
                 }
-                pick != null
+                outcome == "started"
             },
             onStarted = {
                 position = 0

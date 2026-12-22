@@ -127,6 +127,37 @@ pub struct NowPlayingInfo {
     pub stream_id: String,
     pub stream_label: String,
     pub provider_name: String,
+    /// When "Up next" should appear, the same on every screen.
+    pub up_next: UpNextTiming,
+}
+
+/// How long before the end "Up next" is offered: a full episode has credits, a short clip hardly any.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpNextTiming {
+    pub lead_secs: u32,
+    pub short_lead_secs: u32,
+    /// Videos no longer than this use `short_lead_secs`.
+    pub short_up_to_secs: u32,
+}
+
+pub const UP_NEXT: UpNextTiming = UpNextTiming { lead_secs: 40, short_lead_secs: 20, short_up_to_secs: 600 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EpisodeOutcome {
+    Started,
+    /// No add-on has a source that can be played here.
+    NoSource,
+    /// Something else was asked for (or the player was closed) while the sources were being looked up.
+    Superseded,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EpisodeStart {
+    pub outcome: EpisodeOutcome,
+    pub player: PlayerView,
 }
 
 /// What a TV being cast to is doing, as far as watch history cares.

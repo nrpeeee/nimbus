@@ -127,6 +127,12 @@ class Core(dataDir: String, player: NativePlayer, secrets: NativeSecrets, device
         })
     }
 
+    /** Play the episode after the current one; the core picks the source. */
+    suspend fun playNextEpisode(): EpisodeStart = call("player_play_episode")
+
+    /** Look up the next episode's sources ahead of time. */
+    suspend fun prefetchNextEpisode() { raw("player_prefetch_next") }
+
     suspend fun playerState(): PlayerView = call("player_state")
     suspend fun stop() { raw("player_stop") }
 

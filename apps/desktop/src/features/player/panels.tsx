@@ -99,7 +99,7 @@ export function TracksPanel({ s, onClose, fail, controlsProps, className, allowF
 
 /** The seasons of the series that is playing; picking an episode starts it with a source like the current one. */
 export function EpisodesPanel({ np, onClose, fail, controlsProps, className }: Common & { np: NowPlayingInfo }) {
-  const { play } = usePlayerActions()
+  const { refresh } = usePlayerActions()
   const toast = useToast()
   const [videos, setVideos] = useState<Video[] | null>(null)
   const [error, setError] = useState(false)
@@ -125,7 +125,7 @@ export function EpisodesPanel({ np, onClose, fail, controlsProps, className }: C
     if (busy || v.id === np.videoId) return
     setBusy(v.id)
     try {
-      const r = await startEpisode(np, v.id, play)
+      const r = await startEpisode(v.id, refresh)
       if (r === 'none') toast('error', 'No playable source for that episode')
       else if (r === 'started') onClose()
     } catch (e) {

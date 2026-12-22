@@ -192,7 +192,20 @@ data class NowPlayingInfo(
     val streamId: String,
     val streamLabel: String,
     val providerName: String,
-)
+    val upNext: UpNextTiming = UpNextTiming(),
+) {
+    /** Seconds before the end at which "Up next" appears. */
+    fun upNextAtS(durationMs: Long): Long =
+        (if (durationMs > upNext.shortUpToSecs * 1000L) upNext.leadSecs else upNext.shortLeadSecs).toLong()
+}
+
+/** Set by the core, so that every screen agrees. */
+@Serializable
+data class UpNextTiming(val leadSecs: Int = 40, val shortLeadSecs: Int = 20, val shortUpToSecs: Int = 600)
+
+/** [outcome] is `started`, `noSource` or `superseded`. */
+@Serializable
+data class EpisodeStart(val outcome: String)
 
 @Serializable
 data class Track(

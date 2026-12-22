@@ -305,6 +305,17 @@ pub async fn player_seek_by(core: Core<'_>, delta_ms: i64) -> R<()> {
 }
 
 #[tauri::command]
+pub async fn player_play_episode(core: Core<'_>, video_id: Option<String>) -> R<nimbus_application::views::EpisodeStart> {
+    core.play_episode(video_id).await
+}
+
+#[tauri::command]
+pub async fn player_prefetch_next(core: Core<'_>) -> R<()> {
+    core.prefetch_next_episode().await;
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn player_audio(core: Core<'_>, track_id: i64) -> R<()> {
     let core = core.inner().clone();
     off_main_thread(move || core.select_audio_track(track_id)).await?

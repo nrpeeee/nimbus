@@ -65,6 +65,7 @@ import dev.nimbus.media.tv.player.TvPlayer
 import dev.nimbus.media.tv.ui.LocalNav
 import dev.nimbus.media.tv.ui.PlayStart
 import dev.nimbus.media.tv.ui.PlaybackEvents
+import dev.nimbus.media.tv.ui.components.ProgressLine
 import dev.nimbus.media.tv.ui.components.Spinner
 import dev.nimbus.media.tv.ui.components.episodeLabel
 import dev.nimbus.media.tv.ui.components.formatTime
@@ -78,6 +79,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
+private const val COUNTDOWN_S = 10
 private const val SEEK_STEP_MS = 10_000L
 
 private fun Context.findActivity(): Activity? = when (this) {
@@ -197,6 +199,16 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
 
     val np = nowPlaying
     val next = np?.nextVideo
+    // "Up next" belongs to one episode, so a finished countdown can't carry over and skip the following one too.
+    var dismissedFor by remember { mutableStateOf<String?>(null) }
+    var countdown by remember { mutableStateOf<Pair<String?, Int>>(null to COUNTDOWN_S) }
+    val currentVideo = np?.videoId
+    val remainingS = if (duration > 0) (duration - position) / 1000 else Long.MAX_VALUE
+    val upNextVisible = autoplayNext && next != null && currentVideo != null && dismissedFor != currentVideo &&
+        state != "failed" && error == null && remainingS <= np.upNextAtS(duration)
+    val left = if (countdown.first == currentVideo) countdown.second else COUNTDOWN_S
+    val prefetchNow = autoplayNext && next != null && currentVideo != null && remainingS <= np.upNextAtS(duration) + 30
+    LaunchedEffect(prefetchNow, currentVideo) { if (prefetchNow) attempt { core.prefetchNextEpisode() } }
 
     fun playNext() {
         val info = np ?: return
@@ -204,15 +216,12 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
         nextStart.start(
             nv.id,
             play = {
-                val res = core.streams(PlayableRef(info.summary.mediaType, info.summary.id, nv.id))
-                val playable = res.streams.filter { it.playable }
-                val pick = info.bingeGroup?.let { g -> playable.firstOrNull { it.stream.bingeGroup == g } } ?: playable.firstOrNull()
-                if (pick == null) {
+                val outcome = core.playNextEpisode().outcome
+                if (outcome == "noSource") {
                     nav.toast("No playable source for the next episode", true)
-                } else {
-                    core.play(pick.id, false)
+                    dismissedFor = info.videoId
                 }
-                pick != null
+                outcome == "started"
             },
             onStarted = {
                 position = 0
@@ -221,11 +230,27 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
             },
             onError = {
                 nav.toast(it.userMessage(), true)
+                dismissedFor = info.videoId
             },
         )
     }
+    // Held while paused, or while the card can't be seen.
+    val counting = upNextVisible && !startingNext && state != "paused" && !panel && !inPip
+    LaunchedEffect(counting, currentVideo) {
+        if (!counting) return@LaunchedEffect
+        while (true) {
+            delay(1000)
+            val now = if (countdown.first == currentVideo) countdown.second - 1 else COUNTDOWN_S - 1
+            countdown = currentVideo to now
+            if (now <= 0) {
+                playNext()
+                break
+            }
+        }
+    }
+
     // Finished: go to the next episode if Up next would have, otherwise back to the title.
-    PlaybackEvents(core.events, onEnded = { if (autoplayNext && next != null) playNext() else leave() }) { e ->
+    PlaybackEvents(core.events, onEnded = { if (autoplayNext && next != null && dismissedFor != currentVideo) playNext() else leave() }) { e ->
         when (e) {
             is CoreEvent.State -> {
                 state = e.state
@@ -244,6 +269,7 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
     BackHandler {
         when {
             panel -> panel = false
+            upNextVisible -> dismissedFor = currentVideo
             else -> leave()
         }
     }
@@ -315,6 +341,24 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
                             Text(formatTime(shown), style = MaterialTheme.typography.bodySmall, color = Color.White)
                             Text(if (duration > 0) formatTime(duration) else "", style = MaterialTheme.typography.bodySmall, color = Color.White)
                         }
+                    }
+                }
+            }
+            if (upNextVisible && !panel && !inPip) {
+                Column(
+                    Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 84.dp).width(300.dp)
+                        .clip(RoundedCornerShape(14.dp)).background(c.surface.copy(alpha = .96f)).padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("Up next", style = MaterialTheme.typography.labelMedium, color = c.text2)
+                    Text(
+                        listOfNotNull(next?.let { episodeLabel(it.season, it.episode) }, next?.title).joinToString(" · "),
+                        style = MaterialTheme.typography.titleMedium, color = c.text, maxLines = 2,
+                    )
+                    ProgressLine(1f - left.coerceIn(0, COUNTDOWN_S) / COUNTDOWN_S.toFloat())
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PButton(if (startingNext) "Starting…" else "Play now · ${left}s", { playNext() }, primary = true)
+                        PButton("Cancel", { dismissedFor = currentVideo })
                     }
                 }
             }

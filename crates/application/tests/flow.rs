@@ -3,6 +3,7 @@
 mod common;
 
 use common::*;
+use nimbus_application::views::EpisodeOutcome;
 use nimbus_application::{CastPlayback, ErrorCode};
 use nimbus_domain::{MediaId, MediaType, PlayableRef};
 use nimbus_playback::{PlaybackState, PlayerEvent};
@@ -163,6 +164,33 @@ async fn series_resume_moves_to_next_episode_and_favorites() {
     assert_eq!(core.library().await.unwrap().favorites.len(), 1);
     core.set_favorite(MediaType::Series, &id, false).await.unwrap();
     assert!(core.library().await.unwrap().favorites.is_empty());
+}
+
+#[tokio::test]
+async fn the_next_episode_keeps_the_binge_group_and_gives_way_to_a_stop() {
+    let addr = mock().await;
+    let (core, fake) = core_with_fake().await;
+    core.approve_host(&addr.to_string()).await.unwrap();
+    core.install_provider(&format!("http://{addr}/custom/v1/manifest")).await.unwrap();
+    let id = MediaId::new("nmock", "101").unwrap();
+    let videos = core.details(MediaType::Series, &id, None).await.unwrap().details.videos;
+    let first = PlayableRef { media_type: MediaType::Series, id: id.clone(), video_id: Some(videos[0].id.clone()) };
+    let sources = core.streams(first).await.unwrap();
+    core.play(&sources.streams[0].id, false).await.unwrap();
+
+    core.prefetch_next_episode().await;
+    let next = core.play_episode(None).await.unwrap();
+    assert_eq!(next.outcome, EpisodeOutcome::Started);
+    let playing = next.player.now_playing.unwrap();
+    assert_eq!(playing.video_id.as_deref(), Some(videos[1].id.as_str()));
+    assert_eq!(playing.binge_group.as_deref(), Some("mock-1080"));
+
+    // The player is closed while the sources are being looked up: nothing starts afterwards.
+    let prepared = fake.prepared.lock().unwrap().len();
+    let (episode, stopped) = tokio::join!(core.play_episode(Some(videos[3].id.clone())), core.stop());
+    stopped.unwrap();
+    assert_eq!(episode.unwrap().outcome, EpisodeOutcome::Superseded);
+    assert_eq!(fake.prepared.lock().unwrap().len(), prepared);
 }
 
 #[tokio::test]
