@@ -68,7 +68,7 @@ import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import coil3.compose.SubcomposeAsyncImage
+import coil3.compose.AsyncImage
 import dev.nimbus.media.tv.core.MediaSummary
 import dev.nimbus.media.tv.ui.rememberedFocus
 import dev.nimbus.media.tv.ui.theme.Neon
@@ -237,16 +237,19 @@ fun Art(url: String?, name: String, modifier: Modifier = Modifier, contentScale:
             contentAlignment = Alignment.Center,
         ) { Text(name, modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.titleSmall, color = c.text, maxLines = 3) }
     }
-    if (url.isNullOrBlank()) {
+    var loaded by remember(url) { mutableStateOf(false) }
+    var failed by remember(url) { mutableStateOf(false) }
+    if (url.isNullOrBlank() || failed) {
         Box(modifier) { fallback() }
     } else {
-        SubcomposeAsyncImage(
+        // Not SubcomposeAsyncImage: composing per poster during layout is costly in a long row on a weak TV.
+        AsyncImage(
             model = url,
             contentDescription = name,
             contentScale = contentScale,
-            modifier = modifier,
-            loading = { Box(Modifier.fillMaxSize().background(c.surface2)) },
-            error = { fallback() },
+            modifier = if (loaded) modifier else modifier.background(c.surface2),
+            onSuccess = { loaded = true },
+            onError = { failed = true },
         )
     }
 }

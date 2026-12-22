@@ -59,7 +59,8 @@ android {
         }
         release {
             // Compose is much smoother on TV hardware in a non-debuggable build.
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = if (hasReleaseKey) {
                 signingConfigs.getByName("release")
             } else {
