@@ -20,8 +20,20 @@ object ArtworkGuard {
     @Volatile
     var approvedHosts: Set<String> = emptySet()
 
-    fun normalizeHost(raw: String): String =
-        raw.trim().lowercase().removePrefix("[").substringBefore("]").substringBefore(":").trimEnd('.')
+    fun normalizeHost(raw: String): String {
+        val s = raw.trim().lowercase()
+        // A port follows the brackets, or the only colon; any other colon is part of an IPv6 address.
+        val host = when {
+            s.startsWith("[") -> s.removePrefix("[").substringBefore("]")
+            s.count { it == ':' } == 1 -> s.substringBefore(":")
+            else -> s
+        }.trimEnd('.')
+        // One address has many spellings, so compare the address it stands for. Parsing a literal needs no lookup.
+        if (!IPV6.matches(host)) return host
+        return runCatching { InetAddress.getByName(host).hostAddress }.getOrNull() ?: host
+    }
+
+    private val IPV6 = Regex("""[0-9a-f.]*:[0-9a-f.]*:[0-9a-f:.]*""")
 
     fun setApproved(entries: List<String>) {
         approvedHosts = entries.map(::normalizeHost).filter { it.isNotEmpty() }.toSet()

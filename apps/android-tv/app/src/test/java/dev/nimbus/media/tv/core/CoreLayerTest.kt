@@ -58,6 +58,18 @@ class CoreLayerTest {
     }
 
     @Test
+    fun approvingAnIpv6HostCoversThatAddressOnly() {
+        val chosen = InetAddress.getByName("fd12:3456::1")
+        val neighbour = InetAddress.getByName("fd12:ffff::2")
+        for (entry in listOf("[fd12:3456::1]", "[FD12:3456:0:0::1]:8096", "fd12:3456::1")) {
+            ArtworkGuard.setApproved(listOf(entry))
+            assertTrue(entry, ArtworkGuard.allowed("[fd12:3456::1]", chosen))
+            assertFalse(entry, ArtworkGuard.allowed("[fd12:ffff::2]", neighbour))
+        }
+        ArtworkGuard.setApproved(emptyList())
+    }
+
+    @Test
     fun coreDecodeEventHandlesValidAndMalformedPayloads() {
         assertEquals(CoreEvent.LibraryChanged, Core.decodeEvent("""{"kind":"libraryChanged"}"""))
         assertEquals(
