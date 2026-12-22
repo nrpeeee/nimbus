@@ -203,6 +203,7 @@ export function HomePage() {
   const library = useAsync(() => api.library(), [])
   const toast = useToast()
   useAppEvents((e) => {
+    if (e.kind === 'homeChanged') home.reload()
     if (e.kind === 'libraryChanged') {
       home.reload()
       library.reload()

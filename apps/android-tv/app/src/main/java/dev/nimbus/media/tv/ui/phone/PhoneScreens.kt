@@ -82,7 +82,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun PhoneHome(core: Core) {
     val nav = LocalNav.current
-    val d = rememberLoad(core, "home", setOf(CoreEvent.LibraryChanged, CoreEvent.ProvidersChanged)) { core.home() }
+    val d = rememberLoad(core, "home", setOf(CoreEvent.LibraryChanged, CoreEvent.HomeChanged, CoreEvent.ProvidersChanged)) { core.home() }
     when (val s = d.state) {
         Load.Loading -> LoadingBox(Modifier.fillMaxSize())
         is Load.Err -> MessageBox("Couldn't load Home", s.message) { PButton("Try again", d.reload, primary = true) }

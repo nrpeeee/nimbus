@@ -42,7 +42,7 @@ fun HomeEditorScreen(core: Core) {
     val nav = LocalNav.current
     val c = Neon.c
     val scope = rememberCoroutineScope()
-    val loaded = rememberLoad(core, "home-editor", setOf(CoreEvent.ProvidersChanged)) { core.home() to core.settings() }
+    val loaded = rememberLoad(core, "home-editor", setOf(CoreEvent.ProvidersChanged, CoreEvent.HomeChanged)) { core.home() to core.settings() }
     var order by remember { mutableStateOf<List<String>>(emptyList()) }
     var hidden by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showContinue by remember { mutableStateOf(true) }

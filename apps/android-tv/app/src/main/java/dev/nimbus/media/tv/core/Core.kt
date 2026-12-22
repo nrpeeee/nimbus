@@ -38,6 +38,7 @@ sealed interface CoreEvent {
     /** The player was closed. */
     data object Closed : CoreEvent
     data object LibraryChanged : CoreEvent
+    data object HomeChanged : CoreEvent
     data object ProvidersChanged : CoreEvent
     data object SettingsChanged : CoreEvent
     data object ProfileChanged : CoreEvent
@@ -237,6 +238,7 @@ class Core(dataDir: String, player: NativePlayer, secrets: NativeSecrets, device
             val o = CoreJson.parseToJsonElement(json).jsonObject
             when (o.str("kind")) {
                 "libraryChanged" -> CoreEvent.LibraryChanged
+                "homeChanged" -> CoreEvent.HomeChanged
                 "providersChanged" -> CoreEvent.ProvidersChanged
                 "settingsChanged" -> CoreEvent.SettingsChanged
                 "profileChanged" -> CoreEvent.ProfileChanged

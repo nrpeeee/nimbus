@@ -4,12 +4,21 @@ use crate::{
 };
 use chrono::Duration as ChronoDuration;
 use futures::future::join_all;
+use futures::stream::{FuturesUnordered, StreamExt};
 use nimbus_domain::{MediaDetails, MediaId, MediaSummary, MediaType};
 use nimbus_provider_api::{CatalogPage, CatalogRequest, MediaProvider, Resource};
+use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tokio::sync::watch;
 
 const PROVIDER_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long Home holds saved rows back for one that has nothing saved, and how long a title's preferred add-on has
+/// before the others are asked too.
+const PATIENCE: Duration = Duration::from_millis(1500);
+/// A catalog that just failed isn't asked again by Home for this long.
+const FAILED_FOR: Duration = Duration::from_secs(60);
 const CATALOG_TTL_MIN: i64 = 30;
 const META_TTL_HOURS: i64 = 6;
 
@@ -20,8 +29,55 @@ pub(crate) async fn timed<T>(fut: impl std::future::Future<Output = Result<T, ni
     }
 }
 
+/// `None` until the add-on has answered; the error is its message.
+type Fetched = Option<Result<CatalogPage, String>>;
+
+/// The catalogs Home is fetching behind what it already shows.
+#[derive(Default)]
+pub(crate) struct HomeFetches {
+    busy: Mutex<HashMap<String, watch::Receiver<Fetched>>>,
+    failed: Mutex<HashMap<String, (Instant, String)>>,
+}
+
+/// A Home row's page: `None` when nothing is saved and the add-on hasn't answered in time. The flag means the page is
+/// an old copy because the add-on couldn't be reached.
+type HomePage = Option<(Result<CatalogPage, String>, bool)>;
+
 /// How many titles' details are kept in memory (the next episode and the runtime are read from them when playing).
 pub(crate) const REMEMBERED_DETAILS: usize = 200;
+
+fn catalog_key(provider: &str, req: &CatalogRequest) -> String {
+    format!("catalog|{}|{}|{}|{}|{}", provider, req.media_type, req.catalog_id, req.genre.as_deref().unwrap_or(""), req.skip)
+}
+
+/// Ask the first add-on about a title, and the rest as well once it has said no, failed or taken [`PATIENCE`]. The
+/// first that knows it wins, so one dead add-on doesn't hold the page up.
+async fn first_that_knows(
+    providers: Vec<Arc<dyn MediaProvider>>,
+    media_type: MediaType,
+    id: &MediaId,
+) -> (Option<MediaDetails>, Option<AppError>) {
+    let ask = |p: Arc<dyn MediaProvider>| async move { timed(p.get_metadata(media_type, id)).await };
+    let mut waiting = providers.into_iter();
+    let mut asked = FuturesUnordered::new();
+    asked.extend(waiting.next().map(ask));
+    let patience = tokio::time::sleep(PATIENCE);
+    tokio::pin!(patience);
+    let mut last_err = None;
+    loop {
+        tokio::select! {
+            answer = asked.next() => match answer {
+                Some(Ok(Some(d))) => return (Some(d), None),
+                Some(other) => {
+                    last_err = other.err().or(last_err);
+                    asked.extend(waiting.by_ref().map(ask));
+                }
+                None => return (None, last_err),
+            },
+            () = &mut patience, if waiting.len() > 0 => asked.extend(waiting.by_ref().map(ask)),
+        }
+    }
+}
 
 impl AppCore {
     fn provider(&self, id: &str) -> AppResult<Arc<dyn MediaProvider>> {
@@ -33,14 +89,7 @@ impl AppCore {
 
     /// One catalog page, cached; falls back to a stale copy when offline.
     async fn cached_catalog(&self, p: Arc<dyn MediaProvider>, req: CatalogRequest) -> (AppResult<CatalogPage>, bool) {
-        let key = format!(
-            "catalog|{}|{}|{}|{}|{}",
-            p.provider_id(),
-            req.media_type,
-            req.catalog_id,
-            req.genre.as_deref().unwrap_or(""),
-            req.skip
-        );
+        let key = catalog_key(p.provider_id(), &req);
         let k = key.clone();
         if let Ok(Some(hit)) = self.db(move |s| s.cache_get(&k)).await
             && let Ok(page) = serde_json::from_str::<CatalogPage>(&hit)
@@ -66,8 +115,93 @@ impl AppCore {
         }
     }
 
+    /// The saved copy of a catalog page, and whether it is still fresh.
+    async fn saved_catalog(&self, key: &str) -> Option<(CatalogPage, bool)> {
+        let k = key.to_owned();
+        let (json, fresh) = self
+            .db(move |s| {
+                Ok(match s.cache_get(&k)? {
+                    Some(j) => Some((j, true)),
+                    None => s.cache_get_stale(&k)?.map(|j| (j, false)),
+                })
+            })
+            .await
+            .ok()??;
+        Some((serde_json::from_str(&json).ok()?, fresh))
+    }
+
+    /// Fetch a catalog page on its own task (joining one already under way), saving it and telling the screens when
+    /// they are showing something else.
+    fn fetch_catalog(
+        &self,
+        p: Arc<dyn MediaProvider>,
+        req: CatalogRequest,
+        key: String,
+        shown: Option<CatalogPage>,
+    ) -> watch::Receiver<Fetched> {
+        let mut busy = self.home_fetches.busy.lock();
+        if let Some(rx) = busy.get(&key) {
+            return rx.clone();
+        }
+        let (tx, rx) = watch::channel(None);
+        busy.insert(key.clone(), rx.clone());
+        drop(busy);
+        let (fetches, store, events) = (self.home_fetches.clone(), self.store.clone(), self.events.clone());
+        tokio::spawn(async move {
+            let began = Instant::now();
+            let result = timed(p.get_catalog(&req)).await.map_err(|e| e.message);
+            match &result {
+                Ok(page) => {
+                    fetches.failed.lock().remove(&key);
+                    let json = serde_json::to_string(page).expect("serializes");
+                    let k = key.clone();
+                    let _ = AppCore::run_on(store, move |s| s.cache_put(&k, &json, ChronoDuration::minutes(CATALOG_TTL_MIN))).await;
+                }
+                Err(e) => {
+                    fetches.failed.lock().insert(key.clone(), (Instant::now(), e.clone()));
+                }
+            }
+            // A screen is behind if it showed an older copy that this changes (or can't now be refreshed), or if it
+            // gave up waiting.
+            let behind = match &shown {
+                Some(old) => result.as_ref().map_or(true, |new| serde_json::to_string(new).ok() != serde_json::to_string(old).ok()),
+                None => began.elapsed() >= PATIENCE,
+            };
+            fetches.busy.lock().remove(&key);
+            let _ = tx.send(Some(result));
+            if behind {
+                let _ = events.send(AppEvent::HomeChanged);
+            }
+        });
+        rx
+    }
+
+    async fn home_catalog(&self, p: Arc<dyn MediaProvider>, req: CatalogRequest, key: String, patience: Option<Duration>) -> HomePage {
+        let saved = self.saved_catalog(&key).await;
+        if let Some((page, true)) = saved {
+            return Some((Ok(page), false));
+        }
+        let failed = self.home_fetches.failed.lock().get(&key).filter(|(at, _)| at.elapsed() < FAILED_FOR).map(|(_, e)| e.clone());
+        if let Some((page, _)) = saved {
+            if failed.is_none() {
+                self.fetch_catalog(p, req, key, Some(page.clone()));
+            }
+            return Some((Ok(page), failed.is_some()));
+        }
+        if let Some(e) = failed {
+            return Some((Err(e), false));
+        }
+        let mut rx = self.fetch_catalog(p, req, key, None);
+        let answered = async { rx.wait_for(Option::is_some).await.ok().and_then(|r| r.clone()) };
+        let result = match patience {
+            Some(d) => tokio::time::timeout(d, answered).await.ok()?,
+            None => answered.await,
+        };
+        result.map(|r| (r, false))
+    }
+
     pub async fn home(&self) -> AppResult<HomeView> {
-        let mut jobs = Vec::new();
+        let mut wanted = Vec::new();
         for p in self.enabled_providers() {
             for c in p.manifest().catalogs.iter().filter(|c| !c.search_only && (!c.genre_required || !c.genres.is_empty())) {
                 let req = CatalogRequest {
@@ -77,30 +211,40 @@ impl AppCore {
                     genre: c.genre_required.then(|| c.genres[0].clone()),
                     skip: 0,
                 };
-                let (p, title) = (p.clone(), c.name.clone());
-                jobs.push(async move {
-                    let (res, stale) = self.cached_catalog(p.clone(), req.clone()).await;
-                    let m = p.manifest();
-                    let (items, error) = match res {
-                        Ok(page) => (page.items, None),
-                        Err(e) => (vec![], Some(e.message)),
-                    };
-                    CatalogRow {
-                        provider_id: m.id.clone(),
-                        provider_name: m.name.clone(),
-                        catalog_id: req.catalog_id,
-                        media_type: req.media_type,
-                        title,
-                        items,
-                        error,
-                        stale,
-                    }
-                });
+                let key = catalog_key(p.provider_id(), &req);
+                wanted.push((p.clone(), c.name.clone(), req, key));
             }
         }
+        // With saved rows to show, the others aren't waited for long; with none, there is nothing to show until they
+        // answer.
+        let mut patience = None;
+        for (.., key) in &wanted {
+            if self.saved_catalog(key).await.is_some() {
+                patience = Some(PATIENCE);
+                break;
+            }
+        }
+        let jobs = wanted.into_iter().map(|(p, title, req, key)| async move {
+            let (result, stale) = self.home_catalog(p.clone(), req.clone(), key, patience).await?;
+            let m = p.manifest();
+            let (items, error) = match result {
+                Ok(page) => (page.items, None),
+                Err(e) => (vec![], Some(e)),
+            };
+            Some(CatalogRow {
+                provider_id: m.id.clone(),
+                provider_name: m.name.clone(),
+                catalog_id: req.catalog_id,
+                media_type: req.media_type,
+                title,
+                items,
+                error,
+                stale,
+            })
+        });
         // The local list doesn't wait for the add-ons' answers.
         let (rows, continue_watching) = tokio::join!(join_all(jobs), self.pdb(|s| s.continue_watching(20)));
-        Ok(HomeView { continue_watching: continue_watching?, rows })
+        Ok(HomeView { continue_watching: continue_watching?, rows: rows.into_iter().flatten().collect() })
     }
 
     pub fn discover_catalogs(&self) -> Vec<DiscoverCatalog> {
@@ -183,18 +327,7 @@ impl AppCore {
                 let mut providers: Vec<_> =
                     self.enabled_providers().into_iter().filter(|p| p.manifest().has_resource(Resource::Meta)).collect();
                 providers.sort_by_key(|p| Some(p.provider_id()) != provider_hint);
-                let mut found = None;
-                let mut last_err = None;
-                for p in providers {
-                    match timed(p.get_metadata(media_type, id)).await {
-                        Ok(Some(d)) => {
-                            found = Some(d);
-                            break;
-                        }
-                        Ok(None) => {}
-                        Err(e) => last_err = Some(e),
-                    }
-                }
+                let (found, last_err) = first_that_knows(providers, media_type, id).await;
                 match found {
                     Some(d) => {
                         let json = serde_json::to_string(&d).expect("serializes");
@@ -365,5 +498,124 @@ fn resume_hint(d: &MediaDetails, progress: &[nimbus_domain::PlaybackProgress]) -
             },
             None => ResumeHint { video_id: Some(v.id.clone()), label: format!("Play {}", ep_label(v)), position_ms: 0, duration_ms: 0 },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Installed;
+    use async_trait::async_trait;
+    use nimbus_domain::{PlayableRef, StreamDescriptor, SubtitleDescriptor};
+    use nimbus_provider_api::{CatalogDef, ProviderError, ProviderManifest, ProviderProtocol, ResourceDef};
+
+    /// An add-on with one catalog and one title, that answers or never does.
+    struct Addon {
+        manifest: ProviderManifest,
+        alive: bool,
+    }
+
+    fn title(id: &str) -> MediaSummary {
+        MediaSummary {
+            id: MediaId::new("t", id).unwrap(),
+            media_type: MediaType::Movie,
+            name: id.into(),
+            poster: None,
+            poster_shape: Default::default(),
+            release_info: None,
+            rating: None,
+            genres: vec![],
+            description: None,
+            provider_id: "t".into(),
+        }
+    }
+
+    impl Addon {
+        fn install(core: &AppCore, name: &str, alive: bool) {
+            let manifest = ProviderManifest {
+                id: name.into(),
+                version: "1".into(),
+                name: name.into(),
+                description: None,
+                logo: None,
+                protocol: ProviderProtocol::NimbusV1,
+                types: vec![MediaType::Movie],
+                resources: vec![ResourceDef { resource: Resource::Meta, types: vec![MediaType::Movie], id_prefixes: None }],
+                catalogs: vec![CatalogDef {
+                    id: "all".into(),
+                    media_type: MediaType::Movie,
+                    name: name.into(),
+                    supports_search: false,
+                    search_only: false,
+                    supports_skip: false,
+                    genres: vec![],
+                    genre_required: false,
+                }],
+                expiring_urls: false,
+                requires_auth: false,
+            };
+            let provider = Arc::new(Addon { manifest, alive });
+            core.providers.write().push(Installed { provider, manifest_url: name.into(), enabled: true });
+        }
+
+        async fn answer(&self) {
+            if !self.alive {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+
+    #[async_trait]
+    impl MediaProvider for Addon {
+        fn manifest(&self) -> &ProviderManifest {
+            &self.manifest
+        }
+        async fn get_catalog(&self, _: &CatalogRequest) -> Result<CatalogPage, ProviderError> {
+            self.answer().await;
+            Ok(CatalogPage { items: vec![title("new")], has_more: false })
+        }
+        async fn get_metadata(&self, _: MediaType, _: &MediaId) -> Result<Option<MediaDetails>, ProviderError> {
+            self.answer().await;
+            let s = title("found");
+            Ok(Some(crate::catalog::summary_to_details(s)))
+        }
+        async fn get_streams(&self, _: &PlayableRef) -> Result<Vec<StreamDescriptor>, ProviderError> {
+            Ok(vec![])
+        }
+        async fn get_subtitles(&self, _: &PlayableRef) -> Result<Vec<SubtitleDescriptor>, ProviderError> {
+            Ok(vec![])
+        }
+    }
+
+    const PROMPTLY: Duration = Duration::from_secs(6);
+
+    #[tokio::test]
+    async fn saved_home_rows_are_not_held_back_by_a_dead_addon() {
+        let core = crate::profiles::tests::core().await;
+        Addon::install(&core, "alive", true);
+        Addon::install(&core, "dead", false);
+        let old = serde_json::to_string(&CatalogPage { items: vec![title("old")], has_more: false }).unwrap();
+        let key = "catalog|alive|movie|all||0";
+        core.db(move |s| s.cache_put(key, &old, ChronoDuration::minutes(-1))).await.unwrap();
+        let mut events = core.subscribe();
+
+        let home = tokio::time::timeout(PROMPTLY, core.home()).await.expect("not the add-on's 15 s").unwrap();
+        assert_eq!(home.rows.len(), 1, "the dead add-on has nothing to show yet");
+        assert!(!home.rows[0].stale);
+
+        // The newer copy was fetched behind it, and said so.
+        assert!(matches!(tokio::time::timeout(PROMPTLY, events.recv()).await, Ok(Ok(AppEvent::HomeChanged))));
+        let home = core.home().await.unwrap();
+        assert_eq!(home.rows[0].items[0].name, "new");
+    }
+
+    #[tokio::test]
+    async fn details_do_not_wait_for_a_dead_first_addon() {
+        let core = crate::profiles::tests::core().await;
+        Addon::install(&core, "dead", false);
+        Addon::install(&core, "alive", true);
+        let id = MediaId::new("t", "1").unwrap();
+        let view = tokio::time::timeout(PROMPTLY, core.details(MediaType::Movie, &id, Some("dead"))).await.expect("not 15 s").unwrap();
+        assert_eq!(view.details.name, "found");
     }
 }

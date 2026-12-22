@@ -64,6 +64,8 @@ pub enum AppEvent {
         event: PlayerEvent,
     },
     LibraryChanged,
+    /// Home's rows have newer (or no longer reachable) content than what was returned.
+    HomeChanged,
     ProvidersChanged,
     /// Settings changed from another device (via sync).
     SettingsChanged,
@@ -104,6 +106,8 @@ pub struct AppCore {
     pub(crate) policy: SharedPolicy,
     pub(crate) http: SafeHttpClient,
     pub(crate) providers: RwLock<Vec<Installed>>,
+    /// Home catalogs being fetched behind what is on screen.
+    pub(crate) home_fetches: Arc<catalog::HomeFetches>,
     pub(crate) player: Arc<dyn Player>,
     pub(crate) events: broadcast::Sender<AppEvent>,
     /// Timings and failures of recent add-on requests.
@@ -196,6 +200,7 @@ impl AppCore {
             policy,
             http,
             providers: RwLock::new(Vec::new()),
+            home_fetches: Default::default(),
             player,
             events,
             requests: Arc::new(health::RequestLog::default()),

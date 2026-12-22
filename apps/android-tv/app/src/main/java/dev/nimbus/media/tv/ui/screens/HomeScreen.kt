@@ -35,7 +35,7 @@ import dev.nimbus.media.tv.ui.components.formatTime
 import dev.nimbus.media.tv.ui.components.typeLabel
 import dev.nimbus.media.tv.ui.theme.Neon
 
-private val homeRefresh = setOf(CoreEvent.LibraryChanged, CoreEvent.ProvidersChanged, CoreEvent.SettingsChanged)
+private val homeRefresh = setOf(CoreEvent.LibraryChanged, CoreEvent.HomeChanged, CoreEvent.ProvidersChanged, CoreEvent.SettingsChanged)
 
 fun detailsOf(m: MediaSummary) = Screen.Details(m.mediaType, m.id, m.providerId.ifBlank { null })
 
