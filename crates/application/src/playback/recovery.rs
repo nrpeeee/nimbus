@@ -24,6 +24,8 @@ pub(crate) struct Trouble {
     playing_since: Option<Instant>,
     stalls: VecDeque<Instant>,
     pub(super) last_seek: Option<Instant>,
+    /// Where the last seek was headed, which the player may not have reported yet.
+    pub(super) seek_target: Option<i64>,
     size_bytes: Option<u64>,
     fired: bool,
     audio_checked: bool,
@@ -48,6 +50,7 @@ impl Trouble {
             playing_since: None,
             stalls: VecDeque::new(),
             last_seek: None,
+            seek_target: None,
             size_bytes,
             fired: false,
             audio_checked: false,

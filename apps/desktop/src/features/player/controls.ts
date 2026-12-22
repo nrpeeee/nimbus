@@ -1,7 +1,7 @@
 import { api } from '../../services/api'
 import { castService } from '../../services/cast'
 import type { PlayerSnapshot } from '../../services/types'
-import { castNow, shownSnapshot, stopCasting, tvPlaying } from './cast'
+import { castNow, castSeek, shownSnapshot, stopCasting, tvPlaying } from './cast'
 
 export const isActive = (s?: PlayerSnapshot | null) => !!s && ['playing', 'paused', 'buffering', 'ready', 'resolving'].includes(s.state)
 
@@ -14,11 +14,14 @@ export function togglePause(s: PlayerSnapshot) {
 }
 
 export function seek(positionMs: number) {
-  return castNow() ? castService.seek(positionMs / 1000) : api.seek(positionMs)
+  return castNow() ? castSeek(positionMs / 1000) : api.seek(positionMs)
 }
 
 export function skip(s: PlayerSnapshot, deltaMs: number) {
-  const at = shownSnapshot(s, castNow())
+  const tv = castNow()
+  // The core adds up quick presses; a position from this page would lose them.
+  if (!tv) return api.seekBy(deltaMs)
+  const at = shownSnapshot(s, tv)
   const max = at.durationMs > 0 ? at.durationMs - 1000 : Number.MAX_SAFE_INTEGER
   return seek(Math.min(max, Math.max(0, at.positionMs + deltaMs)))
 }

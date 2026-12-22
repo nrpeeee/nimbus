@@ -681,3 +681,30 @@ async fn profile_edits_at_the_same_time_all_survive() {
         core.delete_profile(&id, None).await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn quick_skips_add_up_before_the_player_catches_up() {
+    let (core, fake, good, _hanging) = with_a_hanging_server().await;
+    core.play(&good.iter().find(|s| !is_torrent(s)).unwrap().id, false).await.unwrap();
+    let at = |position_ms| {
+        let mut s = fake.snap.lock().unwrap();
+        s.position_ms = position_ms;
+        s.duration_ms = 100_000;
+    };
+    let headed = || core.player_view().snapshot.position_ms;
+    at(20_000);
+    core.seek_by(10_000).unwrap();
+    // The player still reports the old place.
+    at(20_000);
+    core.seek_by(10_000).unwrap();
+    assert_eq!(headed(), 40_000);
+    // It has arrived and played on: count from where it is.
+    at(41_000);
+    core.seek_by(-10_000).unwrap();
+    assert_eq!(headed(), 31_000);
+    // Never past the ends.
+    core.seek_by(500_000).unwrap();
+    assert_eq!(headed(), 99_000);
+    core.seek_by(-500_000).unwrap();
+    assert_eq!(headed(), 0);
+}

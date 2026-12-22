@@ -160,6 +160,7 @@ export const api = {
   pause: () => call<void>('player_pause'),
   resume: () => call<void>('player_resume'),
   seek: (positionMs: number) => call<void>('player_seek', { positionMs: Math.max(0, Math.round(positionMs)) }),
+  seekBy: (deltaMs: number) => call<void>('player_seek_by', { deltaMs: Math.round(deltaMs) }),
   selectAudio: (trackId: number) => call<void>('player_audio', { trackId }),
   selectSubtitle: (trackId: number | null) => call<void>('player_subtitle', { trackId }),
   setSubtitleDelay: (delayMs: number) => call<void>('player_sub_delay', { delayMs }),

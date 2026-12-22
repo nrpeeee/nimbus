@@ -162,6 +162,12 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
     fun send(command: String, key: String? = null, value: Long? = null) {
         appScope.launch { runCatching { core.raw(command, buildJsonObject { if (key != null && value != null) put(key, value) }) } }
     }
+    fun seekBy(delta: Long) {
+        position = (position + delta).coerceIn(0L, if (duration > 0) duration else Long.MAX_VALUE)
+        send("player_seek_by", "deltaMs", delta) // the core adds up quick presses
+        touch++
+    }
+
     fun seekTo(ms: Long) {
         val target = ms.coerceIn(0L, if (duration > 0) duration else Long.MAX_VALUE)
         position = target
@@ -267,7 +273,7 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
                         onTap = { controls = !controls; touch++ },
                         onDoubleTap = { o ->
                             controls = true
-                            seekTo(position + if (o.x < size.width / 2) -SEEK_STEP_MS else SEEK_STEP_MS)
+                            seekBy(if (o.x < size.width / 2) -SEEK_STEP_MS else SEEK_STEP_MS)
                         },
                     )
                 },
@@ -293,9 +299,9 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally),
                     ) {
-                        PButton("⏪ 10", { seekTo(position - SEEK_STEP_MS) })
+                        PButton("⏪ 10", { seekBy(-SEEK_STEP_MS) })
                         PButton(if (state == "paused") "▶" else "❚❚", { send(if (state == "paused") "player_resume" else "player_pause"); touch++ }, primary = true)
-                        PButton("10 ⏩", { seekTo(position + SEEK_STEP_MS) })
+                        PButton("10 ⏩", { seekBy(SEEK_STEP_MS) })
                         if (next != null) PButton("Next ⏭", { playNext() })
                     }
                     Column(

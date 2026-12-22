@@ -37,7 +37,8 @@ function QrCode({ rows, size = 168 }: { rows: string[]; size?: number }) {
 
 const LINK = 'font-medium text-accent-soft underline-offset-2 hover:underline nimbus-focus rounded'
 
-function LoginPanel({ login, onCancel }: { login: LoginView; onCancel: () => void }) {
+// The app's web view doesn't open new windows, so the links ask the shell to open the browser.
+function LoginPanel({ login, openPage, onCancel }: { login: LoginView; openPage: () => void; onCancel: () => void }) {
   if (login.kind === 'browser') {
     return (
       <div className="flex flex-wrap items-center gap-4 p-4">
@@ -46,14 +47,13 @@ function LoginPanel({ login, onCancel }: { login: LoginView; onCancel: () => voi
           <h3 className="text-sm font-medium text-pearl">Finish signing in in your browser</h3>
           <p className="mt-0.5 text-xs leading-relaxed text-muted">
             Your identity provider opened in the browser. Nimbus is waiting for it on this computer.{' '}
-            <a href={login.url} target="_blank" rel="noreferrer noopener" className={LINK}>Open it again</a>
+            <button type="button" className={LINK} onClick={openPage}>Open it again</button>
           </p>
         </div>
         <button type="button" className={BTN_GHOST_SM} onClick={onCancel}>Cancel</button>
       </div>
     )
   }
-  const link = login.verificationUriComplete ?? login.verificationUri
   return (
     <div className="flex flex-wrap items-start gap-4 p-4">
       <QrCode rows={login.qr} />
@@ -62,7 +62,7 @@ function LoginPanel({ login, onCancel }: { login: LoginView; onCancel: () => voi
         <p className="mt-0.5 text-xs leading-relaxed text-muted">Scan the code, or open <span className="font-mono text-mist">{login.verificationUri}</span> and enter:</p>
         <div className="my-3 inline-block rounded-lg px-4 py-2 font-mono text-2xl font-medium tracking-[0.25em] text-pearl nimbus-glass">{login.userCode}</div>
         <p className="text-xs text-muted">
-          The code works until {fmtClock(login.expiresAt)}. <a href={link} target="_blank" rel="noreferrer noopener" className={LINK}>Open here instead</a>
+          The code works until {fmtClock(login.expiresAt)}. <button type="button" className={LINK} onClick={openPage}>Open here instead</button>
         </p>
       </div>
       <button type="button" className={BTN_GHOST_SM} onClick={onCancel}>Cancel</button>
@@ -214,7 +214,7 @@ export function SyncSection() {
               {s.supportsDevice && <button type="button" className={BTN_GLASS_SM} disabled={busy} onClick={() => signIn('device')}>Sign in with a code</button>}
             </Row>
           )}
-          {s.login && <LoginPanel login={s.login} onCancel={() => run(() => api.syncCancelSignIn())} />}
+          {s.login && <LoginPanel login={s.login} openPage={() => run(() => api.syncOpenLoginPage())} onCancel={() => run(() => api.syncCancelSignIn())} />}
           {s.lastError && <div className="px-4 pb-3"><ErrorLine text={s.lastError} /></div>}
         </>
       ) : (

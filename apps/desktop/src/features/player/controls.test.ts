@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('../../services/api', () => ({ api: { seek: vi.fn(), pause: vi.fn(), resume: vi.fn(), setVolume: vi.fn() }, inTauri: false }))
+vi.mock('../../services/api', () => ({ api: { seek: vi.fn(), seekBy: vi.fn(), pause: vi.fn(), resume: vi.fn(), setVolume: vi.fn() }, inTauri: false }))
 vi.mock('../../services/cast', () => ({ castService: { play: vi.fn(), pause: vi.fn(), seek: vi.fn(), setVolume: vi.fn() } }))
 vi.mock('./cast', async (original) => ({ ...(await original<typeof import('./cast')>()), castNow: vi.fn(() => null) }))
 
@@ -40,7 +40,7 @@ describe('while casting', () => {
     expect(castService.seek).toHaveBeenCalledWith(70)
     expect(castService.setVolume).toHaveBeenCalledWith(1, false)
     expect(api.resume).not.toHaveBeenCalled()
-    expect(api.seek).not.toHaveBeenCalled()
+    expect(api.seekBy).not.toHaveBeenCalled()
     vi.mocked(castNow).mockReturnValue(null)
   })
 })
@@ -55,25 +55,20 @@ describe('stateLabel', () => {
 })
 
 describe('skip', () => {
-  const at = (positionMs: number, durationMs: number) => snap({ state: 'playing', positionMs, durationMs })
-
-  it('seeks forward and back by the delta', () => {
-    skip(at(10_000, 60_000), 30_000)
-    expect(api.seek).toHaveBeenLastCalledWith(40_000)
-    skip(at(40_000, 60_000), -10_000)
-    expect(api.seek).toHaveBeenLastCalledWith(30_000)
+  it('hands this computer the distance, so the core can add up quick presses', () => {
+    skip(snap({ state: 'playing', positionMs: 10_000, durationMs: 60_000 }), -10_000)
+    expect(api.seekBy).toHaveBeenCalledWith(-10_000)
+    expect(api.seek).not.toHaveBeenCalled()
   })
-  it('never goes before the start', () => {
-    skip(at(5_000, 60_000), -30_000)
-    expect(api.seek).toHaveBeenLastCalledWith(0)
-  })
-  it('stops one second short of the end', () => {
-    skip(at(55_000, 60_000), 30_000)
-    expect(api.seek).toHaveBeenLastCalledWith(59_000)
-  })
-  it('has no end limit when the duration is unknown', () => {
-    skip(at(10_000, 0), 30_000)
-    expect(api.seek).toHaveBeenLastCalledWith(40_000)
+  it('counts a second press on the TV from where the first was headed', () => {
+    const local = snap({ state: 'paused', positionMs: 0, durationMs: 100_000 })
+    vi.mocked(castNow).mockReturnValue({ at: Date.now(), status: { playerState: 'PAUSED', currentTime: 95, duration: 100 } } as CastActive)
+    skip(local, 10_000)
+    expect(castService.seek).toHaveBeenLastCalledWith(99)
+    vi.mocked(castNow).mockReturnValue({ at: Date.now(), status: { playerState: 'PAUSED', currentTime: 5, duration: 100 } } as CastActive)
+    skip(local, -10_000)
+    expect(castService.seek).toHaveBeenLastCalledWith(0)
+    vi.mocked(castNow).mockReturnValue(null)
   })
 })
 

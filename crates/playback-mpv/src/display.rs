@@ -29,7 +29,7 @@ pub fn display_hdr() -> Option<DisplayHdr> {
     // `DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2` (Windows 11 24H2 and later). The first version reports "enabled" when
     // Windows' automatic color management is on even though HDR is off, so it can't tell the two apart; this one can.
     // Declared here because older bindings don't include it.
-    const GET_ADVANCED_COLOR_INFO_2: i32 = 14;
+    const GET_ADVANCED_COLOR_INFO_2: i32 = 15;
     const MODE_HDR: i32 = 2;
     #[repr(C)]
     struct AdvancedColorInfo2 {

@@ -16,7 +16,7 @@
 
 use gtk::glib;
 use gtk::prelude::*;
-use nimbus_playback_mpv::render::{NativeDisplay, RenderContext, RenderTarget, VideoSurface};
+use nimbus_playback_mpv::render::{NativeDisplay, RenderContext, RenderTarget, VideoSurface, run_or_call_off};
 use std::cell::RefCell;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::sync::OnceLock;
@@ -135,10 +135,8 @@ impl VideoSurface for GlSurface {
         .unwrap_or_else(|| Err("the window has closed".to_owned()))
     }
 
-    fn detach(&self) {
-        if on_main(teardown).is_none() {
-            tracing::warn!("couldn't release the video surface (the window has closed)");
-        }
+    fn detach(&self) -> bool {
+        on_main(teardown).is_some()
     }
 }
 
@@ -155,17 +153,13 @@ fn teardown() {
     }
 }
 
-/// Run `f` on the main thread and wait for it. `None` if the main loop no longer runs.
+/// Run `f` on the main thread and wait for it. `None`: the main thread didn't get to it in time, and now never will.
 fn on_main<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let ctx = glib::MainContext::default();
     if ctx.is_owner() {
         return Some(f());
     }
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    ctx.invoke(move || {
-        let _ = tx.send(f());
-    });
-    rx.recv_timeout(Duration::from_secs(10)).ok()
+    run_or_call_off(|job| ctx.invoke(job), Duration::from_secs(10), f)
 }
 
 /// The GL area's render handler: have mpv draw the current frame into the area's framebuffer. Black when nothing

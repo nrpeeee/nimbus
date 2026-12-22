@@ -212,6 +212,10 @@ fn stream_label(r: &RankedStream) -> String {
     parts.join(" ")
 }
 
+/// How long a seek may take to show in the player's position, and how close counts as there.
+const SEEK_ARRIVES_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
+const SEEK_NEAR_MS: i64 = 3000;
+
 impl AppCore {
     /// Play a source previously returned by [`AppCore::streams`].
     pub async fn play(&self, stream_id: &str, from_start: bool) -> AppResult<PlayerView> {
@@ -762,8 +766,28 @@ impl AppCore {
         {
             let mut t = self.trouble.lock();
             t.last_seek = Some(Instant::now());
+            t.seek_target = Some(position_ms);
         }
         Ok(self.player.seek(position_ms)?)
+    }
+    /// Skip forwards or back. Quick presses add up: until the player reports arriving, the next one counts from
+    /// where the last was headed.
+    pub fn seek_by(&self, delta_ms: i64) -> AppResult<()> {
+        let snapshot = self.player.snapshot();
+        let target = {
+            let mut t = self.trouble.lock();
+            let from = match (t.seek_target, t.last_seek) {
+                (Some(to), Some(at)) if at.elapsed() < SEEK_ARRIVES_WITHIN && (snapshot.position_ms - to).abs() > SEEK_NEAR_MS => to,
+                _ => snapshot.position_ms,
+            };
+            // Stop just short of the end, so skipping forward doesn't finish the video.
+            let end = if snapshot.duration_ms > 0 { (snapshot.duration_ms - 1000).max(0) } else { i64::MAX };
+            let target = from.saturating_add(delta_ms).clamp(0, end);
+            t.last_seek = Some(Instant::now());
+            t.seek_target = Some(target);
+            target
+        };
+        Ok(self.player.seek(target)?)
     }
     pub fn select_audio_track(&self, id: i64) -> AppResult<()> {
         Ok(self.player.select_audio_track(id)?)

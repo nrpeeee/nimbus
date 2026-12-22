@@ -68,6 +68,13 @@ export function useCast(): CastState {
 /** The cast under way, for code outside React. */
 export const castNow = (): CastActive | null => state.active
 
+/** Move the TV, and count the next press from there without waiting for it to report. */
+export function castSeek(seconds: number) {
+  const a = state.active
+  if (a?.status) set({ active: { ...a, status: { ...a.status, currentTime: seconds }, at: Date.now() } })
+  return castService.seek(seconds)
+}
+
 export const tvPlaying = ({ status }: CastActive) => status?.playerState === 'PLAYING' || status?.playerState === 'BUFFERING'
 
 /** What the player's controls should show: the TV's state while casting, this computer's otherwise. */

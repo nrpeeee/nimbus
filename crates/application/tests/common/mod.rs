@@ -49,7 +49,8 @@ impl Player for FakePlayer {
     fn pause(&self) -> Result<(), PlayerError> {
         Ok(())
     }
-    fn seek(&self, _: i64) -> Result<(), PlayerError> {
+    fn seek(&self, position_ms: i64) -> Result<(), PlayerError> {
+        self.snap.lock().unwrap().position_ms = position_ms;
         Ok(())
     }
     fn select_audio_track(&self, _: i64) -> Result<(), PlayerError> {

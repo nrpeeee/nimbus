@@ -45,6 +45,7 @@
     "allow-player-pause",
     "allow-player-resume",
     "allow-player-seek",
+    "allow-player-seek-by",
     "allow-player-audio",
     "allow-player-subtitle",
     "allow-player-sub-delay",

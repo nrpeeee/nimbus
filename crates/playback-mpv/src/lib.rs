@@ -187,8 +187,12 @@ impl MpvPlayer {
                 let _ = t.join();
             }
             // The render context goes first: mpv can't be destroyed while one is attached.
-            if let Some(surface) = s.surface.take() {
-                surface.0.detach();
+            if let Some(surface) = s.surface.take()
+                && !surface.0.detach()
+            {
+                // Freeing the player now would leave the window drawing from freed memory. Leave it be.
+                tracing::warn!("the video surface couldn't be released; leaving the stopped player in memory");
+                return;
             }
             // SAFETY: the event thread has exited, nothing else uses the handle.
             unsafe { (lib.terminate_destroy)(s.handle.0) };

@@ -131,7 +131,7 @@ fun MpvOverlay(
         val base = if (pendingSeek >= 0) pendingSeek else position
         val target = (base + delta).coerceIn(0L, if (duration > 0) duration else Long.MAX_VALUE)
         pendingSeek = target
-        send("player_seek", "positionMs", target)
+        send("player_seek_by", "deltaMs", delta) // the core adds up quick presses
         poke()
     }
 

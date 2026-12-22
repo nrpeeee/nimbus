@@ -299,6 +299,12 @@ pub async fn player_seek(core: Core<'_>, position_ms: i64) -> R<()> {
 }
 
 #[tauri::command]
+pub async fn player_seek_by(core: Core<'_>, delta_ms: i64) -> R<()> {
+    let core = core.inner().clone();
+    off_main_thread(move || core.seek_by(delta_ms)).await?
+}
+
+#[tauri::command]
 pub async fn player_audio(core: Core<'_>, track_id: i64) -> R<()> {
     let core = core.inner().clone();
     off_main_thread(move || core.select_audio_track(track_id)).await?

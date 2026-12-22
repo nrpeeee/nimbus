@@ -305,6 +305,7 @@ pub fn run() {
             commands::player_pause,
             commands::player_resume,
             commands::player_seek,
+            commands::player_seek_by,
             commands::player_audio,
             commands::player_subtitle,
             commands::player_sub_delay,

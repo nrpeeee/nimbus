@@ -17,6 +17,8 @@ use crate::ffi::{
 use std::ffi::{c_char, c_int, c_void};
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// Looks up an OpenGL function by name in the surface's current context (`glXGetProcAddressARB`, `eglGetProcAddress`).
 pub type GetProcAddress = unsafe extern "C" fn(ctx: *mut c_void, name: *const c_char) -> *mut c_void;
@@ -39,8 +41,30 @@ pub trait VideoSurface: Send + Sync {
     /// loads; create the context (with [`RenderTarget::create_gl`], on the thread that owns the GL context) and return
     /// once it exists. An error makes the player fall back to its own window.
     fn attach(&self, target: RenderTarget) -> Result<(), String>;
-    /// The player is about to be destroyed: drop its [`RenderContext`] before returning.
-    fn detach(&self);
+    /// The player is about to be destroyed: drop its [`RenderContext`] before returning. `false`: it couldn't, so
+    /// the player must be left alive (the context still points into it).
+    fn detach(&self) -> bool;
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// Run `f` through `post` (which queues it on another thread) and wait for the result. If that thread doesn't get to
+/// it within `patience`, `f` is called off: `None` means it has not run and never will, so whatever it would have
+/// used may be freed. Once it has started, it is waited for however long it takes.
+pub fn run_or_call_off<T: Send + 'static>(post: impl FnOnce(Job), patience: Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let taken = Arc::new(AtomicBool::new(false));
+    let theirs = taken.clone();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    post(Box::new(move || {
+        if !theirs.swap(true, Ordering::SeqCst) {
+            let _ = tx.send(f());
+        }
+    }));
+    match rx.recv_timeout(patience) {
+        Ok(v) => Some(v),
+        Err(_) if !taken.swap(true, Ordering::SeqCst) => None,
+        Err(_) => rx.recv().ok(),
+    }
 }
 
 /// A shared [`VideoSurface`], kept in the player's configuration.
@@ -175,5 +199,33 @@ impl Drop for RenderContext {
             }
         }
         self.callback = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn work_the_other_thread_never_started_is_called_off_for_good() {
+        let mut queued = None;
+        let ran = Arc::new(AtomicBool::new(false));
+        let r = ran.clone();
+        assert_eq!(run_or_call_off(|job| queued = Some(job), Duration::from_millis(20), move || r.store(true, Ordering::SeqCst)), None);
+        // The stalled thread catches up later.
+        queued.expect("queued")();
+        assert!(!ran.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn work_already_started_is_waited_for() {
+        let slow = |job: Job| {
+            std::thread::spawn(job);
+        };
+        let v = run_or_call_off(slow, Duration::from_millis(100), || {
+            std::thread::sleep(Duration::from_millis(300));
+            7
+        });
+        assert_eq!(v, Some(7));
     }
 }

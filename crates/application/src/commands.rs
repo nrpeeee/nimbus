@@ -55,6 +55,7 @@ pub async fn dispatch(core: &std::sync::Arc<AppCore>, cmd: &str, a: &Value) -> R
         "player_pause" => ok(core.pause()?),
         "player_resume" => ok(core.resume_playback()?),
         "player_seek" => ok(core.seek(arg(a, "positionMs")?)?),
+        "player_seek_by" => ok(core.seek_by(arg(a, "deltaMs")?)?),
         "player_audio" => ok(core.select_audio_track(arg(a, "trackId")?)?),
         "player_subtitle" => ok(core.select_subtitle_track(arg(a, "trackId")?)?),
         "player_sub_delay" => ok(core.set_subtitle_delay(arg(a, "delayMs")?)?),

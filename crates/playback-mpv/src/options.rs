@@ -313,7 +313,9 @@ mod tests {
             fn attach(&self, _: crate::render::RenderTarget) -> Result<(), String> {
                 Ok(())
             }
-            fn detach(&self) {}
+            fn detach(&self) -> bool {
+                true
+            }
         }
         let cfg = MpvConfig { surface: Some(crate::render::SurfaceHandle(std::sync::Arc::new(Nop))), ..Default::default() };
         let mut src = source();
