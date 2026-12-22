@@ -1,5 +1,6 @@
 package dev.nimbus.media.tv.ui.screens
 
+import dev.nimbus.media.tv.core.attempt
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -103,7 +104,7 @@ fun SyncPanel(core: Core, compact: Boolean = false) {
         busy = true
         scope.launch {
             try {
-                runCatching { block() }
+                attempt { block() }
                     .onSuccess { ok?.let { nav.toast(it) } }
                     .onFailure { nav.toast(it.userMessage(), true) }
             } finally {
@@ -284,7 +285,7 @@ private fun Devices(core: Core, compact: Boolean) {
                 revokingId = d.id
                 scope.launch {
                     try {
-                        runCatching { core.syncRevokeDevice(d.id) }
+                        attempt { core.syncRevokeDevice(d.id) }
                             .onSuccess { nav.toast("${d.name} signed out") }
                             .onFailure { nav.toast(it.userMessage(), true) }
                         devices.reload()

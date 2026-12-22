@@ -1,5 +1,6 @@
 package dev.nimbus.media.tv.ui.phone
 
+import dev.nimbus.media.tv.core.attempt
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -160,7 +161,7 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
         nav.leavePlayer()
     }
     fun send(command: String, key: String? = null, value: Long? = null) {
-        appScope.launch { runCatching { core.raw(command, buildJsonObject { if (key != null && value != null) put(key, value) }) } }
+        appScope.launch { attempt { core.raw(command, buildJsonObject { if (key != null && value != null) put(key, value) }) } }
     }
     fun seekBy(delta: Long) {
         position = (position + delta).coerceIn(0L, if (duration > 0) duration else Long.MAX_VALUE)
@@ -175,9 +176,9 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
         touch++
     }
 
-    LaunchedEffect(Unit) { runCatching { autoplayNext = core.settings().autoplayNext } }
+    LaunchedEffect(Unit) { attempt { autoplayNext = core.settings().autoplayNext } }
     LaunchedEffect(refresh) {
-        runCatching { core.playerState() }.onSuccess { v ->
+        attempt { core.playerState() }.onSuccess { v ->
             nowPlaying = v.nowPlaying
             state = v.snapshot.state
             error = v.snapshot.error
@@ -235,7 +236,7 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
                 if (e.durationMs > 0) duration = e.durationMs
             }
             is CoreEvent.Error -> error = e.message
-            CoreEvent.TracksChanged -> runCatching { core.playerState().snapshot.tracks }.onSuccess { tracks = it }
+            CoreEvent.TracksChanged -> attempt { core.playerState().snapshot.tracks }.onSuccess { tracks = it }
             else -> {}
         }
     }
@@ -326,9 +327,9 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
                 ) {
                     fun pick(command: String, trackId: Long?) {
                         appScope.launch {
-                            runCatching { core.raw(command, buildJsonObject { put("trackId", trackId) }) }
+                            attempt { core.raw(command, buildJsonObject { put("trackId", trackId) }) }
                             delay(300)
-                            runCatching { core.playerState().snapshot.tracks }.onSuccess { tracks = it }
+                            attempt { core.playerState().snapshot.tracks }.onSuccess { tracks = it }
                         }
                     }
                     Text("Audio", style = MaterialTheme.typography.titleMedium, color = c.accent)

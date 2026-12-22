@@ -1,5 +1,6 @@
 package dev.nimbus.media.tv.ui.screens
 
+import dev.nimbus.media.tv.core.attempt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -99,7 +100,7 @@ fun AddonsScreen(core: Core) {
 
     fun act(block: suspend () -> Unit) {
         scope.launch {
-            runCatching { block() }.onFailure { nav.toast(it.userMessage(), true) }
+            attempt { block() }.onFailure { nav.toast(it.userMessage(), true) }
             list.reload()
         }
     }
@@ -152,7 +153,7 @@ fun AddonsScreen(core: Core) {
                     ButtonRow {
                         NeonButton("Allow ${a.host}", {
                             scope.launch {
-                                runCatching { core.approveHost(a.host) }.onSuccess { preview() }.onFailure { add = AddState.Failed(it.userMessage()) }
+                                attempt { core.approveHost(a.host) }.onSuccess { preview() }.onFailure { add = AddState.Failed(it.userMessage()) }
                             }
                         }, primary = true)
                         NeonButton("Cancel", { add = AddState.Idle })
@@ -183,7 +184,7 @@ fun AddonsScreen(core: Core) {
                             NeonButton("Install", {
                                 add = AddState.Busy
                                 scope.launch {
-                                    runCatching { core.install(a.p.manifestUrl) }
+                                    attempt { core.install(a.p.manifestUrl) }
                                         .onSuccess { url = ""; add = AddState.Idle; nav.toast("Installed ${m.name}"); list.reload() }
                                         .onFailure { add = AddState.Failed(it.userMessage()) }
                                 }

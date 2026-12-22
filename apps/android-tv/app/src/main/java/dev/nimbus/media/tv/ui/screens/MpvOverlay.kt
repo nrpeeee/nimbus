@@ -1,5 +1,6 @@
 package dev.nimbus.media.tv.ui.screens
 
+import dev.nimbus.media.tv.core.attempt
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.animation.AnimatedVisibility
@@ -119,13 +120,13 @@ fun MpvOverlay(
     fun poke() { onControlsVisible(true); touch++ }
     fun send(command: String, key: String? = null, value: Long? = null) {
         appScope.launch {
-            runCatching {
+            attempt {
                 core.raw(command, buildJsonObject { if (key != null && value != null) put(key, value) })
             }
         }
     }
     suspend fun refreshTracks() {
-        runCatching { core.playerState().snapshot.tracks }.onSuccess { tracks = it }
+        attempt { core.playerState().snapshot.tracks }.onSuccess { tracks = it }
     }
     fun seekBy(delta: Long) {
         val base = if (pendingSeek >= 0) pendingSeek else position
@@ -225,7 +226,7 @@ fun MpvOverlay(
             ) {
                 fun pick(command: String, trackId: Long?) {
                     appScope.launch {
-                        runCatching {
+                        attempt {
                             core.raw(command, buildJsonObject { put("trackId", trackId) })
                         }
                         delay(300) // mpv reports the new selection a moment later

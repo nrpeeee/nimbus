@@ -1,5 +1,6 @@
 package dev.nimbus.media.tv.ui.phone
 
+import dev.nimbus.media.tv.core.attempt
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -75,10 +76,10 @@ fun PhoneRoot(
 
     var profiles by remember { mutableStateOf<ProfilesView?>(null) }
     LaunchedEffect(core) {
-        profiles = runCatching { core.profiles() }.getOrNull()
+        profiles = attempt { core.profiles() }.getOrNull()
         core.events.collect {
             when (it) {
-                CoreEvent.ProfileChanged -> profiles = runCatching { core.profiles() }.getOrNull()
+                CoreEvent.ProfileChanged -> profiles = attempt { core.profiles() }.getOrNull()
                 is CoreEvent.Notice -> nav.toast(it.message)
                 else -> {}
             }
@@ -93,7 +94,7 @@ fun PhoneRoot(
                     profiles = next
                     clearLoadCache()
                     nav.top(Screen.Top.Home)
-                    scope.launch { runCatching { core.settings() }.onSuccess { onSettingsChanged(it) } }
+                    scope.launch { attempt { core.settings() }.onSuccess { onSettingsChanged(it) } }
                 },
                 onCancel = null,
             )

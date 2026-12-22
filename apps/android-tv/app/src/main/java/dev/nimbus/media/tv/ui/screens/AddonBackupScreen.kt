@@ -1,5 +1,6 @@
 package dev.nimbus.media.tv.ui.screens
 
+import dev.nimbus.media.tv.core.attempt
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -105,11 +106,11 @@ fun AddonBackupScreen(core: Core) {
                     }
                 }
                 // Restore the enabled/disabled state where a backup asked for it.
-                runCatching { core.providers() }.getOrNull()?.let { installed ->
+                attempt { core.providers() }.getOrNull()?.let { installed ->
                     for (entry in entries.filter { !it.enabled }) {
                         val wanted = normalizeManifestUrl(entry.url)
                         installed.firstOrNull { normalizeManifestUrl(it.manifestUrl) == wanted }?.let { p ->
-                            runCatching { core.setEnabled(p.manifest.id, false) }
+                            attempt { core.setEnabled(p.manifest.id, false) }
                         }
                     }
                 }
@@ -191,7 +192,7 @@ fun AddonBackupScreen(core: Core) {
     }
 }
 
-private fun hostOf(url: String): String = runCatching {
+private fun hostOf(url: String): String = attempt {
     java.net.URI(url.replaceFirst("stremio://", "https://")).host
 }.getOrNull() ?: "Extension"
 

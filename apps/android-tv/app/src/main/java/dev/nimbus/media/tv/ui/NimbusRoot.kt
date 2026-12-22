@@ -1,5 +1,6 @@
 package dev.nimbus.media.tv.ui
 
+import dev.nimbus.media.tv.core.attempt
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshots.SnapshotStateList
@@ -225,10 +226,10 @@ fun NimbusRoot(
     var profiles by remember { mutableStateOf<ProfilesView?>(null) }
     var picking by remember { mutableStateOf(false) }
     LaunchedEffect(core) {
-        profiles = runCatching { core.profiles() }.getOrNull()
+        profiles = attempt { core.profiles() }.getOrNull()
         core.events.collect {
             when (it) {
-                CoreEvent.ProfileChanged -> profiles = runCatching { core.profiles() }.getOrNull()
+                CoreEvent.ProfileChanged -> profiles = attempt { core.profiles() }.getOrNull()
                 is CoreEvent.Notice -> nav.toast(it.message)
                 else -> {}
             }
@@ -246,7 +247,7 @@ fun NimbusRoot(
                 if (switched) {
                     clearLoadCache()
                     nav.top(Screen.Top.Home)
-                    scope.launch { runCatching { core.settings() }.onSuccess { onSettingsChanged(it) } }
+                    scope.launch { attempt { core.settings() }.onSuccess { onSettingsChanged(it) } }
                 }
             },
             onCancel = if (pv.needsChoice) null else ({ picking = false }),

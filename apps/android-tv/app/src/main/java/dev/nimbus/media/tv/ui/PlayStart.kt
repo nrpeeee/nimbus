@@ -1,5 +1,6 @@
 package dev.nimbus.media.tv.ui
 
+import dev.nimbus.media.tv.core.attempt
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -47,6 +48,6 @@ class PlayStart(private val scope: CoroutineScope, private val stop: suspend () 
         val wasStarting = pending != null
         job?.cancel()
         pending = null
-        if (wasStarting || always) scope.launch { runCatching { stop() } }
+        if (wasStarting || always) scope.launch { attempt { stop() } }
     }
 }

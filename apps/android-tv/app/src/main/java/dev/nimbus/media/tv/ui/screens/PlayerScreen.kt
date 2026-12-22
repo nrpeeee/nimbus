@@ -1,5 +1,6 @@
 package dev.nimbus.media.tv.ui.screens
 
+import dev.nimbus.media.tv.core.attempt
 import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -113,9 +114,9 @@ fun PlayerScreen(core: Core, native: TvPlayer, appScope: CoroutineScope) {
         nav.leavePlayer()
     }
 
-    LaunchedEffect(Unit) { runCatching { autoplayNext = core.settings().autoplayNext } }
+    LaunchedEffect(Unit) { attempt { autoplayNext = core.settings().autoplayNext } }
     LaunchedEffect(refreshInfo) {
-        runCatching { core.playerState() }.onSuccess { v ->
+        attempt { core.playerState() }.onSuccess { v ->
             nowPlaying = v.nowPlaying
             state = v.snapshot.state
             error = v.snapshot.error

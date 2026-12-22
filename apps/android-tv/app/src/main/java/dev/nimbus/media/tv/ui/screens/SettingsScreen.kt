@@ -1,5 +1,6 @@
 package dev.nimbus.media.tv.ui.screens
 
+import dev.nimbus.media.tv.core.attempt
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -64,7 +65,7 @@ fun SettingsScreen(core: Core, onChanged: (Settings) -> Unit) {
         val prev = settings
         settings = next
         scope.launch {
-            runCatching { core.saveSettings(next) }
+            attempt { core.saveSettings(next) }
                 .onSuccess { onChanged(next) }
                 .onFailure { settings = prev; nav.toast(it.userMessage(), true) }
         }
@@ -259,7 +260,7 @@ fun SettingsScreen(core: Core, onChanged: (Settings) -> Unit) {
                 NeonButton("Remove", {
                     val next = hosts - h
                     scope.launch {
-                        runCatching { core.setApprovedHosts(next) }.onSuccess { hosts = next }.onFailure { nav.toast(it.userMessage(), true) }
+                        attempt { core.setApprovedHosts(next) }.onSuccess { hosts = next }.onFailure { nav.toast(it.userMessage(), true) }
                     }
                 })
             }
@@ -328,7 +329,7 @@ private fun ReportPanel(core: Core) {
                 busy = true
                 scope.launch {
                     try {
-                        runCatching { core.diagnosticReport() }
+                        attempt { core.diagnosticReport() }
                             .onSuccess { saved = it; nav.toast("Report saved") }
                             .onFailure { nav.toast(it.userMessage(), true) }
                     } finally {
@@ -364,7 +365,7 @@ private fun Crashes(core: Core) {
             clearing = true
             scope.launch {
                 try {
-                    runCatching { core.clearCrashReports() }
+                    attempt { core.clearCrashReports() }
                     list.reload()
                 } finally {
                     clearing = false

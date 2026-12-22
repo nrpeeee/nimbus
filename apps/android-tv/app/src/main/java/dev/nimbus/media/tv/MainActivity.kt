@@ -1,5 +1,6 @@
 package dev.nimbus.media.tv
 
+import dev.nimbus.media.tv.core.attempt
 import android.app.PictureInPictureParams
 import android.os.Build
 import android.os.Bundle
@@ -69,13 +70,13 @@ class MainActivity : ComponentActivity() {
                         }
                         is Startup.Ready -> {
                             LaunchedEffect(s.core) {
-                                runCatching { s.core.settings() }.onSuccess { theme = it.theme }
+                                attempt { s.core.settings() }.onSuccess { theme = it.theme }
                                 // Settings can also change on another device (sync) or with a profile switch.
                                 s.core.events.collect { e ->
                                     if (e == dev.nimbus.media.tv.core.CoreEvent.SettingsChanged ||
                                         e == dev.nimbus.media.tv.core.CoreEvent.ProfileChanged
                                     ) {
-                                        runCatching { s.core.settings() }.onSuccess { theme = it.theme }
+                                        attempt { s.core.settings() }.onSuccess { theme = it.theme }
                                     }
                                 }
                             }
@@ -100,7 +101,7 @@ class MainActivity : ComponentActivity() {
         // The phone player keeps playing in a small window when the user goes Home.
         if (!phone || !playbackActive || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         if (isInPictureInPictureMode) return
-        runCatching {
+        attempt {
             enterPictureInPictureMode(
                 PictureInPictureParams.Builder()
                     .setAspectRatio(Rational(16, 9))
@@ -123,7 +124,7 @@ class MainActivity : ComponentActivity() {
         // Leaving the app (Home button, input switch, screen off) pauses playback;
         // progress is saved by the core when it sees the pause.
         (app.startup.value as? Startup.Ready)?.let { r ->
-            app.scope.launch { runCatching { r.core.raw("player_pause") } }
+            app.scope.launch { attempt { r.core.raw("player_pause") } }
         }
     }
 }

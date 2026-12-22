@@ -1,5 +1,6 @@
 package dev.nimbus.media.tv.ui.screens
 
+import dev.nimbus.media.tv.core.attempt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -145,7 +146,7 @@ private fun DetailsContent(core: Core, view: DetailsView) {
                                 val next = !favorite
                                 favorite = next
                                 scope.launch {
-                                    runCatching { core.setFavorite(m.mediaType, m.id, next) }
+                                    attempt { core.setFavorite(m.mediaType, m.id, next) }
                                         .onFailure { favorite = !next; nav.toast(it.userMessage(), true) }
                                 }
                             },

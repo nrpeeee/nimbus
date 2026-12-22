@@ -1,5 +1,6 @@
 package dev.nimbus.media.tv.ui.screens
 
+import dev.nimbus.media.tv.core.attempt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -129,7 +130,7 @@ fun HomeEditorScreen(core: Core) {
             ButtonRow(Modifier.padding(top = 10.dp)) {
                 NeonButton("Save", {
                     scope.launch {
-                        runCatching {
+                        attempt {
                             core.saveSettings(
                                 settings.copy(
                                     homeRowOrder = order,

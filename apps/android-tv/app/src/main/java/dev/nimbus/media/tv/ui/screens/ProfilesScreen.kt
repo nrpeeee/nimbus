@@ -1,5 +1,6 @@
 package dev.nimbus.media.tv.ui.screens
 
+import dev.nimbus.media.tv.core.attempt
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -85,7 +86,7 @@ fun ProfilePicker(core: Core, view: ProfilesView, onChosen: (ProfilesView) -> Un
         busy = true
         scope.launch {
             try {
-                runCatching { core.selectProfile(p.id, pin) }
+                attempt { core.selectProfile(p.id, pin) }
                     .onSuccess { onChosen(it) }
                     .onFailure { error = it.userMessage() }
             } finally {
@@ -251,7 +252,7 @@ fun ProfilesPanel(core: Core, compact: Boolean = false) {
                         busy = true
                         scope.launch {
                             try {
-                                runCatching {
+                                attempt {
                                     val current = currentPin.ifEmpty { null }
                                     when (a.second) {
                                         PinAction.Set -> core.setProfilePin(p.id, newPin, current)
@@ -310,7 +311,7 @@ fun ProfilesPanel(core: Core, compact: Boolean = false) {
                 busy = true
                 scope.launch {
                     try {
-                        runCatching { core.createProfile(name.trim(), addPin.ifEmpty { null }) }
+                        attempt { core.createProfile(name.trim(), addPin.ifEmpty { null }) }
                             .onSuccess { name = ""; addPin = ""; nav.toast("${it.name} added"); loaded.reload() }
                             .onFailure { fail(it) }
                     } finally {
@@ -344,7 +345,7 @@ fun ProfilesPanel(core: Core, compact: Boolean = false) {
             val title = "Ask who's watching at start-up"
             val help = "Off: Nimbus opens straight to whoever used it last (unless that profile has a PIN)."
             val setAsk: (Boolean) -> Unit = { ask ->
-                scope.launch { runCatching { core.setAskAtLaunch(ask) }.onSuccess { loaded.reload() }.onFailure { fail(it) } }
+                scope.launch { attempt { core.setAskAtLaunch(ask) }.onSuccess { loaded.reload() }.onFailure { fail(it) } }
             }
             if (compact) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

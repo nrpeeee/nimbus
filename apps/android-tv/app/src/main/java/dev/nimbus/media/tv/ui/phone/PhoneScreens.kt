@@ -1,5 +1,6 @@
 package dev.nimbus.media.tv.ui.phone
 
+import dev.nimbus.media.tv.core.attempt
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -121,7 +123,7 @@ private fun PhoneHero(core: Core, item: MediaSummary, onOpen: () -> Unit, onPlay
     val c = Neon.c
     var view by remember(item.id) { mutableStateOf<DetailsView?>(null) }
     LaunchedEffect(item.mediaType, item.id) {
-        view = runCatching { core.details(item.mediaType, item.id, item.providerId.ifBlank { null }) }.getOrNull()
+        view = attempt { core.details(item.mediaType, item.id, item.providerId.ifBlank { null }) }.getOrNull()
     }
     val d = view?.details
     val bg = d?.background ?: item.poster
@@ -190,7 +192,8 @@ fun PhoneSearch(core: Core) {
                     MessageBox("No results", "Nothing matched “$submitted”.")
                 } else {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(18.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
-                        items(groups, key = { it.providerId + it.catalogName + it.mediaType }) { g ->
+                        // Two catalogs of one add-on can share a name, so the position is part of the key.
+                        itemsIndexed(groups, key = { i, g -> "$i|" + g.providerId + g.catalogName + g.mediaType }) { _, g ->
                             PRow("${g.catalogName} · ${g.providerName}", g.items, { nav.openItem(it) })
                         }
                     }
@@ -289,7 +292,7 @@ private fun PhoneDetailsContent(core: Core, view: DetailsView) {
                     PButton(if (favorite) "♥ Saved" else "♡ Save", {
                         val next = !favorite
                         favorite = next
-                        scope.launch { runCatching { core.setFavorite(m.mediaType, m.id, next) }.onFailure { favorite = !next; nav.toast(it.userMessage(), true) } }
+                        scope.launch { attempt { core.setFavorite(m.mediaType, m.id, next) }.onFailure { favorite = !next; nav.toast(it.userMessage(), true) } }
                     })
                 }
                 m.description?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = c.text2, maxLines = 6, overflow = TextOverflow.Ellipsis) }
@@ -471,7 +474,7 @@ fun PhoneAddons(core: Core) {
                 needsApproval?.let { host ->
                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.surface).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("$host is an address on your own network. Allow Nimbus to reach it?", color = c.text2, style = MaterialTheme.typography.bodyMedium)
-                        PButton("Allow $host", { scope.launch { runCatching { core.approveHost(host) }.onSuccess { needsApproval = null; lookUp() }.onFailure { nav.toast(it.userMessage(), true) } } }, primary = true)
+                        PButton("Allow $host", { scope.launch { attempt { core.approveHost(host) }.onSuccess { needsApproval = null; lookUp() }.onFailure { nav.toast(it.userMessage(), true) } } }, primary = true)
                     }
                 }
                 preview?.let { p ->
@@ -482,7 +485,7 @@ fun PhoneAddons(core: Core) {
                         if (p.alreadyInstalled) Text("Already installed", color = c.ok, style = MaterialTheme.typography.labelMedium)
                         else PButton("Install", {
                             scope.launch {
-                                runCatching { core.install(p.manifestUrl) }
+                                attempt { core.install(p.manifestUrl) }
                                     .onSuccess { preview = null; url = ""; nav.toast("Installed ${p.manifest.name}") }
                                     .onFailure { nav.toast(it.userMessage(), true) }
                             }
@@ -499,10 +502,10 @@ fun PhoneAddons(core: Core) {
                     Text(p.manifest.name, color = if (p.enabled) c.text else c.faint, style = MaterialTheme.typography.titleSmall)
                     p.manifest.description?.let { Text(it, color = c.muted, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PButton(if (p.enabled) "On" else "Off", { scope.launch { runCatching { core.setEnabled(p.manifest.id, !p.enabled) } } }, primary = p.enabled)
-                        PButton("↑", { scope.launch { runCatching { core.move(p.manifest.id, true) } } })
-                        PButton("↓", { scope.launch { runCatching { core.move(p.manifest.id, false) } } })
-                        PButton("Remove", { scope.launch { runCatching { core.remove(p.manifest.id) }.onFailure { nav.toast(it.userMessage(), true) } } })
+                        PButton(if (p.enabled) "On" else "Off", { scope.launch { attempt { core.setEnabled(p.manifest.id, !p.enabled) } } }, primary = p.enabled)
+                        PButton("↑", { scope.launch { attempt { core.move(p.manifest.id, true) } } })
+                        PButton("↓", { scope.launch { attempt { core.move(p.manifest.id, false) } } })
+                        PButton("Remove", { scope.launch { attempt { core.remove(p.manifest.id) }.onFailure { nav.toast(it.userMessage(), true) } } })
                     }
                 }
             }
@@ -543,7 +546,7 @@ fun PhoneSettings(core: Core, onChanged: (Settings) -> Unit) {
         val prev = settings
         settings = next
         scope.launch {
-            runCatching { core.saveSettings(next) }.onSuccess { onChanged(next) }.onFailure { settings = prev; nav.toast(it.userMessage(), true) }
+            attempt { core.saveSettings(next) }.onSuccess { onChanged(next) }.onFailure { settings = prev; nav.toast(it.userMessage(), true) }
         }
     }
     val st = loaded.state
@@ -602,7 +605,7 @@ fun PhoneSettings(core: Core, onChanged: (Settings) -> Unit) {
                         if (!busy) {
                             busy = true
                             scope.launch {
-                                runCatching { core.diagnosticReport() }
+                                attempt { core.diagnosticReport() }
                                     .onSuccess { report = it }
                                     .onFailure { nav.toast(it.userMessage(), true) }
                                 busy = false
@@ -611,7 +614,7 @@ fun PhoneSettings(core: Core, onChanged: (Settings) -> Unit) {
                     }, primary = true, enabled = !busy)
                     PButton("Crash reports", {
                         scope.launch {
-                            runCatching { core.crashReports() }
+                            attempt { core.crashReports() }
                                 .onSuccess { crashes = it }
                                 .onFailure { nav.toast(it.userMessage(), true) }
                         }
@@ -673,7 +676,7 @@ fun PhoneSettings(core: Core, onChanged: (Settings) -> Unit) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (list.isNotEmpty()) PButton("Clear all", {
                         scope.launch {
-                            runCatching { core.clearCrashReports() }
+                            attempt { core.clearCrashReports() }
                                 .onSuccess { crashes = emptyList() }
                                 .onFailure { nav.toast(it.userMessage(), true) }
                         }

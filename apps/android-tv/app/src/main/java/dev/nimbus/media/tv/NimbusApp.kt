@@ -1,5 +1,6 @@
 package dev.nimbus.media.tv
 
+import dev.nimbus.media.tv.core.attempt
 import android.app.Application
 import android.util.Log
 import coil3.ImageLoader
@@ -44,11 +45,11 @@ class NimbusApp : Application(), SingletonImageLoader.Factory {
                 val core = Core(File(filesDir, "nimbus").absolutePath, player, KeystoreSecrets(this@NimbusApp), deviceName())
                 player.eventSink = core::reportPlayerEvent
                 // Artwork is fetched by Coil, outside the core, so it gets the approved-host list from here.
-                runCatching { ArtworkGuard.setApproved(core.network().approvedHosts) }
+                attempt { ArtworkGuard.setApproved(core.network().approvedHosts) }
                 scope.launch(Dispatchers.IO) {
                     core.events.collect {
                         if (it == CoreEvent.SettingsChanged || it == CoreEvent.ProvidersChanged || it == CoreEvent.ProfileChanged) {
-                            runCatching { ArtworkGuard.setApproved(core.network().approvedHosts) }
+                            attempt { ArtworkGuard.setApproved(core.network().approvedHosts) }
                         }
                     }
                 }
