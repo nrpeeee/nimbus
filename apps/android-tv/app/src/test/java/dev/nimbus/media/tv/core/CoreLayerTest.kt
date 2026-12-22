@@ -1,5 +1,7 @@
 package dev.nimbus.media.tv.core
 
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -73,6 +75,13 @@ class CoreLayerTest {
         assertNull(Core.decodeEvent("""{"kind":"player","event":null}"""))
         assertNull(Core.decodeEvent("""{"kind":"player","event":"not-an-object"}"""))
         assertNull(Core.decodeEvent("not json"))
+    }
+
+    @Test
+    fun playerEventsCarryTheSessionOfTheirSource() {
+        val source = CoreJson.decodeFromString<MediaSourceJson>("""{"url":"https://cdn.test/a.mp4","session":7}""")
+        val event = buildJsonObject { put("type", "position"); put("positionMs", 1) }
+        assertEquals("""{"type":"position","positionMs":1,"session":7}""", source.tag(event).toString())
     }
 
     @Test

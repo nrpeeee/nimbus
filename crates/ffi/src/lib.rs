@@ -108,21 +108,21 @@ struct BridgePlayer {
     native: Arc<dyn NativePlayer>,
     snap: Mutex<PlayerSnapshot>,
     /// Held while an event is applied and sent on, so two threads reporting at once can't deliver them out of order
-    /// relative to the snapshot.
-    event_lock: Mutex<()>,
+    /// relative to the snapshot. Holds the session last prepared.
+    event_lock: Mutex<u64>,
     sink: EventSink,
 }
 
 impl BridgePlayer {
-    fn emit(&self, e: PlayerEvent) {
-        (self.sink)(e)
-    }
-
-    /// An event reported by Kotlin: apply it to the snapshot and pass it on, in one step.
-    fn record(&self, e: PlayerEvent) {
-        let _order = self.event_lock.lock();
+    /// An event reported by Kotlin: apply it to the snapshot and pass it on, in one step. Kotlin works on its main
+    /// thread, so it can still be reporting on the previous source after `prepare`; `session` tells those apart.
+    fn record(&self, session: Option<u64>, e: PlayerEvent) {
+        let current = self.event_lock.lock();
+        if session.is_some_and(|s| s != *current) {
+            return;
+        }
         self.apply(&e);
-        self.emit(e);
+        (self.sink)(*current, e);
     }
 
     /// A fresh snapshot in `state` that keeps the user's volume and mute, which belong to the player, not the title.
@@ -164,12 +164,13 @@ impl BridgePlayer {
 impl Player for BridgePlayer {
     fn prepare(&self, source: MediaSource) -> Result<(), PlayerError> {
         let json = serde_json::to_string(&source).map_err(|e| PlayerError::Command(e.to_string()))?;
-        let _order = self.event_lock.lock();
+        let mut current = self.event_lock.lock();
+        *current = source.session;
         {
             let mut s = self.snap.lock();
             *s = PlayerSnapshot { title: Some(source.title.clone()), ..Self::reset_snapshot(&s, PlaybackState::Buffering) };
         }
-        self.emit(PlayerEvent::StateChanged { state: PlaybackState::Buffering });
+        (self.sink)(*current, PlayerEvent::StateChanged { state: PlaybackState::Buffering });
         self.native.prepare(json);
         Ok(())
     }
@@ -236,7 +237,7 @@ impl Player for BridgePlayer {
     }
     fn stop(&self) -> Result<(), PlayerError> {
         self.native.stop();
-        let _order = self.event_lock.lock();
+        let current = self.event_lock.lock();
         let changed = {
             let mut s = self.snap.lock();
             let was = s.state;
@@ -244,7 +245,7 @@ impl Player for BridgePlayer {
             was != PlaybackState::Idle
         };
         if changed {
-            self.emit(PlayerEvent::StateChanged { state: PlaybackState::Idle });
+            (self.sink)(*current, PlayerEvent::StateChanged { state: PlaybackState::Idle });
         }
         Ok(())
     }
@@ -287,7 +288,7 @@ impl NimbusCore {
             let p = Arc::new(BridgePlayer {
                 native: player,
                 snap: Mutex::new(PlayerSnapshot { volume: 100.0, ..Default::default() }),
-                event_lock: Mutex::new(()),
+                event_lock: Mutex::new(0),
                 sink,
             });
             let _ = slot2.set(p.clone());
@@ -361,10 +362,15 @@ impl NimbusCore {
     }
 
     /// Kotlin reports a serialized `PlayerEvent` (`{"type": "position", ...}`).
+    // It carries the `session` of the source it is about next to it. (Not a doc comment: those go into the bindings.)
     /// Never blocks on storage: the core persists progress on its own task.
     pub fn player_event(&self, json: String) {
-        match serde_json::from_str::<PlayerEvent>(&json) {
-            Ok(ev) => self.player.record(ev),
+        let parsed = serde_json::from_str::<Value>(&json).and_then(|v| {
+            let session = v.get("session").and_then(Value::as_u64);
+            Ok((session, serde_json::from_value::<PlayerEvent>(v)?))
+        });
+        match parsed {
+            Ok((session, ev)) => self.player.record(session, ev),
             Err(e) => tracing::warn!("ignoring malformed player event: {e}"),
         }
     }
@@ -450,11 +456,11 @@ mod tests {
 
     #[test]
     fn volume_and_mute_survive_a_new_title_and_a_stop_and_bad_values_are_refused() {
-        let sink: EventSink = Arc::new(|_| {});
+        let sink: EventSink = Arc::new(|_, _| {});
         let bridge = BridgePlayer {
             native: Arc::new(RecordingPlayer::default()),
             snap: Mutex::new(PlayerSnapshot { volume: 100.0, ..Default::default() }),
-            event_lock: Mutex::new(()),
+            event_lock: Mutex::new(0),
             sink,
         };
         bridge.set_volume(40.0).unwrap();
@@ -464,7 +470,7 @@ mod tests {
         bridge.set_subtitle_delay(1500).unwrap();
         assert_eq!(bridge.snapshot().subtitle_delay_ms, 1500, "the snapshot follows at once");
 
-        bridge.record(PlayerEvent::Position { position_ms: -9_223_372_036_854_775_807, duration_ms: 0 });
+        bridge.record(None, PlayerEvent::Position { position_ms: -9_223_372_036_854_775_807, duration_ms: 0 });
         assert_eq!(bridge.snapshot().position_ms, 0, "an unknown position is not stored as negative");
 
         let source: MediaSource = serde_json::from_value(json!({
@@ -476,7 +482,7 @@ mod tests {
         let s = bridge.snapshot();
         assert_eq!((s.volume, s.muted, s.state), (40.0, true, PlaybackState::Buffering));
 
-        bridge.record(PlayerEvent::Error { message: "boom".into() });
+        bridge.record(None, PlayerEvent::Error { message: "boom".into() });
         assert_eq!(bridge.snapshot().state, PlaybackState::Failed);
         bridge.stop().unwrap();
         let s = bridge.snapshot();
@@ -540,6 +546,9 @@ mod tests {
             let lib: Value = serde_json::from_str(&core.call("library".into(), "{}".into()).unwrap()).unwrap();
             lib["continueWatching"].as_array().is_some_and(|a| a.len() == 1)
         });
+        // A report about an earlier source, still on its way when this one started, changes nothing.
+        core.player_event(json!({"type": "position", "positionMs": 7_000, "durationMs": 90_000, "session": 0}).to_string());
+        assert_eq!(core.player.snapshot().position_ms, 42_000);
         core.player_event("not json".into()); // ignored, no panic
         let sync: Value = serde_json::from_str(&core.call("sync_status".into(), "{}".into()).unwrap()).unwrap();
         assert_eq!(sync["available"], true);

@@ -29,7 +29,7 @@ use nimbus_playback::{
 };
 use parking_lot::Mutex;
 use std::ffi::{CStr, c_int};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -79,6 +79,8 @@ pub struct MpvPlayer {
     sink: EventSink,
     snap: Arc<Mutex<PlayerSnapshot>>,
     session: Mutex<Option<Session>>,
+    /// `MediaSource::session` of the source last prepared.
+    source_session: AtomicU64,
 }
 
 impl MpvPlayer {
@@ -89,6 +91,7 @@ impl MpvPlayer {
             sink,
             snap: Arc::new(Mutex::new(PlayerSnapshot::default())),
             session: Mutex::new(None),
+            source_session: AtomicU64::new(0),
         }
     }
 
@@ -185,7 +188,7 @@ impl MpvPlayer {
             let mut s = self.snap.lock();
             s.state = state;
         }
-        (self.sink)(PlayerEvent::StateChanged { state });
+        (self.sink)(self.source_session.load(Ordering::SeqCst), PlayerEvent::StateChanged { state });
     }
 }
 
@@ -370,7 +373,7 @@ impl MpvPlayer {
             fail(msg)
         };
 
-        (self.sink)(PlayerEvent::StateChanged { state: PlaybackState::Buffering });
+        (self.sink)(source.session, PlayerEvent::StateChanged { state: PlaybackState::Buffering });
 
         if let Err(e) = run_command(&lib, h, &["loadfile", &source.url, "replace"]) {
             return Err(fail(e.to_string()));
@@ -415,6 +418,7 @@ impl StartError {
 impl Player for MpvPlayer {
     fn prepare(&self, source: MediaSource) -> Result<(), PlayerError> {
         self.stop_session();
+        self.source_session.store(source.session, Ordering::SeqCst);
         let config = self.config.lock().clone();
         match self.start(source.clone(), config.clone()) {
             Err(StartError::Surface(e)) => {

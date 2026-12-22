@@ -75,6 +75,9 @@ pub struct MediaSource {
     /// apply Dolby Vision's own color conversion; the classic one shows it green and purple.
     #[serde(default)]
     pub dolby_vision: bool,
+    /// Which playback this is, counted by the core. A player reports it back with every event (see `EventSink`).
+    #[serde(default)]
+    pub session: u64,
 }
 
 /// Buffering and network behavior for one playback. The defaults are what Nimbus used before
@@ -395,7 +398,9 @@ pub enum PlayerEvent {
     Closed,
 }
 
-pub type EventSink = Arc<dyn Fn(PlayerEvent) + Send + Sync>;
+/// Takes a player's events, each with the `MediaSource::session` it is about, so one that arrives late (the last
+/// position of the previous title, say) isn't taken for the current one's. 0 before anything was prepared.
+pub type EventSink = Arc<dyn Fn(u64, PlayerEvent) + Send + Sync>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PlayerError {

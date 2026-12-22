@@ -19,6 +19,7 @@ use nimbus_stream_resolver::{RankedStream, rank_streams};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -115,6 +116,8 @@ pub(crate) struct NowPlaying {
     pub duration_ms: i64,
     /// The play request this belongs to (see `AppCore::play_generation`).
     pub generation: u64,
+    /// The player session showing it (`MediaSource::session`).
+    pub session: u64,
     /// What the player was given, for casting.
     pub cast: crate::CastTarget,
 }
@@ -251,6 +254,10 @@ impl AppCore {
             now = *g;
         });
         now
+    }
+
+    fn is_current_session(&self, session: u64) -> bool {
+        self.player_session.load(Ordering::SeqCst) == session
     }
 
     fn is_current_request(&self, generation: u64) -> bool {
@@ -416,7 +423,7 @@ impl AppCore {
             torrent: matches!(ranked.stream.source, StreamSource::Torrent { .. }),
             file_name: ranked.stream.filename.clone(),
         };
-        let source = MediaSource {
+        let mut source = MediaSource {
             url: play_url,
             headers: play_headers,
             title,
@@ -426,6 +433,7 @@ impl AppCore {
             subtitle_languages: settings.subtitle_languages.iter().flat_map(|l| expand_language(l)).collect(),
             tuning: settings.tuning(),
             dolby_vision: ranked.quality.dolby_vision,
+            session: 0, // numbered below, once it is certain to go to the player
         };
 
         // The slow part (the link check, finding torrent peers) is over: if something newer was asked for meanwhile,
@@ -441,6 +449,8 @@ impl AppCore {
         // Save where the previous session got to before replacing it.
         self.flush_progress(false).await;
 
+        // From here on, whatever the player still has to say about the previous source is ignored.
+        source.session = self.player_session.fetch_add(1, Ordering::SeqCst) + 1;
         let label = stream_label(&ranked);
         let next_video = self.next_video(&target);
         *self.now_playing.lock() = Some(NowPlaying {
@@ -456,6 +466,7 @@ impl AppCore {
             position_ms: start_ms.unwrap_or(0),
             duration_ms: 0,
             generation,
+            session: source.session,
             cast,
         });
 

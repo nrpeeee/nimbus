@@ -15,7 +15,12 @@ pub struct FakePlayer {
 }
 
 impl FakePlayer {
+    /// About the source last prepared.
     pub fn emit(&self, e: PlayerEvent) {
+        self.emit_about(self.prepared.lock().unwrap().last().map_or(0, |s| s.session), e);
+    }
+
+    pub fn emit_about(&self, session: u64, e: PlayerEvent) {
         if let PlayerEvent::StateChanged { state } = &e {
             self.snap.lock().unwrap().state = *state;
         }
@@ -24,7 +29,7 @@ impl FakePlayer {
             s.position_ms = *position_ms;
             s.duration_ms = *duration_ms;
         }
-        (self.sink)(e);
+        (self.sink)(session, e);
     }
 }
 

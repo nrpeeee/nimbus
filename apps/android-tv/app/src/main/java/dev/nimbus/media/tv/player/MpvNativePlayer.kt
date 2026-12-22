@@ -58,7 +58,7 @@ class MpvNativePlayer(context: Context) : TvPlayer {
     private var session = 0
     /** Bumped by every prepare() and stop(), so a queued start that was overtaken does nothing. */
     private val prepareGen = AtomicInteger(0)
-    private var source: MediaSourceJson? = null
+    @Volatile private var source: MediaSourceJson? = null
     private var surface: Surface? = null
     private var surfaceSize: String? = null
     private var voDetached = false
@@ -91,7 +91,11 @@ class MpvNativePlayer(context: Context) : TvPlayer {
         val src = try {
             CoreJson.decodeFromString<MediaSourceJson>(sourceJson)
         } catch (_: Exception) {
-            main.post { if (gen == prepareGen.get()) fail("Invalid playback source") }
+            main.post {
+                if (gen != prepareGen.get()) return@post
+                source = null // the failure isn't about the previous one
+                fail("Invalid playback source")
+            }
             return
         }
         main.post { if (gen == prepareGen.get()) start(src) }
@@ -580,7 +584,7 @@ class MpvNativePlayer(context: Context) : TvPlayer {
     }
 
     private fun emit(o: JsonObject) {
-        val json = o.toString()
+        val json = (source?.tag(o) ?: o).toString()
         synchronized(emitLock) { eventSink?.invoke(json) }
     }
 

@@ -24,6 +24,8 @@ pub(super) fn event_loop(
     embed: Option<i64>,
 ) {
     let started = Instant::now();
+    let session = source.session;
+    let sink = move |e: PlayerEvent| sink(session, e);
     // mpv creates its child window on top of the webview; keep pushing it
     // underneath while it's being created, then whenever video reconfigures.
     let keep_below = || {

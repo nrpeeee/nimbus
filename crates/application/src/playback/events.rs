@@ -6,7 +6,7 @@ use super::*;
 /// Consumes player events: keeps `now_playing` current, persists progress on a
 /// throttle and on pause/stop/end, and forwards events to the UI. Runs off the
 /// player's thread so playback never waits on the database.
-pub(crate) fn spawn_event_pump(core: Arc<AppCore>, mut rx: mpsc::UnboundedReceiver<PlayerEvent>) {
+pub(crate) fn spawn_event_pump(core: Arc<AppCore>, mut rx: mpsc::UnboundedReceiver<(u64, PlayerEvent)>) {
     let weak = Arc::downgrade(&core);
     drop(core);
     tokio::spawn(async move {
@@ -35,8 +35,15 @@ pub(crate) fn spawn_event_pump(core: Arc<AppCore>, mut rx: mpsc::UnboundedReceiv
             while let Ok(more) = rx.try_recv() {
                 batch.push(more);
             }
-            for ev in coalesce(batch) {
-                handle_event(&core, ev).await;
+            // The previous source's last words, which would otherwise be saved (or acted on) as the new one's.
+            batch.retain(|(session, _)| core.is_current_session(*session));
+            let Some((session, _)) = batch.first() else { continue };
+            let session = *session;
+            for ev in coalesce(batch.into_iter().map(|(_, ev)| ev).collect()) {
+                if !core.is_current_session(session) {
+                    break; // replaced while the events before this one were being handled
+                }
+                handle_event(&core, session, ev).await;
             }
         }
     });
@@ -75,7 +82,8 @@ fn coalesce(batch: Vec<PlayerEvent>) -> Vec<PlayerEvent> {
     out
 }
 
-async fn handle_event(core: &Arc<AppCore>, ev: PlayerEvent) {
+/// `session` is the source the event is about: handling takes a while, and something else can start meanwhile.
+async fn handle_event(core: &Arc<AppCore>, session: u64, ev: PlayerEvent) {
     let mut trouble = None;
     if let PlayerEvent::TracksChanged { tracks } = &ev {
         // Reads the remembered delays from the database, so not on the async worker.
@@ -108,6 +116,7 @@ async fn handle_event(core: &Arc<AppCore>, ev: PlayerEvent) {
                 .now_playing
                 .lock()
                 .as_mut()
+                .filter(|n| n.session == session)
                 .map(|n| {
                     n.position_ms = *position_ms;
                     if *duration_ms > 0 {
@@ -123,6 +132,7 @@ async fn handle_event(core: &Arc<AppCore>, ev: PlayerEvent) {
         PlayerEvent::StateChanged { state: PlaybackState::Paused } => core.flush_progress(false).await,
         PlayerEvent::StateChanged { state: PlaybackState::Ended } => {
             if let Some(n) = core.now_playing.lock().as_mut()
+                && n.session == session
                 && n.duration_ms <= 0
             {
                 n.duration_ms = core.player.snapshot().duration_ms;
@@ -130,11 +140,16 @@ async fn handle_event(core: &Arc<AppCore>, ev: PlayerEvent) {
             core.flush_progress(true).await;
             {
                 let mut np = core.now_playing.lock();
-                *np = None;
+                np.take_if(|n| n.session == session);
             }
-            let player = core.player.clone();
-            let _ = tokio::task::spawn_blocking(move || player.stop()).await;
-            core.close_torrent().await;
+            // If the lock is taken, something else is already starting, and it replaces what ended by itself.
+            if let Ok(_nothing_starting) = core.play_lock.try_lock()
+                && core.is_current_session(session)
+            {
+                let player = core.player.clone();
+                let _ = tokio::task::spawn_blocking(move || player.stop()).await;
+                core.close_torrent().await;
+            }
         }
         PlayerEvent::Closed => {
             let _ = core.stop().await;

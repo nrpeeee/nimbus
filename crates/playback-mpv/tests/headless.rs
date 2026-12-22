@@ -11,7 +11,7 @@ fn player() -> Option<(MpvPlayer, Arc<Mutex<Vec<PlayerEvent>>>)> {
     let e2 = events.clone();
     let p = MpvPlayer::new(
         MpvConfig { headless: true, hardware_decoding: false, embed_window: None, surface: None },
-        Arc::new(move |e| e2.lock().unwrap().push(e)),
+        Arc::new(move |_, e| e2.lock().unwrap().push(e)),
     );
     match p.probe() {
         Ok(v) => {
@@ -47,6 +47,7 @@ fn source(url: String, base: &str) -> MediaSource {
         subtitle_languages: vec!["eng".into()],
         tuning: Default::default(),
         dolby_vision: false,
+        session: 1,
     }
 }
 

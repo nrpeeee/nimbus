@@ -158,6 +158,7 @@ mod tests {
             subtitle_languages: vec![],
             tuning: Default::default(),
             dolby_vision: false,
+            session: 1,
         }
     }
 

@@ -124,6 +124,8 @@ pub struct AppCore {
     pub(crate) play_lock: tokio::sync::Mutex<()>,
     /// Moved on by every `play` and `stop`; a start-up that sees it change gives way to the newer request.
     pub(crate) play_generation: tokio::sync::watch::Sender<u64>,
+    /// The `MediaSource::session` last handed to the player; events about any other are out of date.
+    pub(crate) player_session: std::sync::atomic::AtomicU64,
     /// Held while recovering from trouble (a retry, a switch), so two never run at once.
     pub(crate) recovery_lock: tokio::sync::Mutex<()>,
     pub(crate) details: Mutex<cache::Lru<MediaId, MediaDetails>>,
@@ -165,9 +167,9 @@ impl AppCore {
         let policy = NetworkPolicy::from_strings(&network.approved_hosts).0.shared();
         let http = SafeHttpClient::new(policy.clone());
 
-        let (tx, rx) = mpsc::unbounded_channel::<PlayerEvent>();
-        let sink: EventSink = Arc::new(move |e| {
-            let _ = tx.send(e);
+        let (tx, rx) = mpsc::unbounded_channel::<(u64, PlayerEvent)>();
+        let sink: EventSink = Arc::new(move |session, e| {
+            let _ = tx.send((session, e));
         });
         let player = make_player(sink);
         let (events, _) = broadcast::channel(256);
@@ -194,6 +196,7 @@ impl AppCore {
             torrent_start: tokio::sync::Mutex::new(()),
             play_lock: tokio::sync::Mutex::new(()),
             play_generation: tokio::sync::watch::Sender::new(0),
+            player_session: std::sync::atomic::AtomicU64::new(0),
             recovery_lock: tokio::sync::Mutex::new(()),
             trouble: Mutex::new(Trouble::idle()),
             auto_switch: Mutex::new(AutoSwitch::default()),

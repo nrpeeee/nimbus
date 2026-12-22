@@ -421,6 +421,37 @@ async fn stop_cleans_up_even_when_the_player_reports_an_error() {
 }
 
 #[tokio::test]
+async fn late_events_from_the_previous_title_do_not_touch_the_next_one() {
+    let addr = mock().await;
+    let (core, fake) = core_with_fake().await;
+    core.approve_host(&addr.to_string()).await.unwrap();
+    core.install_provider(&format!("http://{addr}/stremio/manifest.json")).await.unwrap();
+    let source_of = async |id: &str| {
+        let id = MediaId::new("nmock", id).unwrap();
+        let sv = core.streams(PlayableRef { media_type: MediaType::Movie, id, video_id: None }).await.unwrap();
+        sv.streams.iter().find(|s| s.playable).unwrap().id.clone()
+    };
+    let (first, second) = (source_of("1").await, source_of("2").await);
+    core.play(&first, false).await.unwrap();
+    let old = fake.prepared.lock().unwrap()[0].session;
+    core.play(&second, false).await.unwrap();
+
+    // The first film's last words arrive after the second one started.
+    fake.emit_about(old, PlayerEvent::Position { position_ms: 89_000, duration_ms: 90_000 });
+    fake.emit_about(old, PlayerEvent::StateChanged { state: PlaybackState::Ended });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let np = core.player_view().now_playing.expect("still playing");
+    assert_eq!(np.stream_id, second);
+    assert!(core.library().await.unwrap().history.is_empty(), "nothing was saved for a film that has only just started");
+
+    // Its own events count.
+    fake.emit(PlayerEvent::Position { position_ms: 30_000, duration_ms: 90_000 });
+    fake.emit(PlayerEvent::StateChanged { state: PlaybackState::Ended });
+    eventually(|| async { core.player_view().now_playing.is_none() }).await;
+    eventually(|| async { core.library().await.unwrap().history.len() == 1 }).await;
+}
+
+#[tokio::test]
 async fn player_events_are_handled_while_a_retry_is_under_way() {
     let (core, fake, ..) = dropped_connection().await;
     // The retry is in its pause. What the player says meanwhile reaches the screen, and progress is saved.

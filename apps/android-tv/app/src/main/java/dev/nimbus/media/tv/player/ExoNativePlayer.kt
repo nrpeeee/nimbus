@@ -55,6 +55,8 @@ class ExoNativePlayer(context: Context) : TvPlayer {
     /** Bumped by every prepare() and stop(), so a queued prepare that was overtaken does nothing. */
     private val prepareGen = AtomicInteger(0)
     private var userVolume = 1f
+    /** What events are about; null before anything was loaded. */
+    @Volatile private var source: MediaSourceJson? = null
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -106,6 +108,7 @@ class ExoNativePlayer(context: Context) : TvPlayer {
         val src = try {
             CoreJson.decodeFromString<MediaSourceJson>(sourceJson)
         } catch (_: Exception) {
+            source = null // the failure isn't about the previous one
             emit(buildJsonObject {
                 put("type", "error")
                 put("message", "Invalid playback source")
@@ -116,6 +119,7 @@ class ExoNativePlayer(context: Context) : TvPlayer {
         main.post {
             if (gen != prepareGen.get()) return@post
             val p = ensurePlayer()
+            source = src
             lastState = null
             val timeoutMs = src.tuning.buffer.networkTimeoutSecs.coerceIn(5, 120) * 1000
             val headers = src.headers.associate { it.name to it.value.replace('\r', ' ').replace('\n', ' ') } // a header value stays on one line
@@ -303,7 +307,7 @@ class ExoNativePlayer(context: Context) : TvPlayer {
     }
 
     private fun emit(o: JsonObject) {
-        eventSink?.invoke(o.toString())
+        eventSink?.invoke((source?.tag(o) ?: o).toString())
     }
 
     private inline fun onMain(crossinline f: (ExoPlayer) -> Unit) {

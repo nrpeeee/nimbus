@@ -3,6 +3,8 @@
 package dev.nimbus.media.tv.core
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 @Serializable
 data class MediaSummary(
@@ -452,7 +454,12 @@ data class MediaSourceJson(
     val tuning: PlayerTuning = PlayerTuning(),
     /** Labeled Dolby Vision: profile 5 needs a renderer that applies its own color conversion. */
     val dolbyVision: Boolean = false,
-)
+    /** Which playback this is; every event about it carries the number back, so late ones aren't taken for the next title's. */
+    val session: Long = 0,
+) {
+    /** A player event about this source. */
+    fun tag(event: JsonObject) = JsonObject(event + ("session" to JsonPrimitive(session)))
+}
 
 /** Per-device buffering, subtitle look and audio choices that arrive with each video (video choices are mpv-on-desktop only). */
 @Serializable
