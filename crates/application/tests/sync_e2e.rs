@@ -419,3 +419,48 @@ async fn extra_profiles_and_their_libraries_follow_the_account() {
     assert_eq!(tv.sync_status().await.unwrap().pending, 0);
     server.cleanup().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_that_arrives_after_its_library_still_gets_it() {
+    let server = server!();
+    let addon = mock().await;
+    let (desktop, _) = device(&server, addon, "Desktop").await;
+    sign_in_browser(&desktop).await;
+    let kids = desktop.create_profile("Kids", None, None).await.unwrap();
+    desktop.select_profile(&kids.id, None).await.unwrap();
+    desktop.set_favorite(MediaType::Movie, &id("nmock:2"), true).await.unwrap();
+    desktop.select_profile("default", None).await.unwrap();
+    desktop.sync_now().await.unwrap();
+
+    // More than a page of other changes, and only then a rename: the server lists the profile by its latest change.
+    let http = reqwest::Client::new();
+    let token = server.oidc.access_token("user-1", nimbus_test_fixtures::oidc::TEST_AUDIENCE, Duration::from_secs(600));
+    let me = uuid::Uuid::new_v4();
+    let post = |path: &str, body: serde_json::Value| {
+        let req = http.post(format!("{}{path}", server.url)).bearer_auth(&token).header("x-nimbus-device", me.to_string()).json(&body);
+        async move {
+            let r = req.send().await.unwrap();
+            assert!(r.status().is_success(), "{:?}", r.text().await);
+        }
+    };
+    post("/v1/devices/register", serde_json::json!({"deviceId": me, "name": "Busy", "platform": "test"})).await;
+    for batch in 0..6 {
+        let ops: Vec<_> = (0..100)
+            .map(|n| {
+                serde_json::json!({"operationId": uuid::Uuid::new_v4(), "op": {"kind": "favorite", "favorite": true, "at": chrono::Utc::now(),
+                    "media": {"id": format!("nmock:9{batch}{n:03}"), "mediaType": "movie", "name": "Filler"}}})
+            })
+            .collect();
+        post("/v1/sync/changes", serde_json::json!({ "operations": ops })).await;
+    }
+    desktop.update_profile(&kids.id, Some("Little ones".into()), None).await.unwrap();
+    desktop.sync_now().await.unwrap();
+
+    let (tv, _) = device(&server, addon, "TV").await;
+    sign_in_device(&tv, &server, "user-1").await;
+    tv.sync_now().await.unwrap();
+    assert_eq!(tv.library().await.unwrap().favorites.len(), 600);
+    tv.select_profile(&kids.id, None).await.unwrap();
+    assert!(is_fav(&tv, "nmock:2").await, "the profile's library wasn't left behind");
+    server.cleanup().await;
+}

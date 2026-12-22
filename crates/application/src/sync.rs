@@ -17,7 +17,7 @@ use nimbus_sync_client::{ServerInfo, SyncClient, SyncError, TokenSet, qr_rows};
 use nimbus_sync_protocol::{DeviceInfo, FEATURE_PROFILES, OpStatus, Operation, PushOp, PushRequest, Record, RegisterDevice, SyncMedia};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -27,6 +27,9 @@ const SYNC_KEY: &str = "sync";
 /// Local-only flag: every profile's library has been queued for upload and the account re-read since this device
 /// started syncing profiles (set once per sign-in; see `start_profile_sync`).
 const PROFILE_SYNC_KEY: &str = "sync.profiles";
+/// Profiles whose records were passed over because this device didn't have them, since it last read the account from the
+/// start. The cursor is past those records, so once such a profile does turn up, the account has to be read again.
+const SKIPPED_PROFILES_KEY: &str = "sync.skippedProfiles";
 const REFRESH_SECRET: &str = "sync.refresh_token";
 const BATCH: usize = 200;
 const POLL: Duration = Duration::from_secs(60);
@@ -421,7 +424,7 @@ impl AppCore {
         // Merge this device's whole library into the account.
         let fields = sync_fields(&self.main_settings().await?);
         self.db(move |s| {
-            s.set_sync_cursor(None)?;
+            read_from_the_start(s)?;
             s.set_pref(PROFILE_SYNC_KEY, &false, false)?;
             s.enqueue_full_upload(&fields)
         })
@@ -687,7 +690,7 @@ impl AppCore {
         }
         self.queue_all_profiles_for_sync()?;
         self.db(|s| {
-            s.set_sync_cursor(None)?;
+            read_from_the_start(s)?;
             s.set_pref(PROFILE_SYNC_KEY, &true, false)
         })
         .await
@@ -746,6 +749,8 @@ impl AppCore {
         }
         // Pull.
         let mut cursor = self.db(|s| s.sync_snapshot()).await?.cursor.unwrap_or_default();
+        let mut skipped: HashSet<String> = self.db(|s| s.get_pref(SKIPPED_PROFILES_KEY)).await?.unwrap_or_default();
+        let mut started_over = false;
         let mut library = false;
         let mut settings = false;
         loop {
@@ -778,14 +783,17 @@ impl AppCore {
                 self.apply_remote_profiles(remote_profiles).await?;
             }
             let active = self.active_profile_id();
-            let known: std::collections::HashSet<String> = self.extra_profile_ids_blocking().await.into_iter().collect();
+            let known: HashSet<String> = self.extra_profile_ids_blocking().await.into_iter().collect();
+            let skipped_before = skipped.len();
             for (id, records) in by_profile {
                 let store = if id == crate::profiles::DEFAULT_ID {
                     self.store.clone()
                 } else if known.contains(&id) {
                     self.store_for_profile_blocking(&id).await.map_err(SyncFailure::App)?
                 } else {
-                    // A profile this device doesn't have (removed here, or one past the per-device limit).
+                    // A profile this device doesn't have: removed here, one past the per-device limit, or one whose own
+                    // record is still to come (it was renamed after these changes, say).
+                    skipped.insert(id);
                     continue;
                 };
                 let out = Self::run_on(store, move |s| s.apply_sync_records(&records, SETTINGS_KEY)).await?;
@@ -796,11 +804,27 @@ impl AppCore {
             }
             // The cursor moves only once the whole page is applied: a crash before this re-reads the page, and
             // applying a record twice changes nothing (the newest change wins either way).
-            self.db(move |s| s.set_sync_cursor(Some(&next))).await?;
+            let newly_skipped = (skipped.len() > skipped_before).then(|| skipped.clone());
+            self.db(move |s| {
+                // First, so that the cursor never passes records nobody remembers skipping.
+                if let Some(ids) = newly_skipped {
+                    s.set_pref(SKIPPED_PROFILES_KEY, &ids, false)?;
+                }
+                s.set_sync_cursor(Some(&next))
+            })
+            .await?;
             cursor = page.cursor;
-            if !page.has_more {
+            if page.has_more {
+                continue;
+            }
+            if started_over || skipped.is_disjoint(&known) {
                 break;
             }
+            // A profile turned up after its library did. Records already applied change nothing the second time.
+            self.db(read_from_the_start).await?;
+            started_over = true;
+            skipped.clear();
+            cursor.clear();
         }
         self.db(|s| s.mark_sync_success()).await?;
         if library {
@@ -852,6 +876,12 @@ impl AppCore {
         self.local_sign_out(None, true).await?;
         self.sync_status().await
     }
+}
+
+/// The next pull reads the whole account. In this order, a crash in between only means reading it once more than needed.
+fn read_from_the_start(s: &mut Store) -> nimbus_local_store::Result<()> {
+    s.set_sync_cursor(None)?;
+    s.set_pref(SKIPPED_PROFILES_KEY, &HashSet::<String>::new(), false)
 }
 
 enum CycleError {
