@@ -18,7 +18,9 @@ Writes that change user data insert their outbox entry **in the same transaction
 
 WAL mode, `foreign_keys=ON`, `synchronous=NORMAL`, 5 s busy timeout.
 
-Schema 2 (`0002_sync.sql`) adds what the sync engine needs to merge remote changes. Before each push the outbox is compacted to the newest pending change per record.
+Schema 2 (`0002_sync.sql`) adds what the sync engine needs to merge remote changes.
+
+Schema 4 (`0004_constraints_and_indexes.sql`) adds indexes and keeps `favorites.updated_at` filled in. Since then a new outbox entry replaces a pending one for the same record as it is written, so the outbox can't outgrow the library, signed in or not. `metadata_cache` rows are deleted 30 days after they expire.
 
 ## Sync server (PostgreSQL)
 

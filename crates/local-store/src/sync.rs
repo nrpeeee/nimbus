@@ -476,7 +476,7 @@ mod tests {
     }
 
     #[test]
-    fn outbox_compaction_keeps_the_latest_per_record() {
+    fn the_outbox_holds_only_the_latest_change_per_record() {
         let mut s = Store::open_in_memory().unwrap();
         let m = media("nmock:1").to_summary();
         for p in 1..=50 {
@@ -485,8 +485,6 @@ mod tests {
         s.set_favorite(&m, true).unwrap();
         s.set_favorite(&m, false).unwrap();
         s.hide_from_continue_watching(&m.id).unwrap();
-        assert_eq!(s.outbox_len().unwrap(), 53);
-        assert_eq!(s.compact_outbox().unwrap(), 50);
         let left = s.pending_outbox(10).unwrap();
         assert_eq!(left.len(), 3);
         let prog = left.iter().find(|e| e.entity_type == "progress" && e.payload.get("positionMs").is_some()).unwrap();

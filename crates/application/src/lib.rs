@@ -51,6 +51,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -81,6 +82,11 @@ pub(crate) struct Installed {
     pub manifest_url: String,
     pub enabled: bool,
 }
+
+/// How long after the start the first cleanup of the metadata cache runs.
+const CACHE_CLEANUP_DELAY: Duration = Duration::from_secs(60);
+/// How long an expired cache entry is kept, for when its add-on can't be reached.
+const CACHE_KEEP_DAYS: i64 = 30;
 
 pub struct AppCore {
     /// The main database: add-ons, network settings, sync, and the default profile's library and settings.
@@ -226,7 +232,25 @@ impl AppCore {
         core.clear_subtitle_imports();
         core.clear_addon_subtitles();
         playback::spawn_event_pump(core.clone(), rx);
+        core.spawn_cache_cleanup(CACHE_CLEANUP_DELAY);
         Ok(core)
+    }
+
+    /// Drop cached catalogs and details nobody has asked for in a long while (they are kept past their expiry to have
+    /// something to show offline). Not right at the start, which is busy enough, then once a day: a TV may never restart.
+    fn spawn_cache_cleanup(self: &Arc<Self>, mut wait: Duration) {
+        let core = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(wait).await;
+                let Some(core) = core.upgrade() else { return };
+                match core.db(|s| s.cache_prune(chrono::Duration::days(CACHE_KEEP_DAYS))).await {
+                    Ok(n) => tracing::debug!("removed {n} old cache entries"),
+                    Err(e) => tracing::warn!("couldn't clean up the cache: {e}"),
+                }
+                wait = Duration::from_secs(24 * 3600);
+            }
+        });
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<AppEvent> {
@@ -338,5 +362,31 @@ impl AppCore {
             outbox_pending,
             torrent_available: self.torrent_backend().is_some() || self.torrent_factory.read().is_some(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cache_entries_go_a_month_after_they_expired() {
+        let core = profiles::tests::core().await;
+        for (key, days) in [("old", -31), ("expired", -1), ("fresh", 1)] {
+            core.db(move |s| s.cache_put(key, "{}", chrono::Duration::days(days))).await.unwrap();
+        }
+        core.spawn_cache_cleanup(Duration::ZERO);
+        let has = |key: &'static str| {
+            let core = core.clone();
+            async move { core.db(move |s| s.cache_get_stale(key)).await.unwrap().is_some() }
+        };
+        for _ in 0..200 {
+            if !has("old").await {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!has("old").await);
+        assert!(has("expired").await && has("fresh").await, "still there to show offline");
     }
 }

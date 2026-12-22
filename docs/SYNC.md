@@ -32,7 +32,7 @@ Every profile syncs. Each extra profile (Settings → Profiles) keeps its saved 
 
 ## How changes merge
 
-Every local change is written together with an outbox entry in one SQLite transaction. A sync cycle pushes the outbox (compacted to the newest change per record), then pulls everything after its cursor.
+Every local change is written together with an outbox entry in one SQLite transaction. A sync cycle pushes the outbox (which holds only the newest change per record), then pulls everything after its cursor.
 
 The server and the apps apply the same rule (`crates/sync-protocol`):
 

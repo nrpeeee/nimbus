@@ -59,7 +59,7 @@ fn upgrades_a_version_1_database_without_losing_anything() {
     let path = temp_db("upgrade");
     make_v1(&path);
     let s = Store::open(&path).unwrap();
-    assert_eq!(s.schema_version().unwrap(), 3, "an old database is brought up to the current schema");
+    assert_eq!(s.schema_version().unwrap(), 4, "an old database is brought up to the current schema");
     assert_eq!(s.device_id().unwrap(), "b8a7e0d0-0000-4000-8000-000000000001", "device identity survives");
     let id: MediaId = "nmock:1".parse().unwrap();
     assert!(s.is_favorite(&id).unwrap());
@@ -79,7 +79,41 @@ fn upgrades_a_version_1_database_without_losing_anything() {
     assert!(hidden_at.is_some());
     // Opening again is a no-op.
     drop(c);
-    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 3);
+    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 4);
+    std::fs::remove_dir_all(path.parent().unwrap()).ok();
+}
+
+/// A database as version 0.4 (schema 3) left it, signed out: hours of playback queued, and a title that was hidden and
+/// then watched again.
+#[test]
+fn upgrading_from_schema_3_keeps_when_a_title_was_hidden_and_shrinks_the_queue() {
+    let path = temp_db("upgrade3");
+    make_v1(&path);
+    let c = Connection::open(&path).unwrap();
+    c.execute_batch(include_str!("../../../migrations/local/0002_sync.sql")).unwrap();
+    c.execute_batch(include_str!("../../../migrations/local/0003_indexes.sql")).unwrap();
+    c.pragma_update(None, "user_version", 3).unwrap();
+    let hidden = "2026-01-02T00:00:00+00:00";
+    c.execute("UPDATE playback_progress SET hidden = 0, hidden_at = ?1", [hidden]).unwrap();
+    for n in 0..500 {
+        c.execute(
+            "INSERT INTO sync_outbox (operation_id, entity_type, entity_id, payload, created_at) VALUES (?1, 'progress', 'nmock:1|', ?2, ?3)",
+            params![uuid::Uuid::new_v4().to_string(), format!("{{\"positionMs\":{n}}}"), hidden],
+        )
+        .unwrap();
+    }
+    drop(c);
+
+    let mut s = Store::open(&path).unwrap();
+    let progress: Vec<_> = s.pending_outbox(1000).unwrap().into_iter().filter(|e| e.entity_type == "progress").collect();
+    assert_eq!(progress.len(), 1);
+    assert_eq!(progress[0].payload["positionMs"], 499);
+    s.save_progress(&summary("nmock:1"), "", None, 50_000, 90_000).unwrap();
+    drop(s);
+    let c = Connection::open(&path).unwrap();
+    let kept: Option<String> = c.query_row("SELECT hidden_at FROM playback_progress", [], |r| r.get(0)).unwrap();
+    assert_eq!(kept.as_deref(), Some(hidden), "neither the upgrade nor watching on forgets it");
+    drop(c);
     std::fs::remove_dir_all(path.parent().unwrap()).ok();
 }
 
@@ -124,12 +158,14 @@ fn killed_writer_leaves_a_consistent_database() {
         let ok: String = c.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
         assert_eq!(ok, "ok");
         let rev: i64 = c.query_row("SELECT COALESCE(MAX(revision),0) FROM playback_progress", [], |r| r.get(0)).unwrap();
-        let queued: i64 = c.query_row("SELECT count(*) FROM sync_outbox WHERE entity_type = 'progress'", [], |r| r.get(0)).unwrap();
+        let queued = |kind: &str| -> i64 {
+            let sql = "SELECT json_extract(payload, '$.revision') FROM sync_outbox WHERE entity_type = ?1";
+            c.query_row(sql, [kind], |r| r.get(0)).unwrap()
+        };
         assert!(rev > 0, "round {round}: the child wrote something");
-        assert_eq!(rev, queued, "round {round}: progress and outbox are in step");
+        assert_eq!(rev, queued("progress"), "round {round}: progress and outbox are in step");
         let fav_rev: i64 = c.query_row("SELECT COALESCE(MAX(revision),0) FROM favorites", [], |r| r.get(0)).unwrap();
-        let fav_q: i64 = c.query_row("SELECT count(*) FROM sync_outbox WHERE entity_type = 'favorite'", [], |r| r.get(0)).unwrap();
-        assert_eq!(fav_rev, fav_q);
+        assert_eq!(fav_rev, queued("favorite"));
     }
     std::fs::remove_dir_all(path.parent().unwrap()).ok();
 }

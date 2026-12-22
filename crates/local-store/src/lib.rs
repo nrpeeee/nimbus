@@ -15,6 +15,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../../migrations/local/0001_init.sql"),
     include_str!("../../../migrations/local/0002_sync.sql"),
     include_str!("../../../migrations/local/0003_indexes.sql"),
+    include_str!("../../../migrations/local/0004_constraints_and_indexes.sql"),
 ];
 
 mod sync;
@@ -167,7 +168,11 @@ impl Store {
 
     // ───────────────────────────── outbox ─────────────────────────────
 
+    /// Queue a change. It replaces one to the same record that hasn't been sent, so that the queue can't outgrow the
+    /// library. If that one is being sent right now, no harm: this one has an id of its own and stays queued.
     fn enqueue(tx: &Transaction<'_>, entity_type: &str, entity_id: &str, payload: serde_json::Value) -> Result<()> {
+        tx.prepare_cached("DELETE FROM sync_outbox WHERE entity_type = ?1 AND entity_id = ?2 AND status = 'pending'")?
+            .execute(params![entity_type, entity_id])?;
         tx.execute(
             "INSERT INTO sync_outbox (operation_id, entity_type, entity_id, payload, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![uuid::Uuid::new_v4().to_string(), entity_type, entity_id, payload.to_string(), now()],
@@ -642,7 +647,7 @@ mod tests {
         let path = dir.join("t.db");
         let dev = {
             let s = Store::open(&path).unwrap();
-            assert_eq!(s.schema_version().unwrap(), 3);
+            assert_eq!(s.schema_version().unwrap(), 4);
             s.device_id().unwrap()
         };
         let index: i64 = Connection::open(&path)
@@ -673,12 +678,14 @@ mod tests {
         let p2 = s.save_progress(&m, "", None, 95_000, 100_000).unwrap();
         assert_eq!(p2.revision, 2);
         assert!(p2.completed);
-        let out = s.pending_outbox(10).unwrap();
-        assert_eq!(out.len(), 2);
-        assert_eq!(out[1].payload["revision"], 2);
-        assert_eq!(out[1].entity_type, "progress");
-        // Ids are unique idempotency keys.
-        assert_ne!(out[0].operation_id, out[1].operation_id);
+        let first = s.pending_outbox(10).unwrap();
+        assert_eq!(first.len(), 1, "only the latest is worth sending");
+        assert_eq!(first[0].payload["revision"], 2);
+        assert_eq!(first[0].entity_type, "progress");
+        // Ids are unique idempotency keys: when the server answers the one it was sent, a newer one stays queued.
+        s.save_progress(&m, "", None, 96_000, 100_000).unwrap();
+        s.delete_outbox(&[first[0].operation_id.clone()]).unwrap();
+        assert_eq!(s.pending_outbox(10).unwrap()[0].payload["revision"], 3);
     }
 
     #[test]
@@ -735,10 +742,10 @@ mod tests {
         assert!(s.set_watched(&movie, "", true).unwrap().completed);
         assert_eq!(s.history(10).unwrap().len(), 2);
         // Clearing a title resets all of its episodes, and the changes are queued for sync.
-        let before = s.outbox_len().unwrap();
         assert_eq!(s.clear_history(&show, None).unwrap(), 1);
         assert_eq!(s.history(10).unwrap().len(), 1);
-        assert_eq!(s.outbox_len().unwrap(), before + 1);
+        let queued = s.pending_outbox(10).unwrap().pop().unwrap();
+        assert_eq!((queued.entity_id.as_str(), &queued.payload["positionMs"]), ("imdb:tt9|tt9:1:1", &serde_json::json!(0)));
         assert_eq!(s.clear_history(&show, None).unwrap(), 0, "nothing left to clear");
         assert_eq!(s.clear_history(&movie, Some("other")).unwrap(), 0);
         assert_eq!(s.clear_history(&movie, Some("")).unwrap(), 1);
@@ -786,9 +793,9 @@ mod tests {
         let tomb: Option<String> = s.conn.query_row("SELECT deleted_at FROM favorites", [], |r| r.get(0)).unwrap();
         assert!(tomb.is_some(), "row kept as a tombstone");
         let out = s.pending_outbox(10).unwrap();
-        assert_eq!(out.len(), 2);
-        assert_eq!(out[1].payload["favorite"], false);
-        assert_eq!(out[1].payload["revision"], 2);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].payload["favorite"], false);
+        assert_eq!(out[0].payload["revision"], 2);
     }
 
     #[test]
