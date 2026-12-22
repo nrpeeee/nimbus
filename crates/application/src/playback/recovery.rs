@@ -55,6 +55,16 @@ impl Trouble {
     }
 }
 
+/// What was playing when trouble was noticed.
+#[derive(Clone)]
+pub(super) struct Playing {
+    stream_id: String,
+    target: PlayableRef,
+    position_ms: i64,
+    /// The play request it was started by. Recovery acts for that request only.
+    generation: u64,
+}
+
 /// Automatic switches since the user last chose a source themselves.
 #[derive(Default)]
 pub(crate) struct AutoSwitch {
@@ -232,14 +242,15 @@ impl AppCore {
     /// The connection dropped after playback had been going: try the same source once more, after a short pause,
     /// before giving up on it. A source that never started is a different story (a dead link or an unsupported file),
     /// so that goes straight to switching. Returns whether a retry was made.
-    pub(super) async fn retry_same_source(&self) -> bool {
+    ///
+    /// If the user stops or picks something else meanwhile (the pause below is long enough for that), the retry gives
+    /// way: it belongs to the play request in `failed`, not to whichever is newest by the time it runs.
+    pub(super) async fn retry_same_source(&self, failed: &Playing) -> bool {
         let Ok(settings) = self.settings().await else { return false };
         if !settings.auto_switch_source || !self.trouble.lock().reached_playing {
             return false;
         }
-        let Some((id, position_ms)) = self.now_playing.lock().as_ref().map(|n| (n.stream_id.clone(), n.position_ms)) else {
-            return false;
-        };
+        let Playing { stream_id: id, position_ms, generation, .. } = failed.clone();
         {
             let mut a = self.auto_switch.lock();
             if !a.retried.insert(id.clone()) {
@@ -248,8 +259,10 @@ impl AppCore {
         }
         tracing::info!(position_ms, "playback failed part-way: retrying the same source once");
         tokio::time::sleep(RETRY_PAUSE).await;
-        let generation = self.play_generation.load(Ordering::SeqCst);
-        match self.play_inner(&id, false, Some((position_ms - 2_000).max(0))).await {
+        if self.play_generation.load(Ordering::SeqCst) != generation {
+            return true; // stopped or replaced during the pause: nothing left to retry, and nothing to switch
+        }
+        match self.play_inner(&id, false, Some((position_ms - 2_000).max(0)), generation).await {
             // Something newer was asked for meanwhile; this retry gave way to it.
             Ok(_) if self.play_generation.load(Ordering::SeqCst) != generation => true,
             Ok(_) => {
@@ -296,9 +309,14 @@ impl AppCore {
         }
     }
 
-    /// What is playing now: its source id, title and position, for switching away from it.
-    pub(super) fn playing_snapshot(&self) -> Option<(String, PlayableRef, i64)> {
-        self.now_playing.lock().as_ref().map(|n| (n.stream_id.clone(), n.target.clone(), n.position_ms))
+    /// What is playing now, for retrying it or switching away from it.
+    pub(super) fn playing_snapshot(&self) -> Option<Playing> {
+        self.now_playing.lock().as_ref().map(|n| Playing {
+            stream_id: n.stream_id.clone(),
+            target: n.target.clone(),
+            position_ms: n.position_ms,
+            generation: n.generation,
+        })
     }
 
     pub(super) async fn switch_source(&self, reason: &'static str) {
@@ -308,13 +326,16 @@ impl AppCore {
 
     /// Like `switch_source`, for a caller that already took the snapshot (a failed retry clears what is playing).
     /// A candidate that won't even start doesn't end it: the next one is tried, up to `MAX_AUTO_SWITCHES`.
-    pub(super) async fn switch_source_from(&self, reason: &'static str, current: Option<(String, PlayableRef, i64)>) {
+    pub(super) async fn switch_source_from(&self, reason: &'static str, current: Option<Playing>) {
         let Ok(settings) = self.settings().await else { return };
         if !settings.auto_switch_source {
             return;
         }
-        let Some((current_id, target, position_ms)) = current else { return };
+        let Some(Playing { stream_id: current_id, target, position_ms, generation }) = current else { return };
         self.set_last_source(&target, None).await; // this one let us down; don't prefer it next time
+        if self.play_generation.load(Ordering::SeqCst) != generation {
+            return; // stopped or replaced meanwhile: the trouble is no longer anyone's
+        }
         let size = self.trouble.lock().size_bytes;
         self.auto_switch.lock().tried.insert(current_id);
 
@@ -348,8 +369,7 @@ impl AppCore {
             };
             tracing::info!(reason, to = %label, "switching to another source");
             // A couple of seconds back, so nothing is missed around the switch.
-            let generation = self.play_generation.load(Ordering::SeqCst);
-            match self.play_inner(&next_id, false, Some((position_ms - 2_000).max(0))).await {
+            match self.play_inner(&next_id, false, Some((position_ms - 2_000).max(0)), generation).await {
                 Ok(_) if self.play_generation.load(Ordering::SeqCst) != generation => return, // gave way to a newer request
                 Ok(_) => {
                     self.emit(AppEvent::Notice { message: format!("That source {reason}, so Nimbus switched to another ({label}).") });

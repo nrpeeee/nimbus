@@ -114,6 +114,8 @@ pub(crate) struct NowPlaying {
     pub throttle: ProgressThrottle,
     pub position_ms: i64,
     pub duration_ms: i64,
+    /// The play request this belongs to (see `AppCore::play_generation`).
+    pub generation: u64,
     /// What the player was given, for casting.
     pub cast: crate::CastTarget,
 }
@@ -222,15 +224,24 @@ impl AppCore {
             *a = AutoSwitch::default();
         }
         // A newer choice wins over one still starting (or an automatic switch under way).
-        self.play_generation.fetch_add(1, Ordering::SeqCst);
-        self.play_inner(stream_id, from_start, start_ms).await
+        let generation = self.play_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let r = self.play_inner(stream_id, from_start, start_ms, generation).await;
+        if r.is_err() && self.play_generation.load(Ordering::SeqCst) == generation {
+            // That choice didn't start and nothing newer came in, so what was playing carries on: it is the current
+            // request again, or it would no longer be retried or switched when it runs into trouble.
+            if let Some(n) = self.now_playing.lock().as_mut() {
+                n.generation = generation;
+            }
+        }
+        r
     }
 
     /// `start_override` (ms) replaces the saved resume point, for switching source mid-episode.
-    async fn play_inner(&self, stream_id: &str, from_start: bool, start_override: Option<i64>) -> AppResult<PlayerView> {
-        // Which request this is. Anything that calls `play` or `stop` afterwards moves it on, and this one then gives
-        // way instead of starting a player over the newer choice.
-        let generation = self.play_generation.load(Ordering::SeqCst);
+    ///
+    /// `generation` is which request this is, read when it was decided on (not when it gets here, which can be after a
+    /// pause). Anything that calls `play` or `stop` afterwards moves the counter on, and this one then gives way instead
+    /// of starting a player over the newer choice.
+    async fn play_inner(&self, stream_id: &str, from_start: bool, start_override: Option<i64>, generation: u64) -> AppResult<PlayerView> {
         // One start-up at a time: two at once would each create a player, and the one replaced last would keep
         // playing with nothing left that can stop it (and each would close the other's torrent).
         let _one_at_a_time = self.play_lock.lock().await;
@@ -392,6 +403,7 @@ impl AppCore {
             throttle: ProgressThrottle::new(PROGRESS_INTERVAL),
             position_ms: start_ms.unwrap_or(0),
             duration_ms: 0,
+            generation,
             cast,
         });
 

@@ -210,6 +210,60 @@ async fn a_connection_that_drops_mid_playback_is_retried_once_before_switching_s
     assert_ne!(url_of(2), url_of(0), "switched to another source");
 }
 
+/// A film that has been playing for a while, whose connection then drops. Returns the ids of the playing source and of
+/// another one, with the retry pause under way.
+async fn dropped_connection() -> (std::sync::Arc<nimbus_application::AppCore>, std::sync::Arc<FakePlayer>, String, String) {
+    let addr = mock().await;
+    let (core, fake) = core_with_fake().await;
+    core.approve_host(&addr.to_string()).await.unwrap();
+    core.install_provider(&format!("http://{addr}/stremio/manifest.json")).await.unwrap();
+    let id = MediaId::new("nmock", "1").unwrap();
+    let sv = core.streams(PlayableRef { media_type: MediaType::Movie, id, video_id: None }).await.unwrap();
+    let playable: Vec<_> = sv.streams.iter().filter(|s| s.playable).map(|s| s.id.clone()).collect();
+    core.play(&playable[0], false).await.unwrap();
+    fake.emit(PlayerEvent::StateChanged { state: PlaybackState::Playing });
+    fake.emit(PlayerEvent::Position { position_ms: 40_000, duration_ms: 90_000 });
+    fake.emit(PlayerEvent::StateChanged { state: PlaybackState::Failed });
+    // Well inside the 1.5 s pause before the retry.
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    assert_eq!(fake.prepared.lock().unwrap().len(), 1, "the retry is still waiting");
+    (core, fake, playable[0].clone(), playable[1].clone())
+}
+
+#[tokio::test]
+async fn stop_during_the_retry_pause_keeps_the_film_from_starting_again() {
+    let (core, fake, ..) = dropped_connection().await;
+    core.stop().await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(2_000)).await;
+    assert_eq!(fake.prepared.lock().unwrap().len(), 1, "nothing started after Stop");
+    assert!(core.player_view().now_playing.is_none());
+}
+
+#[tokio::test]
+async fn a_source_picked_during_the_retry_pause_is_not_replaced_by_the_failed_one() {
+    let (core, fake, _, other) = dropped_connection().await;
+    core.play(&other, false).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(2_000)).await;
+    assert_eq!(fake.prepared.lock().unwrap().len(), 2, "the failed source was not tried again");
+    assert_eq!(core.player_view().now_playing.unwrap().stream_id, other);
+}
+
+#[tokio::test]
+async fn what_keeps_playing_after_a_choice_that_failed_is_still_recovered() {
+    let addr = mock().await;
+    let (core, fake) = core_with_fake().await;
+    core.approve_host(&addr.to_string()).await.unwrap();
+    core.install_provider(&format!("http://{addr}/stremio/manifest.json")).await.unwrap();
+    let id = MediaId::new("nmock", "1").unwrap();
+    let sv = core.streams(PlayableRef { media_type: MediaType::Movie, id, video_id: None }).await.unwrap();
+    core.play(&sv.streams.iter().find(|s| s.playable).unwrap().id, false).await.unwrap();
+    assert!(core.play("no-such-source", false).await.is_err());
+    fake.emit(PlayerEvent::StateChanged { state: PlaybackState::Playing });
+    fake.emit(PlayerEvent::Position { position_ms: 40_000, duration_ms: 90_000 });
+    fake.emit(PlayerEvent::StateChanged { state: PlaybackState::Failed });
+    eventually_within(5, || async { fake.prepared.lock().unwrap().len() == 2 }).await;
+}
+
 #[tokio::test]
 async fn two_plays_at_once_start_one_player_and_the_newer_choice_wins() {
     let addr = mock().await;

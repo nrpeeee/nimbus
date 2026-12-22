@@ -154,7 +154,11 @@ async fn handle_event(core: &Arc<AppCore>, ev: PlayerEvent) {
         // A failed retry replaces what is playing, so remember it first: the switch below still needs to know it.
         let before = core.playing_snapshot();
         // A drop part-way through gets one quiet retry; everything else (or a second failure) moves on.
-        if !(reason == "couldn't be played" && core.retry_same_source().await) {
+        let retried = match &before {
+            Some(b) if reason == "couldn't be played" => core.retry_same_source(b).await,
+            _ => false,
+        };
+        if !retried {
             core.switch_source_from(reason, before).await;
         }
     } else if failed {
