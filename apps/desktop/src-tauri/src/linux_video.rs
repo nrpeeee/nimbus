@@ -29,6 +29,23 @@ thread_local! {
     static VIDEO: RefCell<Option<Video>> = const { RefCell::new(None) };
 }
 
+/// Whether there's a GPU this user may draw with. A render node that can't be opened (a VM, WSL, a missing group)
+/// means Mesa draws in software.
+fn has_usable_gpu() -> bool {
+    let Ok(nodes) = std::fs::read_dir("/dev/dri") else { return false };
+    nodes
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("renderD"))
+        .any(|e| std::fs::OpenOptions::new().read(true).write(true).open(e.path()).is_ok())
+}
+
+/// How GTK should combine the page with the video area, as a `GDK_GL` value, or `None` to leave it alone. By default
+/// GTK on X11 binds the page's pixmap as a texture, which comes out black with software OpenGL: the whole window
+/// stays black. Copying the page instead works everywhere, and only the page is copied, not the video.
+pub fn gdk_gl_workaround() -> Option<&'static str> {
+    (std::env::var_os("GDK_GL").is_none() && !has_usable_gpu()).then_some("software-draw-surface")
+}
+
 /// Put a video area underneath the window's webview. Call on the main thread, with the window's `transparent`
 /// setting on (an RGBA visual; without it WebKitGTK paints its transparent background black).
 pub fn install(win: &tauri::WebviewWindow) -> Result<(), String> {
@@ -333,9 +350,7 @@ unsafe extern "C" fn get_proc_address(_ctx: *mut c_void, name: *const c_char) ->
 /// without one (seen with a software-only Wayland session).
 fn native_display() -> NativeDisplay {
     use glib::translate::ToGlibPtr;
-    let has_render_node =
-        std::fs::read_dir("/dev/dri").map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("renderD"))).unwrap_or(false);
-    if !has_render_node {
+    if !has_usable_gpu() {
         return NativeDisplay::None;
     }
     let Some(display) = gtk::gdk::Display::default() else { return NativeDisplay::None };

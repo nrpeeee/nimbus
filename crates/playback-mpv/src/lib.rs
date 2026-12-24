@@ -324,7 +324,7 @@ impl MpvPlayer {
             let (kc, vc) = (cstr(&k), cstr(&v));
             // SAFETY: valid handle, NUL-terminated strings.
             let rc = unsafe { (lib.set_option_string)(h.0, kc.as_ptr(), vc.as_ptr()) };
-            if rc < 0 {
+            if rc < 0 && !options::may_be_missing(&k, rc) {
                 return Err(fail(format!("option {k}: {}", lib.error(rc))));
             }
         }
