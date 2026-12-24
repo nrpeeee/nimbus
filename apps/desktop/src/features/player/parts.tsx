@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type HTMLAttributes, type ReactNode } from
 import { Volume1, Volume2, VolumeX, X } from 'lucide-react'
 import { fmtTime, langName, pct } from '../../services/format'
 import type { PlayerSnapshot, Track } from '../../services/types'
+import { useFocusTrap } from '../../components/a11y'
 import { seek, setMuted, setVolume, skip } from './controls'
 
 /** Square transport button; `on` marks a panel that is open or a mode that is active. */
@@ -62,13 +63,15 @@ export function SeekBar({ s }: { s: PlayerSnapshot }) {
       aria-valuemin={0}
       aria-valuemax={Math.round(dur / 1000)}
       aria-valuenow={Math.round(s.positionMs / 1000)}
-      aria-valuetext={fmtTime(s.positionMs)}
+      aria-valuetext={dur > 0 ? `${fmtTime(s.positionMs)} of ${fmtTime(dur)}` : fmtTime(s.positionMs)}
       tabIndex={0}
       className={`group relative flex h-4 w-full items-center rounded-full nimbus-focus ${dur > 0 ? 'cursor-pointer' : 'cursor-default'}`}
       onKeyDown={(e) => {
         // Handled here only: the player's own arrow-key shortcuts (10 s, volume) must not also fire from this control.
         if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') skip(s, -5000)
         else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') skip(s, 5000)
+        else if (e.key === 'PageDown') skip(s, -30_000)
+        else if (e.key === 'PageUp') skip(s, 30_000)
         else if (e.key === 'Home' && dur > 0) seek(0).catch(() => {})
         else if (e.key === 'End' && dur > 0) seek(Math.max(0, dur - 1000)).catch(() => {})
         else return
@@ -122,7 +125,7 @@ export function VolumeControl({ volume, muted, max = 130, showValue, fail }: { v
   const Glyph = level === 0 ? VolumeX : level < 50 ? Volume1 : Volume2
   return (
     <div className="flex items-center gap-2">
-      <button type="button" className={PBTN} onClick={() => setMuted(!muted).catch(fail)} aria-label={muted ? 'Unmute' : 'Mute'}>
+      <button type="button" className={PBTN} onClick={() => setMuted(!muted).catch(fail)} aria-label={muted ? 'Unmute' : 'Mute'} aria-pressed={muted}>
         <Glyph className="h-4 w-4" aria-hidden="true" />
       </button>
       <input
@@ -162,13 +165,13 @@ export function DelayStepper({ label, valueMs, step, unit, onSet, earlier, later
       <button type="button" className={STEP} onClick={() => onSet(valueMs - step)}>
         −{stepText}<span className="sr-only"> {earlier}</span>
       </button>
-      <span className="min-w-[3.5rem] text-center text-xs font-medium tabular-nums text-pearl">{shown}</span>
+      <span className="min-w-[3.5rem] text-center text-xs font-medium tabular-nums text-pearl" aria-live="polite">{shown}</span>
       <button type="button" className={STEP} onClick={() => onSet(valueMs + step)}>
         +{stepText}<span className="sr-only"> {later}</span>
       </button>
       {valueMs !== 0 && (
         <button type="button" className="cursor-pointer rounded-lg px-2 py-1.5 text-[11px] font-medium text-muted hover:text-pearl nimbus-focus" onClick={() => onSet(0)}>
-          Reset
+          Reset<span className="sr-only"> {label.toLowerCase()}</span>
         </button>
       )}
     </div>
@@ -226,28 +229,27 @@ export function Panel({ title, onClose, children, label, className = '', ...rest
   const ref = useRef<HTMLDivElement>(null)
   const close = useRef(onClose)
   close.current = onClose
+  useFocusTrap(ref, '[aria-pressed="true"], button:not([data-close])')
   useEffect(() => {
-    const opener = document.activeElement as HTMLElement | null
-    ref.current?.querySelector<HTMLElement>('[aria-pressed="true"], button:not([data-close])')?.focus({ preventScroll: true })
     const h = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.isComposing) return
       // A dialog over the player (the report form, the command palette) is on top: the key is its to handle.
       const overlay = document.querySelector('[data-overlay]')
       if (overlay && !ref.current?.contains(overlay)) return
+      e.preventDefault()
       e.stopPropagation()
       close.current()
     }
     window.addEventListener('keydown', h, true)
     return () => {
       window.removeEventListener('keydown', h, true)
-      // Back to the button that opened it, if it is still there.
-      if (opener && document.contains(opener)) opener.focus({ preventScroll: true })
     }
   }, [])
   return (
     <div
       ref={ref}
       role="dialog"
+      aria-modal="true"
       aria-label={label}
       {...rest}
       className={`z-30 max-h-[55vh] w-80 space-y-2 overflow-y-auto rounded-xl p-4 shadow-float nimbus-glass-elevated no-scrollbar animate-pop sm:w-96 ${className}`}

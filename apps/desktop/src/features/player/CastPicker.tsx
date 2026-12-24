@@ -96,7 +96,7 @@ function Controls({ active, fail, controlsProps, onClose, className }: {
         </button>
       </div>
       <div className="flex items-center gap-3">
-        <button type="button" className={BTN_GHOST_SM} onClick={() => run(castService.setVolume(s?.volumeLevel ?? 1, !s?.isMuted))}>
+        <button type="button" className={BTN_GHOST_SM} aria-pressed={!!s?.isMuted} onClick={() => run(castService.setVolume(s?.volumeLevel ?? 1, !s?.isMuted))}>
           {s?.isMuted ? 'Unmute TV' : 'Mute TV'}
         </button>
         <input
@@ -106,6 +106,7 @@ function Controls({ active, fail, controlsProps, onClose, className }: {
           step={1}
           value={volume}
           aria-label="TV volume"
+          aria-valuetext={`${volume}%${s?.isMuted ? ', muted' : ''}`}
           onChange={(e) => run(castService.setVolume(Number(e.target.value) / 100, false))}
           style={{ background: `linear-gradient(to right, var(--color-pearl) ${volume}%, rgba(255,255,255,0.22) ${volume}%)` }}
           className="h-1 flex-1 cursor-pointer appearance-none rounded-full nimbus-focus [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-pearl"

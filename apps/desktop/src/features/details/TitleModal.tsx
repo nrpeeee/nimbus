@@ -200,6 +200,7 @@ function TitleBody() {
   if (view.error)
     return (
       <div className="p-6 pt-14">
+        <h2 id="title-dialog-name" className="sr-only">Title details</h2>
         <ErrorNotice error={view.error} onRetry={view.reload} />
       </div>
     )
@@ -373,7 +374,7 @@ function TitleBody() {
                       selected ? 'border border-white/20 bg-active' : 'nimbus-glass hover:bg-white/[0.06]'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2 text-xs tabular-nums text-muted">
+                    <div className={`flex items-center justify-between gap-2 text-xs tabular-nums ${selected ? 'text-mist' : 'text-muted'}`}>
                       <span className="inline-flex items-center gap-1.5">
                         {p?.completed && <Check className="h-4 w-4 text-ok" aria-label="Watched" />}
                         {episodeLabel(v.season, v.episode)?.replace(':', ' ') ?? 'Extra'}
@@ -382,7 +383,7 @@ function TitleBody() {
                       {v.released && <span>{fmtDate(v.released)}</span>}
                     </div>
                     <p className="mt-0.5 text-[13px] font-medium text-pearl">{v.title}</p>
-                    {v.overview && <p className="mt-0.5 line-clamp-1 text-xs text-muted">{v.overview}</p>}
+                    {v.overview && <p className={`mt-0.5 line-clamp-1 text-xs ${selected ? 'text-mist' : 'text-muted'}`}>{v.overview}</p>}
                     {p && !p.completed && p.positionMs > 0 && (
                       <div aria-hidden="true" className="absolute inset-x-0 bottom-0 h-0.5 bg-white/10">
                         <div className="h-full bg-accent" style={{ width: `${pct(p.positionMs, p.durationMs)}%` }} />
@@ -418,6 +419,7 @@ function TitleSkeleton() {
   const SKEL = 'bg-white/[0.06]'
   return (
     <div>
+      <h2 id="title-dialog-name" className="sr-only">Loading title details</h2>
       <span className="sr-only" role="status">Loading</span>
       <div aria-hidden="true" className={`h-64 ${SKEL}`} />
       <div aria-hidden="true" className="space-y-5 px-6 pb-6 pt-2">

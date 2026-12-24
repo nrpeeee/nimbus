@@ -8,6 +8,7 @@ import { api, isAppError } from '../services/api'
 import type { ProfileView, ProfilesView } from '../services/types'
 import { useAppEvents, useToast } from './state'
 import { Lock } from 'lucide-react'
+import { useFocusTrap } from '../components/a11y'
 import { NimbusLogo } from '../components/NimbusLogo'
 import { BTN_GLASS_SM, BTN_PRIMARY_SM } from '../components/glass'
 
@@ -96,6 +97,8 @@ function PinPad({ profile, onDone, onCancel }: { profile: ProfileView; onDone: (
 function ProfilePicker({ view, onChosen, onCancel }: { view: ProfilesView; onChosen: () => void; onCancel?: () => void }) {
   const toast = useToast()
   const [locked, setLocked] = useState<ProfileView | null>(null)
+  const pickerRef = useRef<HTMLDivElement>(null)
+  useFocusTrap(pickerRef)
   const choose = async (p: ProfileView, pin?: string) => {
     await api.selectProfile(p.id, pin ?? null)
     onChosen()
@@ -110,13 +113,18 @@ function ProfilePicker({ view, onChosen, onCancel }: { view: ProfilesView; onCho
   }
   return (
     <div
+      ref={pickerRef}
       data-overlay
       role="dialog"
+      aria-modal="true"
       aria-label="Who's watching?"
       onKeyDown={(e) => {
-        // The app is still mounted underneath: its Tab trap, Escape and search shortcut mustn't see these.
-        if (e.key === 'Tab' || e.key === 'Escape' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k')) e.stopPropagation()
-        if (e.key === 'Escape' && !locked) onCancel?.()
+        // The app is still mounted underneath: its Escape and search shortcut mustn't see these.
+        if (e.key === 'Escape' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k')) e.stopPropagation()
+        if (e.key === 'Escape' && !locked) {
+          e.preventDefault()
+          onCancel?.()
+        }
       }}
       className="fixed inset-0 z-[70] flex flex-col items-center justify-center overflow-y-auto bg-canvas p-8 animate-fade"
     >

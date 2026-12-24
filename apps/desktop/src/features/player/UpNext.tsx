@@ -96,11 +96,22 @@ export function UpNext({ view, suspended = false, className = '' }: { view: Play
   return (
     <div
       role="dialog"
+      aria-modal="false"
       aria-label="Up next"
       onClick={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          e.stopPropagation()
+          setDismissedFor(currentVideo)
+        }
+      }}
       className={`w-80 overflow-hidden rounded-xl p-4 nimbus-glass-elevated animate-rise ${className}`}
     >
+      <span className="sr-only" role="status" aria-live="polite">
+        Up next: {label ? `${label} ` : ''}{next.title}
+      </span>
       <div className="text-xs text-muted">Up next{s.state === 'paused' ? '' : ` in ${Math.max(0, left)}s`}</div>
       <div className="mt-1 truncate text-sm font-medium text-pearl">
         {label ? `${label} · ` : ''}

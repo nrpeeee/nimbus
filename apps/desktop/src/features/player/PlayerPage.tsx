@@ -38,6 +38,7 @@ export function PlayerPage() {
   if (!view || !np || !s)
     return (
       <div>
+        <h1 className="sr-only">Player</h1>
         <Empty title="Nothing is playing" action={<Link className={BTN_PRIMARY} to="/">Browse</Link>}>
           Pick something from your library or a catalog. Video opens in its own player window and you can control it from here.
         </Empty>
