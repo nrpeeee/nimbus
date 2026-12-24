@@ -16,6 +16,7 @@ pub mod discord;
 mod error;
 pub mod health;
 mod playback;
+mod prefetch;
 mod presence;
 mod profiles;
 mod providers;
@@ -109,7 +110,9 @@ pub struct AppCore {
     pub(crate) pin_guard: Mutex<profiles::PinGuard>,
     pub(crate) policy: SharedPolicy,
     pub(crate) http: SafeHttpClient,
-    pub(crate) providers: RwLock<Vec<Installed>>,
+    pub(crate) artwork: Arc<artwork::ArtworkStore>,
+    pub(crate) prefetch: Arc<prefetch::Prefetcher>,
+    pub(crate) providers: Arc<RwLock<Vec<Installed>>>,
     /// Extra profiles' databases opened so far, so each is opened (and migrated) once.
     pub(crate) profile_stores: profiles::ProfileStores,
     /// Home catalogs being fetched behind what is on screen.
@@ -152,7 +155,7 @@ pub struct AppCore {
     pub(crate) online: tokio::sync::watch::Sender<bool>,
     /// Counts the network changes, so watching for the effects of one ends when the next one comes.
     pub(crate) network_changes: std::sync::atomic::AtomicU64,
-    pub(crate) details: Mutex<cache::Lru<MediaId, MediaDetails>>,
+    pub(crate) details: Arc<Mutex<cache::Lru<MediaId, MediaDetails>>>,
     pub(crate) now_playing: Mutex<Option<NowPlaying>>,
     /// Settings → Subtitles → remember the delay per language (mirrors the saved setting).
     pub(crate) remember_sub_delay: std::sync::atomic::AtomicBool,
@@ -209,7 +212,9 @@ impl AppCore {
             pin_guard: Mutex::new(profiles::PinGuard::default()),
             policy,
             http,
-            providers: RwLock::new(Vec::new()),
+            artwork: Arc::new(artwork::ArtworkStore::default()),
+            prefetch: Arc::new(prefetch::Prefetcher::default()),
+            providers: Arc::new(RwLock::new(Vec::new())),
             profile_stores: Default::default(),
             home_fetches: Default::default(),
             player,
@@ -233,7 +238,7 @@ impl AppCore {
             trouble: Mutex::new(Trouble::idle()),
             auto_switch: Mutex::new(AutoSwitch::default()),
             speed: Mutex::new(SpeedTracker::default()),
-            details: Mutex::new(cache::Lru::new(catalog::REMEMBERED_DETAILS)),
+            details: Arc::new(Mutex::new(cache::Lru::new(catalog::REMEMBERED_DETAILS))),
             now_playing: Mutex::new(None),
             remember_sub_delay: std::sync::atomic::AtomicBool::new(remember_delay),
             sub_delay_lang: Mutex::new(None),
