@@ -13,7 +13,7 @@ Last updated Dec 24, 2026.
 | Android phone | A first version, tried on the emulator only. Background audio, notification controls and network-change handling are newer and haven't run on a device or emulator. |
 | Testing | CI runs on GitHub: formatting, Clippy, the Rust and frontend tests, `cargo audit`, an Android job and desktop bundles for Windows and Linux (x64 and ARM64). All passed for 0.4.1. The Android screenshot tests now also run on Windows. |
 | Publisher identity | Not decided yet: the Windows signing name, app identifier, and Android package and key. |
-| Signing | The release workflow built, signed (updater signatures) and published 0.4.1 on Dec 21, 2026. There's no Windows code signing or Android release key yet. |
+| Signing | The release workflow built, signed (updater signatures) and published 0.4.1 on Dec 21, 2026. There's no Windows code signing yet. Android release builds are signed locally with the project's own key since 0.4.3. |
 
 ## Windows
 
@@ -22,11 +22,10 @@ Last updated Dec 24, 2026.
 **Built and unit-tested, but not yet tried on the PC:**
 - Next and Previous media keys
 - the warning shown when Windows HDR is off or the display can't do HDR
-- VobSub subtitle pairs in "Add subtitle file…"
 - the button for correcting where a title was left
 
 **Still open:**
-- Dolby Vision profile 5 (no HDR10 base layer) hasn't been tried.
+- Experimental: VobSub subtitle pairs, and Dolby Vision profile 5 (no HDR10 base layer) with HDR on. Both were used on a real PC and reported working, from memory rather than a recorded test.
 - Updating with a wrong signing key hasn't been tried.
 - The ARM64 build is experimental: it has never run on an ARM PC.
 
@@ -76,7 +75,7 @@ A bug worth knowing about, since it comes up on any GTK app: GTK sets a non-C nu
 
 ## Android TV
 
-**Working:** a Leanback launcher entry and banner, and the native core, debug APK and release APK build on Windows. The release APK passes `scripts/verify-apk.sh` with the debug key. The unit and screenshot tests pass against a host build of the Rust core, and skip themselves without one.
+**Working:** a Leanback launcher entry and banner, and the native core, debug APK and release APK build on Windows. The release APK passes `scripts/verify-apk.sh` with the release key. The unit and screenshot tests pass against a host build of the Rust core, and skip themselves without one.
 
 **Real hardware:**
 - *Amazon Fire TV (Android 9, armeabi-v7a, 1080p), Nov 2, 2026:* build 24 installed and launched, and D-pad navigation to Extensions works.

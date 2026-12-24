@@ -34,7 +34,7 @@ Last reviewed Dec 24, 2026. Version 0.4.2 is the latest release, and the items m
 | Advanced playback settings | Decoder, renderer, graphics API, tone mapping, deinterlacing and picture quality are all there (Settings → Advanced → Video). Frame-rate matching isn't, and can't work while mpv draws inside the app window. |
 | Watch history | "Count as watched at" (70 to 100 percent, synced) works in the UI. The button to correct where a title was left hasn't been individually confirmed. Trailers can't play, since YouTube sources aren't supported. |
 | Search | It searches providers at the same time and removes duplicates by id. It can't merge across id systems. |
-| VobSub subtitles | `.idx` and `.sub` pairs work on the desktop (up to 32 MB for the `.sub`), with tests but not yet a real file. Not on Android TV, and picture subtitles ignore the font and color settings. |
+| VobSub subtitles | `.idx` and `.sub` pairs work on the desktop (up to 32 MB for the `.sub`), with tests. Experimental: used on Windows and reported working, but not formally rechecked for 0.4.3. Not on Android TV, and picture subtitles ignore the font and color settings. |
 | Preloading | "Up next" prepares the following episode. There's no background prefetch of metadata or artwork beyond the cache. |
 | Accessibility | The desktop pages were checked with a script on Dec 24, 2026: every control has a name, text has at least 4.5:1 contrast (7:1 in high contrast), and there's one main heading per page. The phone player's symbol buttons and seek bar now speak. Still open: the desktop player and dialogs weren't part of that check, and nobody has gone through any of it with a real screen reader. |
 | Windows media controls | Play, pause, Stop and headphone buttons work. Next and Previous are written but not yet tried on a PC. |
@@ -48,10 +48,10 @@ Last reviewed Dec 24, 2026. Version 0.4.2 is the latest release, and the items m
 
 1. **More Linux combinations.** One tester is happy with it. Still worth trying: each package format on Debian or Ubuntu, Fedora and Arch; GNOME and KDE, Wayland and X11, AMD and Intel; HiDPI and fullscreen; and `makepkg -si` once. `NIMBUS_SEPARATE_PLAYER_WINDOW=1` is the escape hatch if the picture looks wrong.
 2. **Android on real devices.** Install the release APK on a phone and a TV. On the phone, try background audio (screen off, the notification buttons, the next episode, swiping the app away), a switch from Wi-Fi to mobile data, and TalkBack. On the TV, try "See all", refresh, recent searches and the profile screens.
-3. **Try the code-only desktop features** on a real PC: Next and Previous media keys, the HDR-off warning, VobSub with a real file, position correction, and Dolby Vision profile 5.
+3. **Try the code-only desktop features** on a real PC: Next and Previous media keys, the HDR-off warning and position correction. VobSub and Dolby Vision profile 5 are reported working and stay experimental until someone rechecks them with known files.
 4. **Try the Flatpak on a real Linux PC,** ideally Ubuntu 22.04 or Mint 21, and have CI build it for releases.
 5. **A screen-reader pass** over the desktop app and the phone app before a public release.
-6. **An Android release key,** so CI can publish the APK. It has to come from the owner, and losing it means users can't upgrade.
+6. **Publish the APK from CI.** The release key exists and signs local builds; CI doesn't have it yet, so the APK is uploaded by hand.
 
 ## Deferred or not planned
 
