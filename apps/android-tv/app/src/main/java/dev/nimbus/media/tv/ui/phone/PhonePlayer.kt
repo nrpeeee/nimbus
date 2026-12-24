@@ -7,6 +7,8 @@ import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.view.View
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -68,6 +70,7 @@ import dev.nimbus.media.tv.core.Track
 import dev.nimbus.media.tv.player.ExoNativePlayer
 import dev.nimbus.media.tv.player.MpvNativePlayer
 import dev.nimbus.media.tv.player.TvPlayer
+import dev.nimbus.media.tv.player.importPickedSubtitles
 import dev.nimbus.media.tv.ui.LocalNav
 import dev.nimbus.media.tv.ui.PlayStart
 import dev.nimbus.media.tv.ui.PlaybackEvents
@@ -120,6 +123,18 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
     var panel by remember { mutableStateOf(false) }
     var tracks by remember { mutableStateOf<List<Track>>(emptyList()) }
     var dragging by remember { mutableStateOf<Float?>(null) }
+    val subtitlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        appScope.launch {
+            importPickedSubtitles(context, core, uris)
+                .onSuccess { msg ->
+                    nav.toast(msg)
+                    delay(300)
+                    attempt { core.playerState().snapshot.tracks }.onSuccess { tracks = it }
+                }
+                .onFailure { nav.toast(it.userMessage(), true) }
+        }
+    }
     val nextStart = remember { PlayStart(appScope) { core.stop() } }
     val startingNext = nextStart.pending != null
     DisposableEffect(Unit) { onDispose { nextStart.leave() } }
@@ -390,6 +405,15 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
                     val subs = tracks.filter { it.kind == "subtitle" }
                     PButton(if (subs.none { it.selected }) "Off  ✓" else "Off", { pick("player_subtitle", null) }, Modifier.fillMaxWidth(), primary = subs.none { it.selected })
                     subs.forEach { t -> PButton(trackLabel(t), { pick("player_subtitle", t.id) }, Modifier.fillMaxWidth(), primary = t.selected) }
+                    PButton(
+                        "Add subtitle file…",
+                        {
+                            runCatching { subtitlePicker.launch(arrayOf("*/*")) }
+                                .onFailure { nav.toast("No file picker is available on this device", true) }
+                        },
+                        Modifier.fillMaxWidth(),
+                    )
+                    Text("SRT, ASS, SSA, VTT, or a VobSub .idx + .sub pair", color = c.muted, style = MaterialTheme.typography.bodySmall)
                     Text("Subtitle timing", style = MaterialTheme.typography.titleMedium, color = c.accent, modifier = Modifier.padding(top = 10.dp))
                     val subDelay by mpv.subDelayMs.collectAsStateWithLifecycle()
                     Text("%+.1f s".format(java.util.Locale.ROOT, subDelay / 1000.0), color = c.text2, style = MaterialTheme.typography.bodyMedium)

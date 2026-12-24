@@ -184,7 +184,14 @@ class MpvNativePlayer(context: Context) : TvPlayer {
             // Local files only: sub-add would also accept a URL.
             val file = java.io.File(path)
             if (!file.isFile) return@post
-            runCatching { mpv?.command(arrayOf("sub-add", file.absolutePath, "select", file.name)) }
+            // A VobSub .idx needs its sibling .sub picture file next to it.
+            if (file.extension.equals("idx", ignoreCase = true) && !java.io.File(file.parentFile, "${file.nameWithoutExtension}.sub").isFile) {
+                Log.w(TAG, "VobSub .sub missing for ${file.name}")
+                return@post
+            }
+            val title = displaySubtitleTitle(file.name)
+            runCatching { mpv?.command(arrayOf("sub-add", file.absolutePath, "select", title)) }
+                .onFailure { Log.w(TAG, "subtitle file not added: ${file.name}") }
         }
     }
 
