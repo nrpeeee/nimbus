@@ -32,7 +32,7 @@ Options:
   --release-tag <tag>   GitHub release tag or 'latest' (default: latest).
   --version <version>   Override ISO version label (default: from .deb or version.json).
   --out-dir <dir>       Output directory for the .iso and .sha256 (default: dist/nimbus-os).
-  --work-dir <dir>      Working directory for live-build (default: temporary directory).
+  --work-dir <dir>      Working directory for live-build (default: /var/tmp/nimbus-os-build.XXXXXX).
   --mirror <url>        Debian bookworm mirror (default: https://deb.debian.org/debian).
   --dry-run             Validate scripts, overlay, package lists, and stage config without running lb build.
   -h, --help            Show this help text.
@@ -195,7 +195,9 @@ validate_source_tree
 
 CREATED_TMP=0
 if [[ -z "$WORK_DIR" ]]; then
-    WORK_DIR="$(mktemp -d -t nimbus-os-build.XXXXXX)"
+    # Use /var/tmp instead of /tmp: /tmp on WSL2 and many Linux setups is mounted nodev or size-limited,
+    # which breaks /dev/null creation and gpgv inside the debootstrap/live-build chroot.
+    WORK_DIR="$(mktemp -d /var/tmp/nimbus-os-build.XXXXXX)"
     CREATED_TMP=1
 else
     mkdir -p "$WORK_DIR"
@@ -252,6 +254,11 @@ menuentry "Install Nimbus OS ${VERSION} to Internal Disk" {
 }
 EOF
 
+DEBOOTSTRAP_OPTS="--include=gpgv,debian-archive-keyring"
+if [[ -f /usr/share/keyrings/debian-archive-keyring.gpg ]]; then
+    DEBOOTSTRAP_OPTS="${DEBOOTSTRAP_OPTS} --keyring /usr/share/keyrings/debian-archive-keyring.gpg"
+fi
+
 LB_CONFIG_ARGS=(
     --mode debian
     --distribution bookworm
@@ -260,6 +267,7 @@ LB_CONFIG_ARGS=(
     --mirror-bootstrap "$MIRROR"
     --mirror-chroot "$MIRROR"
     --mirror-binary "$MIRROR"
+    --debootstrap-options "$DEBOOTSTRAP_OPTS"
     --debian-installer none
     --bootloaders "grub-pc,grub-efi"
     --binary-images iso-hybrid
