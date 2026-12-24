@@ -12,7 +12,7 @@ Notable changes per release. Dates are when the tag was created. Versions follow
 - Android TV: "See all" at the end of each Home row, and Refresh for extensions.
 - Android phone: background audio with notification and lock-screen controls (off by default), extension health and Refresh.
 - Android: headset and remote media buttons work through a media session. A video waits while the device is offline and reconnects when the network changes.
-- Linux: Flatpak packaging with its own libmpv, for distributions whose libmpv is too old.
+- The Android app (phone and TV) and an x64 Flatpak are on the release page. The Flatpak has its own libmpv, for distributions whose libmpv is too old.
 
 ### Fixed
 - Linux: the window stayed black on X11 without a usable graphics card (virtual machines, WSL).

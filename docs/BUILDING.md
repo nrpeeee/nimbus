@@ -266,7 +266,7 @@ Nimbus can check for and install its own updates (Settings → About → Check f
   | Windows portable zip | Says to download the new zip and replace the folder (the `data` folder is kept) |
   | Linux AppImage | Install and restart (the only Linux format Tauri's updater can replace) |
   | Linux deb / rpm / Arch | Says to install the new package or use the package manager |
-  | Flatpak | Says to run `flatpak update` |
+  | Flatpak | Says to install the new `.flatpak` from the release page |
 
   The core also has an `update_check` command (`crates/application/src/updates.rs`, `{"manifestUrl": ...}`) that compares a manifest's version with the running build; the Android TV app will use it with an Android manifest (version, `url`, `sha256`) published next to `latest.json`. That manifest and the TV install flow are not built yet.
 - **Windows** installs with `installMode: passive` (a progress window, no questions) and then restarts the app.

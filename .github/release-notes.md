@@ -1,26 +1,30 @@
-This is an early release. Windows is the most tested platform. The Linux packages are built and smoke-tested automatically in CI and used by a tester. The ARM64 builds are experimental: nobody has run them yet, so reports are welcome. The Android app isn't on Releases yet.
+This is an early release. Windows is the most tested platform. The Linux packages are built and smoke-tested automatically in CI and used by a tester. The ARM64 builds are experimental: nobody has run them yet, so reports are welcome. The Android app and the Flatpak are here for the first time, so expect rough edges and please report them.
 
 ### What's new in 0.4.3
 
 - **Linux:** fixes a black window on X11 without a usable graphics card (virtual machines, WSL).
+- **Android app:** one APK for phones and Android TV. On a phone, audio can keep playing in the background with notification controls (off by default).
+- **Flatpak:** for Linux distributions whose own libmpv is too old, such as Ubuntu 22.04 and Mint 21.
 - **Search:** your recent searches, kept on your device.
 - **Sources:** prefer Atmos, surround or stereo sound.
 - **Accessibility:** a high-contrast mode.
 - **Extensions:** see whether each one is on your local network, encrypted or not encrypted.
 
-The full list, with the Android changes, is in [CHANGELOG.md](https://github.com/nrpeeee/nimbus/blob/main/CHANGELOG.md).
+The full list is in [CHANGELOG.md](https://github.com/nrpeeee/nimbus/blob/main/CHANGELOG.md).
 
 ### Which file do I download?
 
-| Your computer | Download |
+| Your device | Download |
 |---|---|
 | **Windows 10/11** (almost every PC) | the file ending in **`x64-setup.exe`** (installer) |
 | Windows, without installing | the **`portable`** zip for x64: unzip anywhere and run `Nimbus.exe` |
 | Windows on ARM (Snapdragon laptops) | the file ending in **`arm64-setup.exe`**, or the arm64 portable zip |
 | **Ubuntu 23.04+, Debian 12+, Mint 22+** | the **`.deb`** (`amd64` for most PCs, `arm64` for ARM) |
 | **Fedora, openSUSE** | the **`.rpm`** |
+| **Ubuntu 22.04, Mint 21**, or any x64 Linux with Flatpak | the file ending in **`.flatpak`** (x64 only) |
 | Other Linux | the **`.AppImage`**: install libmpv first (`libmpv2`, `mpv-libs` or `mpv`) |
 | Arch, Manjaro | build it with `packaging/arch/PKGBUILD` |
+| **Android phone, Android TV** (Android 7 or later) | the file ending in **`android.apk`** |
 
 You can ignore the `.sig` files and `latest.json`. They're only used by the built-in updater.
 
@@ -28,9 +32,11 @@ You can ignore the `.sig` files and `latest.json`. They're only used by the buil
 
 - **Windows says "Windows protected your PC"?** The installer isn't code-signed yet, so click **More info → Run anyway**.
 - **Add an extension** under **Extensions**: paste a Stremio add-on or Nimbus provider manifest URL. Cinemeta (metadata only) is offered there as a starting point. Nimbus doesn't come with any content of its own.
-- **Updates:** Settings → About → Check for updates. Updates are signed, and Nimbus only installs ones signed with the project's key.
-- **Ubuntu 22.04 / Mint 21:** their libmpv is too old for Nimbus, so the `.deb` won't install there. You can build a Flatpak yourself with `packaging/flatpak/build.sh`.
+- **Updates on Windows:** Settings → About → Check for updates. Updates are signed, and Nimbus only installs ones signed with the project's key.
+- **Flatpak:** run `flatpak install --user ./Nimbus-*.flatpak` in the folder you downloaded it to. It gets the GNOME runtime from Flathub the first time. Ubuntu 22.04 and Mint 21 need this one, because their libmpv is too old for the `.deb`.
+- **Android:** open the APK on the device and allow installs from that app when asked. If you have an older test build of Nimbus, uninstall it first, which deletes its data on that device.
+- **The Flatpak and the Android app don't update themselves.** Download the new file from this page and install it over the old one.
 
 ### Licenses
 
-Nimbus is GPL-3.0-or-later. `THIRD_PARTY_LICENSES.md` (below) lists every bundled library and its license. The Windows downloads include libmpv (mpv 0.42.0, commit 3138fc8eea); the source of it and the libraries inside it is in the [`deps-libmpv`](https://github.com/nrpeeee/nimbus/releases/tag/deps-libmpv) release.
+Nimbus is GPL-3.0-or-later. `THIRD_PARTY_LICENSES.md` (below) lists every bundled library and its license. The Windows downloads include libmpv (mpv 0.42.0, commit 3138fc8eea); the source of it and the libraries inside it is in the [`deps-libmpv`](https://github.com/nrpeeee/nimbus/releases/tag/deps-libmpv) release. The Flatpak and the Android app include their own libmpv; [THIRD_PARTY_NOTICES.md](https://github.com/nrpeeee/nimbus/blob/main/THIRD_PARTY_NOTICES.md) links to the source of each part.

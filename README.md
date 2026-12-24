@@ -71,7 +71,7 @@ Desktop builds are 64-bit only.
 | Platform | CPUs | Packages | State |
 |---|---|---|---|
 | Windows 10/11 | x64, ARM64 | installer (NSIS), portable zip | The x64 installer and portable zip have been tried on real hardware. ARM64 is experimental: it builds in CI but nobody has run it. |
-| Linux (glibc) | x64, ARM64 | `.deb`, `.rpm`, `.AppImage`, Arch PKGBUILD; Flatpak (build it yourself for now) | x64 works: a tester reports it runs like the Windows app, and it installs, plays and uses hardware decoding on Ubuntu (WSL2). ARM64 is experimental: it builds in CI but nobody has run it. |
+| Linux (glibc) | x64, ARM64 | `.deb`, `.rpm`, `.AppImage`, Arch PKGBUILD; Flatpak (x64) | x64 works: a tester reports it runs like the Windows app, and it installs, plays and uses hardware decoding on Ubuntu (WSL2). ARM64 is experimental: it builds in CI but nobody has run it. |
 | Android TV | arm64-v8a, armeabi-v7a (many TVs are still 32-bit) | APK | Builds, passes the JVM tests and runs on the Android Studio TV emulator. Build 24 was reinstalled on a TCL Android 12 TV on Nov 3, 2026 and checked for Discover with live AIOMetadata catalogs, the Home editor, Library tabs and filters, the backup screen, D-pad navigation in Extensions, and MediaCodec playback. |
 | Android phone | arm64-v8a, armeabi-v7a | APK (same app as TV) | A first version with touch screens for Home, Search, Library, Details, Sources, Extensions and Settings, plus a touch player. Emulator only. |
 

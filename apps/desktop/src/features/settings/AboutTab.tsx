@@ -19,7 +19,7 @@ function shortPath(path: string): string {
 function manualUpdateHint(kind: string | undefined): string {
   switch (kind) {
     case 'flatpak':
-      return 'Update it with “flatpak update”.'
+      return 'Download the new .flatpak from the release page and install it over this one.'
     case 'package':
       return 'Install the new .deb or .rpm from the release page, or update through your package manager.'
     case 'portable':

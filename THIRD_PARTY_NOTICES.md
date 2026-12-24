@@ -24,18 +24,32 @@ The DLL is statically linked with FFmpeg, x264, x265, Rubber Band, libass, libpl
 
 **Source code:** [`libmpv-windows-20261105-sources.tar`](https://github.com/nrpeeee/nimbus/releases/download/deps-libmpv/libmpv-windows-20261105-sources.tar) (660 MB) has the source of all 87 libraries, the build recipes and their patches. [`libmpv-windows-20261105-SOURCES.md`](https://github.com/nrpeeee/nimbus/releases/download/deps-libmpv/libmpv-windows-20261105-SOURCES.md) lists each version, how it was found, and its checksum. They are kept with copies of both archives in this repository's [`deps-libmpv` release](https://github.com/nrpeeee/nimbus/releases/tag/deps-libmpv).
 
+### Flatpak (x64)
+
+The Flatpak contains the Nimbus program from the `.deb`, plus these libraries, built without changes from the sources below. The build recipe is [`packaging/flatpak/dev.nimbus.media.yaml`](https://github.com/nrpeeee/nimbus/blob/main/packaging/flatpak/dev.nimbus.media.yaml).
+
+| Library | License | Source |
+|---|---|---|
+| mpv 0.42.0 (`libmpv`) | GPL-2.0-or-later | commit [`b0841e8c4d`](https://github.com/mpv-player/mpv/tree/b0841e8c4d156b8403dc1876c4cbd9011eb583f3) ([archive](https://github.com/mpv-player/mpv/archive/b0841e8c4d156b8403dc1876c4cbd9011eb583f3.tar.gz)) |
+| libplacebo 7.387.0 | LGPL-2.1-or-later | commit [`275f7dea27`](https://code.videolan.org/videolan/libplacebo/-/tree/275f7dea27924cdd34ab2e6c20e448b6bc4fab65), with its submodules |
+| libass 0.17.5 | ISC | commit [`4a05d8127f`](https://github.com/libass/libass/tree/4a05d8127f525943ebf45fdc6497c9e665947f0d) |
+| uchardet 0.0.8 | MPL-1.1, GPL-2.0-or-later or LGPL-2.1-or-later | [uchardet-0.0.8.tar.xz](https://www.freedesktop.org/software/uchardet/releases/uchardet-0.0.8.tar.xz) |
+| libXpresent 1.0.2 | MIT | [libXpresent-1.0.2.tar.xz](https://www.x.org/releases/individual/lib/libXpresent-1.0.2.tar.xz) |
+
+FFmpeg, WebKitGTK and GTK aren't in the Flatpak. They come from the GNOME runtime, which Flatpak installs from Flathub.
+
 ### Typefaces (desktop app)
 
 The desktop UI bundles two typefaces as WOFF2 files in `apps/desktop/public/fonts/`: [Plus Jakarta Sans](https://github.com/tokotype/PlusJakartaSans) (text and headings) and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) (numbers and codes), each by its project authors. Both are licensed under the SIL Open Font License 1.1; the license text ships next to the fonts as `OFL.txt`.
 
-### Android app (TV and phone, not yet released)
+### Android app (TV and phone)
 
-- libmpv for Android: [jarnedemeulemeester/libmpv-android](https://github.com/jarnedemeulemeester/libmpv-android) `v1.0.0` (`libmpv-1.0.0.aar` from Maven Central, SHA-256 `df146592480fc8418415a06b1f1a1d6318b0088e21f52254b0e9a82b61ca8fa2`), which contains mpv 0.41.0, FFmpeg and their dependencies. Its wrapper is MIT; FFmpeg is built with `--enable-gpl --enable-version3`, so the library as a whole is GPL-3.0-or-later. The versions and download addresses of every part are in `buildscripts/include/` of that repository.
+- libmpv for Android: [jarnedemeulemeester/libmpv-android](https://github.com/jarnedemeulemeester/libmpv-android) `v1.0.0` (`libmpv-1.0.0.aar` from Maven Central, SHA-256 `df146592480fc8418415a06b1f1a1d6318b0088e21f52254b0e9a82b61ca8fa2`), which contains mpv 0.41.0, FFmpeg and their dependencies. Its wrapper is MIT; FFmpeg is built with `--enable-gpl --enable-version3`, so the library as a whole is GPL-3.0-or-later. **Source code:** the [v1.0.0 source](https://github.com/jarnedemeulemeester/libmpv-android/tree/v1.0.0), where [`buildscripts/include/`](https://github.com/jarnedemeulemeester/libmpv-android/tree/v1.0.0/buildscripts/include) names the version and download address of every part, including [mpv 0.41.0](https://github.com/mpv-player/mpv/tree/v0.41.0) and [FFmpeg 8.1](https://github.com/FFmpeg/FFmpeg/tree/n8.1).
 - AndroidX, Jetpack Compose and Media3: Apache-2.0.
 
 ## Loaded from the system, not shipped
 
-- **Linux:** libmpv (`libmpv2` / `libmpv.so.2`), WebKitGTK and GTK come from your distribution's packages.
+- **Linux (except the Flatpak):** libmpv (`libmpv2` / `libmpv.so.2`), WebKitGTK and GTK come from your distribution's packages.
 - **Windows:** WebView2 is part of Windows (or installed by the Nimbus installer if missing).
 
 ## Compiled into Nimbus
