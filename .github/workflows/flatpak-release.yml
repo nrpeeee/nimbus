@@ -32,7 +32,9 @@ jobs:
       - name: Install flatpak-builder
         run: |
           sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends flatpak flatpak-builder elfutils xvfb xauth
+          # librsvg2-common lets appstreamcli, which flatpak-builder runs, read the SVG icon.
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            flatpak flatpak-builder elfutils librsvg2-common xvfb xauth
           # Ubuntu 24.04 stops unprivileged programs from making user namespaces, which Flatpak's sandbox needs.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: The .deb from this release
