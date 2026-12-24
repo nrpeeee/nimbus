@@ -24,6 +24,15 @@ The DLL is statically linked with FFmpeg, x264, x265, Rubber Band, libass, libpl
 
 **Source code:** [`libmpv-windows-20261105-sources.tar`](https://github.com/nrpeeee/nimbus/releases/download/deps-libmpv/libmpv-windows-20261105-sources.tar) (660 MB) has the source of all 87 libraries, the build recipes and their patches. [`libmpv-windows-20261105-SOURCES.md`](https://github.com/nrpeeee/nimbus/releases/download/deps-libmpv/libmpv-windows-20261105-SOURCES.md) lists each version, how it was found, and its checksum. They are kept with copies of both archives in this repository's [`deps-libmpv` release](https://github.com/nrpeeee/nimbus/releases/tag/deps-libmpv).
 
+### libmpv (macOS Apple Silicon .dmg)
+
+`Nimbus.app/Contents/Frameworks/` bundles `libmpv.2.dylib` and its transitive Homebrew dynamic libraries (including FFmpeg, libplacebo, libass, MoltenVK, Vulkan loader, FreeType, HarfBuzz, FriBidi, dav1d, x264, x265, uchardet, Rubber Band, LuaJIT, and their dependencies) with `@executable_path/../Frameworks/` install names so the `.dmg` runs standalone without Homebrew installed.
+
+mpv is licensed under GPL-2.0-or-later and Homebrew's FFmpeg bottle is built with `--enable-gpl --enable-version3` (without `--enable-nonfree`), so the bundled playback library closure as a whole is GPL-3.0-or-later, matching Nimbus.
+
+- **Homebrew formulas:** [`mpv`](https://github.com/Homebrew/homebrew-core/blob/HEAD/Formula/m/mpv.rb) and [`ffmpeg`](https://github.com/Homebrew/homebrew-core/blob/HEAD/Formula/f/ffmpeg.rb) in `Homebrew/homebrew-core`
+- **Upstream sources:** [mpv](https://github.com/mpv-player/mpv) and [FFmpeg](https://ffmpeg.org/download.html)
+
 ### Flatpak (x64)
 
 The Flatpak contains the Nimbus program from the `.deb`, plus these libraries, built without changes from the sources below. The build recipe is [`packaging/flatpak/dev.nimbus.media.yaml`](https://github.com/nrpeeee/nimbus/blob/main/packaging/flatpak/dev.nimbus.media.yaml).
@@ -51,6 +60,7 @@ The desktop UI bundles two typefaces as WOFF2 files in `apps/desktop/public/font
 
 - **Linux (except the Flatpak):** libmpv (`libmpv2` / `libmpv.so.2`), WebKitGTK and GTK come from your distribution's packages.
 - **Windows:** WebView2 is part of Windows (or installed by the Nimbus installer if missing).
+- **macOS:** WebKit (`WKWebView`) and system Cocoa/Metal/OpenGL frameworks are part of macOS.
 
 ## Compiled into Nimbus
 

@@ -2,7 +2,7 @@
 
 What's done, what's partly done, and what's next. It's meant to be honest: **done** means built and tested, **partial** says what's missing, and **deferred** says why. For how well each platform has actually been tried, see [READINESS.md](READINESS.md). Items marked *(unverified on hardware)* have tests but haven't run on a real device.
 
-Last reviewed Dec 24, 2026. Version 0.4.4 is the latest release. Releases have Windows and Linux packages for x64 and ARM64, an x64 Flatpak, and a signed Android APK built and attached by CI. The Windows desktop app has been used end to end. Android TV has run on two real TVs, and a tester has used the Linux desktop app and reports it works like the Windows one. The ARM64 desktop builds are experimental: nobody has run them.
+Last reviewed Dec 24, 2026. Version 0.4.4 is the latest release. Releases have Windows and Linux packages for x64 and ARM64, an unsigned macOS Apple Silicon `.dmg`, an x64 Flatpak, and a signed Android APK built and attached by CI. The Windows desktop app has been used end to end. Android TV has run on two real TVs, and a tester has used the Linux desktop app and reports it works like the Windows one. The ARM64 desktop and macOS builds are experimental: nobody has run them.
 
 ## Done
 
@@ -42,6 +42,7 @@ Last reviewed Dec 24, 2026. Version 0.4.4 is the latest release. Releases have W
 | Android phone | Tried on the emulator and one real phone. Background audio with lock-screen and notification controls is built *(new, off by default, Settings → Background audio)*, headset buttons work through a media session, and the Discover screen (with "See all" rows), extension backup & restore, and VobSub/local subtitle loading are all built and tested. *(New screens unverified on a real phone.)* |
 | Flatpak *(new)* | `packaging/flatpak` wraps the `.deb` with its own libmpv. It builds, installs and plays the test video in the window under WSL2 (X11, software drawing). CI builds and tests it for releases. Still open: a real Linux PC with hardware decoding, and an ARM64 build. |
 | ARM64 desktop builds | Experimental. CI builds and checks Windows ARM64 and Linux ARM64, but nobody has run them and there's no ARM machine to try them on. Reports are welcome. |
+| macOS Apple Silicon (`.dmg`) | Experimental. CI builds an unsigned standalone `aarch64-apple-darwin` `.dmg` with bundled `libmpv.2.dylib`, verifies zero `/opt/homebrew` or `/usr/local` references via `otool -L`, smoke-tests startup, and attaches it to releases. Still open: testing on a real Mac, Apple Developer signing & notarization, and in-window video embedding. |
 | Linux desktop | A tester used it in December 2026 and reports it works like the Windows app. Which package, distribution and graphics card isn't written down, so the combinations in [READINESS.md](READINESS.md) are still open. |
 
 ## Next, in order

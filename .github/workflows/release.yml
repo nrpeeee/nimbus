@@ -176,6 +176,55 @@ jobs:
           $zip = ./scripts/make-portable.ps1 -Target ${{ matrix.target }}
           gh release upload $env:GITHUB_REF_NAME $zip --clobber
 
+  # Unsigned Apple Silicon .dmg with bundled libmpv.2.dylib and its transitive Homebrew dylibs.
+  # Skips Apple notarization when Apple Developer secrets are absent. Attached by the publish job.
+  macos:
+    needs: check
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+      - run: pnpm install --frozen-lockfile
+        working-directory: apps/desktop
+      - name: Install mpv and dylibbundler
+        run: |
+          ok=0
+          for attempt in 1 2 3; do
+            if brew install mpv dylibbundler; then
+              ok=1
+              break
+            fi
+            echo "brew attempt $attempt failed; retrying in 15s" >&2
+            sleep 15
+          done
+          [ "$ok" = 1 ]
+      - name: Build Nimbus.app
+        working-directory: apps/desktop
+        run: pnpm tauri build --target aarch64-apple-darwin --bundles app --config src-tauri/tauri.ci.conf.json
+      - name: Bundle libmpv into Nimbus.app
+        run: bash scripts/bundle-macos-libmpv.sh target/aarch64-apple-darwin/release/bundle/macos/Nimbus.app
+      - name: Verify macOS bundle (otool -L)
+        run: bash scripts/verify-macos-bundle.sh target/aarch64-apple-darwin/release/bundle/macos/Nimbus.app
+      - name: Package macOS .dmg
+        run: bash scripts/make-macos-dmg.sh target/aarch64-apple-darwin/release/bundle/macos/Nimbus.app target/aarch64-apple-darwin/release/bundle/dmg
+      - name: Smoke-test macOS .dmg
+        run: bash scripts/smoke-macos-dmg.sh target/aarch64-apple-darwin/release/bundle/dmg
+      - name: Upload macOS .dmg artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-aarch64-dmg
+          path: target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+
   # The x64 Flatpak, made from the .deb above and attached by the publish job.
   flatpak:
     needs: build
@@ -212,7 +261,7 @@ jobs:
         run: gh release upload "${GITHUB_REF_NAME}" THIRD_PARTY_LICENSES.md --repo "${GITHUB_REPOSITORY}" --clobber
 
   publish:
-    needs: [build, notices, android, flatpak]
+    needs: [build, macos, notices, android, flatpak]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -224,10 +273,14 @@ jobs:
         with:
           name: flatpak-x64
           path: flatpak
-      - name: Attach the Android APK and the Flatpak
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-aarch64-dmg
+          path: macos-dmg
+      - name: Attach the Android APK, Flatpak, and macOS .dmg
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${GITHUB_REF_NAME}" android-apk/*.apk flatpak/*.flatpak --repo "${GITHUB_REPOSITORY}" --clobber
+        run: gh release upload "${GITHUB_REF_NAME}" android-apk/*.apk flatpak/*.flatpak macos-dmg/*.dmg --repo "${GITHUB_REPOSITORY}" --clobber
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}

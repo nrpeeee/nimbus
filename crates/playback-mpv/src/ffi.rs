@@ -140,6 +140,10 @@ pub struct Mpv {
 
 /// Library names to try, most specific first.
 fn candidates() -> Vec<PathBuf> {
+    candidates_for(std::env::var("NIMBUS_LIBMPV").ok().as_deref(), std::env::current_exe().ok().as_deref())
+}
+
+fn candidates_for(env_override: Option<&str>, current_exe: Option<&std::path::Path>) -> Vec<PathBuf> {
     let names: &[&str] = if cfg!(windows) {
         &["libmpv-2.dll", "mpv-2.dll", "mpv-1.dll"]
     } else if cfg!(target_os = "macos") {
@@ -148,17 +152,21 @@ fn candidates() -> Vec<PathBuf> {
         &["libmpv.so.2", "libmpv.so.1", "libmpv.so"]
     };
     let mut out = Vec::new();
-    if let Ok(p) = std::env::var("NIMBUS_LIBMPV") {
-        let p = p.trim();
-        if !p.is_empty() {
-            out.push(PathBuf::from(p));
-        }
+    if let Some(p) = env_override.map(str::trim).filter(|p| !p.is_empty()) {
+        out.push(PathBuf::from(p));
     }
-    // Next to the executable (how Windows builds ship it), then (macOS, whose loader doesn't look there on its own)
-    // the usual Homebrew prefixes, then the system search path.
-    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
+    // Next to the executable (how Windows builds ship it), then inside a macOS .app bundle's
+    // `Contents/Frameworks/` directory, then the usual Homebrew prefixes on macOS, then the system search path.
+    if let Some(dir) = current_exe.and_then(|e| e.parent()) {
         for n in names {
             out.push(dir.join(n));
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(contents) = dir.parent() {
+            let frameworks = contents.join("Frameworks");
+            for n in names {
+                out.push(frameworks.join(n));
+            }
         }
     }
     #[cfg(target_os = "macos")]
@@ -188,7 +196,7 @@ impl Mpv {
         }
         // Where it looked stays in the log; the message shown in the app carries no file paths.
         tracing::warn!("libmpv not loaded: {}", errors.join("; "));
-        Err("libmpv was not found. On Windows put libmpv-2.dll next to the app; on Linux install it (Debian/Ubuntu: libmpv2, Fedora/openSUSE: mpv-libs, Arch: mpv), or set NIMBUS_LIBMPV to a libmpv.so.2."
+        Err("libmpv was not found. On Windows put libmpv-2.dll next to the app; on macOS use the standalone .dmg or install mpv via Homebrew (`brew install mpv`); on Linux install it (Debian/Ubuntu: libmpv2, Fedora/openSUSE: mpv-libs, Arch: mpv), or set NIMBUS_LIBMPV to the library path."
             .into())
     }
 
@@ -235,4 +243,28 @@ impl Mpv {
 /// failing, since they can only come from malformed input.
 pub fn cstr(s: &str) -> CString {
     CString::new(s.replace('\0', "")).expect("NULs removed")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn env_override_takes_precedence() {
+        let c = candidates_for(Some("/custom/libmpv.dylib"), Some(Path::new("/Applications/Nimbus.app/Contents/MacOS/Nimbus")));
+        assert_eq!(c.first().map(|p| p.as_path()), Some(Path::new("/custom/libmpv.dylib")));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_prefers_bundled_frameworks_before_homebrew() {
+        let exe = Path::new("/Applications/Nimbus.app/Contents/MacOS/Nimbus");
+        let c = candidates_for(None, Some(exe));
+        let fw = PathBuf::from("/Applications/Nimbus.app/Contents/Frameworks/libmpv.2.dylib");
+        let brew = PathBuf::from("/opt/homebrew/lib/libmpv.2.dylib");
+        let fw_pos = c.iter().position(|p| p == &fw).expect("Contents/Frameworks candidate missing");
+        let brew_pos = c.iter().position(|p| p == &brew).expect("Homebrew candidate missing");
+        assert!(fw_pos < brew_pos, "bundled Frameworks dylib must be checked before Homebrew");
+    }
 }
