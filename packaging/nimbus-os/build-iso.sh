@@ -145,10 +145,11 @@ validate_source_tree() {
         "etc/polkit-1/rules.d/50-nimbus-kiosk.rules"
         "etc/udev/rules.d/90-nimbus-backlight.rules"
         "etc/systemd/logind.conf.d/50-nimbus-os.conf"
-        "etc/systemd/system/getty@tty1.service.d/autologin.conf"
+        "etc/systemd/system/getty@tty1.service.d/zz-nimbus-autologin.conf"
         "etc/systemd/system/nimbus-os-update.service"
         "etc/systemd/system/nimbus-os-update.timer"
         "etc/skel/.bash_profile"
+        "lib/live/config/9990-nimbus-autologin"
         "usr/local/bin/nimbus-kiosk-session"
         "usr/local/sbin/install-nimbus-os"
         "usr/local/sbin/nimbus-os-update"
@@ -273,12 +274,12 @@ else
 fi
 
 menuentry "Start Nimbus OS @VERSION@ (Live)" {
-    linux ${live_kernel} boot=live components loglevel=3
+    linux ${live_kernel} boot=live components live-config.username=nimbus live-config.noroot loglevel=3
     initrd ${live_initrd}
 }
 
 menuentry "Install Nimbus OS @VERSION@ to Internal Disk" {
-    linux ${live_kernel} boot=live components nimbus.install=1 loglevel=3
+    linux ${live_kernel} boot=live components live-config.username=nimbus live-config.noroot nimbus.install=1 loglevel=3
     initrd ${live_initrd}
 }
 EOF
@@ -304,7 +305,7 @@ LB_CONFIG_ARGS=(
     --iso-application "Nimbus OS ${VERSION}"
     --iso-publisher "Nimbus"
     --iso-volume "NIMBUS_OS"
-    --bootappend-live "boot=live components loglevel=3"
+    --bootappend-live "boot=live components live-config.username=nimbus live-config.noroot loglevel=3"
     --apt-recommends false
     --firmware-chroot true
     --security true
@@ -371,6 +372,8 @@ if [[ "$DRY_RUN" == "1" ]]; then
         grep -q 'insmod regexp' "$cfg" || fail "Staged ${bootloader}/grub.cfg is missing 'insmod regexp'"
         grep -q '/live/vmlinuz-\*' "$cfg" || fail "Staged ${bootloader}/grub.cfg is missing /live/vmlinuz-* resolution"
         grep -q '/live/initrd\.img-\*' "$cfg" || fail "Staged ${bootloader}/grub.cfg is missing /live/initrd.img-* resolution"
+        grep -q 'live-config\.username=nimbus' "$cfg" || fail "Staged ${bootloader}/grub.cfg is missing live-config.username=nimbus"
+        grep -q 'live-config\.noroot' "$cfg" || fail "Staged ${bootloader}/grub.cfg is missing live-config.noroot"
         if grep -q 'quiet splash' "$cfg"; then
             fail "Staged ${bootloader}/grub.cfg must not hide boot errors behind 'quiet splash'"
         fi

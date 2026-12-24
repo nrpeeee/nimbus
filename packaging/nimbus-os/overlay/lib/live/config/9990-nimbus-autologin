@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# live-config hook: remove live-config's generated TTY1 autologin override
+# so Nimbus OS's zz-nimbus-autologin.conf always controls getty@tty1.
+set -euo pipefail
+
+rm -f /etc/systemd/system/getty@tty1.service.d/live-config_autologin.conf
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload 2>/dev/null || true
+fi
