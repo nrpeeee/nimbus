@@ -237,6 +237,8 @@ keyPassword=...
 
 or set `NIMBUS_KEYSTORE`, `NIMBUS_KEYSTORE_PASSWORD`, `NIMBUS_KEY_ALIAS`, `NIMBUS_KEY_PASSWORD` (handy in CI). Check the result with `scripts/verify-apk.sh <apk>`: signature, 16 KB alignment, not debuggable, all three ABIs present. Switching an installed TV from the debug-signed build to your key needs one uninstall (see OPERATIONS.md).
 
+For releases, `.github/workflows/android-release.yml` does this from four repository secrets: `ANDROID_KEYSTORE_BASE64` (the keystore file as base64), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. A `v*` tag builds the signed APK and attaches it before the release goes public; the keystore and `keystore.properties` are deleted right after the build. It fails if the APK isn't signed with the certificate named in the workflow. To test the secrets without a release, run the workflow by hand from the Actions tab.
+
 Android tests run on the JVM against a host build of the core:
 
 ```bash

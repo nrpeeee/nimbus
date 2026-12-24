@@ -1,0 +1,81 @@
+name: android-release
+
+# Builds the Android APK signed with the project's release key.
+# release.yml calls it for every v* tag and attaches the result to the release. Run by hand (Actions ->
+# android-release -> Run workflow) it only builds and checks the APK, which tests the signing secrets.
+#
+# Repository secrets (Settings -> Secrets and variables -> Actions):
+#   ANDROID_KEYSTORE_BASE64    the keystore file, base64-encoded
+#   ANDROID_KEYSTORE_PASSWORD  its password
+#   ANDROID_KEY_ALIAS          the key's alias
+#   ANDROID_KEY_PASSWORD       the key's password
+on:
+  workflow_call:
+    secrets:
+      ANDROID_KEYSTORE_BASE64: { required: true }
+      ANDROID_KEYSTORE_PASSWORD: { required: true }
+      ANDROID_KEY_ALIAS: { required: true }
+      ANDROID_KEY_PASSWORD: { required: true }
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NIMBUS_SKIP_BUMP: "1"
+  # SHA-256 of the release certificate (public: it's in every APK). An APK signed with any other key can't
+  # update an installed Nimbus, so a wrong keystore in the secrets has to fail here.
+  RELEASE_CERT_SHA256: 371e609de7700dcea5a72edc18258bc498f75a37e35e72e7c2ae3addac916ae6
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
+        with:
+          toolchain: stable
+          targets: aarch64-linux-android,armv7-linux-androideabi
+      # No build caches here, as in release.yml: this job holds the signing key.
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: cargo install cargo-ndk --locked
+      - name: Rust core for Android
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          cargo ndk -t arm64-v8a -t armeabi-v7a --platform 24 -o apps/android-tv/app/src/main/jniLibs build --locked --release -p nimbus-ffi
+      - name: libmpv for the player
+        run: bash scripts/fetch-libmpv-android.sh
+      # As late as possible, so the steps above never see the key. The keystore stays outside the checkout.
+      - name: Signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: python3 scripts/android-signing-from-env.py "$RUNNER_TEMP/nimbus-release.keystore" apps/android-tv/keystore.properties
+      - name: Build the signed APK
+        working-directory: apps/android-tv
+        run: ./gradlew --no-daemon assembleRelease
+      - name: Remove the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/nimbus-release.keystore" apps/android-tv/keystore.properties
+      - name: Check the APK
+        run: |
+          apk=apps/android-tv/app/build/outputs/apk/release/app-release.apk
+          bash scripts/verify-apk.sh "$apk" | tee "$RUNNER_TEMP/verify.txt"
+          grep -qi "certificate SHA-256 digest: $RELEASE_CERT_SHA256" "$RUNNER_TEMP/verify.txt" || {
+            echo "::error::The APK isn't signed with the Nimbus release key. Check the ANDROID_* secrets."
+            exit 1
+          }
+          version=$(python3 -c "import json;print(json.load(open('version.json'))['version'])")
+          mkdir -p dist && cp "$apk" "dist/Nimbus-$version-android.apk"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-apk
+          path: dist/*.apk
+          if-no-files-found: error
