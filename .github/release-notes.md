@@ -3,7 +3,7 @@ This is an early release. Windows is the most tested platform. The Linux package
 ### What's new in 0.4.5 (December 24, 2026)
 
 - **macOS Apple Silicon (`.dmg`):** automated unsigned `aarch64.dmg` builds with self-contained `libmpv.2.dylib` attached directly to releases.
-- **Nimbus OS & Kiosk / Appliance Mode (`NIMBUS_KIOSK=1`):** fullscreen appliance mode with Wi-Fi (`nmcli`), Bluetooth (`bluetoothctl`), display brightness, audio output/volume, power controls, caregiver/profile PIN lock, and a reproducible Debian 12 bootable `.iso` builder (`packaging/nimbus-os/`) with an internal disk installer for repurposing older laptops (see [docs/NIMBUS-OS.md](https://github.com/nrpeeee/nimbus/blob/main/docs/NIMBUS-OS.md)).
+- **Nimbus OS & Kiosk / Appliance Mode (`NIMBUS_KIOSK=1`):** an instant, zero-bloat way to turn any spare 64-bit laptop, mini-PC, or HTPC into a dedicated living-room streaming box (similar to LibreELEC/Kodi or SteamOS) — booting straight into Nimbus fullscreen with zero desktop overhead, full hardware video decoding, built-in Wi-Fi (`nmcli`), Bluetooth (`bluetoothctl`), display brightness, audio, and power controls, an optional Settings PIN lock, and a reproducible Debian 12 bootable `.iso` builder (`packaging/nimbus-os/`) with an internal disk installer (see [docs/NIMBUS-OS.md](https://github.com/nrpeeee/nimbus/blob/main/docs/NIMBUS-OS.md)).
 - **CI stability:** cached Robolectric Maven dependencies and pinned `macos-15` runners.
 
 The full list is in [CHANGELOG.md](https://github.com/nrpeeee/nimbus/blob/main/CHANGELOG.md).
@@ -20,7 +20,7 @@ The full list is in [CHANGELOG.md](https://github.com/nrpeeee/nimbus/blob/main/C
 | **Ubuntu 22.04, Mint 21**, or any x64 Linux with Flatpak | the file ending in **`.flatpak`** (x64 only) |
 | Other Linux | the **`.AppImage`**: install libmpv first (`libmpv2`, `mpv-libs` or `mpv`) |
 | Arch, Manjaro | build it with `packaging/arch/PKGBUILD` |
-| **Dedicated old laptop (Nimbus OS)** | build a bootable Debian 12 kiosk `.iso` with `packaging/nimbus-os/build-iso.sh` ([guide](https://github.com/nrpeeee/nimbus/blob/main/docs/NIMBUS-OS.md)) |
+| **Spare laptop, mini-PC, or HTPC (Nimbus OS)** | build a bootable Debian 12 streaming appliance `.iso` with `packaging/nimbus-os/build-iso.sh` ([guide](https://github.com/nrpeeee/nimbus/blob/main/docs/NIMBUS-OS.md)) |
 | **macOS (Apple Silicon — M1/M2/M3/M4)** | the file ending in **`aarch64.dmg`** (unsigned; drag `Nimbus.app` to Applications) |
 | **Android phone, Android TV** (Android 7 or later) | the file ending in **`android.apk`** |
 

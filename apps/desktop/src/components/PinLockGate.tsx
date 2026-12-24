@@ -31,7 +31,7 @@ export function PinLockGateView({
   const prompt =
     lock.mode === 'profile' && lock.profileName
       ? `Enter the PIN for ${lock.profileName} to change ${area.toLowerCase()}.`
-      : `Enter the caregiver PIN to change ${area.toLowerCase()}.`
+      : `Enter the Settings PIN to change ${area.toLowerCase()}.`
 
   return (
     <section
