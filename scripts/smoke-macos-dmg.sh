@@ -29,12 +29,13 @@ work="$(mktemp -d)"
 mnt="$work/mnt"
 mkdir -p "$mnt"
 pid=""
+mounted=0
 cleanup() {
   if [[ -n "$pid" ]]; then
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   fi
-  if mount | grep -Fq "on $mnt "; then
+  if [[ "$mounted" -eq 1 ]]; then
     hdiutil detach "$mnt" -force >/dev/null 2>&1 || true
   fi
   rm -rf "$work"
@@ -42,6 +43,7 @@ cleanup() {
 trap cleanup EXIT
 
 hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg" >/dev/null
+mounted=1
 
 [[ -d "$mnt/Nimbus.app" ]] || fail "Nimbus.app missing in $dmg"
 [[ -L "$mnt/Applications" ]] || fail "/Applications symlink missing in $dmg"
