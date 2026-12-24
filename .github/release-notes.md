@@ -1,14 +1,12 @@
-This is an early release. Windows is the most tested platform. The Linux packages are built and smoke-tested automatically in CI and used by a tester. The ARM64 builds are experimental: nobody has run them yet, so reports are welcome. The Android app and the Flatpak are here for the first time, so expect rough edges and please report them.
+This is an early release. Windows is the most tested platform. The Linux packages are built and smoke-tested automatically in CI and used by a tester. The ARM64 builds are experimental: nobody has run them yet, so reports are welcome. The Android app and x64 Flatpak are built and attached automatically by CI; expect rough edges and please report them.
 
-### What's new in 0.4.3
+### What's new in 0.4.4 (December 24, 2026)
 
-- **Linux:** fixes a black window on X11 without a usable graphics card (virtual machines, WSL).
-- **Android app:** one APK for phones and Android TV. On a phone, audio can keep playing in the background with notification controls (off by default).
-- **Flatpak:** for Linux distributions whose own libmpv is too old, such as Ubuntu 22.04 and Mint 21.
-- **Search:** your recent searches, kept on your device.
-- **Sources:** prefer Atmos, surround or stereo sound.
-- **Accessibility:** a high-contrast mode.
-- **Extensions:** see whether each one is on your local network, encrypted or not encrypted.
+- **Android phone:** new Discover screen with media type, catalog, and genre filters plus "See all" catalog rows, and an Extension backup & restore screen with clipboard copy/paste and share sheet support.
+- **Android & Android TV playback:** VobSub (`.idx`/`.sub` pairs up to 32 MB) and local subtitle file loading.
+- **Search & performance:** cross-ID search result deduplication and metadata merging (IMDb, TMDb, TVDb, Kitsu), plus bounded background metadata and artwork prefetching (`ArtworkStore` 32 MiB LRU cache).
+- **Desktop accessibility:** nested focus traps, keyboard navigation, screen-reader labels, and 4.5:1 / 7:1 WCAG contrast fixes across the video player and modal dialogs.
+- **CI & packaging:** automated signed Android APK and x64 Flatpak builds attached directly to releases.
 
 The full list is in [CHANGELOG.md](https://github.com/nrpeeee/nimbus/blob/main/CHANGELOG.md).
 

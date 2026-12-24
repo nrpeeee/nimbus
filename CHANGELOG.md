@@ -2,6 +2,19 @@
 
 Notable changes per release. Dates are when the tag was created. Versions follow [Semantic Versioning](https://semver.org/); while Nimbus is 0.x, any release may change behavior.
 
+## 0.4.4 (Dec 24, 2026)
+
+### Added
+- Android phone: new Discover screen with media type, catalog, and genre filters plus "See all" catalog rows.
+- Android phone: extension backup & restore screen with clipboard copy/paste and share sheet support.
+- Android & Android TV playback: VobSub (`.idx`/`.sub` pairs up to 32 MB) and local subtitle file loading.
+- Search: cross-ID search result deduplication and metadata merging across IMDb, TMDb, TVDb, and Kitsu.
+- Performance: bounded background metadata and artwork prefetching with an `ArtworkStore` 32 MiB LRU cache.
+- CI & packaging: automated signed Android APK and x64 Flatpak builds attached directly to releases.
+
+### Fixed
+- Desktop accessibility: nested focus traps, keyboard navigation, screen-reader labels, and 4.5:1 / 7:1 WCAG contrast fixes across the video player and modal dialogs.
+
 ## 0.4.3 (Dec 24, 2026)
 
 ### Added
