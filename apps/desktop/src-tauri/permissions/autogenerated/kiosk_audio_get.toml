@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-kiosk-audio-get"
+description = "Enables the kiosk_audio_get command without any pre-configured scope."
+commands.allow = ["kiosk_audio_get"]
+
+[[permission]]
+identifier = "deny-kiosk-audio-get"
+description = "Denies the kiosk_audio_get command without any pre-configured scope."
+commands.deny = ["kiosk_audio_get"]

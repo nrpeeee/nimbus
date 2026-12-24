@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom'
 import { isAppError } from '../../services/api'
 import type { Settings } from '../../services/types'
 import { useSettings, useToast } from '../../app/state'
+import { useKiosk } from '../../app/kiosk'
 import { Loading } from '../../components/ui'
 import { onTabKeys } from '../../components/a11y'
 import { ProfilesSection } from './ProfilesSection'
@@ -12,16 +13,18 @@ import { AudioTab } from './AudioTab'
 import { NetworkTab } from './NetworkTab'
 import { PlaybackTab } from './PlaybackTab'
 import { SubtitlesTab } from './SubtitlesTab'
+import { SystemTab } from './SystemTab'
 import { useUpdater } from './updater'
 import { UI_SCALES, getUiScale, onUiScale, setUiScale } from '../../services/uiScale'
-import { PAGE_SUB, PAGE_TITLE } from '../../components/glass'
+import { PAGE_SUB, PAGE_TITLE, TAG_ACCENT } from '../../components/glass'
 import { Switch } from '../../components/controls'
 import { Choice, Group, Row } from './rows'
 
 const SCALE_OPTIONS = UI_SCALES.map((x) => ({ v: x, label: `${Math.round(x * 100)}%` }))
 
-const TABS = [
+const BASE_TABS = [
   { id: 'general', label: 'General' },
+  { id: 'system', label: 'System' },
   { id: 'playback', label: 'Playback' },
   { id: 'subtitles', label: 'Subtitles' },
   { id: 'audio', label: 'Audio' },
@@ -29,14 +32,16 @@ const TABS = [
   { id: 'network', label: 'Sync & network' },
   { id: 'about', label: 'About' },
 ] as const
-type TabId = (typeof TABS)[number]['id']
+type TabId = (typeof BASE_TABS)[number]['id']
 
 export function SettingsPage() {
   const { settings, save } = useSettings()
+  const kiosk = useKiosk()
+  const tabs = kiosk.enabled ? BASE_TABS : BASE_TABS.filter((t) => t.id !== 'system')
   // The open section lives in the address (#/settings?tab=audio), so it survives a reload and Back.
   const [params, setParams] = useSearchParams()
   const requested = params.get('tab')
-  const tab: TabId = TABS.some((t) => t.id === requested) ? (requested as TabId) : 'general'
+  const tab: TabId = tabs.some((t) => t.id === requested) ? (requested as TabId) : 'general'
   const setTab = (id: TabId) => setParams(id === 'general' ? {} : { tab: id }, { replace: true })
   const toast = useToast()
   const [host, setHost] = useState('')
@@ -79,7 +84,7 @@ export function SettingsPage() {
       </header>
       <div className="flex items-start gap-6">
       <div role="tablist" aria-label="Settings sections" aria-orientation="vertical" onKeyDown={onTabKeys} className="sticky top-0 flex w-40 flex-none flex-col gap-0.5">
-        {TABS.map((t) => (
+        {tabs.map((t) => (
           <button
             key={t.id}
             id={`settings-tab-${t.id}`}
@@ -105,10 +110,25 @@ export function SettingsPage() {
               <Row label="High contrast" help="Brighter text, visible borders and a stronger focus outline on this device. It also turns on by itself when your system asks for more contrast.">
                 <Switch checked={settings.highContrast} onChange={(v) => update({ highContrast: v })} label="High contrast" />
               </Row>
+              <Row
+                label="Appliance mode (Kiosk)"
+                help={
+                  kiosk.fromEnv
+                    ? 'Enabled by the NIMBUS_KIOSK=1 environment variable for dedicated kiosk devices.'
+                    : 'Preview Nimbus OS appliance mode: shows the Wi-Fi and battery status badge, hides window buttons, and adds the System settings tab.'
+                }
+              >
+                {kiosk.fromEnv ? (
+                  <span className={TAG_ACCENT}>Active (NIMBUS_KIOSK=1)</span>
+                ) : (
+                  <Switch checked={kiosk.previewEnabled} onChange={kiosk.setPreviewEnabled} label="Appliance mode preview" />
+                )}
+              </Row>
             </Group>
             <ProfilesSection />
           </>
         )}
+        {tab === 'system' && kiosk.enabled && <SystemTab />}
         {tab === 'playback' && <PlaybackTab settings={settings} update={update} />}
         {tab === 'subtitles' && <SubtitlesTab settings={settings} update={update} />}
         {tab === 'audio' && <AudioTab settings={settings} update={update} />}

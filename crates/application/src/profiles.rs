@@ -513,6 +513,16 @@ impl AppCore {
         }
     }
 
+    /// Check a profile's PIN without switching profiles (used by Kiosk Settings PIN lock).
+    pub async fn verify_profile_pin(&self, id: &str, pin: &str) -> AppResult<()> {
+        let blob = self.blob().await?;
+        let rec = blob.profiles.iter().find(|p| p.id == id).cloned().ok_or_else(|| AppError::not_found("That profile doesn't exist"))?;
+        if rec.pin_hash.is_none() {
+            return Err(AppError::invalid("That profile doesn't have a PIN"));
+        }
+        self.verify_pin(&rec, Some(pin))
+    }
+
     /// Check a PIN for a profile that has one. Five wrong tries in a row lock the check for 30 seconds.
     fn verify_pin(&self, rec: &Record, pin: Option<&str>) -> AppResult<()> {
         let (Some(salt), Some(hash)) = (&rec.pin_salt, &rec.pin_hash) else { return Ok(()) };

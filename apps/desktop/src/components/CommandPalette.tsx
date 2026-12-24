@@ -7,6 +7,7 @@ import { castNow, tvPlaying } from '../features/player/cast'
 import { stopPlayback, togglePause } from '../features/player/controls'
 import { addTitles, findTitles, matchScore } from '../services/titleIndex'
 import { usePlaybackSession } from '../app/state'
+import { useKiosk } from '../app/kiosk'
 import { useProfiles } from '../app/profiles'
 import { useFocusTrap } from './a11y'
 import { Art, Spinner } from './ui'
@@ -104,6 +105,7 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
   const nav = useNavigate()
   const { nowPlaying, state: playState } = usePlaybackSession()
   const { view: profiles, openPicker } = useProfiles()
+  const kiosk = useKiosk()
   const [q, setQ] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
   // The highlighted row by id, so results arriving late don't move the highlight to a different row.
@@ -183,6 +185,16 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
     for (const [id, label, keywords] of SETTINGS_TABS) {
       list.push({ id: `set:${id}`, group: 'Settings', label: `Settings: ${label}`, icon: <Settings className={ICON} aria-hidden="true" />, keywords, run: () => go(id === 'general' ? '/settings' : `/settings?tab=${id}`) })
     }
+    if (kiosk.enabled) {
+      list.push({
+        id: 'set:system',
+        group: 'Settings',
+        label: 'Settings: System',
+        icon: <Settings className={ICON} aria-hidden="true" />,
+        keywords: 'wifi bluetooth brightness volume audio power sleep restart shutdown kiosk pin lock',
+        run: () => go('/settings?tab=system'),
+      })
+    }
     if (playing) {
       const tv = castNow()
       const paused = tv ? !tvPlaying(tv) : playState === 'paused'
@@ -206,7 +218,7 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
     list.push({ id: 'act:report', group: 'Actions', label: 'Report a problem…', icon: <AlertTriangle className={ICON} aria-hidden="true" />, keywords: 'bug diagnostics crash log', run: () => (onClose(), onReport()) })
     return list
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playing, playState, nowPlaying, profiles, hasLive])
+  }, [playing, playState, nowPlaying, profiles, hasLive, kiosk.enabled])
 
   const items: Item[] = useMemo(() => {
     const query = q.trim()

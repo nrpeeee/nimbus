@@ -1,0 +1,1489 @@
+//! Kiosk / Appliance Mode (`NIMBUS_KIOSK=1`): Linux hardware status, Wi-Fi (`nmcli`),
+//! Bluetooth (`bluetoothctl`), display brightness (`brightnessctl` / `/sys/class/backlight`),
+//! PipeWire/PulseAudio volume & sink selection (`wpctl` / `pactl`), power controls (`systemctl`),
+//! and optional caregiver/profile Settings PIN lock.
+//!
+//! All external CLI output parsers are pure functions so they are unit-tested on every platform.
+
+use crate::private_file;
+use nimbus_application::{AppCore, AppError, AppResult, ErrorCode};
+use ring::digest::{Context, SHA256};
+use ring::rand::{SecureRandom, SystemRandom};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+const LOCK_FILE: &str = "kiosk-lock.json";
+const PIN_ROUNDS: u32 = 20_000;
+const MAX_PIN_TRIES: u32 = 5;
+const PIN_LOCKOUT: Duration = Duration::from_secs(30);
+/// Minimum screen brightness percentage so non-technical users cannot accidentally blank the display.
+pub const MIN_BRIGHTNESS_PERCENT: u8 = 5;
+
+// ───────────────────────────── environment & config ─────────────────────────────
+
+/// Whether `NIMBUS_KIOSK` is enabled in the current process environment.
+pub fn is_env_enabled() -> bool {
+    parse_env_flag(std::env::var("NIMBUS_KIOSK").ok().as_deref())
+}
+
+/// Parse a boolean environment flag (`1`, `true`, `yes`, `on`, case-insensitive).
+pub fn parse_env_flag(raw: Option<&str>) -> bool {
+    let Some(v) = raw else { return false };
+    matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KioskConfig {
+    pub env_enabled: bool,
+    pub platform: &'static str,
+    pub system_controls_supported: bool,
+}
+
+pub fn kiosk_config() -> KioskConfig {
+    KioskConfig { env_enabled: is_env_enabled(), platform: std::env::consts::OS, system_controls_supported: cfg!(target_os = "linux") }
+}
+
+// ───────────────────────────── status models ─────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatteryStatus {
+    pub percent: u8,
+    pub charging: bool,
+    pub status: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkStatus {
+    pub connected: bool,
+    /// `"wifi"`, `"ethernet"`, or `"disconnected"`.
+    pub kind: String,
+    pub ssid: Option<String>,
+    pub signal: Option<u8>,
+    pub device: Option<String>,
+}
+
+impl Default for NetworkStatus {
+    fn default() -> Self {
+        Self { connected: false, kind: "disconnected".into(), ssid: None, signal: None, device: None }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WifiNetwork {
+    pub ssid: String,
+    pub signal: u8,
+    pub security: String,
+    pub in_use: bool,
+    pub saved: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BluetoothDevice {
+    pub address: String,
+    pub name: String,
+    pub paired: bool,
+    pub connected: bool,
+    pub trusted: bool,
+    pub icon: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrightnessInfo {
+    pub available: bool,
+    pub percent: u8,
+    pub device: Option<String>,
+}
+
+impl Default for BrightnessInfo {
+    fn default() -> Self {
+        Self { available: false, percent: 100, device: None }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioSink {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioSystemStatus {
+    pub available: bool,
+    pub volume_percent: u8,
+    pub muted: bool,
+    pub sinks: Vec<AudioSink>,
+    pub backend: Option<String>,
+}
+
+impl Default for AudioSystemStatus {
+    fn default() -> Self {
+        Self { available: false, volume_percent: 100, muted: false, sinks: Vec::new(), backend: None }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KioskSystemStatus {
+    pub network: NetworkStatus,
+    pub battery: Option<BatteryStatus>,
+    pub brightness: BrightnessInfo,
+    pub audio: AudioSystemStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PowerAction {
+    Sleep,
+    Restart,
+    Shutdown,
+}
+
+pub fn power_action_systemctl_arg(action: PowerAction) -> &'static str {
+    match action {
+        PowerAction::Sleep => "suspend",
+        PowerAction::Restart => "reboot",
+        PowerAction::Shutdown => "poweroff",
+    }
+}
+
+// ───────────────────────────── pure parsers ─────────────────────────────
+
+/// Parse a `/sys/class/power_supply/BAT*` battery's `capacity` and `status` contents.
+pub fn parse_battery_files(name: &str, capacity_raw: &str, status_raw: &str) -> Option<BatteryStatus> {
+    let pct = capacity_raw.trim().parse::<i32>().ok()?;
+    let percent = pct.clamp(0, 100) as u8;
+    let status_trimmed = status_raw.trim();
+    let status = if status_trimmed.is_empty() { "Unknown".to_owned() } else { status_trimmed.to_owned() };
+    let charging = status.eq_ignore_ascii_case("charging");
+    Some(BatteryStatus { percent, charging, status, name: name.to_owned() })
+}
+
+/// Read the primary laptop battery from a sysfs `power_supply` directory (`/sys/class/power_supply`).
+/// Returns `None` cleanly when the directory does not exist or no `BAT*` supply is present.
+pub fn read_battery_from_dir(power_supply_dir: &Path) -> Option<BatteryStatus> {
+    let entries = std::fs::read_dir(power_supply_dir).ok()?;
+    let mut bats: Vec<(String, PathBuf)> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            name.starts_with("BAT").then(|| (name, e.path()))
+        })
+        .collect();
+    bats.sort_by(|a, b| a.0.cmp(&b.0));
+
+    for (name, path) in bats {
+        let Ok(capacity) = std::fs::read_to_string(path.join("capacity")) else {
+            continue;
+        };
+        let status = std::fs::read_to_string(path.join("status")).unwrap_or_else(|_| "Unknown".into());
+        if let Some(bat) = parse_battery_files(&name, &capacity, &status) {
+            return Some(bat);
+        }
+    }
+    None
+}
+
+/// Split a single `nmcli -t` (terse mode) line on unescaped `:`, unescaping `\:` and `\\`.
+pub fn split_nmcli_escaped(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut current = String::new();
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(next) = chars.next() {
+                current.push(next);
+            } else {
+                current.push('\\');
+            }
+        } else if c == ':' {
+            fields.push(std::mem::take(&mut current));
+        } else {
+            current.push(c);
+        }
+    }
+    fields.push(current);
+    fields
+}
+
+/// Parse `nmcli -t -f DEVICE,TYPE,STATE,CONNECTION dev status`.
+pub fn parse_nmcli_dev_status(output: &str) -> NetworkStatus {
+    let mut best: Option<NetworkStatus> = None;
+    for raw_line in output.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        let fields = split_nmcli_escaped(line);
+        if fields.len() < 4 {
+            continue;
+        }
+        let device = fields[0].trim();
+        let dev_type = fields[1].trim();
+        let state = fields[2].trim();
+        let connection = fields[3].trim();
+
+        let is_connected = state == "connected" || state.starts_with("connected ");
+        if !is_connected {
+            continue;
+        }
+        let kind = match dev_type {
+            "wifi" => "wifi",
+            "ethernet" => "ethernet",
+            _ => continue,
+        };
+        let ssid = if kind == "wifi" && !connection.is_empty() && connection != "--" { Some(connection.to_owned()) } else { None };
+        let candidate = NetworkStatus { connected: true, kind: kind.to_owned(), ssid, signal: None, device: Some(device.to_owned()) };
+        // Prefer active Wi-Fi if both are present only if we don't have ethernet; actually prefer ethernet if wired,
+        // or keep wifi if only wifi is connected.
+        if best.is_none() || (best.as_ref().is_some_and(|b| b.kind != "wifi") && candidate.kind == "wifi") {
+            best = Some(candidate);
+        }
+    }
+    best.unwrap_or_default()
+}
+
+/// Parse `nmcli -t -f NAME,TYPE connection show` and return saved Wi-Fi connection names.
+pub fn parse_nmcli_saved_wifi(output: &str) -> HashSet<String> {
+    let mut saved = HashSet::new();
+    for raw_line in output.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        let fields = split_nmcli_escaped(line);
+        if fields.len() >= 2 && fields[1].trim() == "802-11-wireless" {
+            let name = fields[0].trim();
+            if !name.is_empty() {
+                saved.insert(name.to_owned());
+            }
+        }
+    }
+    saved
+}
+
+/// Parse `nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY dev wifi list`.
+/// Deduplicates multiple BSSIDs for the same SSID (keeping the strongest signal) and sorts
+/// active network first, then strongest signal, then SSID alphabetically.
+pub fn parse_nmcli_wifi_list(output: &str, saved: &HashSet<String>) -> Vec<WifiNetwork> {
+    let mut by_ssid: HashMap<String, WifiNetwork> = HashMap::new();
+    for raw_line in output.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        let fields = split_nmcli_escaped(line);
+        if fields.len() < 4 {
+            continue;
+        }
+        let in_use = fields[0].trim() == "*";
+        let ssid = fields[1].trim().to_owned();
+        if ssid.is_empty() || ssid == "--" {
+            continue;
+        }
+        let signal = fields[2].trim().parse::<u8>().unwrap_or(0).min(100);
+        let security_raw = fields[3].trim();
+        let security = if security_raw.is_empty() || security_raw == "--" { "Open".to_owned() } else { security_raw.to_owned() };
+        let is_saved = saved.contains(&ssid);
+
+        by_ssid
+            .entry(ssid.clone())
+            .and_modify(|existing| {
+                existing.in_use |= in_use;
+                if signal > existing.signal {
+                    existing.signal = signal;
+                }
+                if existing.security == "Open" && security != "Open" {
+                    existing.security = security.clone();
+                }
+            })
+            .or_insert(WifiNetwork { ssid, signal, security, in_use, saved: is_saved });
+    }
+    let mut list: Vec<WifiNetwork> = by_ssid.into_values().collect();
+    list.sort_by(|a, b| {
+        b.in_use.cmp(&a.in_use).then_with(|| b.signal.cmp(&a.signal)).then_with(|| a.ssid.to_lowercase().cmp(&b.ssid.to_lowercase()))
+    });
+    list
+}
+
+/// Strip ANSI escape sequences (`ESC [ ... letter`) from CLI output such as `bluetoothctl`.
+pub fn strip_ansi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for next in chars.by_ref() {
+                if next.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else if c != '\r' {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Strictly validate a Bluetooth MAC address (`AA:BB:CC:DD:EE:FF`).
+pub fn is_valid_mac(addr: &str) -> bool {
+    let bytes = addr.as_bytes();
+    if bytes.len() != 17 {
+        return false;
+    }
+    for (i, b) in bytes.iter().enumerate() {
+        if i % 3 == 2 {
+            if *b != b':' {
+                return false;
+            }
+        } else if !b.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Parse `bluetoothctl devices` output into `(address, name)` pairs.
+pub fn parse_bluetoothctl_devices(output: &str) -> Vec<(String, String)> {
+    let cleaned = strip_ansi(output);
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for line in cleaned.lines() {
+        let trimmed = line.trim();
+        let Some(idx) = trimmed.find("Device ") else {
+            continue;
+        };
+        let rest = &trimmed[idx + "Device ".len()..];
+        let mut parts = rest.splitn(2, ' ');
+        let Some(addr_raw) = parts.next() else {
+            continue;
+        };
+        let addr = addr_raw.trim().to_ascii_uppercase();
+        if !is_valid_mac(&addr) || !seen.insert(addr.clone()) {
+            continue;
+        }
+        let name = parts.next().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&addr).to_owned();
+        out.push((addr, name));
+    }
+    out
+}
+
+/// Parse `bluetoothctl info <MAC>` output into a [`BluetoothDevice`].
+pub fn parse_bluetoothctl_info(address: &str, output: &str, fallback_name: Option<&str>) -> BluetoothDevice {
+    let cleaned = strip_ansi(output);
+    let mut name: Option<String> = None;
+    let mut alias: Option<String> = None;
+    let mut paired = false;
+    let mut connected = false;
+    let mut trusted = false;
+    let mut icon: Option<String> = None;
+
+    for line in cleaned.lines() {
+        let trimmed = line.trim();
+        let Some((key, val)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        let val = val.trim();
+        match key {
+            "Name" if !val.is_empty() => name = Some(val.to_owned()),
+            "Alias" if !val.is_empty() => alias = Some(val.to_owned()),
+            "Paired" => paired = val.eq_ignore_ascii_case("yes"),
+            "Connected" => connected = val.eq_ignore_ascii_case("yes"),
+            "Trusted" => trusted = val.eq_ignore_ascii_case("yes"),
+            "Icon" if !val.is_empty() => icon = Some(val.to_owned()),
+            _ => {}
+        }
+    }
+
+    let display_name = alias.or(name).or_else(|| fallback_name.map(str::to_owned)).unwrap_or_else(|| address.to_owned());
+    BluetoothDevice { address: address.to_ascii_uppercase(), name: display_name, paired, connected, trusted, icon }
+}
+
+/// Parse `brightnessctl -m` machine-readable output: `<device>,<class>,<current>,<percent>%,<max>`.
+pub fn parse_brightnessctl_machine(output: &str) -> Option<BrightnessInfo> {
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = trimmed.split(',').collect();
+        if parts.len() < 5 {
+            continue;
+        }
+        let device = parts[0].trim();
+        let pct_str = parts[3].trim().trim_end_matches('%');
+        if let Ok(pct) = pct_str.parse::<u8>() {
+            return Some(BrightnessInfo {
+                available: true,
+                percent: pct.min(100),
+                device: (!device.is_empty()).then(|| device.to_owned()),
+            });
+        }
+    }
+    None
+}
+
+/// Read brightness directly from a sysfs `/sys/class/backlight` directory.
+pub fn read_backlight_from_dir(backlight_dir: &Path) -> Option<BrightnessInfo> {
+    let entries = std::fs::read_dir(backlight_dir).ok()?;
+    let mut devices: Vec<(String, PathBuf)> =
+        entries.filter_map(|e| e.ok()).filter_map(|e| e.file_name().into_string().ok().map(|n| (n, e.path()))).collect();
+    devices.sort_by(|a, b| a.0.cmp(&b.0));
+
+    for (name, path) in devices {
+        let Ok(cur_s) = std::fs::read_to_string(path.join("brightness")) else { continue };
+        let Ok(max_s) = std::fs::read_to_string(path.join("max_brightness")) else { continue };
+        let Ok(cur) = cur_s.trim().parse::<u64>() else { continue };
+        let Ok(max) = max_s.trim().parse::<u64>() else { continue };
+        if max == 0 {
+            continue;
+        }
+        let percent = ((cur.saturating_mul(100) + (max / 2)) / max).min(100) as u8;
+        return Some(BrightnessInfo { available: true, percent, device: Some(name) });
+    }
+    None
+}
+
+/// Parse `wpctl get-volume @DEFAULT_AUDIO_SINK@` (e.g. `Volume: 0.65` or `Volume: 0.40 [MUTED]`).
+pub fn parse_wpctl_volume(output: &str) -> Option<(u8, bool)> {
+    let line = output.lines().find(|l| l.contains("Volume:"))?;
+    let muted = line.contains("[MUTED]");
+    let after = line.split("Volume:").nth(1)?.trim();
+    let num_str = after.split_whitespace().next()?;
+    let val = num_str.parse::<f64>().ok()?;
+    let pct = (val * 100.0).round().clamp(0.0, 100.0) as u8;
+    Some((pct, muted))
+}
+
+/// Parse `wpctl status` and extract audio sinks under `Audio -> Sinks:`.
+pub fn parse_wpctl_sinks(output: &str) -> Vec<AudioSink> {
+    let mut in_audio = false;
+    let mut in_sinks = false;
+    let mut sinks = Vec::new();
+
+    for raw_line in output.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        let trimmed = line.trim();
+        if trimmed == "Audio" {
+            in_audio = true;
+            in_sinks = false;
+            continue;
+        }
+        if in_audio && (trimmed == "Video" || trimmed == "Settings" || trimmed == "Clients") {
+            break;
+        }
+        if !in_audio {
+            continue;
+        }
+        // Strip tree-drawing prefix (`│`, `├`, `└`, `─`, spaces)
+        let stripped = line.trim_start_matches([' ', '\t', '│', '├', '└', '─', '|']);
+        if stripped.starts_with("Sinks:") {
+            in_sinks = true;
+            continue;
+        }
+        if in_sinks {
+            if stripped.is_empty() || stripped.ends_with(':') {
+                in_sinks = false;
+                continue;
+            }
+            let is_default = stripped.starts_with('*');
+            let rest = stripped.trim_start_matches('*').trim();
+            let Some((id_str, after_id)) = rest.split_once('.') else {
+                continue;
+            };
+            let id = id_str.trim();
+            if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let name_part = after_id.split("[vol:").next().unwrap_or(after_id).trim();
+            if name_part.is_empty() {
+                continue;
+            }
+            sinks.push(AudioSink { id: id.to_owned(), name: name_part.to_owned(), is_default });
+        }
+    }
+    sinks
+}
+
+/// Parse `pactl get-sink-volume @DEFAULT_SINK@` (extracts the first percentage).
+pub fn parse_pactl_volume(output: &str) -> Option<u8> {
+    for token in output.split_whitespace() {
+        if let Some(num) = token.strip_suffix('%')
+            && let Ok(pct) = num.parse::<u16>()
+        {
+            return Some(pct.min(100) as u8);
+        }
+    }
+    None
+}
+
+/// Parse `pactl get-sink-mute @DEFAULT_SINK@` (`Mute: yes` / `Mute: no`).
+pub fn parse_pactl_mute(output: &str) -> Option<bool> {
+    let line = output.lines().find(|l| l.contains("Mute:"))?;
+    let val = line.split("Mute:").nth(1)?.trim();
+    Some(val.eq_ignore_ascii_case("yes"))
+}
+
+/// Parse `pactl list short sinks` (`<index>\t<name>\t<module>\t<format>\t<state>`).
+pub fn parse_pactl_sinks(output: &str, default_sink: Option<&str>) -> Vec<AudioSink> {
+    let default_name = default_sink.map(str::trim);
+    let mut sinks = Vec::new();
+    for line in output.lines() {
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() < 2 {
+            continue;
+        }
+        let name = cols[1].trim();
+        if name.is_empty() {
+            continue;
+        }
+        let is_default = default_name.is_some_and(|d| d == name);
+        sinks.push(AudioSink { id: name.to_owned(), name: name.to_owned(), is_default });
+    }
+    sinks
+}
+
+// ───────────────────────────── settings PIN lock ─────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum LockConfig {
+    #[default]
+    Off,
+    #[serde(rename_all = "camelCase")]
+    Profile { profile_id: String },
+    #[serde(rename_all = "camelCase")]
+    Caregiver { salt: String, hash: String },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KioskLockView {
+    pub enabled: bool,
+    /// `"off"`, `"profile"`, or `"caregiver"`.
+    pub mode: &'static str,
+    pub profile_id: Option<String>,
+    pub profile_name: Option<String>,
+    pub unlocked: bool,
+}
+
+#[derive(Default)]
+struct LockAttempts {
+    failures: u32,
+    last_failure: Option<Instant>,
+}
+
+struct LockInner {
+    config: LockConfig,
+    unlocked: bool,
+    attempts: LockAttempts,
+}
+
+pub struct KioskLockState {
+    path: PathBuf,
+    inner: Mutex<LockInner>,
+}
+
+fn valid_pin(pin: &str) -> bool {
+    (4..=8).contains(&pin.len()) && pin.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn hash_pin(salt: &str, pin: &str) -> String {
+    let mut ctx = Context::new(&SHA256);
+    ctx.update(salt.as_bytes());
+    ctx.update(b":");
+    ctx.update(pin.as_bytes());
+    let mut digest = ctx.finish();
+    for _ in 0..PIN_ROUNDS {
+        let mut next = Context::new(&SHA256);
+        next.update(digest.as_ref());
+        digest = next.finish();
+    }
+    digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn random_hex(bytes: usize) -> String {
+    let mut buf = vec![0u8; bytes];
+    let rng = SystemRandom::new();
+    if rng.fill(&mut buf).is_err() {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        for (i, b) in buf.iter_mut().enumerate() {
+            *b = (t >> ((i % 16) * 8)) as u8;
+        }
+    }
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+impl KioskLockState {
+    pub fn load(data_dir: &Path) -> Self {
+        let path = data_dir.join(LOCK_FILE);
+        private_file::tighten(&path);
+        let config = std::fs::read(&path).ok().and_then(|bytes| serde_json::from_slice::<LockConfig>(&bytes).ok()).unwrap_or_default();
+        let unlocked = matches!(config, LockConfig::Off);
+        Self { path, inner: Mutex::new(LockInner { config, unlocked, attempts: LockAttempts::default() }) }
+    }
+
+    fn save_config(&self, config: &LockConfig) -> AppResult<()> {
+        let bytes = serde_json::to_vec_pretty(config).map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))?;
+        private_file::write(&self.path, &bytes).map_err(|e| AppError::new(ErrorCode::Storage, format!("couldn't save kiosk lock: {e}")))
+    }
+
+    pub fn view(&self, core: &AppCore) -> KioskLockView {
+        let profiles = core.profiles_view();
+        let mut guard = self.inner.lock().expect("kiosk lock mutex poisoned");
+        match &guard.config {
+            LockConfig::Off => KioskLockView { enabled: false, mode: "off", profile_id: None, profile_name: None, unlocked: true },
+            LockConfig::Profile { profile_id } => {
+                let found = profiles.profiles.iter().find(|p| p.id == *profile_id && p.has_pin);
+                match found {
+                    Some(p) => KioskLockView {
+                        enabled: true,
+                        mode: "profile",
+                        profile_id: Some(p.id.clone()),
+                        profile_name: Some(p.name.clone()),
+                        unlocked: guard.unlocked,
+                    },
+                    None => {
+                        // The referenced profile was deleted or had its PIN removed: avoid permanently locking out the user.
+                        guard.config = LockConfig::Off;
+                        guard.unlocked = true;
+                        let _ = self.save_config(&LockConfig::Off);
+                        KioskLockView { enabled: false, mode: "off", profile_id: None, profile_name: None, unlocked: true }
+                    }
+                }
+            }
+            LockConfig::Caregiver { .. } => {
+                KioskLockView { enabled: true, mode: "caregiver", profile_id: None, profile_name: None, unlocked: guard.unlocked }
+            }
+        }
+    }
+
+    fn verify_caregiver_pin(inner: &mut LockInner, salt: &str, hash: &str, pin: &str) -> AppResult<()> {
+        if inner.attempts.failures >= MAX_PIN_TRIES {
+            if inner.attempts.last_failure.is_some_and(|t| t.elapsed() < PIN_LOCKOUT) {
+                return Err(AppError::invalid("Too many wrong PINs. Wait half a minute and try again."));
+            }
+            inner.attempts.failures = 0;
+        }
+        if valid_pin(pin) && constant_time_eq(&hash_pin(salt, pin), hash) {
+            inner.attempts.failures = 0;
+            inner.attempts.last_failure = None;
+            Ok(())
+        } else {
+            inner.attempts.failures += 1;
+            inner.attempts.last_failure = Some(Instant::now());
+            Err(AppError::invalid("That PIN isn't right"))
+        }
+    }
+
+    async fn verify_current(&self, core: &AppCore, pin: Option<&str>) -> AppResult<()> {
+        let snapshot = self.inner.lock().expect("kiosk lock mutex poisoned").config.clone();
+        match snapshot {
+            LockConfig::Off => Ok(()),
+            LockConfig::Profile { profile_id } => {
+                let profiles = core.profiles_view();
+                if !profiles.profiles.iter().any(|p| p.id == profile_id && p.has_pin) {
+                    return Ok(());
+                }
+                let pin = pin.ok_or_else(|| AppError::invalid("Enter the current PIN to continue"))?;
+                core.verify_profile_pin(&profile_id, pin).await
+            }
+            LockConfig::Caregiver { salt, hash } => {
+                let pin = pin.ok_or_else(|| AppError::invalid("Enter the current PIN to continue"))?;
+                let mut guard = self.inner.lock().expect("kiosk lock mutex poisoned");
+                Self::verify_caregiver_pin(&mut guard, &salt, &hash, pin)
+            }
+        }
+    }
+
+    pub async fn verify_and_unlock(&self, core: &AppCore, pin: &str) -> AppResult<KioskLockView> {
+        self.verify_current(core, Some(pin)).await?;
+        {
+            let mut guard = self.inner.lock().expect("kiosk lock mutex poisoned");
+            guard.unlocked = true;
+        }
+        Ok(self.view(core))
+    }
+
+    pub fn relock(&self, core: &AppCore) -> KioskLockView {
+        {
+            let mut guard = self.inner.lock().expect("kiosk lock mutex poisoned");
+            if !matches!(guard.config, LockConfig::Off) {
+                guard.unlocked = false;
+            }
+        }
+        self.view(core)
+    }
+
+    pub async fn configure(
+        &self,
+        core: &AppCore,
+        mode: &str,
+        profile_id: Option<String>,
+        new_pin: Option<String>,
+        current_pin: Option<String>,
+    ) -> AppResult<KioskLockView> {
+        let already_unlocked = {
+            let guard = self.inner.lock().expect("kiosk lock mutex poisoned");
+            matches!(guard.config, LockConfig::Off) || guard.unlocked
+        };
+        // If lock is active, require current PIN when locked OR when turning lock off / changing mode without being unlocked.
+        if !already_unlocked || (mode == "off" && current_pin.is_some()) {
+            self.verify_current(core, current_pin.as_deref()).await?;
+        }
+
+        let next = match mode {
+            "off" => LockConfig::Off,
+            "profile" => {
+                let pid = profile_id.ok_or_else(|| AppError::invalid("Choose a profile that has a PIN"))?;
+                let profiles = core.profiles_view();
+                let target =
+                    profiles.profiles.iter().find(|p| p.id == pid).ok_or_else(|| AppError::not_found("That profile doesn't exist"))?;
+                if !target.has_pin {
+                    return Err(AppError::invalid("Set a PIN on that profile first (Settings → General → Profiles)"));
+                }
+                LockConfig::Profile { profile_id: pid }
+            }
+            "caregiver" => {
+                let pin = new_pin.ok_or_else(|| AppError::invalid("Enter a 4 to 8 digit caregiver PIN"))?;
+                if !valid_pin(&pin) {
+                    return Err(AppError::invalid("A PIN is 4 to 8 digits"));
+                }
+                let salt = random_hex(16);
+                let salt_for_hash = salt.clone();
+                let hash = tokio::task::spawn_blocking(move || hash_pin(&salt_for_hash, &pin))
+                    .await
+                    .map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))?;
+                LockConfig::Caregiver { salt, hash }
+            }
+            _ => return Err(AppError::invalid("Unknown lock mode")),
+        };
+
+        self.save_config(&next)?;
+        {
+            let mut guard = self.inner.lock().expect("kiosk lock mutex poisoned");
+            guard.config = next;
+            // Stay unlocked for the current caregiver session so they can finish configuring settings.
+            guard.unlocked = true;
+            guard.attempts = LockAttempts::default();
+        }
+        Ok(self.view(core))
+    }
+}
+
+// ───────────────────────────── Linux runtime commands ─────────────────────────────
+
+#[cfg(target_os = "linux")]
+async fn run_cmd(program: &str, args: &[&str]) -> Result<String, String> {
+    let output = tokio::process::Command::new(program).args(args).output().await.map_err(|e| format!("{program} unavailable: {e}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        Err(if detail.is_empty() { format!("{program} exited with {}", output.status) } else { detail })
+    }
+}
+
+pub async fn system_status() -> KioskSystemStatus {
+    #[cfg(target_os = "linux")]
+    {
+        let (network, battery, brightness, audio) = tokio::join!(
+            read_network_status_linux(),
+            async { tokio::task::spawn_blocking(|| read_battery_from_dir(Path::new("/sys/class/power_supply"))).await.ok().flatten() },
+            brightness_get_linux(),
+            audio_get_linux(),
+        );
+        KioskSystemStatus { network, battery, brightness, audio }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        KioskSystemStatus {
+            network: NetworkStatus::default(),
+            battery: None,
+            brightness: BrightnessInfo::default(),
+            audio: AudioSystemStatus::default(),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn read_network_status_linux() -> NetworkStatus {
+    let mut status = match run_cmd("nmcli", &["-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev", "status"]).await {
+        Ok(out) => parse_nmcli_dev_status(&out),
+        Err(_) => NetworkStatus::default(),
+    };
+    if status.connected
+        && status.kind == "wifi"
+        && let Ok(wifi_out) = run_cmd("nmcli", &["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "--rescan", "no"]).await
+    {
+        let nets = parse_nmcli_wifi_list(&wifi_out, &HashSet::new());
+        if let Some(active) = nets.into_iter().find(|n| n.in_use) {
+            status.signal = Some(active.signal);
+            if status.ssid.is_none() {
+                status.ssid = Some(active.ssid);
+            }
+        }
+    }
+    status
+}
+
+pub async fn wifi_scan() -> AppResult<Vec<WifiNetwork>> {
+    #[cfg(target_os = "linux")]
+    {
+        let saved = run_cmd("nmcli", &["-t", "-f", "NAME,TYPE", "connection", "show"])
+            .await
+            .map(|o| parse_nmcli_saved_wifi(&o))
+            .unwrap_or_default();
+        let out = run_cmd("nmcli", &["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "--rescan", "yes"])
+            .await
+            .map_err(|e| AppError::new(ErrorCode::Network, format!("Wi-Fi scan failed: {e}")))?;
+        Ok(parse_nmcli_wifi_list(&out, &saved))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(AppError::invalid("Wi-Fi management is only available on Linux"))
+    }
+}
+
+pub async fn wifi_connect(ssid: &str, password: Option<&str>) -> AppResult<()> {
+    let ssid = ssid.trim();
+    if ssid.is_empty() || ssid.chars().any(char::is_control) {
+        return Err(AppError::invalid("Invalid Wi-Fi network name"));
+    }
+    if let Some(pw) = password
+        && pw.chars().any(char::is_control)
+    {
+        return Err(AppError::invalid("Invalid Wi-Fi password"));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(pw) = password.filter(|p| !p.is_empty()) {
+            run_cmd("nmcli", &["dev", "wifi", "connect", ssid, "password", pw])
+                .await
+                .map(|_| ())
+                .map_err(|e| AppError::new(ErrorCode::Network, format!("Could not connect to {ssid}: {e}")))
+        } else {
+            // Try bringing up an existing saved profile first, then fall back to connecting directly (open network).
+            if run_cmd("nmcli", &["connection", "up", "id", ssid]).await.is_ok() {
+                return Ok(());
+            }
+            run_cmd("nmcli", &["dev", "wifi", "connect", ssid])
+                .await
+                .map(|_| ())
+                .map_err(|e| AppError::new(ErrorCode::Network, format!("Could not connect to {ssid}: {e}")))
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = password;
+        Err(AppError::invalid("Wi-Fi management is only available on Linux"))
+    }
+}
+
+pub async fn wifi_forget(ssid: &str) -> AppResult<()> {
+    let ssid = ssid.trim();
+    if ssid.is_empty() || ssid.chars().any(char::is_control) {
+        return Err(AppError::invalid("Invalid Wi-Fi network name"));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        run_cmd("nmcli", &["connection", "delete", "id", ssid])
+            .await
+            .map(|_| ())
+            .map_err(|e| AppError::new(ErrorCode::Network, format!("Could not forget {ssid}: {e}")))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(AppError::invalid("Wi-Fi management is only available on Linux"))
+    }
+}
+
+pub async fn bluetooth_list(scan: bool) -> AppResult<Vec<BluetoothDevice>> {
+    #[cfg(target_os = "linux")]
+    {
+        if scan {
+            // Scan briefly; ignore timeout exit code since `bluetoothctl --timeout` exits after scanning.
+            let _ = run_cmd("bluetoothctl", &["--timeout", "6", "scan", "on"]).await;
+        }
+        let out = run_cmd("bluetoothctl", &["devices"])
+            .await
+            .map_err(|e| AppError::new(ErrorCode::Invalid, format!("Bluetooth unavailable: {e}")))?;
+        let raw_devices = parse_bluetoothctl_devices(&out);
+        let mut devices = Vec::with_capacity(raw_devices.len());
+        for (addr, fallback_name) in raw_devices {
+            let dev = match run_cmd("bluetoothctl", &["info", &addr]).await {
+                Ok(info_out) => parse_bluetoothctl_info(&addr, &info_out, Some(&fallback_name)),
+                Err(_) => {
+                    BluetoothDevice { address: addr, name: fallback_name, paired: false, connected: false, trusted: false, icon: None }
+                }
+            };
+            devices.push(dev);
+        }
+        devices.sort_by(|a, b| {
+            b.connected
+                .cmp(&a.connected)
+                .then_with(|| b.paired.cmp(&a.paired))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        Ok(devices)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = scan;
+        Err(AppError::invalid("Bluetooth management is only available on Linux"))
+    }
+}
+
+pub async fn bluetooth_connect(address: &str) -> AppResult<()> {
+    let addr = address.trim().to_ascii_uppercase();
+    if !is_valid_mac(&addr) {
+        return Err(AppError::invalid("Invalid Bluetooth address"));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let paired =
+            run_cmd("bluetoothctl", &["info", &addr]).await.map(|out| parse_bluetoothctl_info(&addr, &out, None).paired).unwrap_or(false);
+        if !paired {
+            run_cmd("bluetoothctl", &["pair", &addr])
+                .await
+                .map_err(|e| AppError::new(ErrorCode::Invalid, format!("Could not pair Bluetooth device: {e}")))?;
+        }
+        let _ = run_cmd("bluetoothctl", &["trust", &addr]).await;
+        run_cmd("bluetoothctl", &["connect", &addr])
+            .await
+            .map(|_| ())
+            .map_err(|e| AppError::new(ErrorCode::Invalid, format!("Could not connect Bluetooth device: {e}")))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(AppError::invalid("Bluetooth management is only available on Linux"))
+    }
+}
+
+pub async fn bluetooth_disconnect(address: &str) -> AppResult<()> {
+    let addr = address.trim().to_ascii_uppercase();
+    if !is_valid_mac(&addr) {
+        return Err(AppError::invalid("Invalid Bluetooth address"));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        run_cmd("bluetoothctl", &["disconnect", &addr])
+            .await
+            .map(|_| ())
+            .map_err(|e| AppError::new(ErrorCode::Invalid, format!("Could not disconnect Bluetooth device: {e}")))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(AppError::invalid("Bluetooth management is only available on Linux"))
+    }
+}
+
+pub async fn bluetooth_remove(address: &str) -> AppResult<()> {
+    let addr = address.trim().to_ascii_uppercase();
+    if !is_valid_mac(&addr) {
+        return Err(AppError::invalid("Invalid Bluetooth address"));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        run_cmd("bluetoothctl", &["remove", &addr])
+            .await
+            .map(|_| ())
+            .map_err(|e| AppError::new(ErrorCode::Invalid, format!("Could not remove Bluetooth device: {e}")))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(AppError::invalid("Bluetooth management is only available on Linux"))
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn brightness_get_linux() -> BrightnessInfo {
+    if let Ok(out) = run_cmd("brightnessctl", &["-m"]).await
+        && let Some(info) = parse_brightnessctl_machine(&out)
+    {
+        return info;
+    }
+    tokio::task::spawn_blocking(|| read_backlight_from_dir(Path::new("/sys/class/backlight"))).await.ok().flatten().unwrap_or_default()
+}
+
+pub async fn brightness_get() -> BrightnessInfo {
+    #[cfg(target_os = "linux")]
+    {
+        brightness_get_linux().await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        BrightnessInfo::default()
+    }
+}
+
+pub async fn brightness_set(percent: u8) -> AppResult<BrightnessInfo> {
+    let clamped = percent.clamp(MIN_BRIGHTNESS_PERCENT, 100);
+    #[cfg(target_os = "linux")]
+    {
+        let arg = format!("{clamped}%");
+        if run_cmd("brightnessctl", &["set", &arg]).await.is_ok() {
+            return Ok(brightness_get_linux().await);
+        }
+        // Fallback: write directly to `/sys/class/backlight/<dev>/brightness` if permitted (e.g., video group + udev rule).
+        let wrote = tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let dir = Path::new("/sys/class/backlight");
+            let info = read_backlight_from_dir(dir).ok_or_else(|| "No backlight device found".to_owned())?;
+            let dev = info.device.ok_or_else(|| "No backlight device found".to_owned())?;
+            let max: u64 = std::fs::read_to_string(dir.join(&dev).join("max_brightness"))
+                .map_err(|e| e.to_string())?
+                .trim()
+                .parse()
+                .map_err(|e: std::num::ParseIntError| e.to_string())?;
+            let target = ((max.saturating_mul(clamped as u64) + 50) / 100).clamp(1, max);
+            std::fs::write(dir.join(&dev).join("brightness"), target.to_string()).map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| AppError::new(ErrorCode::Invalid, e.to_string()))?;
+        wrote.map_err(|e| AppError::new(ErrorCode::Invalid, format!("Could not change screen brightness: {e}")))?;
+        Ok(brightness_get_linux().await)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = clamped;
+        Err(AppError::invalid("Display brightness controls are only available on Linux"))
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn audio_get_linux() -> AudioSystemStatus {
+    // Prefer WirePlumber (`wpctl`), fall back to PulseAudio / pipewire-pulse (`pactl`).
+    if let Ok(vol_out) = run_cmd("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]).await
+        && let Some((volume_percent, muted)) = parse_wpctl_volume(&vol_out)
+    {
+        let sinks = run_cmd("wpctl", &["status"]).await.map(|o| parse_wpctl_sinks(&o)).unwrap_or_default();
+        return AudioSystemStatus { available: true, volume_percent, muted, sinks, backend: Some("wpctl".into()) };
+    }
+    if let Ok(vol_out) = run_cmd("pactl", &["get-sink-volume", "@DEFAULT_SINK@"]).await
+        && let Some(volume_percent) = parse_pactl_volume(&vol_out)
+    {
+        let muted = run_cmd("pactl", &["get-sink-mute", "@DEFAULT_SINK@"]).await.ok().and_then(|o| parse_pactl_mute(&o)).unwrap_or(false);
+        let default_sink = run_cmd("pactl", &["get-default-sink"]).await.ok();
+        let sinks =
+            run_cmd("pactl", &["list", "short", "sinks"]).await.map(|o| parse_pactl_sinks(&o, default_sink.as_deref())).unwrap_or_default();
+        return AudioSystemStatus { available: true, volume_percent, muted, sinks, backend: Some("pactl".into()) };
+    }
+    AudioSystemStatus::default()
+}
+
+pub async fn audio_get() -> AudioSystemStatus {
+    #[cfg(target_os = "linux")]
+    {
+        audio_get_linux().await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        AudioSystemStatus::default()
+    }
+}
+
+pub async fn audio_set_volume(percent: u8) -> AppResult<AudioSystemStatus> {
+    let clamped = percent.min(100);
+    #[cfg(target_os = "linux")]
+    {
+        let wp_arg = format!("{:.2}", clamped as f64 / 100.0);
+        if run_cmd("wpctl", &["set-volume", "@DEFAULT_AUDIO_SINK@", &wp_arg]).await.is_ok() {
+            return Ok(audio_get_linux().await);
+        }
+        let pa_arg = format!("{clamped}%");
+        run_cmd("pactl", &["set-sink-volume", "@DEFAULT_SINK@", &pa_arg])
+            .await
+            .map_err(|e| AppError::new(ErrorCode::Player, format!("Could not set volume: {e}")))?;
+        Ok(audio_get_linux().await)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = clamped;
+        Err(AppError::invalid("System audio controls are only available on Linux"))
+    }
+}
+
+pub async fn audio_set_mute(muted: bool) -> AppResult<AudioSystemStatus> {
+    #[cfg(target_os = "linux")]
+    {
+        let flag = if muted { "1" } else { "0" };
+        if run_cmd("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", flag]).await.is_ok() {
+            return Ok(audio_get_linux().await);
+        }
+        run_cmd("pactl", &["set-sink-mute", "@DEFAULT_SINK@", flag])
+            .await
+            .map_err(|e| AppError::new(ErrorCode::Player, format!("Could not change mute state: {e}")))?;
+        Ok(audio_get_linux().await)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = muted;
+        Err(AppError::invalid("System audio controls are only available on Linux"))
+    }
+}
+
+pub async fn audio_set_sink(sink_id: &str) -> AppResult<AudioSystemStatus> {
+    let id = sink_id.trim();
+    if id.is_empty() || id.chars().any(char::is_control) {
+        return Err(AppError::invalid("Invalid audio output device"));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if id.bytes().all(|b| b.is_ascii_digit()) && run_cmd("wpctl", &["set-default", id]).await.is_ok() {
+            return Ok(audio_get_linux().await);
+        }
+        run_cmd("pactl", &["set-default-sink", id])
+            .await
+            .map_err(|e| AppError::new(ErrorCode::Player, format!("Could not switch audio output: {e}")))?;
+        Ok(audio_get_linux().await)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(AppError::invalid("System audio controls are only available on Linux"))
+    }
+}
+
+pub async fn power_action(core: &AppCore, action: PowerAction) -> AppResult<()> {
+    // Save playback progress cleanly before suspending, rebooting, or shutting down.
+    let _ = tokio::time::timeout(Duration::from_secs(4), core.stop()).await;
+    #[cfg(target_os = "linux")]
+    {
+        let arg = power_action_systemctl_arg(action);
+        run_cmd("systemctl", &[arg])
+            .await
+            .map(|_| ())
+            .map_err(|e| AppError::new(ErrorCode::Invalid, format!("Power action ({arg}) failed: {e}")))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = power_action_systemctl_arg(action);
+        Err(AppError::invalid("Power controls are only available on Linux"))
+    }
+}
+
+// ───────────────────────────── unit tests ─────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nimbus-kiosk-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn parses_kiosk_env_flag() {
+        assert!(parse_env_flag(Some("1")));
+        assert!(parse_env_flag(Some("true")));
+        assert!(parse_env_flag(Some("TRUE")));
+        assert!(parse_env_flag(Some(" yes ")));
+        assert!(parse_env_flag(Some("on")));
+        assert!(!parse_env_flag(None));
+        assert!(!parse_env_flag(Some("")));
+        assert!(!parse_env_flag(Some("0")));
+        assert!(!parse_env_flag(Some("false")));
+        assert!(!parse_env_flag(Some("no")));
+    }
+
+    #[test]
+    fn parses_sys_class_power_supply_battery_files() {
+        let dir = temp_dir("battery");
+        // Non-battery supplies (AC adapter, mouse) should be ignored.
+        std::fs::create_dir_all(dir.join("AC")).unwrap();
+        std::fs::write(dir.join("AC/online"), "1\n").unwrap();
+
+        assert_eq!(read_battery_from_dir(&dir), None, "clean fallback when no BAT* exists");
+
+        // Add BAT0 charging at 84%.
+        std::fs::create_dir_all(dir.join("BAT0")).unwrap();
+        std::fs::write(dir.join("BAT0/capacity"), "84\n").unwrap();
+        std::fs::write(dir.join("BAT0/status"), "Charging\n").unwrap();
+
+        let bat = read_battery_from_dir(&dir).expect("reads BAT0");
+        assert_eq!(bat, BatteryStatus { percent: 84, charging: true, status: "Charging".into(), name: "BAT0".into() });
+
+        // Out-of-range capacity is clamped cleanly.
+        let clamped = parse_battery_files("BAT1", "105\n", "Discharging\n").unwrap();
+        assert_eq!(clamped.percent, 100);
+        assert!(!clamped.charging);
+        assert_eq!(clamped.status, "Discharging");
+
+        // Missing directory returns None cleanly.
+        assert_eq!(read_battery_from_dir(&dir.join("nonexistent")), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn parses_nmcli_dev_status_and_escaped_wifi_list() {
+        let dev_out = "\
+wlp2s0:wifi:connected:Grandma\\:Home 5G
+enp0s31f6:ethernet:unavailable:
+lo:loopback:connected (externally):lo
+";
+        let net = parse_nmcli_dev_status(dev_out);
+        assert!(net.connected);
+        assert_eq!(net.kind, "wifi");
+        assert_eq!(net.ssid.as_deref(), Some("Grandma:Home 5G"));
+        assert_eq!(net.device.as_deref(), Some("wlp2s0"));
+
+        let saved_out = "\
+Grandma\\:Home 5G:802-11-wireless
+CoffeeShop:802-11-wireless
+Wired connection 1:802-3-ethernet
+";
+        let saved = parse_nmcli_saved_wifi(saved_out);
+        assert!(saved.contains("Grandma:Home 5G"));
+        assert!(saved.contains("CoffeeShop"));
+        assert!(!saved.contains("Wired connection 1"));
+
+        let wifi_out = "\
+*:Grandma\\:Home 5G:72:WPA2
+ :Grandma\\:Home 5G:88:WPA2
+ :NeighborNet:95:WPA2 WPA3
+ :CoffeeShop:40:--
+ ::60:WPA2
+";
+        let list = parse_nmcli_wifi_list(wifi_out, &saved);
+        assert_eq!(list.len(), 3, "empty SSID dropped and duplicate BSSID merged");
+        // Active network first even if another SSID has stronger signal.
+        assert_eq!(list[0].ssid, "Grandma:Home 5G");
+        assert!(list[0].in_use);
+        assert!(list[0].saved);
+        assert_eq!(list[0].signal, 88, "keeps strongest signal across BSSIDs");
+        assert_eq!(list[1].ssid, "NeighborNet");
+        assert!(!list[1].saved);
+        assert_eq!(list[2].ssid, "CoffeeShop");
+        assert_eq!(list[2].security, "Open");
+        assert!(list[2].saved);
+    }
+
+    #[test]
+    fn parses_nmcli_disconnected_and_ethernet() {
+        let disconnected = "wlp2s0:wifi:disconnected:\nenp0s31f6:ethernet:unavailable:\n";
+        let net = parse_nmcli_dev_status(disconnected);
+        assert!(!net.connected);
+        assert_eq!(net.kind, "disconnected");
+        assert_eq!(net.ssid, None);
+
+        let eth = "enp0s31f6:ethernet:connected:Wired connection 1\nwlp2s0:wifi:disconnected:\n";
+        let net_eth = parse_nmcli_dev_status(eth);
+        assert!(net_eth.connected);
+        assert_eq!(net_eth.kind, "ethernet");
+        assert_eq!(net_eth.ssid, None);
+    }
+
+    #[test]
+    fn parses_bluetoothctl_devices_and_info() {
+        let devices_out = "\
+\x1b[0;92mDevice AA:BB:CC:DD:EE:FF Sony WH-1000XM4\x1b[0m
+Device 11:22:33:44:55:66 Living Room Remote
+Device AA:BB:CC:DD:EE:FF Sony WH-1000XM4
+Device NOT-A-MAC Bad Entry
+";
+        let devs = parse_bluetoothctl_devices(devices_out);
+        assert_eq!(
+            devs,
+            vec![
+                ("AA:BB:CC:DD:EE:FF".to_owned(), "Sony WH-1000XM4".to_owned()),
+                ("11:22:33:44:55:66".to_owned(), "Living Room Remote".to_owned()),
+            ]
+        );
+
+        let info_out = "\
+Device AA:BB:CC:DD:EE:FF (public)
+\tName: WH-1000XM4
+\tAlias: Grandpa's Headphones
+\tIcon: audio-headset
+\tPaired: yes
+\tBonded: yes
+\tTrusted: yes
+\tConnected: yes
+";
+        let parsed = parse_bluetoothctl_info("aa:bb:cc:dd:ee:ff", info_out, Some("Fallback"));
+        assert_eq!(parsed.address, "AA:BB:CC:DD:EE:FF");
+        assert_eq!(parsed.name, "Grandpa's Headphones");
+        assert!(parsed.paired);
+        assert!(parsed.connected);
+        assert!(parsed.trusted);
+        assert_eq!(parsed.icon.as_deref(), Some("audio-headset"));
+
+        assert!(is_valid_mac("AA:BB:CC:DD:EE:FF"));
+        assert!(is_valid_mac("00:1a:2b:3c:4d:5e"));
+        assert!(!is_valid_mac("AA:BB:CC:DD:EE:GG"));
+        assert!(!is_valid_mac("AA:BB:CC:DD:EE;rm -rf /"));
+    }
+
+    #[test]
+    fn parses_brightness_and_sysfs_backlight() {
+        let b = parse_brightnessctl_machine("intel_backlight,backlight,480,50%,960\n").unwrap();
+        assert!(b.available);
+        assert_eq!(b.percent, 50);
+        assert_eq!(b.device.as_deref(), Some("intel_backlight"));
+
+        let dir = temp_dir("backlight");
+        std::fs::create_dir_all(dir.join("acpi_video0")).unwrap();
+        std::fs::write(dir.join("acpi_video0/brightness"), "75\n").unwrap();
+        std::fs::write(dir.join("acpi_video0/max_brightness"), "100\n").unwrap();
+
+        let sysfs = read_backlight_from_dir(&dir).unwrap();
+        assert!(sysfs.available);
+        assert_eq!(sysfs.percent, 75);
+        assert_eq!(sysfs.device.as_deref(), Some("acpi_video0"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn parses_wpctl_and_pactl_audio_outputs() {
+        assert_eq!(parse_wpctl_volume("Volume: 0.72\n"), Some((72, false)));
+        assert_eq!(parse_wpctl_volume("Volume: 0.35 [MUTED]\n"), Some((35, true)));
+
+        let wp_status = "\
+PipeWire 'pipewire-0' [1.0.3]
+Audio
+ ├─ Devices:
+ │      42. Built-in Audio [alsa]
+ ├─ Sinks:
+ │  *   47. Built-in Audio Analog Stereo     [vol: 0.72]
+ │      53. Sony WH-1000XM4                  [vol: 0.85]
+ ├─ Sources:
+ │  *   48. Built-in Audio Analog Stereo     [vol: 1.00]
+Video
+";
+        let sinks = parse_wpctl_sinks(wp_status);
+        assert_eq!(
+            sinks,
+            vec![
+                AudioSink { id: "47".into(), name: "Built-in Audio Analog Stereo".into(), is_default: true },
+                AudioSink { id: "53".into(), name: "Sony WH-1000XM4".into(), is_default: false },
+            ]
+        );
+
+        assert_eq!(parse_pactl_volume("Volume: front-left: 49152 /  75% / -7.50 dB,   front-right: 49152 /  75% / -7.50 dB"), Some(75));
+        assert_eq!(parse_pactl_mute("Mute: yes\n"), Some(true));
+        assert_eq!(parse_pactl_mute("Mute: no\n"), Some(false));
+
+        let pa_sinks = "0\talsa_output.pci-0000_00_1f.3.analog-stereo\tPipeWire\ts32le 2ch 48000Hz\tRUNNING\n1\tbluez_output.AA_BB.1\tPipeWire\ts16le 2ch 48000Hz\tIDLE\n";
+        let parsed_pa = parse_pactl_sinks(pa_sinks, Some("bluez_output.AA_BB.1\n"));
+        assert_eq!(parsed_pa.len(), 2);
+        assert!(!parsed_pa[0].is_default);
+        assert!(parsed_pa[1].is_default);
+        assert_eq!(parsed_pa[1].id, "bluez_output.AA_BB.1");
+    }
+
+    #[test]
+    fn power_action_maps_to_systemctl_verbs() {
+        assert_eq!(power_action_systemctl_arg(PowerAction::Sleep), "suspend");
+        assert_eq!(power_action_systemctl_arg(PowerAction::Restart), "reboot");
+        assert_eq!(power_action_systemctl_arg(PowerAction::Shutdown), "poweroff");
+    }
+
+    #[tokio::test]
+    async fn kiosk_caregiver_pin_lock_round_trip() {
+        let dir = temp_dir("lock");
+        let core = nimbus_application::AppCore::start_in_memory(|_| {
+            struct Noop;
+            impl nimbus_playback::Player for Noop {
+                fn prepare(&self, _: nimbus_playback::MediaSource) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn play(&self) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn pause(&self) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn seek(&self, _: i64) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn select_audio_track(&self, _: i64) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn select_subtitle_track(&self, _: Option<i64>) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn set_subtitle_delay(&self, _: i64) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn set_volume(&self, _: f64) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn set_muted(&self, _: bool) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn stop(&self) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn snapshot(&self) -> nimbus_playback::PlayerSnapshot {
+                    nimbus_playback::PlayerSnapshot::default()
+                }
+            }
+            std::sync::Arc::new(Noop)
+        })
+        .await
+        .unwrap();
+
+        let lock = KioskLockState::load(&dir);
+        assert!(!lock.view(&core).enabled);
+
+        // Configure a caregiver PIN.
+        let view = lock.configure(&core, "caregiver", None, Some("2468".into()), None).await.unwrap();
+        assert!(view.enabled);
+        assert_eq!(view.mode, "caregiver");
+        assert!(view.unlocked, "stays unlocked for the caregiver who just set it");
+
+        // Reloading from disk starts locked.
+        let reloaded = KioskLockState::load(&dir);
+        assert!(reloaded.view(&core).enabled);
+        assert!(!reloaded.view(&core).unlocked);
+
+        // Wrong PIN rejected.
+        assert!(reloaded.verify_and_unlock(&core, "0000").await.is_err());
+        assert!(!reloaded.view(&core).unlocked);
+
+        // Correct PIN unlocks.
+        let unlocked = reloaded.verify_and_unlock(&core, "2468").await.unwrap();
+        assert!(unlocked.unlocked);
+
+        // Relock locks again.
+        assert!(!reloaded.relock(&core).unlocked);
+
+        // Disabling lock requires current PIN when locked.
+        assert!(reloaded.configure(&core, "off", None, None, None).await.is_err());
+        let off = reloaded.configure(&core, "off", None, None, Some("2468".into())).await.unwrap();
+        assert!(!off.enabled);
+
+        // Profile PIN mode works with a profile that has a PIN.
+        core.set_profile_pin("default", Some("1357".into()), None).await.unwrap();
+        let prof_lock = reloaded.configure(&core, "profile", Some("default".into()), None, None).await.unwrap();
+        assert!(prof_lock.enabled);
+        assert_eq!(prof_lock.mode, "profile");
+        assert_eq!(prof_lock.profile_id.as_deref(), Some("default"));
+        assert!(!reloaded.relock(&core).unlocked);
+        assert!(reloaded.verify_and_unlock(&core, "9999").await.is_err());
+        assert!(reloaded.verify_and_unlock(&core, "1357").await.unwrap().unlocked);
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

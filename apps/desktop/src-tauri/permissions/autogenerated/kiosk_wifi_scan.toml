@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-kiosk-wifi-scan"
+description = "Enables the kiosk_wifi_scan command without any pre-configured scope."
+commands.allow = ["kiosk_wifi_scan"]
+
+[[permission]]
+identifier = "deny-kiosk-wifi-scan"
+description = "Denies the kiosk_wifi_scan command without any pre-configured scope."
+commands.deny = ["kiosk_wifi_scan"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-kiosk-bluetooth-list"
+description = "Enables the kiosk_bluetooth_list command without any pre-configured scope."
+commands.allow = ["kiosk_bluetooth_list"]
+
+[[permission]]
+identifier = "deny-kiosk-bluetooth-list"
+description = "Denies the kiosk_bluetooth_list command without any pre-configured scope."
+commands.deny = ["kiosk_bluetooth_list"]

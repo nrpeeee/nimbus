@@ -2,6 +2,7 @@ import { Component, Suspense, lazy, memo, useEffect, useRef, type ReactNode } fr
 import { HashRouter, Navigate, Route, Routes, useLocation, useNavigate, type Location } from 'react-router-dom'
 import { SkipLink } from '../components/a11y'
 import { AppProviders, useAsync, usePlaybackSession } from './state'
+import { KioskProvider } from './kiosk'
 import { ProfileGate } from './profiles'
 import { api } from '../services/api'
 import { CommandPalette } from '../components/CommandPalette'
@@ -200,10 +201,12 @@ export function App() {
   return (
     <HashRouter>
       <AppProviders>
-        <WindowFrame />
-        <ProfileGate>
-          <Shell />
-        </ProfileGate>
+        <KioskProvider>
+          <WindowFrame />
+          <ProfileGate>
+            <Shell />
+          </ProfileGate>
+        </KioskProvider>
       </AppProviders>
     </HashRouter>
   )

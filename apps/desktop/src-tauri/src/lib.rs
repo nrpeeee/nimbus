@@ -4,6 +4,7 @@
 mod artwork;
 pub mod casting;
 mod commands;
+pub mod kiosk;
 #[cfg(target_os = "linux")]
 mod linux_video;
 #[cfg(windows)]
@@ -131,13 +132,15 @@ pub fn run() {
                 }));
             }
 
-            // The configured size can be taller than the usable screen (e.g.
-            // 1080p at 125% scaling minus the taskbar), which pushes the bottom
-            // of the window, and the player's controls, off screen.
-            if let Some(win) = app.get_webview_window("main")
-                && let Err(e) = fit_to_work_area(&win)
-            {
-                tracing::warn!("could not fit window to screen: {e}");
+            // Kiosk / Appliance mode (`NIMBUS_KIOSK=1`): launch borderless fullscreen so users cannot
+            // accidentally close or minimize to an empty compositor. Otherwise fit to the monitor's work area.
+            if let Some(win) = app.get_webview_window("main") {
+                if kiosk::is_env_enabled() {
+                    let _ = win.set_decorations(false);
+                    let _ = win.set_fullscreen(true);
+                } else if let Err(e) = fit_to_work_area(&win) {
+                    tracing::warn!("could not fit window to screen: {e}");
+                }
             }
 
             // Windows and Linux: draw video inside the main window, under a
@@ -244,6 +247,7 @@ pub fn run() {
             app.manage(core);
             app.manage(Engine(engine));
             app.manage(cast_state);
+            app.manage(kiosk::KioskLockState::load(&data_dir));
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -372,6 +376,26 @@ pub fn run() {
             commands::cast_seek,
             commands::cast_stop,
             commands::cast_set_volume,
+            commands::kiosk_config,
+            commands::kiosk_system_status,
+            commands::kiosk_wifi_scan,
+            commands::kiosk_wifi_connect,
+            commands::kiosk_wifi_forget,
+            commands::kiosk_bluetooth_list,
+            commands::kiosk_bluetooth_connect,
+            commands::kiosk_bluetooth_disconnect,
+            commands::kiosk_bluetooth_remove,
+            commands::kiosk_brightness_get,
+            commands::kiosk_brightness_set,
+            commands::kiosk_audio_get,
+            commands::kiosk_audio_set_volume,
+            commands::kiosk_audio_set_mute,
+            commands::kiosk_audio_set_sink,
+            commands::kiosk_power_action,
+            commands::kiosk_lock_status,
+            commands::kiosk_lock_verify,
+            commands::kiosk_lock_relock,
+            commands::kiosk_lock_configure,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Nimbus");

@@ -107,6 +107,26 @@
     "allow-cast-pause",
     "allow-cast-seek",
     "allow-cast-set-volume",
-    "allow-cast-stop"
+    "allow-cast-stop",
+    "allow-kiosk-config",
+    "allow-kiosk-system-status",
+    "allow-kiosk-wifi-scan",
+    "allow-kiosk-wifi-connect",
+    "allow-kiosk-wifi-forget",
+    "allow-kiosk-bluetooth-list",
+    "allow-kiosk-bluetooth-connect",
+    "allow-kiosk-bluetooth-disconnect",
+    "allow-kiosk-bluetooth-remove",
+    "allow-kiosk-brightness-get",
+    "allow-kiosk-brightness-set",
+    "allow-kiosk-audio-get",
+    "allow-kiosk-audio-set-volume",
+    "allow-kiosk-audio-set-mute",
+    "allow-kiosk-audio-set-sink",
+    "allow-kiosk-power-action",
+    "allow-kiosk-lock-status",
+    "allow-kiosk-lock-verify",
+    "allow-kiosk-lock-relock",
+    "allow-kiosk-lock-configure"
   ]
 }

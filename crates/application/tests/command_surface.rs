@@ -26,6 +26,27 @@ const DESKTOP_ONLY: &[&str] = &[
     "cast_seek",
     "cast_set_volume",
     "cast_stop",
+    // Kiosk / Appliance mode talks to Linux hardware/system services and desktop-local caregiver PIN lock.
+    "kiosk_config",
+    "kiosk_system_status",
+    "kiosk_wifi_scan",
+    "kiosk_wifi_connect",
+    "kiosk_wifi_forget",
+    "kiosk_bluetooth_list",
+    "kiosk_bluetooth_connect",
+    "kiosk_bluetooth_disconnect",
+    "kiosk_bluetooth_remove",
+    "kiosk_brightness_get",
+    "kiosk_brightness_set",
+    "kiosk_audio_get",
+    "kiosk_audio_set_volume",
+    "kiosk_audio_set_mute",
+    "kiosk_audio_set_sink",
+    "kiosk_power_action",
+    "kiosk_lock_status",
+    "kiosk_lock_verify",
+    "kiosk_lock_relock",
+    "kiosk_lock_configure",
 ];
 
 /// Commands `dispatch` handles for the other clients that the desktop app doesn't have (it updates through Tauri, and

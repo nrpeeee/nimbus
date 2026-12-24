@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-kiosk-lock-verify"
+description = "Enables the kiosk_lock_verify command without any pre-configured scope."
+commands.allow = ["kiosk_lock_verify"]
+
+[[permission]]
+identifier = "deny-kiosk-lock-verify"
+description = "Denies the kiosk_lock_verify command without any pre-configured scope."
+commands.deny = ["kiosk_lock_verify"]

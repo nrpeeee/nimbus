@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-kiosk-lock-relock"
+description = "Enables the kiosk_lock_relock command without any pre-configured scope."
+commands.allow = ["kiosk_lock_relock"]
+
+[[permission]]
+identifier = "deny-kiosk-lock-relock"
+description = "Denies the kiosk_lock_relock command without any pre-configured scope."
+commands.deny = ["kiosk_lock_relock"]

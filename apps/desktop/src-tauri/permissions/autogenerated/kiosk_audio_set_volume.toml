@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-kiosk-audio-set-volume"
+description = "Enables the kiosk_audio_set_volume command without any pre-configured scope."
+commands.allow = ["kiosk_audio_set_volume"]
+
+[[permission]]
+identifier = "deny-kiosk-audio-set-volume"
+description = "Denies the kiosk_audio_set_volume command without any pre-configured scope."
+commands.deny = ["kiosk_audio_set_volume"]

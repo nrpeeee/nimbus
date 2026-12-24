@@ -107,6 +107,35 @@ async fn dispatch(ctx: &Ctx, cmd: &str, a: &Value) -> Result<Value, AppError> {
         "cast_stop" => Ok(Value::Null),
         "get_cast_devices" => Ok(json!([])),
         "cast_load_media" => Err(nimbus_application::AppError::new(nimbus_application::ErrorCode::Player, "Casting needs the desktop app")),
+        "kiosk_config" => Ok(json!({
+            "envEnabled": std::env::var("NIMBUS_KIOSK").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")),
+            "platform": std::env::consts::OS,
+            "systemControlsSupported": false
+        })),
+        "kiosk_system_status" => Ok(json!({
+            "network": { "connected": true, "kind": "wifi", "ssid": "Preview Wi-Fi", "signal": 82, "device": "wlan0" },
+            "battery": { "percent": 78, "charging": false, "status": "Discharging", "name": "BAT0" },
+            "brightness": { "available": true, "percent": 75, "device": "preview_backlight" },
+            "audio": { "available": true, "volumePercent": 65, "muted": false, "sinks": [{ "id": "default", "name": "Built-in Speakers", "isDefault": true }], "backend": "preview" }
+        })),
+        "kiosk_wifi_scan" => Ok(json!([])),
+        "kiosk_bluetooth_list" => Ok(json!([])),
+        "kiosk_brightness_get" => Ok(json!({ "available": false, "percent": 100, "device": null })),
+        "kiosk_audio_get" => Ok(json!({ "available": false, "volumePercent": 100, "muted": false, "sinks": [], "backend": null })),
+        "kiosk_lock_status" => Ok(json!({ "enabled": false, "mode": "off", "profileId": null, "profileName": null, "unlocked": true })),
+        "kiosk_lock_relock" => Ok(json!({ "enabled": false, "mode": "off", "profileId": null, "profileName": null, "unlocked": true })),
+        "kiosk_wifi_connect" => Err(nimbus_application::AppError::invalid("System controls need the desktop app on Linux")),
+        "kiosk_wifi_forget" => Err(nimbus_application::AppError::invalid("System controls need the desktop app on Linux")),
+        "kiosk_bluetooth_connect" => Err(nimbus_application::AppError::invalid("System controls need the desktop app on Linux")),
+        "kiosk_bluetooth_disconnect" => Err(nimbus_application::AppError::invalid("System controls need the desktop app on Linux")),
+        "kiosk_bluetooth_remove" => Err(nimbus_application::AppError::invalid("System controls need the desktop app on Linux")),
+        "kiosk_brightness_set" => Err(nimbus_application::AppError::invalid("System controls need the desktop app on Linux")),
+        "kiosk_audio_set_volume" => Err(nimbus_application::AppError::invalid("System controls need the desktop app on Linux")),
+        "kiosk_audio_set_mute" => Err(nimbus_application::AppError::invalid("System controls need the desktop app on Linux")),
+        "kiosk_audio_set_sink" => Err(nimbus_application::AppError::invalid("System controls need the desktop app on Linux")),
+        "kiosk_power_action" => Err(nimbus_application::AppError::invalid("System controls need the desktop app on Linux")),
+        "kiosk_lock_verify" => Err(nimbus_application::AppError::invalid("System controls need the desktop app on Linux")),
+        "kiosk_lock_configure" => Err(nimbus_application::AppError::invalid("System controls need the desktop app on Linux")),
         _ => {
             let v = nimbus_application::commands::dispatch(&ctx.core, cmd, a).await?;
             if cmd == "settings_set"
