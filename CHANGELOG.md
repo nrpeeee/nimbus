@@ -2,6 +2,16 @@
 
 Notable changes per release. Dates are when the tag was created. Versions follow [Semantic Versioning](https://semver.org/); while Nimbus is 0.x, any release may change behavior.
 
+## 0.4.5 (Dec 24, 2026)
+
+### Added
+- macOS Apple Silicon (`.dmg`): automated unsigned `aarch64.dmg` builds with self-contained `libmpv.2.dylib` and transitive libraries verified standalone via `otool -L` and smoke-tested in CI.
+- Kiosk / Appliance Mode (`NIMBUS_KIOSK=1`) in Nimbus Desktop: fullscreen appliance mode hiding window controls, high-contrast top-corner Wi-Fi and laptop battery status badge (`/sys/class/power_supply/BAT*`), in-app **Settings → System** controls for Wi-Fi (`nmcli`), Bluetooth (`bluetoothctl`), display brightness (`brightnessctl` / `/sys/class/backlight/*`), audio output/volume (`wpctl` / `pactl`), power controls (`systemctl`), and optional caregiver/profile Settings PIN lock protecting Extensions and System settings.
+- Nimbus OS (`packaging/nimbus-os/`): reproducible Debian 12 (*bookworm*) bootable x86_64 kiosk `.iso` builder with broad 2008–2026 laptop hardware support (`i965-va-driver`, `intel-media-va-driver`, `mesa-va-drivers`, `firmware-amd-graphics`, Intel/Realtek/Broadcom/Atheros Wi-Fi firmware, `zram-tools`), passwordless TTY1 `cage` kiosk session with restart loop, dark Plymouth boot splash, lid-close/idle suspend, interactive internal SSD/HDD installer (`install-nimbus-os`), quiet daily updater timer (`nimbus-os-update`), CI validation, and `docs/NIMBUS-OS.md`.
+
+### Changed
+- CI stability: cached Robolectric Maven dependencies (`~/.m2/repository`) with transient download retries and pinned macOS CI/release runners to `macos-15`.
+
 ## 0.4.4 (Dec 24, 2026)
 
 ### Added

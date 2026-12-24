@@ -2,7 +2,7 @@
 
 What's done, what's partly done, and what's next. It's meant to be honest: **done** means built and tested, **partial** says what's missing, and **deferred** says why. For how well each platform has actually been tried, see [READINESS.md](READINESS.md). Items marked *(unverified on hardware)* have tests but haven't run on a real device.
 
-Last reviewed Dec 24, 2026. Version 0.4.4 is the latest release. Releases have Windows and Linux packages for x64 and ARM64, an unsigned macOS Apple Silicon `.dmg`, an x64 Flatpak, and a signed Android APK built and attached by CI. The Windows desktop app has been used end to end. Android TV has run on two real TVs, and a tester has used the Linux desktop app and reports it works like the Windows one. The ARM64 desktop and macOS builds are experimental: nobody has run them.
+Last reviewed Dec 24, 2026. Version 0.4.5 is the latest release. Releases have Windows and Linux packages for x64 and ARM64, an unsigned macOS Apple Silicon `.dmg`, an x64 Flatpak, and a signed Android APK built and attached by CI, plus a reproducible Debian 12 bootable kiosk `.iso` builder (`packaging/nimbus-os/`) for Nimbus OS. The Windows desktop app has been used end to end. Android TV has run on two real TVs, and a tester has used the Linux desktop app and reports it works like the Windows one. The ARM64 desktop and macOS builds are experimental: nobody has run them.
 
 ## Done
 
@@ -28,6 +28,7 @@ Last reviewed Dec 24, 2026. Version 0.4.4 is the latest release. Releases have W
 | Network changes on Android *(new)* | While offline, recovery waits up to 10 minutes and then carries on with the same source. After a switch from Wi-Fi to mobile data, a stalled video reconnects at once. The core has tests. *(Unverified on hardware.)* |
 | Cross-ID search deduplication | Searches installed providers in parallel and merges matching titles across ID systems (`tt...`, `tmdb:...`, `tvdb:...`, `kitsu:...`, opaque), combining missing metadata while preserving remakes and distinct works. |
 | Preloading and prefetching | "Up next" prepares the following episode, and background prefetching warms metadata and artwork for Continue Watching, leading Home rows, and opened titles within bounded cache limits. |
+| Kiosk / Appliance Mode & Nimbus OS *(new)* | `NIMBUS_KIOSK=1` enables borderless fullscreen appliance mode with a top-corner Wi-Fi/battery badge, hidden window controls, in-app **Settings → System** controls (Wi-Fi via `nmcli`, Bluetooth via `bluetoothctl`, brightness, PipeWire/PulseAudio volume & sink picker, power buttons), and optional caregiver/profile PIN lock. `packaging/nimbus-os/` builds a reproducible Debian 12 bootable kiosk `.iso` with `cage`, `zram-tools`, broad old-laptop firmware/VA-API support, an internal disk installer, and quiet daily auto-updates. *(Unit & CI validated; unverified on real laptop hardware.)* |
 
 ## Partly done
 

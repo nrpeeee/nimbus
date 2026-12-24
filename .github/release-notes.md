@@ -1,12 +1,10 @@
 This is an early release. Windows is the most tested platform. The Linux packages are built and smoke-tested automatically in CI and used by a tester. The ARM64 builds (Windows, Linux, and unsigned macOS Apple Silicon `.dmg`) are experimental: nobody has run them yet, so reports are welcome. The Android app and x64 Flatpak are built and attached automatically by CI; expect rough edges and please report them.
 
-### What's new in 0.4.4 (December 24, 2026)
+### What's new in 0.4.5 (December 24, 2026)
 
-- **Android phone:** new Discover screen with media type, catalog, and genre filters plus "See all" catalog rows, and an Extension backup & restore screen with clipboard copy/paste and share sheet support.
-- **Android & Android TV playback:** VobSub (`.idx`/`.sub` pairs up to 32 MB) and local subtitle file loading.
-- **Search & performance:** cross-ID search result deduplication and metadata merging (IMDb, TMDb, TVDb, Kitsu), plus bounded background metadata and artwork prefetching (`ArtworkStore` 32 MiB LRU cache).
-- **Desktop accessibility:** nested focus traps, keyboard navigation, screen-reader labels, and 4.5:1 / 7:1 WCAG contrast fixes across the video player and modal dialogs.
-- **CI & packaging:** automated signed Android APK and x64 Flatpak builds attached directly to releases.
+- **macOS Apple Silicon (`.dmg`):** automated unsigned `aarch64.dmg` builds with self-contained `libmpv.2.dylib` attached directly to releases.
+- **Nimbus OS & Kiosk / Appliance Mode (`NIMBUS_KIOSK=1`):** fullscreen appliance mode with Wi-Fi (`nmcli`), Bluetooth (`bluetoothctl`), display brightness, audio output/volume, power controls, caregiver/profile PIN lock, and a reproducible Debian 12 bootable `.iso` builder (`packaging/nimbus-os/`) with an internal disk installer for repurposing older laptops (see [docs/NIMBUS-OS.md](https://github.com/nrpeeee/nimbus/blob/main/docs/NIMBUS-OS.md)).
+- **CI stability:** cached Robolectric Maven dependencies and pinned `macos-15` runners.
 
 The full list is in [CHANGELOG.md](https://github.com/nrpeeee/nimbus/blob/main/CHANGELOG.md).
 
@@ -22,6 +20,7 @@ The full list is in [CHANGELOG.md](https://github.com/nrpeeee/nimbus/blob/main/C
 | **Ubuntu 22.04, Mint 21**, or any x64 Linux with Flatpak | the file ending in **`.flatpak`** (x64 only) |
 | Other Linux | the **`.AppImage`**: install libmpv first (`libmpv2`, `mpv-libs` or `mpv`) |
 | Arch, Manjaro | build it with `packaging/arch/PKGBUILD` |
+| **Dedicated old laptop (Nimbus OS)** | build a bootable Debian 12 kiosk `.iso` with `packaging/nimbus-os/build-iso.sh` ([guide](https://github.com/nrpeeee/nimbus/blob/main/docs/NIMBUS-OS.md)) |
 | **macOS (Apple Silicon — M1/M2/M3/M4)** | the file ending in **`aarch64.dmg`** (unsigned; drag `Nimbus.app` to Applications) |
 | **Android phone, Android TV** (Android 7 or later) | the file ending in **`android.apk`** |
 
