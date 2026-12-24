@@ -2,7 +2,7 @@
 
 What's done, what's partly done, and what's next. It's meant to be honest: **done** means built and tested, **partial** says what's missing, and **deferred** says why. For how well each platform has actually been tried, see [READINESS.md](READINESS.md). Items marked *(unverified on hardware)* have tests but haven't run on a real device.
 
-Last reviewed Dec 24, 2026. Version 0.4.3 is the latest release, and the items marked *(new)* came with it. Releases have Windows and Linux packages for x64 and ARM64 built by CI. 0.4.3 added the Android APK and an x64 Flatpak. From the next release on CI builds the APK too; the Flatpak is still built and added by hand. The Windows desktop app has been used end to end. Android TV has run on two real TVs, and a tester has used the Linux desktop app and reports it works like the Windows one. The ARM64 desktop builds are experimental: nobody has run them.
+Last reviewed Dec 24, 2026. Version 0.4.3 is the latest release, and the items marked *(new)* came with it. Releases have Windows and Linux packages for x64 and ARM64 built by CI. 0.4.3 added the Android APK and an x64 Flatpak. From the next release on CI builds, tests and attaches both. The Windows desktop app has been used end to end. Android TV has run on two real TVs, and a tester has used the Linux desktop app and reports it works like the Windows one. The ARM64 desktop builds are experimental: nobody has run them.
 
 ## Done
 
@@ -40,7 +40,7 @@ Last reviewed Dec 24, 2026. Version 0.4.3 is the latest release, and the items m
 | Accessibility | The desktop pages were checked with a script on Dec 24, 2026: every control has a name, text has at least 4.5:1 contrast (7:1 in high contrast), and there's one main heading per page. The phone player's symbol buttons and seek bar now speak. Still open: the desktop player and dialogs weren't part of that check, and nobody has gone through any of it with a real screen reader. |
 | Android TV parity | Subtitle style, audio, buffering, playback stats (Info key), codec, HDR, audio-format and bitrate preferences, live settings, subtitle delay per language, extension backup, refresh *(new)*, "See all" on every Home row *(new)* and a diagnostic report are built. The TV keeps its smaller cache on purpose. The new screens are covered by screenshot tests and haven't been used on a TV. |
 | Android phone | Tried on the emulator and one real phone. Background audio with lock-screen and notification controls is built *(new, off by default, Settings → Background audio)*, and headset buttons work through a media session. There's no Discover screen on the phone. |
-| Flatpak *(new)* | `packaging/flatpak` wraps the `.deb` with its own libmpv. It builds, installs and plays the test video in the window under WSL2 (X11, software drawing). Still open: a real Linux PC with hardware decoding, an ARM64 build, and building it in CI. |
+| Flatpak *(new)* | `packaging/flatpak` wraps the `.deb` with its own libmpv. It builds, installs and plays the test video in the window under WSL2 (X11, software drawing). CI builds and tests it for releases. Still open: a real Linux PC with hardware decoding, and an ARM64 build. |
 | ARM64 desktop builds | Experimental. CI builds and checks Windows ARM64 and Linux ARM64, but nobody has run them and there's no ARM machine to try them on. Reports are welcome. |
 | Linux desktop | A tester used it in December 2026 and reports it works like the Windows app. Which package, distribution and graphics card isn't written down, so the combinations in [READINESS.md](READINESS.md) are still open. |
 
@@ -49,7 +49,7 @@ Last reviewed Dec 24, 2026. Version 0.4.3 is the latest release, and the items m
 1. **More Linux combinations.** One tester is happy with it. Still worth trying: each package format on Debian or Ubuntu, Fedora and Arch; GNOME and KDE, Wayland and X11, AMD and Intel; HiDPI and fullscreen; and `makepkg -si` once. `NIMBUS_SEPARATE_PLAYER_WINDOW=1` is the escape hatch if the picture looks wrong.
 2. **Android on real devices.** The 0.4.3 APK passed on one phone. Still worth trying: more phones, a tablet and TalkBack, and the release APK on a TV. On the TV, try "See all", refresh, recent searches and the profile screens.
 3. **Recheck VobSub and Dolby Vision profile 5** with known files. Both are reported working and stay experimental until then.
-4. **Try the Flatpak on a real Linux PC,** ideally Ubuntu 22.04 or Mint 21, and have CI build it for releases.
+4. **Try the Flatpak on a real Linux PC,** ideally Ubuntu 22.04 or Mint 21.
 5. **A screen-reader pass** over the desktop app and the phone app before a public release.
 
 ## Deferred or not planned

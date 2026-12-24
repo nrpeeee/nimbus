@@ -5,7 +5,8 @@
 //   node scripts/version.mjs show            print the current version info
 //   node scripts/version.mjs set 0.4.0 [channel]   change the release version/channel and
 //                                            rewrite the semver in Cargo.toml, tauri.conf.json
-//                                            and apps/desktop/package.json
+//                                            and apps/desktop/package.json, and the version and
+//                                            today's date in the Flatpak's metainfo
 //
 // version.json is the single source of truth:
 //   version  semver of the release (what installers and the updater see)
@@ -57,6 +58,13 @@ switch (cmd) {
     rewrite('Cargo.toml', /(\[workspace\.package\]\s*\nversion\s*=\s*")[^"]+(")/, `$1${arg1}$2`)
     rewrite('apps/desktop/src-tauri/tauri.conf.json', /("version"\s*:\s*")[^"]+(")/, `$1${arg1}$2`)
     rewrite('apps/desktop/package.json', /("version"\s*:\s*")[^"]+(")/, `$1${arg1}$2`)
+    const now = new Date()
+    const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('-')
+    rewrite(
+      'packaging/flatpak/dev.nimbus.media.metainfo.xml',
+      /(<release version=")[^"]+(" date=")[^"]+(")/,
+      `$1${arg1}$2${today}$3`,
+    )
     console.log(`[version] set ${arg1} (${info.channel}); run cargo to refresh Cargo.lock`)
     break
   }

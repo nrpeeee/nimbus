@@ -35,6 +35,11 @@ jobs:
             echo "::error::Tag ${GITHUB_REF_NAME} does not match tauri.conf.json version $conf"
             exit 1
           fi
+          # The Flatpak takes its version from here.
+          if ! grep -Fq "<release version=\"$conf\"" packaging/flatpak/dev.nimbus.media.metainfo.xml; then
+            echo "::error::packaging/flatpak/dev.nimbus.media.metainfo.xml has no <release> for $conf"
+            exit 1
+          fi
       - name: Updater endpoint points at this repository
         run: |
           # Installed copies look for updates at this URL; a release built with the wrong one can never update them.
@@ -155,6 +160,13 @@ jobs:
       - name: Smoke-test the packaged Linux app
         if: runner.os == 'Linux'
         run: bash scripts/smoke-linux-package.sh "target/${{ matrix.target }}/release/bundle"
+      - name: Keep the x64 .deb for the Flatpak
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-x64-deb
+          path: target/${{ matrix.target }}/release/bundle/deb/*.deb
+          if-no-files-found: error
       # A zip that runs without installing: Nimbus.exe, libmpv-2.dll and portable.txt.
       - if: runner.os == 'Windows'
         shell: pwsh
@@ -163,6 +175,15 @@ jobs:
         run: |
           $zip = ./scripts/make-portable.ps1 -Target ${{ matrix.target }}
           gh release upload $env:GITHUB_REF_NAME $zip --clobber
+
+  # The x64 Flatpak, made from the .deb above and attached by the publish job.
+  flatpak:
+    needs: build
+    permissions:
+      contents: read
+    uses: ./.github/workflows/flatpak-release.yml
+    with:
+      deb-artifact: linux-x64-deb
 
   notices:
     # Full license texts of every Rust crate and JavaScript package in the desktop app, attached to the release.
@@ -191,7 +212,7 @@ jobs:
         run: gh release upload "${GITHUB_REF_NAME}" THIRD_PARTY_LICENSES.md --repo "${GITHUB_REPOSITORY}" --clobber
 
   publish:
-    needs: [build, notices, android]
+    needs: [build, notices, android, flatpak]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -199,10 +220,14 @@ jobs:
         with:
           name: android-apk
           path: android-apk
-      - name: Attach the Android APK
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: flatpak-x64
+          path: flatpak
+      - name: Attach the Android APK and the Flatpak
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${GITHUB_REF_NAME}" android-apk/*.apk --repo "${GITHUB_REPOSITORY}" --clobber
+        run: gh release upload "${GITHUB_REF_NAME}" android-apk/*.apk flatpak/*.flatpak --repo "${GITHUB_REPOSITORY}" --clobber
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
