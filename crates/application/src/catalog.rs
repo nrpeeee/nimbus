@@ -20,7 +20,7 @@ const PATIENCE: Duration = Duration::from_millis(1500);
 /// A catalog that just failed isn't asked again by Home for this long.
 const FAILED_FOR: Duration = Duration::from_secs(60);
 const CATALOG_TTL_MIN: i64 = 30;
-const META_TTL_HOURS: i64 = 6;
+pub(crate) const META_TTL_HOURS: i64 = 6;
 
 pub(crate) async fn timed<T>(fut: impl std::future::Future<Output = Result<T, nimbus_provider_api::ProviderError>>) -> AppResult<T> {
     match tokio::time::timeout(PROVIDER_TIMEOUT, fut).await {
@@ -52,7 +52,7 @@ fn catalog_key(provider: &str, req: &CatalogRequest) -> String {
 
 /// Ask the first add-on about a title, and the rest as well once it has said no, failed or taken [`PATIENCE`]. The
 /// first that knows it wins, so one dead add-on doesn't hold the page up.
-async fn first_that_knows(
+pub(crate) async fn first_that_knows(
     providers: Vec<Arc<dyn MediaProvider>>,
     media_type: MediaType,
     id: &MediaId,
@@ -264,7 +264,9 @@ impl AppCore {
         let (rows, continue_watching) = tokio::join!(join_all(jobs), async {
             if show_continue { self.pdb(|s| s.continue_watching(20)).await } else { Ok(Vec::new()) }
         });
-        Ok(HomeView { continue_watching: continue_watching?, rows: rows.into_iter().flatten().collect() })
+        let view = HomeView { continue_watching: continue_watching?, rows: rows.into_iter().flatten().collect() };
+        self.prefetch_home(&view);
+        Ok(view)
     }
 
     pub fn discover_catalogs(&self) -> Vec<DiscoverCatalog> {
@@ -374,6 +376,9 @@ impl AppCore {
         let id2 = details.id.clone();
         let (favorite, progress) = self.pdb(move |s| Ok((s.is_favorite(&id2)?, s.progress_for_media(&id2)?))).await?;
         let resume = resume_hint(&details, &progress);
+        if !offline {
+            self.prefetch_details_artwork(&details, resume.as_ref());
+        }
         Ok(DetailsView { details, favorite, progress, resume, offline })
     }
 
