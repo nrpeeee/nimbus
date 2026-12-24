@@ -45,7 +45,7 @@ jobs:
           - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, bundles: "deb,rpm,appimage", config: "", container: "ubuntu:22.04" }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, bundles: "deb,rpm,appimage", config: "", container: "ubuntu:22.04" }
           # Unsigned Apple Silicon .app -> standalone .dmg (bundles libmpv.2.dylib + Homebrew transitive dylibs).
-          - { os: macos-latest, target: aarch64-apple-darwin, bundles: app, mpv: "", config: "", container: "" }
+          - { os: macos-15, target: aarch64-apple-darwin, bundles: app, mpv: "", config: "", container: "" }
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
     steps:

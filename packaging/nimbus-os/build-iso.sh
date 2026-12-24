@@ -1,0 +1,318 @@
+#!/usr/bin/env bash
+# Reproducible Debian 12 (bookworm) live-build ISO builder for Nimbus OS (x86_64).
+# Produces: Nimbus-OS-<version>-amd64.iso (hybrid BIOS + UEFI bootable live/installable image).
+#
+# Usage:
+#   sudo packaging/nimbus-os/build-iso.sh --deb path/to/Nimbus_0.4.4_amd64.deb
+#   sudo packaging/nimbus-os/build-iso.sh                     # fetches latest .deb from GitHub Releases
+#   packaging/nimbus-os/build-iso.sh --dry-run                # validates config and staged tree (no root needed)
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+
+DEB_PATH=""
+REPO="nrpeeee/nimbus"
+RELEASE_TAG="latest"
+VERSION=""
+OUT_DIR="${REPO_ROOT}/dist/nimbus-os"
+WORK_DIR=""
+MIRROR="https://deb.debian.org/debian"
+DRY_RUN=0
+
+usage() {
+    cat <<'EOF'
+Usage: build-iso.sh [options]
+
+Build a bootable x86_64 Nimbus OS appliance ISO (Debian 12 bookworm + live-build).
+
+Options:
+  --deb <path>          Use a local Nimbus_*_amd64.deb instead of downloading from GitHub.
+  --repo <owner/repo>   GitHub repository for release downloads (default: nrpeeee/nimbus).
+  --release-tag <tag>   GitHub release tag or 'latest' (default: latest).
+  --version <version>   Override ISO version label (default: from .deb or version.json).
+  --out-dir <dir>       Output directory for the .iso and .sha256 (default: dist/nimbus-os).
+  --work-dir <dir>      Working directory for live-build (default: temporary directory).
+  --mirror <url>        Debian bookworm mirror (default: https://deb.debian.org/debian).
+  --dry-run             Validate scripts, overlay, package lists, and stage config without running lb build.
+  -h, --help            Show this help text.
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --deb)
+            DEB_PATH="${2:-}"
+            shift 2
+            ;;
+        --repo)
+            REPO="${2:-}"
+            shift 2
+            ;;
+        --release-tag)
+            RELEASE_TAG="${2:-}"
+            shift 2
+            ;;
+        --version)
+            VERSION="${2:-}"
+            shift 2
+            ;;
+        --out-dir)
+            OUT_DIR="${2:-}"
+            shift 2
+            ;;
+        --work-dir)
+            WORK_DIR="${2:-}"
+            shift 2
+            ;;
+        --mirror)
+            MIRROR="${2:-}"
+            shift 2
+            ;;
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+fail() {
+    printf 'ERROR: %s\n' "$*" >&2
+    exit 1
+}
+
+log() {
+    printf '[nimbus-os-build] %s\n' "$*"
+}
+
+read_repo_version() {
+    if [[ -f "${REPO_ROOT}/version.json" ]]; then
+        if command -v jq >/dev/null 2>&1; then
+            jq -r '.version // empty' "${REPO_ROOT}/version.json"
+            return 0
+        fi
+        sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${REPO_ROOT}/version.json" | head -n 1
+    fi
+}
+
+validate_source_tree() {
+    local pkg_list="${SCRIPT_DIR}/config/package-lists/nimbus-os.list.chroot"
+    local hook="${SCRIPT_DIR}/config/hooks/0100-nimbus-os-setup.hook.chroot"
+    local overlay="${SCRIPT_DIR}/overlay"
+
+    [[ -f "$pkg_list" ]] || fail "Missing package list: ${pkg_list}"
+    [[ -f "$hook" ]] || fail "Missing chroot hook: ${hook}"
+    [[ -d "$overlay" ]] || fail "Missing overlay directory: ${overlay}"
+
+    # Verify essential appliance packages are declared.
+    local required_pkgs=(
+        linux-image-amd64
+        firmware-iwlwifi
+        firmware-realtek
+        firmware-brcm80211
+        firmware-atheros
+        mesa-va-drivers
+        intel-media-va-driver
+        pipewire
+        pipewire-pulse
+        wireplumber
+        network-manager
+        bluez
+        brightnessctl
+        plymouth
+        cage
+        libmpv2
+    )
+    for pkg in "${required_pkgs[@]}"; do
+        grep -qx "$pkg" "$pkg_list" || fail "Package list is missing required package: ${pkg}"
+    done
+
+    # Verify required overlay files exist.
+    local required_files=(
+        "etc/polkit-1/rules.d/50-nimbus-kiosk.rules"
+        "etc/udev/rules.d/90-nimbus-backlight.rules"
+        "etc/systemd/logind.conf.d/50-nimbus-os.conf"
+        "etc/systemd/system/getty@tty1.service.d/autologin.conf"
+        "etc/systemd/system/nimbus-os-update.service"
+        "etc/systemd/system/nimbus-os-update.timer"
+        "etc/skel/.bash_profile"
+        "usr/local/bin/nimbus-kiosk-session"
+        "usr/local/sbin/install-nimbus-os"
+        "usr/local/sbin/nimbus-os-update"
+        "usr/share/plymouth/themes/nimbus-os/nimbus-os.plymouth"
+        "usr/share/plymouth/themes/nimbus-os/nimbus-os.script"
+    )
+    for rel in "${required_files[@]}"; do
+        [[ -f "${overlay}/${rel}" ]] || fail "Missing overlay file: ${overlay}/${rel}"
+    done
+}
+
+fetch_release_deb() {
+    local dest_dir="$1"
+    command -v curl >/dev/null 2>&1 || fail "curl is required to fetch Nimbus .deb from GitHub"
+    command -v jq >/dev/null 2>&1 || fail "jq is required to parse GitHub Release metadata"
+
+    local api_url
+    if [[ "$RELEASE_TAG" == "latest" ]]; then
+        api_url="https://api.github.com/repos/${REPO}/releases/latest"
+    else
+        api_url="https://api.github.com/repos/${REPO}/releases/tags/${RELEASE_TAG}"
+    fi
+
+    log "Querying GitHub Releases (${api_url})..."
+    local json
+    json="$(curl -fsSL --retry 3 -H 'Accept: application/vnd.github+json' "$api_url")"
+    local tag_name deb_url deb_name
+    tag_name="$(jq -r '.tag_name // empty' <<< "$json")"
+    deb_url="$(jq -r '.assets[] | select(.name | test("_amd64\\.deb$")) | .browser_download_url' <<< "$json" | head -n 1)"
+    deb_name="$(jq -r '.assets[] | select(.name | test("_amd64\\.deb$")) | .name' <<< "$json" | head -n 1)"
+
+    [[ -n "$deb_url" ]] || fail "No amd64 .deb asset found in release ${tag_name:-$RELEASE_TAG} of ${REPO}"
+
+    local out_file="${dest_dir}/${deb_name}"
+    log "Downloading ${deb_name}..."
+    curl -fsSL --retry 3 -o "$out_file" "$deb_url"
+    if [[ -z "$VERSION" && -n "$tag_name" ]]; then
+        VERSION="${tag_name#v}"
+    fi
+    printf '%s\n' "$out_file"
+}
+
+validate_source_tree
+
+CREATED_TMP=0
+if [[ -z "$WORK_DIR" ]]; then
+    WORK_DIR="$(mktemp -d -t nimbus-os-build.XXXXXX)"
+    CREATED_TMP=1
+else
+    mkdir -p "$WORK_DIR"
+fi
+
+cleanup() {
+    if [[ "$CREATED_TMP" == "1" && -d "$WORK_DIR" ]]; then
+        rm -rf "$WORK_DIR"
+    fi
+}
+trap cleanup EXIT
+
+if [[ -z "$VERSION" ]]; then
+    if [[ -n "$DEB_PATH" && -f "$DEB_PATH" ]] && command -v dpkg-deb >/dev/null 2>&1; then
+        VERSION="$(dpkg-deb -f "$DEB_PATH" Version 2>/dev/null || true)"
+    fi
+fi
+if [[ -z "$VERSION" ]]; then
+    VERSION="$(read_repo_version)"
+fi
+VERSION="${VERSION:-0.0.0}"
+
+ISO_NAME="Nimbus-OS-${VERSION}-amd64.iso"
+
+# Stage live-build config tree inside WORK_DIR.
+STAGE_CFG="${WORK_DIR}/config"
+mkdir -p \
+    "${STAGE_CFG}/package-lists" \
+    "${STAGE_CFG}/hooks/normal" \
+    "${STAGE_CFG}/includes.chroot" \
+    "${STAGE_CFG}/includes.chroot/tmp/nimbus-debs" \
+    "${STAGE_CFG}/bootloaders/grub-pc"
+
+cp "${SCRIPT_DIR}/config/package-lists/nimbus-os.list.chroot" "${STAGE_CFG}/package-lists/nimbus-os.list.chroot"
+cp "${SCRIPT_DIR}/config/hooks/0100-nimbus-os-setup.hook.chroot" "${STAGE_CFG}/hooks/normal/0100-nimbus-os-setup.hook.chroot"
+chmod 0755 "${STAGE_CFG}/hooks/normal/0100-nimbus-os-setup.hook.chroot"
+cp -a "${SCRIPT_DIR}/overlay/." "${STAGE_CFG}/includes.chroot/"
+
+# Configure clean GRUB live boot menu with Live Kiosk and Internal Disk Installer entries.
+cat > "${STAGE_CFG}/bootloaders/grub-pc/grub.cfg" <<EOF
+set default=0
+set timeout=5
+set color_normal=light-gray/black
+set color_highlight=white/dark-gray
+
+menuentry "Start Nimbus OS ${VERSION} (Live)" {
+    linux /live/vmlinuz boot=live components quiet splash loglevel=3 vt.global_cursor_default=0
+    initrd /live/initrd.img
+}
+
+menuentry "Install Nimbus OS ${VERSION} to Internal Disk" {
+    linux /live/vmlinuz boot=live components nimbus.install=1 loglevel=3
+    initrd /live/initrd.img
+}
+EOF
+
+LB_CONFIG_ARGS=(
+    --mode debian
+    --distribution bookworm
+    --architectures amd64
+    --archive-areas "main contrib non-free non-free-firmware"
+    --mirror-bootstrap "$MIRROR"
+    --mirror-chroot "$MIRROR"
+    --mirror-binary "$MIRROR"
+    --debian-installer none
+    --bootloaders "grub-pc,grub-efi"
+    --binary-images iso-hybrid
+    --iso-application "Nimbus OS ${VERSION}"
+    --iso-publisher "Nimbus"
+    --iso-volume "NIMBUS_OS"
+    --bootappend-live "boot=live components quiet splash loglevel=3 vt.global_cursor_default=0"
+    --apt-recommends false
+    --firmware-chroot true
+    --security true
+    --updates true
+)
+
+if [[ "$DRY_RUN" == "1" ]]; then
+    log "Dry-run validation succeeded!"
+    log "Target ISO: ${OUT_DIR}/${ISO_NAME}"
+    log "Staged config directory: ${STAGE_CFG}"
+    log "Package count: $(grep -Evc '^[[:space:]]*(#|$)' "${STAGE_CFG}/package-lists/nimbus-os.list.chroot")"
+    log "lb config arguments: ${LB_CONFIG_ARGS[*]}"
+    exit 0
+fi
+
+if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
+    fail "Building the ISO requires root (run with sudo, or pass --dry-run to validate config)."
+fi
+
+command -v lb >/dev/null 2>&1 || fail "Debian live-build ('lb') is required. Install with: sudo apt-get install live-build"
+
+if [[ -n "$DEB_PATH" ]]; then
+    [[ -f "$DEB_PATH" ]] || fail "Specified .deb not found: ${DEB_PATH}"
+    if command -v dpkg-deb >/dev/null 2>&1; then
+        dpkg-deb --info "$DEB_PATH" >/dev/null || fail "Invalid .deb package: ${DEB_PATH}"
+    fi
+    cp "$DEB_PATH" "${STAGE_CFG}/includes.chroot/tmp/nimbus-debs/"
+else
+    fetched="$(fetch_release_deb "${STAGE_CFG}/includes.chroot/tmp/nimbus-debs")"
+    log "Staged release package: $(basename "$fetched")"
+fi
+
+log "Configuring live-build for Debian 12 (bookworm) amd64..."
+pushd "$WORK_DIR" >/dev/null
+lb config "${LB_CONFIG_ARGS[@]}"
+
+log "Building ${ISO_NAME} (this typically takes 10-20 minutes)..."
+lb build
+popd >/dev/null
+
+BUILT_ISO="$(find "$WORK_DIR" -maxdepth 1 -type f -name '*.iso' | head -n 1)"
+[[ -n "$BUILT_ISO" && -f "$BUILT_ISO" ]] || fail "live-build finished but no .iso image was produced in ${WORK_DIR}"
+
+mkdir -p "$OUT_DIR"
+FINAL_ISO="${OUT_DIR}/${ISO_NAME}"
+mv -f "$BUILT_ISO" "$FINAL_ISO"
+(
+    cd "$OUT_DIR"
+    sha256sum "$ISO_NAME" > "${ISO_NAME}.sha256"
+)
+
+log "Built bootable ISO: ${FINAL_ISO}"
+log "SHA-256 checksum:   ${FINAL_ISO}.sha256"

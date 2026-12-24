@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Launch Nimbus Desktop inside Cage (single-application Wayland kiosk compositor)
+# with NIMBUS_KIOSK=1 and an automatic restart loop so the appliance never drops
+# to a blank screen or shell prompt.
+set -euo pipefail
+
+export NIMBUS_KIOSK=1
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=cage
+export MOZ_ENABLE_WAYLAND=1
+export GDK_BACKEND=wayland,x11
+export LIBVA_MESSAGING_LEVEL=0
+
+# Ensure runtime directory exists for PipeWire and Wayland sockets.
+if [[ -z "${XDG_RUNTIME_DIR:-}" ]]; then
+    export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+fi
+
+LOG_DIR="${HOME}/.local/share/nimbus"
+mkdir -p "$LOG_DIR"
+LOG_FILE="${LOG_DIR}/kiosk-session.log"
+
+log() {
+    printf '[%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" >> "$LOG_FILE"
+}
+
+# Start user audio services if systemd user instance is active.
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user start pipewire.socket pipewire-pulse.socket wireplumber.service 2>/dev/null || true
+fi
+
+# Unblock Wi-Fi / Bluetooth radios on laptops that boot soft-blocked.
+if command -v rfkill >/dev/null 2>&1; then
+    rfkill unblock wifi bluetooth 2>/dev/null || true
+fi
+
+# Resolve Nimbus executable (/usr/bin/nimbus symlinked to /usr/bin/nimbus-desktop).
+NIMBUS_BIN="/usr/bin/nimbus"
+if [[ ! -x "$NIMBUS_BIN" && -x "/usr/bin/nimbus-desktop" ]]; then
+    NIMBUS_BIN="/usr/bin/nimbus-desktop"
+fi
+
+if [[ ! -x "$NIMBUS_BIN" ]]; then
+    log "ERROR: Nimbus executable not found at /usr/bin/nimbus or /usr/bin/nimbus-desktop"
+    echo "Nimbus is not installed properly. Press Ctrl+Alt+F2 for a recovery shell." >&2
+    sleep 30
+    exit 1
+fi
+
+log "Starting Nimbus OS kiosk session (binary=${NIMBUS_BIN}, NIMBUS_KIOSK=${NIMBUS_KIOSK})"
+
+# Automatic restart loop: if Nimbus ever exits or crashes, wait briefly and relaunch.
+while true; do
+    start_ts="$(date +%s)"
+    rc=0
+    cage -s -- "$NIMBUS_BIN" >> "$LOG_FILE" 2>&1 || rc=$?
+    end_ts="$(date +%s)"
+    elapsed=$((end_ts - start_ts))
+    log "Nimbus kiosk exited with code ${rc} after ${elapsed}s"
+
+    # Keep the session log bounded (last 1000 lines).
+    if [[ -f "$LOG_FILE" ]]; then
+        if tail -n 1000 "$LOG_FILE" > "${LOG_FILE}.tmp" 2>/dev/null; then
+            mv -f "${LOG_FILE}.tmp" "$LOG_FILE" || true
+        fi
+    fi
+
+    # Avoid tight crash loops if graphics initialization fails repeatedly.
+    if (( elapsed < 5 )); then
+        sleep 4
+    else
+        sleep 2
+    fi
+done

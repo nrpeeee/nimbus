@@ -1,0 +1,25 @@
+// Allow the dedicated unprivileged `nimbus` kiosk user to manage Wi-Fi, Bluetooth,
+// and power actions (sleep, restart, shut down) from Settings -> System without
+// prompting for a root password.
+
+polkit.addRule(function(action, subject) {
+    if (subject.user !== "nimbus") {
+        return polkit.Result.NOT_HANDLED;
+    }
+
+    var allowedPrefixes = [
+        "org.freedesktop.NetworkManager.",
+        "org.freedesktop.login1.suspend",
+        "org.freedesktop.login1.reboot",
+        "org.freedesktop.login1.power-off",
+        "org.freedesktop.login1.hibernate"
+    ];
+
+    for (var i = 0; i < allowedPrefixes.length; i++) {
+        if (action.id.indexOf(allowedPrefixes[i]) === 0) {
+            return polkit.Result.YES;
+        }
+    }
+
+    return polkit.Result.NOT_HANDLED;
+});

@@ -1,0 +1,88 @@
+# Nimbus OS — Debian 12 (bookworm) package list for broad old-laptop hardware support
+# Archive areas enabled by build-iso.sh: main contrib non-free non-free-firmware
+
+# Kernel and live-boot infrastructure
+linux-image-amd64
+live-boot
+live-config
+live-config-systemd
+systemd-sysv
+dbus
+dbus-user-session
+polkitd
+sudo
+acpid
+
+# Broad old-laptop firmware (Intel, Realtek, Broadcom, Atheros Wi-Fi, GPU, audio, CPU microcode)
+firmware-linux
+firmware-linux-nonfree
+firmware-misc-nonfree
+firmware-iwlwifi
+firmware-realtek
+firmware-brcm80211
+firmware-atheros
+firmware-intel-sound
+firmware-sof-signed
+intel-microcode
+amd64-microcode
+
+# Graphics, Wayland kiosk compositor, and hardware video decoding (Intel/AMD/Mesa)
+cage
+seatd
+xwayland
+mesa-va-drivers
+mesa-vulkan-drivers
+libgl1-mesa-dri
+libegl-mesa0
+intel-media-va-driver
+i965-va-driver
+va-driver-all
+brightnessctl
+plymouth
+plymouth-themes
+
+# Nimbus Desktop runtime libraries (matches .deb Depends)
+libmpv2
+libwebkit2gtk-4.1-0
+libgtk-3-0
+libayatana-appindicator3-1
+librsvg2-2
+fonts-dejavu-core
+fonts-noto-core
+
+# Audio (PipeWire + PulseAudio compatibility + WirePlumber + Bluetooth audio)
+pipewire
+pipewire-pulse
+pipewire-alsa
+pipewire-audio
+wireplumber
+libspa-0.2-bluetooth
+alsa-utils
+
+# Networking and Bluetooth
+network-manager
+wpasupplicant
+rfkill
+bluez
+bluez-tools
+ca-certificates
+curl
+jq
+
+# Automatic security updates
+unattended-upgrades
+apt-listchanges
+
+# Internal SSD/HDD installer & bootloader tools (UEFI + Legacy BIOS)
+parted
+gdisk
+dosfstools
+e2fsprogs
+rsync
+util-linux
+grub2-common
+grub-pc-bin
+grub-efi-amd64-bin
+efibootmgr
+squashfs-tools
+whiptail
