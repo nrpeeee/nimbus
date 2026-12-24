@@ -2,7 +2,7 @@
 
 What's done, what's partly done, and what's next. It's meant to be honest: **done** means built and tested, **partial** says what's missing, and **deferred** says why. For how well each platform has actually been tried, see [READINESS.md](READINESS.md). Items marked *(unverified on hardware)* have tests but haven't run on a real device.
 
-Last reviewed Dec 24, 2026. Version 0.4.2 is the latest release, and the items marked *(new)* come with 0.4.3. Releases have Windows and Linux packages for x64 and ARM64 built by CI. The Android release APK and the x64 Flatpak are built by hand and added to the release, starting with 0.4.3. The Windows desktop app has been used end to end. Android TV has run on two real TVs, and a tester has used the Linux desktop app and reports it works like the Windows one. The ARM64 desktop builds are experimental: nobody has run them.
+Last reviewed Dec 24, 2026. Version 0.4.3 is the latest release, and the items marked *(new)* came with it. Releases have Windows and Linux packages for x64 and ARM64 built by CI. 0.4.3 added the Android APK and an x64 Flatpak. From the next release on CI builds the APK too; the Flatpak is still built and added by hand. The Windows desktop app has been used end to end. Android TV has run on two real TVs, and a tester has used the Linux desktop app and reports it works like the Windows one. The ARM64 desktop builds are experimental: nobody has run them.
 
 ## Done
 
@@ -51,7 +51,6 @@ Last reviewed Dec 24, 2026. Version 0.4.2 is the latest release, and the items m
 3. **Recheck VobSub and Dolby Vision profile 5** with known files. Both are reported working and stay experimental until then.
 4. **Try the Flatpak on a real Linux PC,** ideally Ubuntu 22.04 or Mint 21, and have CI build it for releases.
 5. **A screen-reader pass** over the desktop app and the phone app before a public release.
-6. **Build the APK in CI.** The release key exists and signs local builds; CI doesn't have it yet, so the APK is uploaded by hand.
 
 ## Deferred or not planned
 
