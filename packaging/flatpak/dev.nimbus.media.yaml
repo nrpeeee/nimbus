@@ -23,6 +23,11 @@ finish-args:
   # libmpv refuses to start when numbers use a comma.
   - --env=LC_NUMERIC=C
 
+# Older flatpak-builder versions (1.4.2 in Ubuntu 24.04) leave this to Meson, which picks lib64, where the next
+# module's pkg-config doesn't look.
+build-options:
+  libdir: /app/lib
+
 cleanup:
   - /include
   - /lib/pkgconfig

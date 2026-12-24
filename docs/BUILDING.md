@@ -102,7 +102,9 @@ bash packaging/flatpak/build.sh
 flatpak install --user target/flatpak/nimbus.flatpak
 ```
 
-It was last built on Debian 13 with the x64 package. Its libmpv has no Lua, so mpv's own on-screen controller isn't in it; Nimbus draws its own controls.
+`scripts/smoke-flatpak.sh` installs the result and checks its version, license texts, playback and app window. For releases, `.github/workflows/flatpak-release.yml` does all of this with the x64 `.deb` of the same run and attaches the Flatpak before the release goes public. It also runs on pull requests that change the Flatpak, using the latest release's `.deb`.
+
+Its libmpv has no Lua, so mpv's own on-screen controller isn't in it; Nimbus draws its own controls.
 
 CI (`desktop.yml`) builds Windows x64/ARM64 and Linux x64/ARM64 (deb, rpm, AppImage).
 
