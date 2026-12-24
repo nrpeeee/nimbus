@@ -1,6 +1,5 @@
 package dev.nimbus.media.tv.ui.screens
 
-import dev.nimbus.media.tv.core.attempt
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -30,7 +29,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import dev.nimbus.media.tv.core.AddonBackupEntry
 import dev.nimbus.media.tv.core.Core
 import dev.nimbus.media.tv.core.CoreEvent
 import dev.nimbus.media.tv.ui.LocalNav
@@ -51,7 +49,7 @@ fun AddonBackupScreen(core: Core) {
     val list = rememberLoad(core, "addon-backup", setOf(CoreEvent.ProvidersChanged)) { core.providers() }
     var text by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var result by remember { mutableStateOf<String?>(null) }
+    var result by remember { mutableStateOf<AddonRestoreOutcome.Done?>(null) }
     val pasteFocus = remember { FocusRequester() }
     val restoreFocus = remember { FocusRequester() }
 
@@ -85,42 +83,14 @@ fun AddonBackupScreen(core: Core) {
         result = null
         scope.launch {
             try {
-                val entries: List<AddonBackupEntry> = try {
-                    core.parseAddonsBackup(text)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    nav.toast(e.userMessage(), true)
-                    return@launch
-                }
-                var added = 0
-                val failures = mutableListOf<String>()
-                for (entry in entries) {
-                    try {
-                        core.install(entry.url)
-                        added++
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        failures += hostOf(entry.url) + ": " + e.userMessage()
+                when (val outcome = restoreAddonsBackup(core, text)) {
+                    is AddonRestoreOutcome.Invalid -> nav.toast(outcome.message, true)
+                    is AddonRestoreOutcome.Done -> {
+                        text = ""
+                        result = outcome
+                        list.reload()
                     }
                 }
-                // Restore the enabled/disabled state where a backup asked for it.
-                attempt { core.providers() }.getOrNull()?.let { installed ->
-                    for (entry in entries.filter { !it.enabled }) {
-                        val wanted = normalizeManifestUrl(entry.url)
-                        installed.firstOrNull { normalizeManifestUrl(it.manifestUrl) == wanted }?.let { p ->
-                            attempt { core.setEnabled(p.manifest.id, false) }
-                        }
-                    }
-                }
-                text = ""
-                result = when {
-                    entries.isEmpty() -> "That backup has no extensions."
-                    failures.isEmpty() -> "Restored $added extension${if (added == 1) "" else "s"}."
-                    else -> "Restored $added; ${failures.size} failed. ${failures.first()}"
-                }
-                list.reload()
             } finally {
                 busy = false
             }
@@ -150,7 +120,7 @@ fun AddonBackupScreen(core: Core) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Backup", style = MaterialTheme.typography.titleLarge, color = c.text)
                 Text(
-                    if (providers.isEmpty()) "No extensions are installed yet." else "${providers.size} extension${if (providers.size == 1) "" else "s"}, in priority order.",
+                    backupCountLabel(providers.size),
                     style = MaterialTheme.typography.bodyMedium,
                     color = c.muted,
                 )
@@ -185,18 +155,9 @@ fun AddonBackupScreen(core: Core) {
                 }
             }
         }
-        result?.let { message ->
-            item("result") { Text(message, color = if (message.contains("failed")) c.warn else c.ok, style = MaterialTheme.typography.bodyMedium) }
+        result?.let { outcome ->
+            item("result") { Text(outcome.message, color = if (outcome.hadFailures) c.warn else c.ok, style = MaterialTheme.typography.bodyMedium) }
         }
         item("back") { NeonButton("Back", { nav.back() }) }
     }
 }
-
-private fun hostOf(url: String): String = attempt {
-    java.net.URI(url.replaceFirst("stremio://", "https://")).host
-}.getOrNull() ?: "Extension"
-
-/** Compare manifest URLs the way the core stores them: trimmed, with stremio:// treated as https://. */
-// Compared without the scheme: core stores loopback `stremio://` links as http and the rest as https.
-private fun normalizeManifestUrl(url: String): String =
-    url.trim().replaceFirst(Regex("^(https?|stremio)://", RegexOption.IGNORE_CASE), "").lowercase()

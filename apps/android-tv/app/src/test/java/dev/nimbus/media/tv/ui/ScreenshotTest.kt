@@ -213,6 +213,26 @@ class ScreenshotTest {
         compose.onNodeWithContentDescription("Back").assertExists()
     }
 
+    /** Phone Extensions opens Backup & restore, which copies the backup to the clipboard and restores from it. */
+    @Test @Config(qualifiers = PHONE) fun phoneAddonBackup() {
+        show("26-phone-addon-backup-entry", Screen.Top.Addons, phone = true)
+        compose.onNodeWithText("Backup & restore").performClick()
+        settle()
+        compose.onNodeWithText("Copy backup").assertExists()
+        compose.onNodeWithText("Share").assertExists()
+        compose.onNodeWithText("Paste").assertExists()
+        compose.onNodeWithText("Restore backup").assertExists()
+        compose.onNodeWithContentDescription("Back").assertExists()
+        shot("26-phone-addon-backup")
+        compose.onNodeWithText("Copy backup").performClick()
+        settle()
+        compose.onNodeWithText("Paste").performClick()
+        settle()
+        compose.onNodeWithText("Restore backup").performClick()
+        settle()
+        compose.onNodeWithText("Restored", substring = true).assertExists()
+    }
+
     @Test fun homeEditor() = show("12-home-editor", Screen.Top.Home, Screen.HomeEditor)
 
     @Test fun addonBackup() = show("13-addon-backup", Screen.Top.Addons, Screen.AddonBackup)
