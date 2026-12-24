@@ -80,7 +80,7 @@ pnpm tauri build --target aarch64-unknown-linux-gnu --bundles deb,rpm,appimage
 
 Release builds for Linux are made in an Ubuntu 22.04 container (see `.github/workflows/release.yml`), so they need glibc 2.35 or newer: Ubuntu 22.04+, Debian 12+, Mint 21+, Fedora 36+. A build made on a newer system only runs on systems at least that new.
 
-On Linux libmpv is loaded from the system at runtime. The `.deb` depends on `libmpv2` and the `.rpm` on `libmpv.so.2`, so installing either pulls it in. Ubuntu 22.04 and Mint 21 only ship `libmpv1` (too old), so the `.deb` won't install there; use the Flatpak (planned) or an AppImage with a newer libmpv. The AppImage doesn't bundle it: install libmpv first (Debian/Ubuntu `libmpv2`, Fedora/openSUSE `mpv-libs`, Arch `mpv`) or point `NIMBUS_LIBMPV` at a `libmpv.so.2`.
+On Linux libmpv is loaded from the system at runtime. The `.deb` depends on `libmpv2` and the `.rpm` on `libmpv.so.2`, so installing either pulls it in. Ubuntu 22.04 and Mint 21 only ship `libmpv1` (too old), so the `.deb` won't install there; use the Flatpak (below) or an AppImage with a newer libmpv. The AppImage doesn't bundle it: install libmpv first (Debian/Ubuntu `libmpv2`, Fedora/openSUSE `mpv-libs`, Arch `mpv`) or point `NIMBUS_LIBMPV` at a `libmpv.so.2`.
 
 ### Arch Linux package
 
@@ -91,6 +91,18 @@ cd packaging/arch && makepkg -si
 ```
 
 It installs `/usr/bin/nimbus`, the icon and a desktop entry, and declares the GTK, WebKitGTK, libmpv and OpenSSL dependencies.
+
+### Flatpak
+
+`packaging/flatpak/build.sh` puts a `.deb` you built (or one from a release, passed as its argument) into a Flatpak with its own libmpv 0.42. It needs `flatpak` and `flatpak-builder`, and downloads the GNOME 51 runtime and SDK from Flathub the first time:
+
+```bash
+cd apps/desktop && pnpm tauri build --bundles deb && cd ../..
+bash packaging/flatpak/build.sh
+flatpak install --user target/flatpak/nimbus.flatpak
+```
+
+It was last built on Debian 13 with the x64 package. Its libmpv has no Lua, so mpv's own on-screen controller isn't in it; Nimbus draws its own controls.
 
 CI (`desktop.yml`) builds Windows x64/ARM64 and Linux x64/ARM64 (deb, rpm, AppImage).
 

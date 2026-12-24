@@ -10,7 +10,9 @@ BT=$(ls -1d "${ANDROID_HOME:?set ANDROID_HOME}"/build-tools/* 2>/dev/null | awk 
 [[ -n "$BT" && -d "$BT" ]] || { echo "!! no build-tools found under $ANDROID_HOME/build-tools" >&2; exit 1; }
 
 echo "== signature"
-CERTS=$("$BT/apksigner" verify --verbose --print-certs "$APK")
+APKSIGNER="$BT/apksigner"
+[[ -f "$APKSIGNER" ]] || APKSIGNER="$BT/apksigner.bat" # Git Bash on Windows
+CERTS=$("$APKSIGNER" verify --verbose --print-certs "$APK")
 echo "$CERTS" | grep -E "Verified using|Signer #1 certificate (DN|SHA-256)"
 if echo "$CERTS" | grep -q "CN=Android Debug"; then
   if [[ "${ALLOW_DEBUG_KEY:-0}" == "1" ]]; then
@@ -30,7 +32,7 @@ echo "$BADGING" | grep -E "^package:|leanback-launchable|native-code"
 if echo "$BADGING" | grep -Eq "^application-debuggable\b"; then echo "!! debuggable build" >&2; exit 1; fi
 
 echo "== native libraries"
-LIBS=$(unzip -Z1 "$APK" 'lib/*.so' | sort)
+LIBS=$(unzip -Z1 "$APK" | grep -E '^lib/.*\.so$' | sort)
 echo "$LIBS"
 for abi in arm64-v8a armeabi-v7a; do
   for lib in libnimbus_ffi.so libmpv.so libplayer.so; do

@@ -1,0 +1,131 @@
+# Flatpak for any distribution, including those whose own libmpv is too old (Ubuntu 22.04, Mint 21).
+# It repackages the .deb from `pnpm tauri build --bundles deb` and adds a current libmpv. build.sh runs it.
+#
+# The module versions and hashes follow Flathub's io.mpv.Mpv manifest. FFmpeg comes from the runtime and its
+# codecs-extra extension, which Flatpak installs with it.
+id: dev.nimbus.media
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+command: nimbus-desktop
+
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  # Extension links and sync tokens are kept in the desktop's keyring.
+  - --talk-name=org.freedesktop.secrets
+  # Discord Rich Presence. Works when Discord was started before Nimbus.
+  - --filesystem=xdg-run/discord-ipc-0
+  # libmpv refuses to start when numbers use a comma.
+  - --env=LC_NUMERIC=C
+
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /share/man
+  - '*.a'
+  - '*.la'
+
+modules:
+  - name: uchardet
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_STATIC=0
+      - -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+    cleanup:
+      - /bin
+    sources:
+      - type: archive
+        url: https://www.freedesktop.org/software/uchardet/releases/uchardet-0.0.8.tar.xz
+        sha256: e97a60cfc00a1c147a674b097bb1422abd9fa78a2d9ce3f3fdcc2e78a34ac5f0
+
+  - name: libass
+    config-opts:
+      - --disable-static
+      - --enable-asm
+      - --enable-harfbuzz
+      - --enable-fontconfig
+    sources:
+      - type: git
+        url: https://github.com/libass/libass.git
+        tag: 0.17.5
+        commit: 4a05d8127f525943ebf45fdc6497c9e665947f0d
+
+  - name: libplacebo
+    buildsystem: meson
+    config-opts:
+      - -Dvulkan=enabled
+      - -Dshaderc=enabled
+      - -Ddemos=false
+    sources:
+      - type: git
+        url: https://code.videolan.org/videolan/libplacebo.git
+        tag: v7.387.0
+        commit: 275f7dea27924cdd34ab2e6c20e448b6bc4fab65
+
+  # mpv's X11 output needs it, and the runtime doesn't have it.
+  - name: libxpresent
+    config-opts:
+      - --disable-static
+    sources:
+      - type: archive
+        url: https://www.x.org/releases/individual/lib/libXpresent-1.0.2.tar.xz
+        sha256: 4e5b21b4812206a4b223013606ae31170502c1043038777a1ef8f70c09d37602
+
+  # Only the library: Nimbus loads no mpv scripts, so there is no Lua or JavaScript here.
+  - name: mpv
+    buildsystem: meson
+    config-opts:
+      - -Dcplayer=false
+      - -Dlibmpv=true
+      - -Dbuild-date=false
+      - -Dlua=disabled
+      - -Djavascript=disabled
+      - -Dmanpage-build=disabled
+      - -Duchardet=enabled
+      - -Dpulse=enabled
+      - -Dgl=enabled
+      - -Degl=enabled
+      - -Dplain-gl=enabled
+      - -Dvaapi=enabled
+      - -Dwayland=enabled
+      - -Dx11=enabled
+    sources:
+      - type: git
+        url: https://github.com/mpv-player/mpv.git
+        tag: v0.42.0
+        commit: b0841e8c4d156b8403dc1876c4cbd9011eb583f3
+
+  - name: nimbus
+    buildsystem: simple
+    build-commands:
+      - ar x nimbus.deb
+      - tar -xf data.tar.*
+      - install -Dm755 usr/bin/nimbus-desktop /app/bin/nimbus-desktop
+      - install -Dm644 32x32.png /app/share/icons/hicolor/32x32/apps/dev.nimbus.media.png
+      - install -Dm644 128x128.png /app/share/icons/hicolor/128x128/apps/dev.nimbus.media.png
+      - install -Dm644 icon.png /app/share/icons/hicolor/512x512/apps/dev.nimbus.media.png
+      - install -Dm644 logo.svg /app/share/icons/hicolor/scalable/apps/dev.nimbus.media.svg
+      - install -Dm644 dev.nimbus.media.desktop -t /app/share/applications
+      - install -Dm644 dev.nimbus.media.metainfo.xml -t /app/share/metainfo
+    sources:
+      # build.sh copies the .deb here.
+      - type: file
+        path: nimbus.deb
+      - type: file
+        path: dev.nimbus.media.desktop
+      - type: file
+        path: dev.nimbus.media.metainfo.xml
+      - type: file
+        path: ../../apps/desktop/src-tauri/icons/32x32.png
+      - type: file
+        path: ../../apps/desktop/src-tauri/icons/128x128.png
+      - type: file
+        path: ../../apps/desktop/src-tauri/icons/icon.png
+      - type: file
+        path: ../../apps/desktop/src-tauri/icons/logo.svg
