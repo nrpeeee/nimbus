@@ -13,7 +13,8 @@ echo "== signature"
 APKSIGNER="$BT/apksigner"
 [[ -f "$APKSIGNER" ]] || APKSIGNER="$BT/apksigner.bat" # Git Bash on Windows
 CERTS=$("$APKSIGNER" verify --verbose --print-certs "$APK")
-echo "$CERTS" | grep -E "Verified using|Signer #1 certificate (DN|SHA-256)"
+# Everything but the per-file warnings: how the signer lines start depends on the build-tools version.
+echo "$CERTS" | grep -v "^WARNING"
 if echo "$CERTS" | grep -q "CN=Android Debug"; then
   if [[ "${ALLOW_DEBUG_KEY:-0}" == "1" ]]; then
     echo "!! signed with the DEBUG key (allowed via ALLOW_DEBUG_KEY=1)"

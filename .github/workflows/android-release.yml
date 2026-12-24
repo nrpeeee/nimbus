@@ -65,6 +65,7 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/nimbus-release.keystore" apps/android-tv/keystore.properties
       - name: Check the APK
+        shell: bash # with pipefail, so a failing verify-apk.sh isn't hidden by tee
         run: |
           apk=apps/android-tv/app/build/outputs/apk/release/app-release.apk
           bash scripts/verify-apk.sh "$apk" | tee "$RUNNER_TEMP/verify.txt"
