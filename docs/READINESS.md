@@ -8,11 +8,12 @@ Last updated Dec 24, 2026.
 |---|---|
 | Windows desktop | The most complete. Playback, diagnostics, recovery, database upgrades and in-app video have all been tried on a real PC. |
 | Linux desktop | Works. A tester used it in December 2026 and reports it works like the Windows app. It also installs, plays and uses hardware decoding on Ubuntu under WSL2. Most distribution and graphics card combinations are untried. |
-| macOS desktop (Apple Silicon) | Experimental. Unsigned `aarch64-apple-darwin` `.dmg` with bundled `libmpv.2.dylib` builds, passes `otool -L` standalone verification, and smoke-tests in CI on `macos-latest`. Untried on a real Mac. |
+| Nimbus OS (kiosk `.iso`) | Built and validated in CI (`shellcheck`, dry-run ISO config validation, Rust CLI/sysfs parser tests, and frontend System panel tests). Untried on real laptop hardware yet. |
+| macOS desktop (Apple Silicon) | Experimental. Unsigned `aarch64-apple-darwin` `.dmg` with bundled `libmpv.2.dylib` builds, passes `otool -L` standalone verification, and smoke-tests in CI on `macos-15`. Untried on a real Mac. |
 | ARM64 desktop | Experimental. Windows and Linux ARM64 packages build in CI, and nobody has run them. |
 | Android TV | Runs on the emulator and on two real TVs (a Fire TV and a TCL). No automated tests run on a device. |
 | Android phone | A first version, tried on the emulator and one real phone, including background audio and the notification controls. |
-| Testing | CI runs on GitHub: formatting, Clippy, the Rust and frontend tests, `cargo audit`, an Android job and desktop bundles for Windows (x64/ARM64), Linux (x64/ARM64), and macOS (Apple Silicon). The Android screenshot tests now also run on Windows. |
+| Testing | CI runs on GitHub: formatting, Clippy, the Rust and frontend tests, `cargo audit`, Nimbus OS script/config validation, an Android job (with cached Robolectric Maven artifacts) and desktop bundles for Windows (x64/ARM64), Linux (x64/ARM64), and macOS (`macos-15`, Apple Silicon). The Android screenshot tests now also run on Windows. |
 | Publisher identity | Not decided yet: the Windows signing name, Apple Developer ID, app identifier, and Android package and key. |
 | Signing | The release workflow builds, signs (updater signatures) and publishes releases. There is no Windows Authenticode or Apple Developer signing/notarization yet (macOS `.dmg` builds are ad-hoc signed). Android release builds are signed with the project's own key since 0.4.3. |
 
@@ -63,7 +64,7 @@ A bug worth knowing about, since it comes up on any GTK app: GTK sets a non-C nu
 ## macOS (Apple Silicon)
 
 **Working in CI:**
-- `aarch64-apple-darwin` builds on `macos-latest` and bundles Homebrew `libmpv.2.dylib` plus all transitive dylibs inside `Nimbus.app/Contents/Frameworks/` with `@executable_path/../Frameworks/` install names.
+- `aarch64-apple-darwin` builds on `macos-15` and bundles Homebrew `libmpv.2.dylib` plus all transitive dylibs inside `Nimbus.app/Contents/Frameworks/` with `@executable_path/../Frameworks/` install names.
 - `scripts/verify-macos-bundle.sh` verifies via `otool -L` that `Nimbus.app` and every bundled framework have zero remaining `/opt/homebrew` or `/usr/local` references, and checks ad-hoc signatures with `codesign --verify --deep --strict`.
 - `scripts/smoke-macos-dmg.sh` mounts the `.dmg`, runs the standalone verification, and launches `Nimbus.app` briefly to verify startup.
 - On macOS, mpv opens its own native Cocoa/Metal/OpenGL player window without X11/Wayland dependencies, and secrets use the macOS Keychain (`keyring` `apple-native`).
