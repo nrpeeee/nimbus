@@ -1,6 +1,6 @@
 // The fixed lists Settings offers. The core keeps every value inside the same lists (see `Settings::clamped`), so
 // these are only what the screen shows.
-import type { AudioProcessing, CodecPreference, HdrPreference, Resolution, TorrentProfile } from '../../services/types'
+import type { AudioFormatPreference, AudioProcessing, CodecPreference, HdrPreference, Resolution, TorrentProfile } from '../../services/types'
 
 export const TORRENT_PROFILES: { v: TorrentProfile; label: string; help: string }[] = [
   { v: 'soft', label: 'Soft', help: 'Gentle on your connection: up to 30 peers and about 25 Mbit/s. Good on slow or shared internet; high-bitrate video may stall.' },
@@ -28,6 +28,13 @@ export const HDR_CHOICES: { v: HdrPreference; label: string; help: string }[] = 
   { v: 'any', label: 'Any', help: 'HDR or SDR doesn\'t affect the order.' },
   { v: 'hdr', label: 'HDR', help: 'Sources labeled HDR or Dolby Vision rank higher. Needs a screen that can show HDR.' },
   { v: 'sdr', label: 'SDR', help: 'HDR and Dolby Vision sources rank lower. HDR on a screen that can\'t show it looks washed out.' },
+]
+
+export const AUDIO_FORMATS: { v: AudioFormatPreference; label: string; help: string }[] = [
+  { v: 'any', label: 'Any', help: 'The sound format doesn\'t affect the order.' },
+  { v: 'atmos', label: 'Atmos', help: 'Dolby Atmos sources rank higher, then other surround. Needs a receiver or TV that decodes Atmos.' },
+  { v: 'surround', label: 'Surround', help: 'Sources labeled 5.1, 7.1 or Atmos rank higher.' },
+  { v: 'stereo', label: 'Stereo', help: 'Sources labeled stereo rank higher, and surround ones lower. Saves bandwidth on headphones and two speakers.' },
 ]
 
 export const BITRATE_LIMITS: { v: number | null; label: string }[] = [

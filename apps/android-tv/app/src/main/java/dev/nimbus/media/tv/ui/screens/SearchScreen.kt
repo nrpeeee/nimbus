@@ -7,8 +7,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -28,6 +31,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import dev.nimbus.media.tv.core.Core
 import dev.nimbus.media.tv.core.SearchGroup
+import dev.nimbus.media.tv.core.attempt
 import dev.nimbus.media.tv.ui.LocalNav
 import dev.nimbus.media.tv.ui.components.ButtonRow
 import dev.nimbus.media.tv.ui.components.LoadingBox
@@ -49,12 +53,14 @@ fun SearchScreen(core: Core) {
     val focus = remember { FocusRequester() }
     // Only the newest search may write its result; older ones can finish out of order.
     var searchGen by remember { mutableIntStateOf(0) }
+    var recent by remember { mutableStateOf<List<String>>(emptyList()) }
 
     fun run() {
         val q = query.trim()
         if (q.isEmpty()) return
         val gen = ++searchGen
         result = Load.Loading
+        scope.launch { attempt { core.addSearch(q) }.onSuccess { recent = it } }
         scope.launch {
             val next = try {
                 Load.Ok(core.search(q))
@@ -67,6 +73,7 @@ fun SearchScreen(core: Core) {
         }
     }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    LaunchedEffect(Unit) { attempt { core.searchHistory() }.onSuccess { recent = it } }
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -77,7 +84,16 @@ fun SearchScreen(core: Core) {
         item("box") {
             ButtonRow(Modifier.padding(horizontal = 48.dp)) {
                 TvTextField(
-                    query, { query = it }, "Movies, series, channels…",
+                    query,
+                    {
+                        query = it
+                        // An empty box brings the recent searches back.
+                        if (it.isBlank()) {
+                            searchGen++
+                            result = null
+                        }
+                    },
+                    "Movies, series, channels…",
                     Modifier.widthIn(max = 560.dp).weight(1f, fill = false).focusRequester(focus),
                     imeAction = ImeAction.Search, onSubmit = ::run, leading = Icons.Filled.Search,
                 )
@@ -85,11 +101,34 @@ fun SearchScreen(core: Core) {
             }
         }
         when (val r = result) {
-            null -> item("hint") {
+            null -> {
+                if (recent.isNotEmpty()) item("recent") {
+                    Column {
+                        SectionTitle("Recent searches", Modifier.padding(start = 48.dp))
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 48.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(recent, key = { it }) { q -> NeonButton(q, { query = q; run() }) }
+                            item("clear") {
+                                NeonButton("Clear", {
+                                    scope.launch {
+                                        attempt { core.removeSearch(null) }.onSuccess {
+                                            recent = it
+                                            runCatching { focus.requestFocus() }
+                                        }
+                                    }
+                                }, icon = Icons.Filled.Delete)
+                            }
+                        }
+                    }
+                }
+                item("hint") {
                 Text(
                     "Searches every installed extension that supports search. Tip: the Google TV app on your phone can type into this box.",
                     Modifier.padding(horizontal = 48.dp), color = Neon.c.muted, style = MaterialTheme.typography.bodyMedium,
                 )
+                }
             }
             Load.Loading -> item("l") { LoadingBox() }
             is Load.Err -> item("e") { MessageBox("Search failed", r.message) { NeonButton("Try again", ::run, primary = true) } }

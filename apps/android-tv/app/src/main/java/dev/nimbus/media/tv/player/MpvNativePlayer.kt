@@ -74,6 +74,8 @@ class MpvNativePlayer(context: Context) : TvPlayer {
     @Volatile private var surface: Surface? = null
     private var surfaceSize: String? = null
     private var voDetached = false
+    /** The video track to go back to after playing the sound alone; null while the picture is on. */
+    private var parkedVideo: String? = null
 
     private var loaded = false
     private var paused = false
@@ -245,6 +247,21 @@ class MpvNativePlayer(context: Context) : TvPlayer {
         if (!released.await(SURFACE_WAIT_MS, TimeUnit.MILLISECONDS)) Log.w(TAG, "mpv was slow to release the surface")
     }
 
+    /** With the screen off there is nothing to draw, so the video isn't decoded either. */
+    fun showPicture(on: Boolean) {
+        worker.post {
+            val m = mpv ?: return@post
+            if (on) {
+                parkedVideo?.let { runCatching { m.setPropertyString("vid", it) } }
+                parkedVideo = null
+            } else if (parkedVideo == null) {
+                val vid = runCatching { m.getPropertyString("vid") }.getOrNull()?.takeIf { it.toIntOrNull() != null } ?: return@post
+                parkedVideo = vid
+                runCatching { m.setPropertyString("vid", "no") }
+            }
+        }
+    }
+
     private fun applySurface(m: MPVLib, s: Surface) {
         runCatching {
             m.attachSurface(s)
@@ -281,8 +298,11 @@ class MpvNativePlayer(context: Context) : TvPlayer {
         try {
             val visibility = listOfNotNull(
                 if (showing) null else "vo" to "null",
-                if (AppVisibility.visible) null else "pause" to "yes",
+                if (AppVisibility.mayPlay) null else "pause" to "yes",
+                if (AppVisibility.listening) "vid" to "no" else null,
             )
+            // The next episode, started while only the sound is on.
+            if (AppVisibility.listening) parkedVideo = "1"
             for ((k, v) in options(src) + visibility) {
                 if (m.setOptionString(k, v) < 0) Log.d(TAG, "mpv rejected option $k")
             }
@@ -347,6 +367,7 @@ class MpvNativePlayer(context: Context) : TvPlayer {
         loaded = false; paused = false; buffering = false; eof = false; failed = false
         positionMs = 0; durationMs = 0
         lastError = null
+        parkedVideo = null
         trackMap = emptyMap()
         waitingSubtitles.clear()
         _subDelayMs.value = 0

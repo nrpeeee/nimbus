@@ -86,7 +86,7 @@ class AudioGuard(
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
                 held = true
-                if (interrupted && AppVisibility.visible) resume()
+                if (interrupted && AppVisibility.mayPlay) resume()
                 interrupted = false
             }
             // AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK: Android lowers the volume itself.

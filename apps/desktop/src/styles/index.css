@@ -206,6 +206,53 @@
   }
 }
 
+/* High contrast (Settings → General, or the system's own setting; state.tsx sets the attribute). Darker surfaces, text at
+   7:1 or better on all of them, and borders and focus marks that can be seen without looking for them. Outside the
+   layers, so it wins over the utilities it changes. */
+:root[data-contrast='more'] {
+  --color-well: #000000;
+  --color-canvas: #000000;
+  --color-panel: #0a0a0b;
+  --color-raised: #1a1a1c;
+  --color-active: #3d3d42;
+  --color-pearl: #ffffff;
+  --color-mist: #ececef;
+  --color-muted: #d2d2d8;
+  --color-accent: #ffb52e;
+  --color-accent-soft: #ffcf70;
+  --color-live: #ff8a84;
+  --color-danger: #ff9a9d;
+  --color-ok: #6fe3ab;
+  --color-warn: #ffb08a;
+  --bg-tint: var(--color-canvas);
+}
+:root[data-contrast='more'] [class*='border-white/'],
+:root[data-contrast='more'] .nimbus-glass,
+:root[data-contrast='more'] .nimbus-glass-elevated,
+:root[data-contrast='more'] .nimbus-glass-art {
+  border-color: rgba(255, 255, 255, 0.6);
+}
+:root[data-contrast='more'] [class*='divide-white/'] > * {
+  border-color: rgba(255, 255, 255, 0.45);
+}
+:root[data-contrast='more'] .nimbus-glass-art,
+:root[data-contrast='more'] .video-mode .nimbus-glass,
+:root[data-contrast='more'].video-mode .nimbus-glass,
+:root[data-contrast='more'].video-mode .nimbus-glass-elevated {
+  background: rgba(0, 0, 0, 0.92);
+}
+/* The chosen option and the current page are marked by more than a slightly lighter gray. */
+:root[data-contrast='more'] [aria-pressed='true'],
+:root[data-contrast='more'] [role='tab'][aria-selected='true'],
+:root[data-contrast='more'] [role='option'][aria-selected='true'],
+:root[data-contrast='more'] [aria-current='page'] {
+  box-shadow: inset 0 0 0 2px var(--color-pearl);
+}
+:root[data-contrast='more'] :focus-visible {
+  outline: 3px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

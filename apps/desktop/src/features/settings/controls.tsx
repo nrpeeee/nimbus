@@ -147,7 +147,7 @@ export function LangEditor({ value, onChange, label }: { value: string[]; onChan
       {value.map((l) => (
         <span key={l} className={`${TAG} h-7 px-2!`}>
           {langName(l)} <span className="font-mono text-[11px] opacity-70">{l}</span>
-          <button type="button" onClick={() => onChange(value.filter((x) => x !== l))} aria-label={`Remove ${l}`} className="-mr-0.5 cursor-pointer rounded opacity-80 hover:text-pearl hover:opacity-100 nimbus-focus">
+          <button type="button" onClick={() => onChange(value.filter((x) => x !== l))} aria-label={`Remove ${l}`} className="-mr-1.5 flex h-6 w-6 cursor-pointer items-center justify-center rounded opacity-80 hover:text-pearl hover:opacity-100 nimbus-focus">
             <X className="h-3 w-3" aria-hidden="true" />
           </button>
         </span>

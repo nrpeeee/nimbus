@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Nimbus
+Comment=Local-first media discovery and playback
+Exec=nimbus-desktop
+Icon=dev.nimbus.media
+Terminal=false
+Categories=AudioVideo;Video;Player;
+StartupNotify=true
+StartupWMClass=nimbus-desktop

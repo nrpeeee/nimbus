@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,6 +48,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import dev.nimbus.media.tv.core.Core
 import dev.nimbus.media.tv.core.CoreEvent
+import dev.nimbus.media.tv.core.ProviderHealth
 import dev.nimbus.media.tv.core.ProviderInfo
 import dev.nimbus.media.tv.core.ProviderPreview
 import dev.nimbus.media.tv.ui.LocalNav
@@ -176,6 +178,10 @@ fun AddonsScreen(core: Core) {
                     if (resources.contains("stream") && m.catalogs.isEmpty()) {
                         Text("Sources only. It won't add rows to Home or Discover.", color = c.muted, style = MaterialTheme.typography.bodySmall)
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TrustPill(a.p.trust)
+                        Text(trustHelp(a.p.trust), color = c.muted, style = MaterialTheme.typography.bodySmall)
+                    }
                     if (m.expiringUrls) Text("Uses expiring or signed links.", color = c.muted, style = MaterialTheme.typography.bodySmall)
                     ButtonRow {
                         if (a.p.alreadyInstalled) {
@@ -217,6 +223,7 @@ fun AddonsScreen(core: Core) {
                         onToggle = { act { core.setEnabled(p.manifest.id, !p.enabled) } },
                         onMove = { up -> act { core.move(p.manifest.id, up) } },
                         onRemove = { act { core.remove(p.manifest.id) } },
+                        onRefresh = { act { core.refreshProvider(p.manifest.id); nav.toast("${p.manifest.name} is up to date") } },
                     )
                 }
             }
@@ -235,36 +242,33 @@ private fun Panel(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun ProviderRow(p: ProviderInfo, first: Boolean, last: Boolean, onToggle: () -> Unit, onMove: (Boolean) -> Unit, onRemove: () -> Unit) {
+private fun ProviderRow(p: ProviderInfo, first: Boolean, last: Boolean, onToggle: () -> Unit, onMove: (Boolean) -> Unit, onRemove: () -> Unit, onRefresh: () -> Unit) {
     val c = Neon.c
     var confirm by remember(p.manifest.id) { mutableStateOf(false) }
-    Row(
-        Modifier.widthIn(max = 1100.dp).clip(RoundedCornerShape(14.dp)).background(c.surface).padding(16.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Column(
+        Modifier.widthIn(max = 1100.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.surface).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Art(p.manifest.logo, p.manifest.name.take(1), Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)))
-        Column(Modifier.weight(1f)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(p.manifest.name, style = MaterialTheme.typography.titleMedium, color = if (p.enabled) c.text else c.muted)
-                if (!p.enabled) Pill("Off", c.muted)
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Art(p.manifest.logo, p.manifest.name.take(1), Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)))
+            Column(Modifier.weight(1f)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(p.manifest.name, style = MaterialTheme.typography.titleMedium, color = if (p.enabled) c.text else c.muted)
+                    TrustPill(p.trust)
+                    if (!p.enabled) Pill("Off", c.muted)
+                }
+                Text(
+                    "v${p.manifest.version} · ${p.manifest.types.joinToString(", ")}" +
+                        p.manifest.resources.map { it.resource }.distinct().takeIf { it.isNotEmpty() }
+                            ?.joinToString(prefix = " · ") { resourceLabel(it) }.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Text(healthText(p.health), style = MaterialTheme.typography.bodySmall, color = if (p.health.failures > 0) c.warn else c.muted, maxLines = 1)
             }
-            Text(
-                "v${p.manifest.version} · ${p.manifest.types.joinToString(", ")}" +
-                    p.manifest.resources.map { it.resource }.distinct().takeIf { it.isNotEmpty() }
-                        ?.joinToString(prefix = " · ") { resourceLabel(it) }.orEmpty(),
-                style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-            val health = p.health
-            val healthText = when {
-                health.requests == 0 -> "No requests yet"
-                health.failures > 0 -> "${health.failures} of ${health.requests} recent requests failed"
-                else -> "Healthy · avg ${health.averageMs ?: 0} ms"
-            }
-            Text(healthText, style = MaterialTheme.typography.bodySmall, color = if (health.failures > 0) c.warn else c.muted, maxLines = 1)
         }
         ButtonRow {
             NeonButton(if (p.enabled) "Turn off" else "Turn on", onToggle)
+            NeonButton("Refresh", onRefresh)
             NeonButton("Up", { onMove(true) }, icon = Icons.Filled.KeyboardArrowUp, enabled = !first)
             NeonButton("Down", { onMove(false) }, icon = Icons.Filled.KeyboardArrowDown, enabled = !last)
             // One button for both steps, so focus stays on it; moving away cancels.
@@ -276,6 +280,26 @@ private fun ProviderRow(p: ProviderInfo, first: Boolean, last: Boolean, onToggle
             )
         }
     }
+}
+
+/** How an extension is reached. Who runs it is something Nimbus can't know, so this doesn't suggest otherwise. */
+@Composable
+internal fun TrustPill(trust: String) = when (trust) {
+    "local" -> Pill("Local network")
+    "unencrypted" -> Pill("Not encrypted", Neon.c.warn)
+    else -> Pill("Encrypted", Neon.c.ok)
+}
+
+internal fun trustHelp(trust: String): String = when (trust) {
+    "local" -> "Runs on this device or your own network, at an address you allowed."
+    "unencrypted" -> "Reached over plain HTTP: anyone on the way can see your requests and change the answers."
+    else -> "Reached over HTTPS, so nobody in between can read or change what it sends. This doesn't vouch for who runs it."
+}
+
+internal fun healthText(health: ProviderHealth): String = when {
+    health.requests == 0 -> "No requests yet"
+    health.failures > 0 -> "${health.failures} of ${health.requests} recent requests failed"
+    else -> "Healthy · avg ${health.averageMs ?: 0} ms"
 }
 
 private fun resourceLabel(resource: String): String = when (resource) {

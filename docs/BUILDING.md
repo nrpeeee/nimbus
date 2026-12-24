@@ -80,7 +80,7 @@ pnpm tauri build --target aarch64-unknown-linux-gnu --bundles deb,rpm,appimage
 
 Release builds for Linux are made in an Ubuntu 22.04 container (see `.github/workflows/release.yml`), so they need glibc 2.35 or newer: Ubuntu 22.04+, Debian 12+, Mint 21+, Fedora 36+. A build made on a newer system only runs on systems at least that new.
 
-On Linux libmpv is loaded from the system at runtime. The `.deb` depends on `libmpv2` and the `.rpm` on `libmpv.so.2`, so installing either pulls it in. Ubuntu 22.04 and Mint 21 only ship `libmpv1` (too old), so the `.deb` won't install there; use the Flatpak (planned) or an AppImage with a newer libmpv. The AppImage doesn't bundle it: install libmpv first (Debian/Ubuntu `libmpv2`, Fedora/openSUSE `mpv-libs`, Arch `mpv`) or point `NIMBUS_LIBMPV` at a `libmpv.so.2`.
+On Linux libmpv is loaded from the system at runtime. The `.deb` depends on `libmpv2` and the `.rpm` on `libmpv.so.2`, so installing either pulls it in. Ubuntu 22.04 and Mint 21 only ship `libmpv1` (too old), so the `.deb` won't install there; use the Flatpak (below) or an AppImage with a newer libmpv. The AppImage doesn't bundle it: install libmpv first (Debian/Ubuntu `libmpv2`, Fedora/openSUSE `mpv-libs`, Arch `mpv`) or point `NIMBUS_LIBMPV` at a `libmpv.so.2`.
 
 ### Arch Linux package
 
@@ -91,6 +91,18 @@ cd packaging/arch && makepkg -si
 ```
 
 It installs `/usr/bin/nimbus`, the icon and a desktop entry, and declares the GTK, WebKitGTK, libmpv and OpenSSL dependencies.
+
+### Flatpak
+
+`packaging/flatpak/build.sh` puts a `.deb` you built (or one from a release, passed as its argument) into a Flatpak with its own libmpv 0.42. It needs `flatpak` and `flatpak-builder`, and downloads the GNOME 51 runtime and SDK from Flathub the first time:
+
+```bash
+cd apps/desktop && pnpm tauri build --bundles deb && cd ../..
+bash packaging/flatpak/build.sh
+flatpak install --user target/flatpak/nimbus.flatpak
+```
+
+It was last built on Debian 13 with the x64 package. Its libmpv has no Lua, so mpv's own on-screen controller isn't in it; Nimbus draws its own controls.
 
 CI (`desktop.yml`) builds Windows x64/ARM64 and Linux x64/ARM64 (deb, rpm, AppImage).
 
@@ -155,7 +167,7 @@ The app is a Gradle project in `apps/android-tv` (Kotlin, Compose for TV). The R
 
 Release APKs contain only `arm64-v8a` and `armeabi-v7a` (the ABIs real TVs use). The debug build also includes `x86_64` for the Android TV emulator; the native libraries are stored uncompressed, so dropping it from release saves tens of MB. `cargo ndk` still builds all three.
 
-Video plays through libmpv on Android 8.0+ and through Media3 on Android 7.x. The libmpv library (mpv 0.41 + FFmpeg + the JNI wrapper, from `jarnedemeulemeester/libmpv-android` v1.0.0) is a local AAR in `apps/android-tv/app/libs/`. It isn't committed: `scripts/fetch-libmpv-android.sh` (or `.ps1`) downloads it from this repository's `deps-libmpv` release and checks its SHA-256, and `build-android.*` and CI run that for you.
+Video plays through libmpv on Android 8.0+ and through Media3 on Android 7.x. The libmpv library (mpv 0.41 + FFmpeg + the JNI wrapper, from `jarnedemeulemeester/libmpv-android` v1.0.0) is a local AAR in `apps/android-tv/app/libs/`. It isn't committed: `scripts/fetch-libmpv-android.sh` (or `.ps1`) downloads it from Maven Central and checks its SHA-256, and `build-android.*` and CI run that for you.
 
 ### Install a build on a TV
 
@@ -254,7 +266,7 @@ Nimbus can check for and install its own updates (Settings → About → Check f
   | Windows portable zip | Says to download the new zip and replace the folder (the `data` folder is kept) |
   | Linux AppImage | Install and restart (the only Linux format Tauri's updater can replace) |
   | Linux deb / rpm / Arch | Says to install the new package or use the package manager |
-  | Flatpak | Says to run `flatpak update` |
+  | Flatpak | Says to install the new `.flatpak` from the release page |
 
   The core also has an `update_check` command (`crates/application/src/updates.rs`, `{"manifestUrl": ...}`) that compares a manifest's version with the running build; the Android TV app will use it with an Android manifest (version, `url`, `sha256`) published next to `latest.json`. That manifest and the TV install flow are not built yet.
 - **Windows** installs with `installMode: passive` (a progress window, no questions) and then restarts the app.

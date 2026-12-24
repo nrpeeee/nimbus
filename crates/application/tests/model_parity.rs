@@ -79,6 +79,8 @@ const MODELS: &[(&str, &str, bool, bool)] = &[
     ("crates/application/src/profiles.rs", "ProfileView", true, true),
     ("crates/application/src/video.rs", "VideoChoices", false, true),
     ("crates/application/src/views.rs", "AppStatus", true, true),
+    ("crates/application/src/views.rs", "ProviderInfo", true, true),
+    ("crates/application/src/views.rs", "ProviderPreview", true, true),
     ("crates/application/src/views.rs", "NextVideo", true, true),
     ("crates/application/src/views.rs", "NowPlayingInfo", true, true),
     ("crates/application/src/views.rs", "PlayerView", true, true),

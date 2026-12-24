@@ -40,6 +40,8 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 try {
   Copy-Item -LiteralPath $exe -Destination (Join-Path $stage 'Nimbus.exe')
   Copy-Item -LiteralPath $dll -Destination $stage
+  Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $stage 'LICENSE.txt')
+  Copy-Item -LiteralPath (Join-Path $root 'THIRD_PARTY_NOTICES.md') -Destination $stage
   Set-Content -LiteralPath (Join-Path $stage 'portable.txt') "Delete this file to store Nimbus's data in your user profile instead of the data folder next to Nimbus.exe."
   if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
   Get-ChildItem -LiteralPath $stage | Compress-Archive -DestinationPath $zip

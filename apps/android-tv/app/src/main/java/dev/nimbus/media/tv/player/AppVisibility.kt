@@ -6,4 +6,12 @@ package dev.nimbus.media.tv.player
  */
 object AppVisibility {
     @Volatile var visible = true
+
+    /** The "Background audio" setting. */
+    @Volatile var backgroundAudio = false
+
+    /** The user left while a video was open and wants its sound to go on. */
+    @Volatile var listening = false
+
+    val mayPlay: Boolean get() = visible || listening
 }

@@ -79,6 +79,47 @@ val LightNeon = NeonPalette(
     warn = Color(0xFF8F6200),
 )
 
+/** High contrast: every text at least 7:1 on its background, and borders that can be seen. The desktop has the same. */
+val DarkContrast = NeonPalette(
+    bg = Color(0xFF000000),
+    sidebar = Color(0xFF000000),
+    surface = Color(0xFF0A0A0B),
+    surface2 = Color(0xFF2B2B2F),
+    active = Color(0xFF45454C),
+    text = Color(0xFFFFFFFF),
+    text2 = Color(0xFFECECEF),
+    muted = Color(0xFFD2D2D8),
+    faint = Color(0xFFA0A0A8),
+    accent = Color(0xFFFFB52E),
+    onAccent = Color(0xFF000000),
+    action = Color(0xFFFFFFFF),
+    onAction = Color(0xFF000000),
+    border = Color(0x99FFFFFF),
+    danger = Color(0xFFFF9A9D),
+    ok = Color(0xFF6FE3AB),
+    warn = Color(0xFFFFB08A),
+)
+
+val LightContrast = NeonPalette(
+    bg = Color(0xFFFFFFFF),
+    sidebar = Color(0xFFF2F2F4),
+    surface = Color(0xFFFFFFFF),
+    surface2 = Color(0xFFDEDEE2),
+    active = Color(0xFFBDBDC4),
+    text = Color(0xFF000000),
+    text2 = Color(0xFF1A1A1C),
+    muted = Color(0xFF38383C),
+    faint = Color(0xFF5A5A60),
+    accent = Color(0xFF7A3600),
+    onAccent = Color(0xFFFFFFFF),
+    action = Color(0xFF000000),
+    onAction = Color(0xFFFFFFFF),
+    border = Color(0x99000000),
+    danger = Color(0xFF8E1230),
+    ok = Color(0xFF00523A),
+    warn = Color(0xFF5E3F00),
+)
+
 val LocalNeon = staticCompositionLocalOf { DarkNeon }
 
 private fun scheme(p: NeonPalette, dark: Boolean): ColorScheme = if (dark) {
@@ -125,9 +166,13 @@ private val tvType = type.copy(
 )
 
 @Composable
-fun NimbusTheme(dark: Boolean = true, phone: Boolean = false, content: @Composable () -> Unit) {
-    val p = if (dark) DarkNeon else LightNeon
-    val colors = androidx.compose.runtime.remember(dark) { scheme(p, dark) }
+fun NimbusTheme(dark: Boolean = true, phone: Boolean = false, highContrast: Boolean = false, content: @Composable () -> Unit) {
+    val p = when {
+        highContrast -> if (dark) DarkContrast else LightContrast
+        dark -> DarkNeon
+        else -> LightNeon
+    }
+    val colors = androidx.compose.runtime.remember(p) { scheme(p, dark) }
     androidx.compose.runtime.CompositionLocalProvider(LocalNeon provides p) {
         MaterialTheme(colorScheme = colors, typography = if (phone) type else tvType, content = content)
     }

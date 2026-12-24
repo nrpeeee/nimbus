@@ -18,11 +18,25 @@ pub struct AppStatus {
     pub torrent_available: bool,
 }
 
+/// What can be said for certain about how an add-on is reached. Nimbus can't vouch for who runs one, so this doesn't
+/// claim to: it says whether the connection to it can be read or changed on the way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProviderTrust {
+    /// On this device or the home network, at an address the user approved.
+    Local,
+    /// Over HTTPS.
+    Encrypted,
+    /// Plain HTTP over the internet.
+    Unencrypted,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderInfo {
     pub manifest: ProviderManifest,
     pub manifest_url: String,
+    pub trust: ProviderTrust,
     pub enabled: bool,
     /// How its recent requests went (empty until it has been used).
     pub health: crate::health::ProviderHealth,
@@ -33,6 +47,7 @@ pub struct ProviderInfo {
 pub struct ProviderPreview {
     pub manifest: ProviderManifest,
     pub manifest_url: String,
+    pub trust: ProviderTrust,
     pub already_installed: bool,
 }
 

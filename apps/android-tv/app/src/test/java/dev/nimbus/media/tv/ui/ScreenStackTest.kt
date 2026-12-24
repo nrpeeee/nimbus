@@ -7,6 +7,7 @@ import org.junit.Test
 class ScreenStackTest {
     private val stack = listOf(
         Screen.Top.Library,
+        Screen.Catalog("mock", "top", "movie"),
         Screen.Details("series", "imdb:tt1", null),
         Screen.Sources(PlayableRef("series", "imdb:tt1", "imdb:tt1:1:2"), "Show \"two\"", fromStart = true),
         Screen.Player,

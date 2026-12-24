@@ -57,6 +57,11 @@ pub fn run() {
         // SAFETY: nothing else is running yet, so no other thread can be reading the environment.
         unsafe { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", dir.join("webview")) };
     }
+    #[cfg(target_os = "linux")]
+    if let Some(mode) = linux_video::gdk_gl_workaround() {
+        // SAFETY: as above. GTK reads this when it starts.
+        unsafe { std::env::set_var("GDK_GL", mode) };
+    }
     tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol(artwork::SCHEME, artwork::handle)
         // Remember size, position and maximized state between runs. Restoring
@@ -348,6 +353,9 @@ pub fn run() {
             commands::sync_cancel_sign_in,
             commands::sync_open_login_page,
             commands::play_direct,
+            commands::search_history,
+            commands::search_history_add,
+            commands::search_history_remove,
             commands::user_lists_get,
             commands::user_lists_set,
             commands::sync_now,

@@ -56,3 +56,6 @@ AGENTS.md
 .agent/
 .agents/
 .unslop-anything/
+
+# Copied in by packaging/flatpak/build.sh
+packaging/flatpak/nimbus.deb

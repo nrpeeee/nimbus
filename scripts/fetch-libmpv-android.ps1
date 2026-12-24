@@ -1,11 +1,11 @@
 # Download the libmpv Android library (mpv + FFmpeg + JNI wrapper) that the TV app plays video
 # with, into apps\android-tv\app\libs, and check its SHA-256. It is
-# jarnedemeulemeester/libmpv-android v1.0.0, mirrored in this repository's deps-libmpv release.
+# jarnedemeulemeester/libmpv-android v1.0.0, from Maven Central, where published versions can't change.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 Set-Location (Join-Path $PSScriptRoot '..')
-$url = 'https://github.com/nrpeeee/nimbus/releases/download/deps-libmpv/libmpv-release.aar'
-$sha256 = '53748961efbbdbc7e6ed9142296185256531037cd45f1df0e734997c522182fe'
+$url = 'https://repo1.maven.org/maven2/dev/jdtech/mpv/libmpv/1.0.0/libmpv-1.0.0.aar'
+$sha256 = 'df146592480fc8418415a06b1f1a1d6318b0088e21f52254b0e9a82b61ca8fa2'
 $dest = 'apps\android-tv\app\libs'
 $aar = Join-Path $dest 'libmpv-release.aar'
 

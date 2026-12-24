@@ -144,6 +144,10 @@ export const api = {
   catalogPage: (query: { providerId: string; catalogId: string; mediaType: T.MediaType; genre?: string | null; skip: number }) =>
     call<T.CatalogPage>('catalog_page', { query }),
   search: (query: string) => call<T.SearchGroup[]>('search', { query }),
+  searchHistory: () => call<string[]>('search_history'),
+  addSearch: (query: string) => call<string[]>('search_history_add', { query }),
+  /** Forget one search, or all of them. */
+  removeSearch: (query: string | null) => call<string[]>('search_history_remove', { query }),
   details: (mediaType: T.MediaType, id: string, providerHint?: string | null) =>
     call<T.DetailsView>('details', { mediaType, id, providerHint: providerHint ?? null }),
   streams: (target: T.PlayableRef) => call<T.StreamsView>('streams', { target }),

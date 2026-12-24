@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,7 +43,7 @@ import kotlinx.coroutines.launch
 private fun catalogKey(c: DiscoverCatalog) = "${c.providerId}|${c.catalog.mediaType}|${c.catalog.id}"
 
 @Composable
-fun DiscoverScreen(core: Core) {
+fun DiscoverScreen(core: Core, start: Screen.Catalog? = null) {
     val nav = LocalNav.current
     val catalogs = rememberLoad(core, "discover-catalogs", setOf(CoreEvent.ProvidersChanged, CoreEvent.SettingsChanged)) {
         core.discoverCatalogs()
@@ -57,18 +58,18 @@ fun DiscoverScreen(core: Core) {
                     NeonButton("Open Extensions", { nav.top(Screen.Top.Addons) }, primary = true)
                 }
             } else {
-                DiscoverContent(core, available)
+                DiscoverContent(core, available, start?.let { "${it.providerId}|${it.mediaType}|${it.catalogId}" })
             }
         }
     }
 }
 
 @Composable
-private fun DiscoverContent(core: Core, catalogs: List<DiscoverCatalog>) {
+private fun DiscoverContent(core: Core, catalogs: List<DiscoverCatalog>, startKey: String?) {
     val nav = LocalNav.current
     val c = Neon.c
     val scope = rememberCoroutineScope()
-    var selectedKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedKey by rememberSaveable { mutableStateOf(startKey) }
     var genre by rememberSaveable { mutableStateOf<String?>(null) }
     var items by remember { mutableStateOf<List<MediaSummary>>(emptyList()) }
     var hasMore by remember { mutableStateOf(false) }
@@ -141,6 +142,8 @@ private fun DiscoverContent(core: Core, catalogs: List<DiscoverCatalog>) {
             modifier = Modifier.padding(horizontal = 48.dp, vertical = 2.dp),
         )
         LazyRow(
+            // The chosen catalog can be far along the row.
+            state = rememberLazyListState(catalogs.indexOf(selected)),
             contentPadding = PaddingValues(horizontal = 48.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {

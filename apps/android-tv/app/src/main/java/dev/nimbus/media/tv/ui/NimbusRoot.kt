@@ -93,6 +93,8 @@ sealed interface Screen {
     }
     data class Details(val mediaType: String, val id: String, val providerHint: String?) : Screen
     data object Discover : Screen
+    /** Discover, opened at one catalog ("See all" on a Home row). */
+    data class Catalog(val providerId: String, val catalogId: String, val mediaType: String) : Screen
     data object HomeEditor : Screen
     data object AddonBackup : Screen
     /** [allowQuickPlay] is cleared once the player has opened from it, so coming back shows the list. */
@@ -118,6 +120,7 @@ internal fun saveScreens(stack: List<Screen>, process: String = PROCESS): List<S
             "sources", s.target.mediaType, s.target.id, s.target.videoId, s.title, s.fromStart.toString(), s.allowQuickPlay.toString(),
         )
         Screen.Discover -> listOf("discover")
+        is Screen.Catalog -> listOf("catalog", s.providerId, s.catalogId, s.mediaType)
         Screen.HomeEditor -> listOf("homeEditor")
         Screen.AddonBackup -> listOf("addonBackup")
         Screen.Player -> listOf("player")
@@ -136,6 +139,7 @@ internal fun restoreScreens(saved: List<String>, process: String = PROCESS): Lis
             // A restarted app must not start playing by itself, and has nothing loaded to show in the player.
             "sources" -> Screen.Sources(PlayableRef(f[1]!!, f[2]!!, f[3]), f[4]!!, f[5].toBoolean(), f[6].toBoolean() && !restarted)
             "discover" -> Screen.Discover
+            "catalog" -> Screen.Catalog(f[1]!!, f[2]!!, f[3]!!)
             "homeEditor" -> Screen.HomeEditor
             "addonBackup" -> Screen.AddonBackup
             "player" -> Screen.Player.takeUnless { restarted }
@@ -274,6 +278,7 @@ fun NimbusRoot(
                     }
                 }
                 Screen.Discover -> TopLevel(s, nav, activeProfile, { picking = true }) { DiscoverScreen(core) }
+                is Screen.Catalog -> TopLevel(s, nav, activeProfile, { picking = true }) { DiscoverScreen(core, s) }
                 Screen.HomeEditor -> HomeEditorScreen(core)
                 Screen.AddonBackup -> AddonBackupScreen(core)
                 is Screen.Details -> DetailsScreen(core, s)
@@ -314,7 +319,7 @@ private fun TopLevel(current: Screen, nav: Nav, activeProfile: ProfileView?, onS
             Screen.Top.entries.forEach { t ->
                 if (t == Screen.Top.Addons) Spacer(Modifier.height(18.dp))
                 if (t == Screen.Top.Library) {
-                    RailButton("Discover", current == Screen.Discover, { if (current != Screen.Discover) nav.top(Screen.Discover) }) { tint ->
+                    RailButton("Discover", current == Screen.Discover || current is Screen.Catalog, { if (current != Screen.Discover) nav.top(Screen.Discover) }) { tint ->
                         Icon(NimbusIcons.Compass, contentDescription = null, tint = tint)
                     }
                 }

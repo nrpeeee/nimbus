@@ -101,6 +101,18 @@ pub enum HdrPreference {
     Sdr,
 }
 
+/// Which sound to favour when sources offer a choice. Surround on a stereo setup only costs bandwidth, and Atmos needs
+/// a receiver or TV that decodes it, so stereo is a real choice too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum AudioFormatPreference {
+    #[default]
+    Any,
+    Atmos,
+    Surround,
+    Stereo,
+}
+
 /// What the player on this platform can open.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -137,6 +149,8 @@ pub struct RankingPreferences {
     pub codec: Option<CodecPreference>,
     #[serde(default)]
     pub hdr: HdrPreference,
+    #[serde(default)]
+    pub audio_format: AudioFormatPreference,
     /// Rank sources that need more than this (Mbit/s, estimated from file size and runtime) far down.
     #[serde(default)]
     pub max_bitrate_mbps: Option<f64>,
@@ -161,6 +175,7 @@ impl Default for RankingPreferences {
             runtime_minutes: None,
             codec: None,
             hdr: HdrPreference::Any,
+            audio_format: AudioFormatPreference::Any,
             max_bitrate_mbps: None,
             avoid_codecs: Vec::new(),
         }
@@ -205,8 +220,10 @@ re!(RE_TS_FILE, r"(?i)\.(?:m2)?ts(\s|$)");
 re!(RE_BLURAY, r"(?i)\b(blu[- ]?ray|bdrip|brrip|bd)\b");
 re!(RE_WEB, r"(?i)\b(web[- ]?dl|web[- ]?rip|web)\b");
 re!(RE_ATMOS, r"(?i)\batmos\b");
-re!(RE_71, r"\b7\.1\b");
-re!(RE_51, r"\b5\.1\b");
+// The channel count often follows the codec with nothing between them (`DDP5.1`, `AAC2.0`).
+re!(RE_71, r"(?i)(?:\b|[a-z])7\.1\b");
+re!(RE_51, r"(?i)(?:\b|[a-z])5\.1\b");
+re!(RE_STEREO, r"(?i)\bstereo\b|\b(?:aac|ddp?|e-?ac-?3|ac-?3|dts|flac|opus|l?pcm)[ .]?2\.0\b");
 re!(RE_SIZE, r"(?i)\b(\d{1,4}(?:[.,]\d{1,2})?)\s?(GB|GiB|MB|MiB)\b");
 re!(RE_MULTI, r"(?i)\b(multi|dual[ ._-]?audio)\b");
 
@@ -298,12 +315,16 @@ pub fn parse_quality(s: &StreamDescriptor) -> QualityInfo {
     } else {
         None
     };
-    let audio = if RE_ATMOS.is_match(&text) {
+    // Without the file size: `5.1 GB` is not a channel count.
+    let sound = RE_SIZE.replace_all(&text, " ");
+    let audio = if RE_ATMOS.is_match(&sound) {
         Some("Atmos")
-    } else if RE_71.is_match(&text) {
+    } else if RE_71.is_match(&sound) {
         Some("7.1")
-    } else if RE_51.is_match(&text) {
+    } else if RE_51.is_match(&sound) {
         Some("5.1")
+    } else if RE_STEREO.is_match(&sound) {
+        Some("Stereo")
     } else {
         None
     };
@@ -407,6 +428,40 @@ fn resolution_score(q: Option<Resolution>, pref: Option<Resolution>, reasons: &m
     }
 }
 
+/// `have` is the label `parse_quality` gives. Many sources don't say, and those are left where they are.
+fn audio_format_score(have: Option<&str>, want: AudioFormatPreference, reasons: &mut Vec<String>) -> i32 {
+    let Some(have) = have else { return 0 };
+    let surround = have != "Stereo";
+    match want {
+        AudioFormatPreference::Any => 0,
+        AudioFormatPreference::Atmos if have == "Atmos" => {
+            reasons.push("Atmos sound, as you prefer".into());
+            12
+        }
+        // The next best thing for someone who asked for Atmos.
+        AudioFormatPreference::Atmos if surround => {
+            reasons.push(format!("{have} surround, but not Atmos"));
+            4
+        }
+        AudioFormatPreference::Surround if surround => {
+            reasons.push(format!("Surround sound ({have}), as you prefer"));
+            12
+        }
+        AudioFormatPreference::Atmos | AudioFormatPreference::Surround => {
+            reasons.push("Stereo, but you prefer surround sound".into());
+            -6
+        }
+        AudioFormatPreference::Stereo if surround => {
+            reasons.push(format!("{have} sound, but you prefer stereo"));
+            -6
+        }
+        AudioFormatPreference::Stereo => {
+            reasons.push("Stereo sound, as you prefer".into());
+            12
+        }
+    }
+}
+
 pub fn rank_streams(streams: Vec<StreamDescriptor>, prefs: &RankingPreferences) -> Vec<RankedStream> {
     // Preferences may arrive as `pt-BR`, `EN`, `por`, `Portuguese`; detected languages are lowercase ISO 639-1.
     let pref_audio: Vec<String> = prefs.audio_languages.iter().map(|l| normalize_iso1(l)).filter(|l| !l.is_empty()).collect();
@@ -484,6 +539,7 @@ pub fn rank_streams(streams: Vec<StreamDescriptor>, prefs: &RankingPreferences) 
             }
             HdrPreference::Sdr => {}
         }
+        score += audio_format_score(quality.audio.as_deref(), prefs.audio_format, &mut reasons);
         // A limit or speed that is zero, negative or NaN means "not measured", not "nothing is fast enough".
         let max_bitrate = prefs.max_bitrate_mbps.filter(|v| v.is_finite() && *v > 0.0);
         let connection = prefs.connection_mbps.filter(|v| v.is_finite() && *v > 0.0);
@@ -620,6 +676,36 @@ mod tests {
         // Without a runtime the limit can't be applied, and nothing breaks.
         let r = rank_streams(vec![hevc_hdr.clone()], &RankingPreferences { max_bitrate_mbps: Some(1.0), ..base });
         assert!(r[0].reasons.iter().all(|x| !x.contains("limit")));
+    }
+
+    #[test]
+    fn sound_labels_are_read_but_file_sizes_are_not() {
+        let audio = |text: &str| parse_quality(&s("p", "https://a", "x", text)).audio;
+        assert_eq!(audio("Movie.1080p.WEB-DL.DDP5.1.x264").as_deref(), Some("5.1"));
+        assert_eq!(audio("Movie.1080p.TrueHD.7.1.Atmos").as_deref(), Some("Atmos"));
+        assert_eq!(audio("Movie.1080p.DTS-HD.MA7.1").as_deref(), Some("7.1"));
+        assert_eq!(audio("Movie.1080p.WEB-DL.AAC2.0.x264").as_deref(), Some("Stereo"));
+        assert_eq!(audio("Movie.1080p.x264 5.1 GB"), None);
+        assert_eq!(audio("Movie.1080p.x264 2.0 GB"), None);
+    }
+
+    #[test]
+    fn the_audio_format_preference_reorders_sources() {
+        let atmos = s("atmos", "https://a/1", "A\n1080p", "Movie.1080p.DDP5.1.Atmos.x264");
+        let surround = s("surround", "https://b/2", "B\n1080p", "Movie.1080p.DD5.1.x264");
+        let stereo = s("stereo", "https://c/3", "C\n1080p", "Movie.1080p.AAC2.0.x264");
+        let silent = s("silent", "https://d/4", "D\n1080p", "Movie.1080p.x264");
+        let order = |audio_format| {
+            let prefs = RankingPreferences { audio_format, ..Default::default() };
+            rank_streams(vec![silent.clone(), stereo.clone(), surround.clone(), atmos.clone()], &prefs)
+                .into_iter()
+                .map(|r| r.stream.provider_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(AudioFormatPreference::Any), ["silent", "stereo", "surround", "atmos"], "no preference, no change");
+        assert_eq!(order(AudioFormatPreference::Atmos), ["atmos", "surround", "silent", "stereo"]);
+        assert_eq!(order(AudioFormatPreference::Surround), ["surround", "atmos", "silent", "stereo"]);
+        assert_eq!(order(AudioFormatPreference::Stereo), ["stereo", "silent", "surround", "atmos"]);
     }
 
     #[test]

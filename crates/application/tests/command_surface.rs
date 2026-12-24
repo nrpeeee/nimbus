@@ -28,8 +28,9 @@ const DESKTOP_ONLY: &[&str] = &[
     "cast_stop",
 ];
 
-/// Commands `dispatch` handles for the other clients that the desktop app doesn't have (it updates through Tauri).
-const NOT_ON_DESKTOP: &[&str] = &["update_check"];
+/// Commands `dispatch` handles for the other clients that the desktop app doesn't have (it updates through Tauri, and
+/// a PC doesn't hop between Wi-Fi and mobile data).
+const NOT_ON_DESKTOP: &[&str] = &["update_check", "network_changed"];
 
 const FRONTEND_API: &str = "apps/desktop/src/services/api.ts";
 /// `call<T>('name', …)` in `api.ts`.

@@ -18,6 +18,15 @@ pub fn base_options(config: &MpvConfig, source: &MediaSource) -> Vec<(String, St
     )
 }
 
+/// `MPV_ERROR_OPTION_NOT_FOUND`.
+const OPTION_NOT_FOUND: std::ffi::c_int = -5;
+
+/// Whether mpv turning down an option is fine: a libmpv built without Lua (the Flatpak's) has no scripts, on-screen
+/// controller or youtube-dl hook, and so no options for them. Anything else has to be accepted.
+pub(crate) fn may_be_missing(option: &str, error: std::ffi::c_int) -> bool {
+    error == OPTION_NOT_FOUND && matches!(option, "load-scripts" | "ytdl" | "osc")
+}
+
 pub use nimbus_playback::{audio_properties, colorspace_hint, subtitle_style_properties, video_properties};
 
 #[cfg(test)]
@@ -66,6 +75,13 @@ mod tests {
             assert!(o.iter().any(|(ok, ov)| ok == k && ov == v), "{k}");
         }
         assert!(HARDENED.iter().any(|(k, v)| *k == "ytdl" && *v == "no"));
+    }
+
+    #[test]
+    fn only_script_options_may_be_missing_from_libmpv() {
+        assert!(may_be_missing("ytdl", OPTION_NOT_FOUND) && may_be_missing("osc", OPTION_NOT_FOUND));
+        assert!(!may_be_missing("ytdl", -7), "refused for another reason");
+        assert!(!may_be_missing("config", OPTION_NOT_FOUND) && !may_be_missing("demuxer-lavf-o", OPTION_NOT_FOUND));
     }
 
     #[test]

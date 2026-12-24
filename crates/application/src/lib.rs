@@ -19,6 +19,7 @@ mod playback;
 mod presence;
 mod profiles;
 mod providers;
+mod search_history;
 mod settings;
 mod subtitle_delay;
 mod subtitles;
@@ -146,6 +147,10 @@ pub struct AppCore {
     pub(crate) subtitle_load: Mutex<Option<playback::SubtitleLoad>>,
     /// Held while recovering from trouble (a retry, a switch), so two never run at once.
     pub(crate) recovery_lock: tokio::sync::Mutex<()>,
+    /// Whether the device has a network connection, as far as the app has said (see `network_changed`).
+    pub(crate) online: tokio::sync::watch::Sender<bool>,
+    /// Counts the network changes, so watching for the effects of one ends when the next one comes.
+    pub(crate) network_changes: std::sync::atomic::AtomicU64,
     pub(crate) details: Mutex<cache::Lru<MediaId, MediaDetails>>,
     pub(crate) now_playing: Mutex<Option<NowPlaying>>,
     /// Settings → Subtitles → remember the delay per language (mirrors the saved setting).
@@ -222,6 +227,8 @@ impl AppCore {
             player_session: std::sync::atomic::AtomicU64::new(0),
             subtitle_load: Mutex::new(None),
             recovery_lock: tokio::sync::Mutex::new(()),
+            online: tokio::sync::watch::Sender::new(true),
+            network_changes: std::sync::atomic::AtomicU64::new(0),
             trouble: Mutex::new(Trouble::idle()),
             auto_switch: Mutex::new(AutoSwitch::default()),
             speed: Mutex::new(SpeedTracker::default()),

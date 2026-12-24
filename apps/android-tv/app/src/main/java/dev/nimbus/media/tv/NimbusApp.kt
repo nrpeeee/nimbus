@@ -2,6 +2,8 @@ package dev.nimbus.media.tv
 
 import dev.nimbus.media.tv.core.attempt
 import android.app.Application
+import android.net.ConnectivityManager
+import android.net.Network
 import android.util.Log
 import coil3.ImageLoader
 import coil3.PlatformContext
@@ -14,6 +16,8 @@ import dev.nimbus.media.tv.core.Core
 import dev.nimbus.media.tv.core.CoreEvent
 import dev.nimbus.media.tv.core.CrashReports
 import dev.nimbus.media.tv.core.KeystoreSecrets
+import dev.nimbus.media.tv.player.AppVisibility
+import dev.nimbus.media.tv.player.MediaControls
 import dev.nimbus.media.tv.player.Players
 import dev.nimbus.media.tv.player.TvPlayer
 import kotlinx.coroutines.CoroutineScope
@@ -35,6 +39,10 @@ class NimbusApp : Application(), SingletonImageLoader.Factory {
     private val _startup = MutableStateFlow<Startup>(Startup.Loading)
     val startup: StateFlow<Startup> = _startup
 
+    /** Set once the core runs. */
+    @Volatile var mediaControls: MediaControls? = null
+        private set
+
     override fun onCreate() {
         super.onCreate()
         CrashReports.install(this)
@@ -47,8 +55,14 @@ class NimbusApp : Application(), SingletonImageLoader.Factory {
                 player.eventSink = core::reportPlayerEvent
                 // Artwork is fetched by Coil, outside the core, so it gets the approved-host list from here.
                 attempt { ArtworkGuard.setApproved(core.network().approvedHosts) }
+                attempt { AppVisibility.backgroundAudio = core.settings().backgroundAudio }
+                scope.launch { mediaControls = MediaControls(this@NimbusApp, core, scope).also { it.start() } }
+                watchNetwork(core)
                 scope.launch(Dispatchers.IO) {
                     core.events.collect {
+                        if (it == CoreEvent.SettingsChanged || it == CoreEvent.ProfileChanged) {
+                            attempt { AppVisibility.backgroundAudio = core.settings().backgroundAudio }
+                        }
                         if (it == CoreEvent.SettingsChanged || it == CoreEvent.ProvidersChanged || it == CoreEvent.ProfileChanged) {
                             attempt { ArtworkGuard.setApproved(core.network().approvedHosts) }
                         }
@@ -60,6 +74,16 @@ class NimbusApp : Application(), SingletonImageLoader.Factory {
                 Startup.Failed(CrashReports.redact(t.message ?: t.javaClass.simpleName))
             }
         }
+    }
+
+    private fun watchNetwork(core: Core) {
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = report(true)
+            override fun onLost(network: Network) = report(false)
+            private fun report(online: Boolean) { scope.launch { attempt { core.networkChanged(online) } } }
+        }
+        attempt { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(callback) }
+            .onFailure { Log.w("Nimbus", "network changes not available", it) }
     }
 
     /** How this TV appears in the account's device list. */

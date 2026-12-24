@@ -34,6 +34,7 @@ contents="$(dpkg-deb -c "$deb")"
 grep -q 'usr/bin/nimbus-desktop' <<<"$contents" || fail "deb does not install usr/bin/nimbus-desktop"
 grep -Eq 'usr/share/applications/[^/]+\.desktop' <<<"$contents" || fail "deb does not install a .desktop file"
 grep -Eq 'usr/share/icons/hicolor/.+/apps/.+\.png' <<<"$contents" || fail "deb does not install an icon"
+grep -q '/LICENSE\.txt' <<<"$contents" || fail "deb does not install the license text"
 
 echo "checking $(basename "$rpm")"
 rpmdb="$(mktemp -d)"
@@ -46,5 +47,6 @@ rpmfiles="$(rpm -qpl --nosignature --dbpath "$rpmdb" "$rpm" 2>/dev/null)" || fai
 grep -qx '/usr/bin/nimbus-desktop' <<<"$rpmfiles" || fail "rpm does not install /usr/bin/nimbus-desktop"
 grep -Eq '^/usr/share/applications/[^/]+\.desktop$' <<<"$rpmfiles" || fail "rpm does not install a .desktop file"
 grep -Eq '^/usr/share/icons/hicolor/.+/apps/.+\.png$' <<<"$rpmfiles" || fail "rpm does not install an icon"
+grep -q '/LICENSE\.txt$' <<<"$rpmfiles" || fail "rpm does not install the license text"
 
 echo "OK: $(basename "$deb") and $(basename "$rpm") have the expected dependencies and files"

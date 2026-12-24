@@ -4,7 +4,7 @@ import type { Settings } from '../../services/types'
 import { Switch } from '../../components/controls'
 import { LangEditor, RangeField } from './controls'
 import { Choice, Group, Row } from './rows'
-import { BITRATE_LIMITS, CODECS, HDR_CHOICES, ON_OFF, RESOLUTIONS, TORRENT_PROFILES } from './choices'
+import { AUDIO_FORMATS, BITRATE_LIMITS, CODECS, HDR_CHOICES, ON_OFF, RESOLUTIONS, TORRENT_PROFILES } from './choices'
 
 export function PlaybackTab({ settings, update }: {
   settings: Settings
@@ -22,6 +22,9 @@ export function PlaybackTab({ settings, update }: {
         </Row>
         <Row label="HDR" help={HDR_CHOICES.find((h) => h.v === settings.hdrPreference)?.help}>
           <Choice label="HDR" value={settings.hdrPreference} options={HDR_CHOICES} onChange={(v) => update({ hdrPreference: v })} />
+        </Row>
+        <Row label="Audio format" help={AUDIO_FORMATS.find((a) => a.v === settings.audioFormat)?.help}>
+          <Choice label="Audio format" value={settings.audioFormat} options={AUDIO_FORMATS} onChange={(v) => update({ audioFormat: v })} />
         </Row>
         <Row label="Highest bitrate (Mbit/s)" help="Sources that need more than this rank far down. It's estimated from file size and running time, so it applies when both are known.">
           <Choice label="Highest bitrate" value={settings.maxBitrateMbps} options={BITRATE_LIMITS} onChange={(v) => update({ maxBitrateMbps: v })} />

@@ -51,8 +51,8 @@ class CoreBindingTest {
 
     @Before
     fun startMock() {
-        val lib = File(target, "libnimbus_ffi.so")
-        val bin = File(target, "nimbus-mock-provider")
+        val lib = File(target, System.mapLibraryName("nimbus_ffi"))
+        val bin = File(target, if (System.getProperty("os.name").startsWith("Windows")) "nimbus-mock-provider.exe" else "nimbus-mock-provider")
         assumeTrue("host build of the core not found in $target", lib.exists() && bin.exists())
         val p = ProcessBuilder(bin.absolutePath, "--port", "0").redirectErrorStream(true).start()
         mock = p

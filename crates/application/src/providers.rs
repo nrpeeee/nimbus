@@ -1,4 +1,4 @@
-use crate::{AppCore, AppError, AppEvent, AppResult, ErrorCode, Installed, ProviderInfo, ProviderPreview};
+use crate::{AppCore, AppError, AppEvent, AppResult, ErrorCode, Installed, ProviderInfo, ProviderPreview, ProviderTrust};
 use nimbus_custom_provider::CustomProvider;
 use nimbus_provider_api::{MediaProvider, ProviderError, ProviderManifest, ProviderProtocol};
 use nimbus_stremio::StremioProvider;
@@ -22,6 +22,24 @@ pub(crate) fn normalize_input(raw: &str) -> AppResult<String> {
         return Ok(s.to_owned());
     }
     Ok(format!("https://{s}"))
+}
+
+/// `policy` allows only public addresses unless the user approved one, so an address it would refuse without those
+/// approvals is a local one.
+fn trust_of(manifest_url: &str, policy: &nimbus_security::NetworkPolicy) -> ProviderTrust {
+    let Ok(url) = url::Url::parse(manifest_url) else { return ProviderTrust::Unencrypted };
+    let host = url.host_str().unwrap_or_default();
+    let approved = policy.approved().iter().any(|a| {
+        a.host == host.trim_matches(['[', ']']).trim_end_matches('.').to_ascii_lowercase()
+            && a.port.is_none_or(|p| Some(p) == url.port_or_known_default())
+    });
+    if approved || nimbus_security::NetworkPolicy::default().check_parsed(&url).is_err() {
+        ProviderTrust::Local
+    } else if url.scheme() == "https" {
+        ProviderTrust::Encrypted
+    } else {
+        ProviderTrust::Unencrypted
+    }
 }
 
 fn protocol_name(p: ProviderProtocol) -> &'static str {
@@ -67,6 +85,10 @@ impl AppCore {
         Ok(())
     }
 
+    fn trust(&self, manifest_url: &str) -> ProviderTrust {
+        trust_of(manifest_url, &self.policy.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
     pub fn list_providers(&self) -> Vec<ProviderInfo> {
         self.providers
             .read()
@@ -74,6 +96,7 @@ impl AppCore {
             .map(|i| ProviderInfo {
                 manifest: i.provider.manifest().clone(),
                 manifest_url: i.manifest_url.clone(),
+                trust: self.trust(&i.manifest_url),
                 enabled: i.enabled,
                 health: self.requests.health(i.provider.provider_id()),
             })
@@ -125,7 +148,8 @@ impl AppCore {
         let (p, manifest_url) = self.load_provider(url).await?;
         let id = p.provider_id().to_owned();
         let already_installed = self.providers.read().iter().any(|i| i.provider.provider_id() == id);
-        Ok(ProviderPreview { manifest: p.manifest().clone(), manifest_url, already_installed })
+        let trust = self.trust(&manifest_url);
+        Ok(ProviderPreview { manifest: p.manifest().clone(), manifest_url, trust, already_installed })
     }
 
     pub async fn install_provider(&self, url: &str) -> AppResult<ProviderInfo> {
@@ -144,7 +168,8 @@ impl AppCore {
         self.emit(AppEvent::ProvidersChanged);
         let enabled = self.list_providers().iter().find(|i| i.manifest.id == m.id).map(|i| i.enabled).unwrap_or(default_enabled);
         let health = self.requests.health(&m.id);
-        Ok(ProviderInfo { manifest: m, manifest_url, enabled, health })
+        let trust = self.trust(&manifest_url);
+        Ok(ProviderInfo { manifest: m, manifest_url, trust, enabled, health })
     }
 
     /// Re-fetch an installed provider's manifest.
@@ -203,6 +228,21 @@ impl AppCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trust_says_how_an_addon_is_reached() {
+        use nimbus_security::NetworkPolicy;
+        let (policy, bad) = NetworkPolicy::from_strings(&["192.168.1.5:7000", "nas.example"]);
+        assert!(bad.is_empty());
+        let trust = |url: &str| trust_of(url, &policy);
+        assert_eq!(trust("https://addon.example/manifest.json"), ProviderTrust::Encrypted);
+        assert_eq!(trust("http://addon.example/manifest.json"), ProviderTrust::Unencrypted);
+        assert_eq!(trust("http://192.168.1.5:7000/manifest.json"), ProviderTrust::Local);
+        assert_eq!(trust("http://127.0.0.1:7000/manifest.json"), ProviderTrust::Local);
+        assert_eq!(trust("http://nas.example/manifest.json"), ProviderTrust::Local, "approved by name");
+        assert_eq!(trust("not a url"), ProviderTrust::Unencrypted);
+    }
+
     #[test]
     fn input_normalization() {
         assert_eq!(normalize_input(" stremio://a.b/manifest.json ").unwrap(), "https://a.b/manifest.json");

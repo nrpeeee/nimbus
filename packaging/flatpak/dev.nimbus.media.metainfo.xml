@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.nimbus.media</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Nimbus</name>
+  <summary>Local-first media discovery and playback</summary>
+  <description>
+    <p>Browse catalogs, keep a library and play video from the extensions you install. Your library and settings stay on your device unless you turn on sync. Nimbus comes with no content of its own.</p>
+  </description>
+  <launchable type="desktop-id">dev.nimbus.media.desktop</launchable>
+  <url type="homepage">https://github.com/nrpeeee/nimbus</url>
+  <!-- The date the tag is made: set it when releasing. -->
+  <releases>
+    <release version="0.4.3" date="2026-12-24" />
+  </releases>
+  <content_rating type="oars-1.1" />
+</component>
