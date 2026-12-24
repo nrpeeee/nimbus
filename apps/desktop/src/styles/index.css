@@ -20,13 +20,13 @@
   /* Text: primary, secondary, and meta. */
   --color-pearl: #ededee;
   --color-mist: #b8b8bd;
-  --color-muted: #929298;
+  --color-muted: #9b9ba2;
   /* The app icon's amber: playback progress, the selection mark and keyboard focus. */
   --color-accent: #f59e0b;
   --color-accent-soft: #f7b955;
   /* Meaning only. Warnings lean to orange-red, away from the accent, and always come with an icon or words. */
   --color-live: #ff5f57;
-  --color-danger: #f0696d;
+  --color-danger: #f5767a;
   --color-ok: #4cc38a;
   --color-warn: #ec8a5e;
 
@@ -196,7 +196,7 @@
     background: rgba(15, 15, 16, 0.55);
   }
   .video-mode .nimbus-glass-elevated {
-    background: rgba(20, 20, 21, 0.9);
+    background: rgba(18, 18, 20, 0.95);
     backdrop-filter: blur(24px);
     -webkit-backdrop-filter: blur(24px);
   }
@@ -217,10 +217,10 @@
   --color-active: #3d3d42;
   --color-pearl: #ffffff;
   --color-mist: #ececef;
-  --color-muted: #d2d2d8;
+  --color-muted: #dddde3;
   --color-accent: #ffb52e;
   --color-accent-soft: #ffcf70;
-  --color-live: #ff8a84;
+  --color-live: #ff9994;
   --color-danger: #ff9a9d;
   --color-ok: #6fe3ab;
   --color-warn: #ffb08a;
@@ -239,7 +239,7 @@
 :root[data-contrast='more'] .video-mode .nimbus-glass,
 :root[data-contrast='more'].video-mode .nimbus-glass,
 :root[data-contrast='more'].video-mode .nimbus-glass-elevated {
-  background: rgba(0, 0, 0, 0.92);
+  background: rgba(0, 0, 0, 0.96);
 }
 /* The chosen option and the current page are marked by more than a slightly lighter gray. */
 :root[data-contrast='more'] [aria-pressed='true'],

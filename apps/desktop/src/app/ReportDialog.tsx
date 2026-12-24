@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { X } from 'lucide-react'
 import { api, isAppError } from '../services/api'
 import { useFocusTrap } from '../components/a11y'
 import { useToast } from './state'
@@ -56,6 +57,17 @@ export function ReportDialog({ onClose, onSaved }: { onClose: () => void; onSave
     }
   }, [load])
 
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing) return
+      e.preventDefault()
+      e.stopPropagation()
+      onClose()
+    }
+    window.addEventListener('keydown', h, true)
+    return () => window.removeEventListener('keydown', h, true)
+  }, [onClose])
+
   const save = async (copy: boolean) => {
     setSaving(true)
     try {
@@ -87,11 +99,19 @@ export function ReportDialog({ onClose, onSaved }: { onClose: () => void; onSave
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
           e.stopPropagation()
-          // Escape that closes an IME candidate window is not a request to close the dialog.
-          if (e.key === 'Escape' && !e.nativeEvent.isComposing) onClose()
         }}
       >
-        <h2 id="report-title" className="text-base font-medium text-pearl">Report a problem</h2>
+        <div className="flex items-center justify-between gap-2">
+          <h2 id="report-title" className="text-base font-medium text-pearl">Report a problem</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close report dialog"
+            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-muted transition-colors hover:bg-white/[0.06] hover:text-pearl nimbus-focus"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
         <div className="space-y-2">
           <label htmlFor="report-what" className="block text-sm font-medium text-pearl">
             What happened? <span className="font-normal text-muted">(optional, but it helps a lot)</span>
@@ -124,6 +144,7 @@ export function ReportDialog({ onClose, onSaved }: { onClose: () => void; onSave
             tabIndex={0}
             role="region"
             aria-label="Report preview"
+            aria-busy={loading}
             className={`min-h-[8rem] flex-1 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-white/[0.08] bg-black/40 p-3 font-mono text-[11px] leading-relaxed nimbus-focus ${problem ? 'text-danger' : 'text-mist'}`}
           >
             {problem ?? (loading && preview === null ? 'Collecting…' : preview)}

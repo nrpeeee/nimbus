@@ -172,16 +172,16 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
 
   const commands: Item[] = useMemo(() => {
     const list: Item[] = [
-      { id: 'go:home', group: 'Go to', label: 'Home', icon: <Home className={ICON} />, run: () => go('/') },
-      { id: 'go:discover', group: 'Go to', label: 'Discover', icon: <Compass className={ICON} />, keywords: 'browse catalogs genres', run: () => go('/discover') },
-      ...(hasLive ? [{ id: 'go:live', group: 'Go to', label: 'Live', icon: <Radio className={ICON} />, keywords: 'channels tv broadcast', run: () => go('/live') }] : []),
-      { id: 'go:library', group: 'Go to', label: 'Library', icon: <Bookmark className={ICON} />, keywords: 'saved favorites history continue', run: () => go('/library') },
-      { id: 'go:addons', group: 'Go to', label: 'Extensions', icon: <Puzzle className={ICON} />, keywords: 'add-ons addons providers sources plugins', run: () => go('/addons') },
-      { id: 'go:settings', group: 'Go to', label: 'Settings', icon: <Settings className={ICON} />, keywords: 'preferences options', run: () => go('/settings') },
+      { id: 'go:home', group: 'Go to', label: 'Home', icon: <Home className={ICON} aria-hidden="true" />, run: () => go('/') },
+      { id: 'go:discover', group: 'Go to', label: 'Discover', icon: <Compass className={ICON} aria-hidden="true" />, keywords: 'browse catalogs genres', run: () => go('/discover') },
+      ...(hasLive ? [{ id: 'go:live', group: 'Go to', label: 'Live', icon: <Radio className={ICON} aria-hidden="true" />, keywords: 'channels tv broadcast', run: () => go('/live') }] : []),
+      { id: 'go:library', group: 'Go to', label: 'Library', icon: <Bookmark className={ICON} aria-hidden="true" />, keywords: 'saved favorites history continue', run: () => go('/library') },
+      { id: 'go:addons', group: 'Go to', label: 'Extensions', icon: <Puzzle className={ICON} aria-hidden="true" />, keywords: 'add-ons addons providers sources plugins', run: () => go('/addons') },
+      { id: 'go:settings', group: 'Go to', label: 'Settings', icon: <Settings className={ICON} aria-hidden="true" />, keywords: 'preferences options', run: () => go('/settings') },
     ]
-    if (playing) list.push({ id: 'go:player', group: 'Go to', label: 'Player', icon: <Play className={ICON} />, hint: nowPlaying?.summary.name, run: () => go('/player') })
+    if (playing) list.push({ id: 'go:player', group: 'Go to', label: 'Player', icon: <Play className={ICON} aria-hidden="true" />, hint: nowPlaying?.summary.name, run: () => go('/player') })
     for (const [id, label, keywords] of SETTINGS_TABS) {
-      list.push({ id: `set:${id}`, group: 'Settings', label: `Settings: ${label}`, icon: <Settings className={ICON} />, keywords, run: () => go(id === 'general' ? '/settings' : `/settings?tab=${id}`) })
+      list.push({ id: `set:${id}`, group: 'Settings', label: `Settings: ${label}`, icon: <Settings className={ICON} aria-hidden="true" />, keywords, run: () => go(id === 'general' ? '/settings' : `/settings?tab=${id}`) })
     }
     if (playing) {
       const tv = castNow()
@@ -190,20 +190,20 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
         id: 'act:pause',
         group: 'Actions',
         label: paused ? 'Resume playback' : 'Pause playback',
-        icon: paused ? <Play className={ICON} /> : <Pause className={ICON} />,
+        icon: paused ? <Play className={ICON} aria-hidden="true" /> : <Pause className={ICON} aria-hidden="true" />,
         keywords: 'play pause',
         run: () => {
           onClose()
           ;togglePause({ state: paused ? 'paused' : 'playing' } as PlayerSnapshot).catch(() => {})
         },
       })
-      list.push({ id: 'act:stop', group: 'Actions', label: 'Stop playback', icon: <Square className={ICON} />, run: () => (onClose(), stopPlayback().catch(() => {})) })
+      list.push({ id: 'act:stop', group: 'Actions', label: 'Stop playback', icon: <Square className={ICON} aria-hidden="true" />, run: () => (onClose(), stopPlayback().catch(() => {})) })
     }
-    list.push({ id: 'act:addon', group: 'Actions', label: 'Add an extension', icon: <Puzzle className={ICON} />, keywords: 'add-on addon install manifest url provider', run: () => go('/addons') })
+    list.push({ id: 'act:addon', group: 'Actions', label: 'Add an extension', icon: <Puzzle className={ICON} aria-hidden="true" />, keywords: 'add-on addon install manifest url provider', run: () => go('/addons') })
     if (profiles && profiles.profiles.length > 1) {
-      list.push({ id: 'act:profile', group: 'Actions', label: 'Switch profile', icon: <UserRound className={ICON} />, keywords: 'user account who', run: () => (onClose(), openPicker()) })
+      list.push({ id: 'act:profile', group: 'Actions', label: 'Switch profile', icon: <UserRound className={ICON} aria-hidden="true" />, keywords: 'user account who', run: () => (onClose(), openPicker()) })
     }
-    list.push({ id: 'act:report', group: 'Actions', label: 'Report a problem…', icon: <AlertTriangle className={ICON} />, keywords: 'bug diagnostics crash log', run: () => (onClose(), onReport()) })
+    list.push({ id: 'act:report', group: 'Actions', label: 'Report a problem…', icon: <AlertTriangle className={ICON} aria-hidden="true" />, keywords: 'bug diagnostics crash log', run: () => (onClose(), onReport()) })
     return list
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing, playState, nowPlaying, profiles, hasLive])
@@ -218,7 +218,7 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
           group: 'Extensions',
           label: p.manifest.name,
           hint: `${p.manifest.id} · v${p.manifest.version} · ${p.enabled ? 'Enabled' : 'Disabled'}`,
-          icon: <Puzzle className={ICON} />,
+          icon: <Puzzle className={ICON} aria-hidden="true" />,
           run: () => go('/addons'),
         }))
     }
@@ -228,7 +228,7 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
       const seen = new Set(local.map((m) => `${m.mediaType}/${m.id}`))
       const fromAddons = remote.q === query ? remote.items.filter((m) => matchesFilter(m.mediaType, filter) && !seen.has(`${m.mediaType}/${m.id}`) && matchScore(m.name, query) >= 0).slice(0, 8) : []
       return [
-        { id: 'search', group: '', label: `Search all extensions for “${query}”`, icon: <Search className={ICON} />, run: () => go(`/search?q=${encodeURIComponent(query)}`) },
+        { id: 'search', group: '', label: `Search all extensions for “${query}”`, icon: <Search className={ICON} aria-hidden="true" />, run: () => go(`/search?q=${encodeURIComponent(query)}`) },
         ...local.map((m) => titleItem(m, 'Titles', go)),
         ...fromAddons.map((m) => titleItem(m, 'From your extensions', go)),
       ]
@@ -240,7 +240,7 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
           id: `r:${r}`,
           group: 'Recent searches',
           label: r,
-          icon: <History className={ICON} />,
+          icon: <History className={ICON} aria-hidden="true" />,
           run: () => go(`/search?q=${encodeURIComponent(r)}`),
         })),
         ...(recent.length > 0
@@ -248,7 +248,7 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
               id: 'act:forget',
               group: 'Recent searches',
               label: 'Clear recent searches',
-              icon: <X className={ICON} />,
+              icon: <X className={ICON} aria-hidden="true" />,
               run: () => {
                 setRecent([])
                 api.removeSearch(null).catch(() => {})
@@ -275,7 +275,7 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
     const rest = ranked.filter((x) => !strong.some((st) => st.id === x.c.id)).map((x) => x.c)
     return [
       ...strong,
-      { id: 'search', group: strong.length ? 'Search' : '', label: `Search all extensions for “${query}”`, icon: <Search className={ICON} />, run: () => go(`/search?q=${encodeURIComponent(query)}`) },
+      { id: 'search', group: strong.length ? 'Search' : '', label: `Search all extensions for “${query}”`, icon: <Search className={ICON} aria-hidden="true" />, run: () => go(`/search?q=${encodeURIComponent(query)}`) },
       ...local.map((m) => titleItem(m, 'Titles', go)),
       ...fromAddons.map((m) => titleItem(m, 'From your extensions', go)),
       ...rest,
@@ -417,7 +417,7 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
                   )}
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium text-pearl">{it.label}</span>
-                    {it.hint && <span className="block truncate text-xs tabular-nums text-muted">{it.hint}</span>}
+                    {it.hint && <span className={`block truncate text-xs tabular-nums ${on ? 'text-mist' : 'text-muted'}`}>{it.hint}</span>}
                   </span>
                   {it.thumb && isLiveType(it.thumb.mediaType) && <Radio className="h-4 w-4 shrink-0 text-live" aria-hidden="true" />}
                   {on && <ChevronRight className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />}
@@ -435,6 +435,9 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
             </li>
           )}
         </ul>
+        <span className="sr-only" role="status" aria-live="polite">
+          {q.trim() ? (searching ? 'Searching' : `${items.length} ${items.length === 1 ? 'result' : 'results'}`) : ''}
+        </span>
       </div>
     </div>
   )

@@ -1,12 +1,13 @@
 // Full-window player UI drawn over embedded video (Windows). The page itself is transparent here, so mpv's video
 // shows through everywhere except the controls. Controls hide after a few idle seconds while playing.
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FocusEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { AlertTriangle, Bookmark, ChevronLeft, Compass, Home, ListVideo, Maximize2, Menu, Minimize2, Play, Puzzle, Settings, SlidersHorizontal } from 'lucide-react'
 import { api } from '../../services/api'
 import { titleHref } from '../../services/format'
 import { usePlayer } from '../../app/state'
 import { usePlayerFail } from './usePlayerFail'
+import { useFocusTrap } from '../../components/a11y'
 import { Spinner } from '../../components/ui'
 import { BTN_GLASS_SM } from '../../components/glass'
 import { WindowControls, customFrame } from '../../components/WindowControls'
@@ -43,9 +44,10 @@ export function VideoOverlay() {
   const [menu, setMenu] = useState(false)
   const timer = useRef<number | undefined>(undefined)
   const overControls = useRef(false)
+  const focusInControls = useRef(false)
   const clickTimer = useRef<number | undefined>(undefined)
   const menuBtn = useRef<HTMLButtonElement>(null)
-  const wasMenu = useRef(false)
+  const menuNav = useRef<HTMLElement>(null)
 
   const s = view?.snapshot
   const np = view?.nowPlaying
@@ -53,25 +55,18 @@ export function VideoOverlay() {
   if (np && !backHref.current) backHref.current = titleHref(np.summary.mediaType, np.summary.id, np.summary.providerId)
   const next = useNextEpisode(np)
 
-  // Show controls, then hide them again after a pause in mouse movement.
+  // Show controls, then hide them again after a pause in mouse/keyboard activity.
   const wake = useCallback(() => {
     setIdle(false)
     window.clearTimeout(timer.current)
     timer.current = window.setTimeout(() => {
-      if (!overControls.current) setIdle(true)
+      if (!overControls.current && !focusInControls.current) setIdle(true)
     }, IDLE_MS)
   }, [])
   useEffect(() => {
     wake()
     return () => window.clearTimeout(timer.current)
   }, [wake])
-
-  // Opening the menu moves focus into it; closing it hands focus back to its button.
-  useEffect(() => {
-    if (menu) document.querySelector<HTMLElement>('[data-player-menu] button')?.focus()
-    else if (wasMenu.current) menuBtn.current?.focus()
-    wasMenu.current = menu
-  }, [menu])
 
   // A panel closed while the pointer was on it never gets its mouse-leave, which would keep the controls up for good.
   const mainRef = useRef<HTMLElement>(null)
@@ -141,6 +136,16 @@ export function VideoOverlay() {
   const controlsProps = {
     onMouseEnter: () => (overControls.current = true),
     onMouseLeave: () => (overControls.current = false),
+    onFocus: () => {
+      focusInControls.current = true
+      wake()
+    },
+    onBlur: (e: FocusEvent<HTMLElement>) => {
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+        focusInControls.current = false
+        wake()
+      }
+    },
     onClick: (e: MouseEvent) => e.stopPropagation(),
     onDoubleClick: (e: MouseEvent) => e.stopPropagation(),
   }
@@ -180,28 +185,15 @@ export function VideoOverlay() {
               onClick={() => (setPanel(null), setMenu((m) => !m))}
               aria-label="Menu"
               aria-expanded={menu}
+              aria-haspopup="menu"
+              aria-controls="player-nav-menu"
               title="Menu"
               className={`${PCIRCLE} ${menu ? 'bg-white/[0.14]' : ''}`}
             >
               <Menu className="h-[18px] w-[18px]" aria-hidden="true" />
             </button>
           )}
-          {menu && !fullscreen && (
-            <nav data-player-menu aria-label="Menu" className="absolute left-0 top-10 z-30 w-56 space-y-0.5 rounded-xl p-1 nimbus-glass-elevated animate-pop">
-              {MENU.map(({ to, label, icon: I }) => (
-                <button
-                  key={to}
-                  type="button"
-                  onClick={() => nav(to)}
-                  className="flex w-full cursor-pointer items-center h-8 gap-3 rounded-lg px-3 text-[13px] text-mist transition-colors hover:bg-white/[0.08] hover:text-pearl nimbus-focus"
-                >
-                  <I className="h-4 w-4" aria-hidden="true" />
-                  {label}
-                </button>
-              ))}
-              <p className="px-3 pb-1 pt-2 text-[11px] text-muted">Playback keeps going in the mini player</p>
-            </nav>
-          )}
+          {menu && !fullscreen && <PlayerNavMenu menuRef={menuNav} onNavigate={(to) => nav(to)} onClose={() => setMenu(false)} />}
         </div>
 
         <PlayerTitle np={np} />
@@ -270,12 +262,83 @@ export function VideoOverlay() {
             </>
           }
           extra={
-            <button type="button" onClick={toggleFullscreen} aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'} title={fullscreen ? 'Exit fullscreen (F)' : 'Fullscreen (F)'} className={PBTN}>
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+              aria-pressed={fullscreen}
+              title={fullscreen ? 'Exit fullscreen (F)' : 'Fullscreen (F)'}
+              className={PBTN}
+            >
               {fullscreen ? <Minimize2 className={PICON} aria-hidden="true" /> : <Maximize2 className={PICON} aria-hidden="true" />}
             </button>
           }
         />
       </footer>
     </main>
+  )
+}
+
+/** Keyboard-trapped player navigation menu with ArrowUp/ArrowDown/Home/End navigation. */
+function PlayerNavMenu({
+  menuRef,
+  onNavigate,
+  onClose,
+}: {
+  menuRef: React.RefObject<HTMLElement | null>
+  onNavigate: (to: string) => void
+  onClose: () => void
+}) {
+  useFocusTrap(menuRef)
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLElement>) => {
+    const items = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])
+    if (items.length === 0) return
+    const at = items.indexOf(document.activeElement as HTMLButtonElement)
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      e.stopPropagation()
+      items[(at + 1 + items.length) % items.length]?.focus()
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      e.stopPropagation()
+      items[(at - 1 + items.length) % items.length]?.focus()
+    } else if (e.key === 'Home') {
+      e.preventDefault()
+      e.stopPropagation()
+      items[0]?.focus()
+    } else if (e.key === 'End') {
+      e.preventDefault()
+      e.stopPropagation()
+      items[items.length - 1]?.focus()
+    } else if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      onClose()
+    }
+  }
+  return (
+    <nav
+      ref={menuRef}
+      id="player-nav-menu"
+      data-player-menu
+      role="menu"
+      aria-label="Menu"
+      onKeyDown={onKeyDown}
+      className="absolute left-0 top-10 z-30 w-56 space-y-0.5 rounded-xl p-1 nimbus-glass-elevated animate-pop"
+    >
+      {MENU.map(({ to, label, icon: I }) => (
+        <button
+          key={to}
+          type="button"
+          role="menuitem"
+          onClick={() => onNavigate(to)}
+          className="flex h-8 w-full cursor-pointer items-center gap-3 rounded-lg px-3 text-[13px] text-mist transition-colors hover:bg-white/[0.08] hover:text-pearl nimbus-focus"
+        >
+          <I className="h-4 w-4" aria-hidden="true" />
+          {label}
+        </button>
+      ))}
+      <p className="px-3 pb-1 pt-2 text-[11px] text-muted">Playback keeps going in the mini player</p>
+    </nav>
   )
 }

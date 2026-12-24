@@ -8,24 +8,30 @@ const usable = (n: HTMLElement) => n.offsetParent !== null && !n.matches(':disab
 
 /**
  * Keeps keyboard focus inside a dialog while it is open and hands it back to whatever had it before
- * (usually the button that opened the dialog) when it closes. The first control is focused on open
- * unless something inside has already taken focus. Escape is left to the caller.
+ * (usually the button that opened the dialog) when it closes. The first control (or `initialFocus`
+ * match, when given) is focused on open unless something inside has already taken focus. Yields if
+ * a newer `[data-overlay]` dialog is open above `root`. Escape is left to the caller.
  */
-export function useFocusTrap(root: RefObject<HTMLElement | null>) {
+export function useFocusTrap(root: RefObject<HTMLElement | null>, initialFocus?: string) {
   useEffect(() => {
     const el = root.current
     if (!el) return
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
     if (!el.contains(document.activeElement)) {
-      const first = el.querySelector<HTMLElement>(FOCUSABLE)
-      if (first) first.focus()
+      const preferred = initialFocus ? el.querySelector<HTMLElement>(initialFocus) : null
+      const first = (preferred && usable(preferred) ? preferred : null) ?? el.querySelector<HTMLElement>(FOCUSABLE)
+      if (first) first.focus({ preventScroll: true })
       else {
         el.tabIndex = -1
-        el.focus()
+        el.focus({ preventScroll: true })
       }
     }
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.key !== 'Tab') return
+      // Another modal overlay is open on top of this dialog (for example ReportDialog over InfoPanel): let it own Tab.
+      const overlays = Array.from(document.querySelectorAll<HTMLElement>('[data-overlay]'))
+      const topOverlay = overlays[overlays.length - 1]
+      if (topOverlay && !topOverlay.contains(el) && !el.contains(topOverlay)) return
       const items = Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(usable)
       if (items.length === 0) return e.preventDefault()
       const first = items[0]
@@ -43,9 +49,9 @@ export function useFocusTrap(root: RefObject<HTMLElement | null>) {
     document.addEventListener('keydown', onKey)
     return () => {
       document.removeEventListener('keydown', onKey)
-      if (previous && document.contains(previous)) previous.focus()
+      if (previous && document.contains(previous)) previous.focus({ preventScroll: true })
     }
-  }, [root])
+  }, [root, initialFocus])
 }
 
 /**
