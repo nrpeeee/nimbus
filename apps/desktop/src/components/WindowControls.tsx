@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { Copy, Minus, Square, X } from 'lucide-react'
 import { inTauri } from '../services/api'
+import { useKiosk } from '../app/kiosk'
 
 export const customFrame =
   (inTauri && typeof navigator !== 'undefined' && /Windows/.test(navigator.userAgent)) ||
@@ -18,10 +19,11 @@ const BTN =
 
 /** Minimize, maximize/restore and close, sized like the system's own so they sit flush in the window's corner. */
 export function WindowControls({ className = '' }: { className?: string }) {
+  const kiosk = useKiosk()
   const [maximized, setMaximized] = useState(false)
   useEffect(() => {
     const win = current()
-    if (!customFrame || !win) return
+    if (!customFrame || kiosk.enabled || !win) return
     let live = true
     let off: (() => void) | undefined
     const read = () => win.isMaximized().then((m) => live && setMaximized(m), () => {})
@@ -31,8 +33,8 @@ export function WindowControls({ className = '' }: { className?: string }) {
       live = false
       off?.()
     }
-  }, [])
-  if (!customFrame) return null
+  }, [kiosk.enabled])
+  if (!customFrame || kiosk.enabled) return null
   const win = current()
   return (
     <div role="group" aria-label="Window" className={`flex items-center ${className}`}>
@@ -61,7 +63,8 @@ export function WindowControls({ className = '' }: { className?: string }) {
  * stays thin so it doesn't cover the title bar's buttons, and grows to its full height while a dialog hides them.
  */
 export function WindowFrame() {
-  if (!customFrame) return null
+  const kiosk = useKiosk()
+  if (!customFrame || kiosk.enabled) return null
   return (
     <>
       {/* Not over the video player, which draws the controls in its own header. */}

@@ -245,4 +245,37 @@ export const api = {
   syncDevices: () => call<T.SyncDevice[]>('sync_devices'),
   syncRevokeDevice: (id: string) => call<void>('sync_revoke_device', { id }),
   syncDeleteCloudData: () => call<T.SyncStatus>('sync_delete_cloud_data'),
+
+  // Kiosk / Appliance mode
+  kioskConfig: () => call<T.KioskConfig>('kiosk_config'),
+  kioskSystemStatus: () => call<T.KioskSystemStatus>('kiosk_system_status'),
+  kioskWifiScan: () => call<T.WifiNetwork[]>('kiosk_wifi_scan'),
+  kioskWifiConnect: (ssid: string, password: string | null) => call<void>('kiosk_wifi_connect', { ssid, password }),
+  kioskWifiForget: (ssid: string) => call<void>('kiosk_wifi_forget', { ssid }),
+  kioskBluetoothList: (scan: boolean) => call<T.BluetoothDevice[]>('kiosk_bluetooth_list', { scan }),
+  kioskBluetoothConnect: (address: string) => call<void>('kiosk_bluetooth_connect', { address }),
+  kioskBluetoothDisconnect: (address: string) => call<void>('kiosk_bluetooth_disconnect', { address }),
+  kioskBluetoothRemove: (address: string) => call<void>('kiosk_bluetooth_remove', { address }),
+  kioskBrightnessGet: () => call<T.BrightnessInfo>('kiosk_brightness_get'),
+  kioskBrightnessSet: (percent: number) => call<T.BrightnessInfo>('kiosk_brightness_set', { percent }),
+  kioskAudioGet: () => call<T.AudioSystemStatus>('kiosk_audio_get'),
+  kioskAudioSetVolume: (percent: number) => call<T.AudioSystemStatus>('kiosk_audio_set_volume', { percent }),
+  kioskAudioSetMute: (muted: boolean) => call<T.AudioSystemStatus>('kiosk_audio_set_mute', { muted }),
+  kioskAudioSetSink: (sinkId: string) => call<T.AudioSystemStatus>('kiosk_audio_set_sink', { sinkId }),
+  kioskPowerAction: (action: T.PowerAction) => call<void>('kiosk_power_action', { action }),
+  kioskLockStatus: () => call<T.KioskLockView>('kiosk_lock_status'),
+  kioskLockVerify: (pin: string) => call<T.KioskLockView>('kiosk_lock_verify', { pin }),
+  kioskLockRelock: () => call<T.KioskLockView>('kiosk_lock_relock'),
+  kioskLockConfigure: (params: {
+    mode: T.KioskLockMode
+    profileId?: string | null
+    newPin?: string | null
+    currentPin?: string | null
+  }) =>
+    call<T.KioskLockView>('kiosk_lock_configure', {
+      mode: params.mode,
+      profileId: params.profileId ?? null,
+      newPin: params.newPin ?? null,
+      currentPin: params.currentPin ?? null,
+    }),
 }

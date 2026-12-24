@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-kiosk-lock-configure"
+description = "Enables the kiosk_lock_configure command without any pre-configured scope."
+commands.allow = ["kiosk_lock_configure"]
+
+[[permission]]
+identifier = "deny-kiosk-lock-configure"
+description = "Denies the kiosk_lock_configure command without any pre-configured scope."
+commands.deny = ["kiosk_lock_configure"]

@@ -11,6 +11,8 @@ import { useFocusTrap } from '../../components/a11y'
 import { Spinner } from '../../components/ui'
 import { BTN_GLASS_SM } from '../../components/glass'
 import { WindowControls, customFrame } from '../../components/WindowControls'
+import { KioskStatusBadge } from '../../components/KioskStatusBadge'
+import { useKiosk } from '../../app/kiosk'
 import { UpNext } from './UpNext'
 import { NetMeter } from './NetMeter'
 import { QualityPicker } from './QualityPicker'
@@ -35,6 +37,7 @@ const MENU = [
 
 export function VideoOverlay() {
   const { view } = usePlayer()
+  const kiosk = useKiosk()
   const nav = useNavigate()
   const fail = usePlayerFail()
   const [idle, setIdle] = useState(false)
@@ -174,7 +177,7 @@ export function VideoOverlay() {
         className={`absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-4 bg-gradient-to-b from-black/80 via-black/35 to-transparent px-4 pb-12 pt-1 ${fade} ${hidden ? '-translate-y-3' : ''}`}
       >
         {/* The window buttons' width is kept free on both sides, so the title stays centered. */}
-        <div className={`relative flex flex-1 basis-0 items-center gap-2 ${customFrame && !fullscreen ? 'pr-[138px]' : ''}`}>
+        <div className={`relative flex flex-1 basis-0 items-center gap-2 ${customFrame && !fullscreen && !kiosk.enabled ? 'pr-[138px]' : ''}`}>
           <button type="button" onClick={leave} aria-label="Back" title="Back" className={PCIRCLE}>
             <ChevronLeft className="h-5 w-5" aria-hidden="true" />
           </button>
@@ -198,7 +201,7 @@ export function VideoOverlay() {
 
         <PlayerTitle np={np} />
 
-        <div className={`flex flex-1 basis-0 items-center justify-end gap-3 ${customFrame && !fullscreen ? 'pr-[138px]' : ''}`}>
+        <div className={`flex flex-1 basis-0 items-center justify-end gap-3 ${customFrame && !fullscreen && !kiosk.enabled ? 'pr-[138px]' : ''}`}>
           {series ? (
             <button type="button" onClick={() => toggle('episodes')} aria-expanded={panel === 'episodes'} className={pill(panel === 'episodes')}>
               <ListVideo className="h-4 w-4" aria-hidden="true" /> Episodes
@@ -208,9 +211,10 @@ export function VideoOverlay() {
               <SlidersHorizontal className="h-4 w-4" aria-hidden="true" /> Sources
             </button>
           )}
+          {kiosk.enabled && <KioskStatusBadge />}
         </div>
         {/* Fullscreen hides them: the picture should have nothing pinned over it. */}
-        {!fullscreen && <WindowControls className="absolute right-0 top-0" />}
+        {!fullscreen && !kiosk.enabled && <WindowControls className="absolute right-0 top-0" />}
       </header>
 
       <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">

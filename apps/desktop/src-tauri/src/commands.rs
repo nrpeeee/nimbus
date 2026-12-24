@@ -664,3 +664,116 @@ pub async fn diagnostics_clear(core: Core<'_>) -> R<()> {
     let core = core.inner().clone();
     off_main_thread(move || core.clear_crash_reports()).await
 }
+
+// ───────────────────────────── kiosk / appliance mode ─────────────────────────────
+
+#[tauri::command]
+pub fn kiosk_config() -> crate::kiosk::KioskConfig {
+    crate::kiosk::kiosk_config()
+}
+
+#[tauri::command]
+pub async fn kiosk_system_status() -> R<crate::kiosk::KioskSystemStatus> {
+    Ok(crate::kiosk::system_status().await)
+}
+
+#[tauri::command]
+pub async fn kiosk_wifi_scan() -> R<Vec<crate::kiosk::WifiNetwork>> {
+    crate::kiosk::wifi_scan().await
+}
+
+#[tauri::command]
+pub async fn kiosk_wifi_connect(ssid: String, password: Option<String>) -> R<()> {
+    crate::kiosk::wifi_connect(&ssid, password.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn kiosk_wifi_forget(ssid: String) -> R<()> {
+    crate::kiosk::wifi_forget(&ssid).await
+}
+
+#[tauri::command]
+pub async fn kiosk_bluetooth_list(scan: bool) -> R<Vec<crate::kiosk::BluetoothDevice>> {
+    crate::kiosk::bluetooth_list(scan).await
+}
+
+#[tauri::command]
+pub async fn kiosk_bluetooth_connect(address: String) -> R<()> {
+    crate::kiosk::bluetooth_connect(&address).await
+}
+
+#[tauri::command]
+pub async fn kiosk_bluetooth_disconnect(address: String) -> R<()> {
+    crate::kiosk::bluetooth_disconnect(&address).await
+}
+
+#[tauri::command]
+pub async fn kiosk_bluetooth_remove(address: String) -> R<()> {
+    crate::kiosk::bluetooth_remove(&address).await
+}
+
+#[tauri::command]
+pub async fn kiosk_brightness_get() -> R<crate::kiosk::BrightnessInfo> {
+    Ok(crate::kiosk::brightness_get().await)
+}
+
+#[tauri::command]
+pub async fn kiosk_brightness_set(percent: u8) -> R<crate::kiosk::BrightnessInfo> {
+    crate::kiosk::brightness_set(percent).await
+}
+
+#[tauri::command]
+pub async fn kiosk_audio_get() -> R<crate::kiosk::AudioSystemStatus> {
+    Ok(crate::kiosk::audio_get().await)
+}
+
+#[tauri::command]
+pub async fn kiosk_audio_set_volume(percent: u8) -> R<crate::kiosk::AudioSystemStatus> {
+    crate::kiosk::audio_set_volume(percent).await
+}
+
+#[tauri::command]
+pub async fn kiosk_audio_set_mute(muted: bool) -> R<crate::kiosk::AudioSystemStatus> {
+    crate::kiosk::audio_set_mute(muted).await
+}
+
+#[tauri::command]
+pub async fn kiosk_audio_set_sink(sink_id: String) -> R<crate::kiosk::AudioSystemStatus> {
+    crate::kiosk::audio_set_sink(&sink_id).await
+}
+
+#[tauri::command]
+pub async fn kiosk_power_action(core: Core<'_>, action: crate::kiosk::PowerAction) -> R<()> {
+    crate::kiosk::power_action(&core, action).await
+}
+
+#[tauri::command]
+pub fn kiosk_lock_status(core: Core<'_>, lock: State<'_, crate::kiosk::KioskLockState>) -> crate::kiosk::KioskLockView {
+    lock.view(&core)
+}
+
+#[tauri::command]
+pub async fn kiosk_lock_verify(
+    core: Core<'_>,
+    lock: State<'_, crate::kiosk::KioskLockState>,
+    pin: String,
+) -> R<crate::kiosk::KioskLockView> {
+    lock.verify_and_unlock(&core, &pin).await
+}
+
+#[tauri::command]
+pub fn kiosk_lock_relock(core: Core<'_>, lock: State<'_, crate::kiosk::KioskLockState>) -> crate::kiosk::KioskLockView {
+    lock.relock(&core)
+}
+
+#[tauri::command]
+pub async fn kiosk_lock_configure(
+    core: Core<'_>,
+    lock: State<'_, crate::kiosk::KioskLockState>,
+    mode: String,
+    profile_id: Option<String>,
+    new_pin: Option<String>,
+    current_pin: Option<String>,
+) -> R<crate::kiosk::KioskLockView> {
+    lock.configure(&core, &mode, profile_id, new_pin, current_pin).await
+}

@@ -1,7 +1,9 @@
 import { memo } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ChevronLeft, ChevronRight, Search } from 'lucide-react'
+import { useKiosk } from '../app/kiosk'
 import { openPalette } from './CommandPalette'
+import { KioskStatusBadge } from './KioskStatusBadge'
 
 const ARROW =
   'flex h-7 w-8 cursor-pointer items-center justify-center rounded-md text-muted transition-colors hover:bg-white/[0.08] hover:text-pearl nimbus-focus'
@@ -15,6 +17,7 @@ export const TopActions = memo(function TopActions({ overlay }: { overlay: boole
   const nav = useNavigate()
   const loc = useLocation()
   const [params] = useSearchParams()
+  const kiosk = useKiosk()
   const query = loc.pathname === '/search' ? params.get('q') ?? '' : ''
 
   return (
@@ -22,9 +25,9 @@ export const TopActions = memo(function TopActions({ overlay }: { overlay: boole
     // on both sides keeps the search box centered and clear of the window buttons in the corner.
     <div
       data-tauri-drag-region
-      className={`relative z-30 grid h-10 flex-none grid-cols-[1fr_minmax(0,380px)_1fr] items-center gap-4 border-b bg-well px-3 in-data-[platform=windows]:pr-[150px]! ${
-        overlay ? 'border-transparent' : 'border-white/[0.08]'
-      }`}
+      className={`relative z-30 grid h-10 flex-none grid-cols-[1fr_minmax(0,380px)_1fr] items-center gap-4 border-b bg-well px-3 ${
+        kiosk.enabled ? '' : 'in-data-[platform=windows]:pr-[150px]!'
+      } ${overlay ? 'border-transparent' : 'border-white/[0.08]'}`}
     >
       <div className="flex items-center gap-0.5 justify-self-start">
         <button type="button" className={ARROW} onClick={() => nav(-1)} aria-label="Back" title="Back">
@@ -46,6 +49,9 @@ export const TopActions = memo(function TopActions({ overlay }: { overlay: boole
         <span className="min-w-0 flex-1 truncate text-left">{query || 'Search'}</span>
         <kbd className="flex-none font-mono text-[11px] text-muted">Ctrl+K</kbd>
       </button>
+      <div className="flex items-center justify-self-end">
+        <KioskStatusBadge />
+      </div>
     </div>
   )
 })

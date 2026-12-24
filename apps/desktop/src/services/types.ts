@@ -565,3 +565,82 @@ export interface CastTarget {
   /** The provider's name for the file, when it gave one. */
   fileName?: string | null
 }
+
+// ───────── kiosk / appliance mode ─────────
+
+export interface KioskConfig {
+  envEnabled: boolean
+  platform: string
+  systemControlsSupported: boolean
+}
+
+export interface BatteryStatus {
+  percent: number
+  charging: boolean
+  status: string
+  name: string
+}
+
+export interface NetworkStatus {
+  connected: boolean
+  kind: 'wifi' | 'ethernet' | 'disconnected' | (string & {})
+  ssid?: string | null
+  signal?: number | null
+  device?: string | null
+}
+
+export interface WifiNetwork {
+  ssid: string
+  signal: number
+  security: string
+  inUse: boolean
+  saved: boolean
+}
+
+export interface BluetoothDevice {
+  address: string
+  name: string
+  paired: boolean
+  connected: boolean
+  trusted: boolean
+  icon?: string | null
+}
+
+export interface BrightnessInfo {
+  available: boolean
+  percent: number
+  device?: string | null
+}
+
+export interface AudioSink {
+  id: string
+  name: string
+  isDefault: boolean
+}
+
+export interface AudioSystemStatus {
+  available: boolean
+  volumePercent: number
+  muted: boolean
+  sinks: AudioSink[]
+  backend?: string | null
+}
+
+export interface KioskSystemStatus {
+  network: NetworkStatus
+  battery?: BatteryStatus | null
+  brightness: BrightnessInfo
+  audio: AudioSystemStatus
+}
+
+export type PowerAction = 'sleep' | 'restart' | 'shutdown'
+
+export type KioskLockMode = 'off' | 'profile' | 'caregiver'
+
+export interface KioskLockView {
+  enabled: boolean
+  mode: KioskLockMode
+  profileId?: string | null
+  profileName?: string | null
+  unlocked: boolean
+}

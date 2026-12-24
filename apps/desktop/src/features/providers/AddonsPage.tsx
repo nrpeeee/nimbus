@@ -6,7 +6,9 @@ import { api, isAppError } from '../../services/api'
 import { artUrl } from '../../services/artwork'
 import type { AppError, BackupEntry, ProviderHealth, ProviderInfo, ProviderManifest, ProviderPreview, ProviderTrust } from '../../services/types'
 import { useAppEvents, useAsync, useToast } from '../../app/state'
+import { useKiosk } from '../../app/kiosk'
 import { ErrorNotice, Notice, Spinner } from '../../components/ui'
+import { PinLockGate } from '../../components/PinLockGate'
 import { BTN_GHOST_SM, BTN_GLASS_SM, BTN_PRIMARY_SM, PAGE_SUB, PAGE_TITLE, TAG, TAG_ACCENT, TAG_DANGER, TAG_OK, TAG_WARN } from '../../components/glass'
 import { Switch, TextField } from '../../components/controls'
 import { CINEMETA_URL } from '../home/HomePage'
@@ -478,19 +480,48 @@ function Recommended({ onInstalled }: { onInstalled: () => void }) {
 }
 
 export function AddonsPage() {
+  const kiosk = useKiosk()
+  const toast = useToast()
   const list = useAsync(() => api.providers(), [])
   useAppEvents((e) => e.kind === 'providersChanged' && list.reload())
   const providers = list.data ?? []
   const hasCinemeta = providers.some((p) => p.manifestUrl === CINEMETA_URL)
   const enabled = providers.filter((p) => p.enabled).length
+  const locked = Boolean(kiosk.lock?.enabled && !kiosk.lock.unlocked)
+
+  if (locked) {
+    return (
+      <div className="space-y-6 pb-8">
+        <header>
+          <h1 className={PAGE_TITLE}>Extensions</h1>
+          <p className={`${PAGE_SUB} max-w-3xl`}>
+            Extensions are protected by the Settings PIN lock to prevent accidental changes.
+          </p>
+        </header>
+        <PinLockGate area="Extensions" />
+      </div>
+    )
+  }
 
   return (
     <div className="space-y-8 pb-8">
-      <header>
-        <h1 className={PAGE_TITLE}>Extensions</h1>
-        <p className={`${PAGE_SUB} max-w-3xl`}>
-          Stremio add-ons and Nimbus providers that supply catalogs, details, streams and subtitles. The order sets which one wins when several answer.
-        </p>
+      <header className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className={PAGE_TITLE}>Extensions</h1>
+          <p className={`${PAGE_SUB} max-w-3xl`}>
+            Stremio add-ons and Nimbus providers that supply catalogs, details, streams and subtitles. The order sets which one wins when several answer.
+          </p>
+        </div>
+        {kiosk.lock?.enabled && (
+          <button
+            type="button"
+            className={BTN_GLASS_SM}
+            onClick={() => void kiosk.relock().then(() => toast('info', 'Extensions locked'))}
+          >
+            <Lock className="h-4 w-4" aria-hidden="true" />
+            Lock extensions
+          </button>
+        )}
       </header>
 
       <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
