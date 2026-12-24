@@ -81,7 +81,9 @@ while true; do
     start_ts="$(date +%s)"
     rc=0
     if [[ "$USE_PIXMAN" == "1" ]]; then
+        export WEBKIT_DISABLE_COMPOSITING_MODE=1
         WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 LIBGL_ALWAYS_SOFTWARE=1 \
+            WEBKIT_DISABLE_COMPOSITING_MODE=1 \
             cage -s -- "$NIMBUS_BIN" >> "$LOG_FILE" 2>&1 || rc=$?
     else
         cage -s -- "$NIMBUS_BIN" >> "$LOG_FILE" 2>&1 || rc=$?

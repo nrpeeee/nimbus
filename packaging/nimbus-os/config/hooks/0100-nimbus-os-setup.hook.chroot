@@ -8,7 +8,17 @@ echo "[nimbus-os hook] Creating dedicated 'nimbus' kiosk user..."
 if ! id -u nimbus >/dev/null 2>&1; then
     useradd -m -s /bin/bash -c "Nimbus Kiosk" nimbus
 fi
-passwd -d nimbus || true
+# Set default password (nimbus/nimbus) for Ctrl+Alt+F2 recovery login and
+# allow passwordless TTY1 autologin via PAM without Authentication failure.
+echo "nimbus:nimbus" | chpasswd
+if [[ -f /etc/pam.d/login ]] && ! grep -q 'pam_succeed_if\.so user = nimbus' /etc/pam.d/login; then
+    {
+        echo "auth sufficient pam_succeed_if.so user = nimbus quiet"
+        cat /etc/pam.d/login
+    } > /etc/pam.d/login.tmp
+    mv -f /etc/pam.d/login.tmp /etc/pam.d/login
+    chmod 0644 /etc/pam.d/login
+fi
 
 for grp in video audio render input netdev bluetooth plugdev seat _seatd; do
     if getent group "$grp" >/dev/null 2>&1; then
@@ -66,7 +76,7 @@ systemctl enable nimbus-os-update.timer || true
 systemctl disable lightdm.service gdm.service gdm3.service sddm.service 2>/dev/null || true
 
 # Ensure scripts are executable.
-chmod 0755 /usr/local/bin/nimbus-kiosk-session /usr/local/sbin/install-nimbus-os /usr/local/sbin/nimbus-os-update
+chmod 0755 /usr/local/bin/nimbus-kiosk-session /usr/local/sbin/install-nimbus-os /usr/local/sbin/nimbus-os-update /lib/live/config/9990-nimbus-autologin
 
 echo "[nimbus-os hook] Cleaning apt caches..."
 apt-get clean

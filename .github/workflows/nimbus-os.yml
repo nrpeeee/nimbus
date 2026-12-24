@@ -23,6 +23,7 @@ jobs:
             packaging/nimbus-os/build-iso.sh
             packaging/nimbus-os/config/hooks/0100-nimbus-os-setup.hook.chroot
             packaging/nimbus-os/overlay/etc/skel/.bash_profile
+            packaging/nimbus-os/overlay/lib/live/config/9990-nimbus-autologin
             packaging/nimbus-os/overlay/usr/local/bin/nimbus-kiosk-session
             packaging/nimbus-os/overlay/usr/local/sbin/install-nimbus-os
             packaging/nimbus-os/overlay/usr/local/sbin/nimbus-os-update
@@ -50,5 +51,5 @@ jobs:
           done
           grep -q '^ExecStart=/usr/local/sbin/nimbus-os-update' packaging/nimbus-os/overlay/etc/systemd/system/nimbus-os-update.service
           grep -q '^OnCalendar=' packaging/nimbus-os/overlay/etc/systemd/system/nimbus-os-update.timer
-          grep -q '^ExecStart=-/sbin/agetty --autologin nimbus' packaging/nimbus-os/overlay/etc/systemd/system/getty@tty1.service.d/autologin.conf
+          grep -q '^ExecStart=-/sbin/agetty --autologin nimbus' packaging/nimbus-os/overlay/etc/systemd/system/getty@tty1.service.d/zz-nimbus-autologin.conf
           grep -q '^HandleLidSwitch=suspend' packaging/nimbus-os/overlay/etc/systemd/logind.conf.d/50-nimbus-os.conf
