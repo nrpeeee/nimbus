@@ -116,12 +116,15 @@ validate_source_tree() {
     # Verify essential appliance packages are declared.
     local required_pkgs=(
         linux-image-amd64
+        firmware-amd-graphics
         firmware-iwlwifi
         firmware-realtek
         firmware-brcm80211
         firmware-atheros
         mesa-va-drivers
         intel-media-va-driver
+        i965-va-driver
+        zram-tools
         pipewire
         pipewire-pulse
         wireplumber
@@ -138,6 +141,7 @@ validate_source_tree() {
 
     # Verify required overlay files exist.
     local required_files=(
+        "etc/default/zramswap"
         "etc/polkit-1/rules.d/50-nimbus-kiosk.rules"
         "etc/udev/rules.d/90-nimbus-backlight.rules"
         "etc/systemd/logind.conf.d/50-nimbus-os.conf"

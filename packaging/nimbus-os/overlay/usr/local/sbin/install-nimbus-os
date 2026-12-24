@@ -289,7 +289,7 @@ else
 fi
 
 chroot "$TARGET_MNT" update-grub
-chroot "$TARGET_MNT" systemctl enable NetworkManager bluetooth seatd nimbus-os-update.timer 2>/dev/null || true
+chroot "$TARGET_MNT" systemctl enable NetworkManager bluetooth seatd zramswap nimbus-os-update.timer 2>/dev/null || true
 
 echo "[5/5] Finishing up..."
 sync

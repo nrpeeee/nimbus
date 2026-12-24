@@ -5,7 +5,7 @@
 ## What's Inside
 
 - **Zero-desktop boot:** Passwordless TTY1 login straight into `cage` (Wayland single-application kiosk compositor) running `NIMBUS_KIOSK=1 /usr/bin/nimbus`, with an automatic restart loop and a calm dark boot splash (`#141415`).
-- **Broad old-laptop hardware support:** Debian 12 (*bookworm*) kernel with `firmware-iwlwifi`, `firmware-realtek`, `firmware-brcm80211`, `firmware-atheros`, Intel & AMD microcode, Mesa/Intel VA-API hardware video decoding (`mesa-va-drivers`, `intel-media-va-driver`, `i965-va-driver`), PipeWire + WirePlumber audio, NetworkManager, BlueZ Bluetooth, and `brightnessctl`.
+- **Broad old-laptop hardware support:** Debian 12 (*bookworm*) kernel with `firmware-iwlwifi`, `firmware-realtek`, `firmware-brcm80211`, `firmware-atheros`, `firmware-amd-graphics`, Intel & AMD microcode, Mesa/Intel VA-API hardware video decoding (`mesa-va-drivers`, `intel-media-va-driver`, `i965-va-driver`), `zram-tools` (compressed zram swap tuned for 2–4 GB RAM 2008–2015 machines), PipeWire + WirePlumber audio, NetworkManager, BlueZ Bluetooth, and `brightnessctl`.
 - **In-app System controls (`Settings → System`):**
   - Top-corner Wi-Fi signal and laptop battery/charging status badge (cleanly hidden on battery-less PCs).
   - Wi-Fi scanner with password show/hide toggle and Forget action.

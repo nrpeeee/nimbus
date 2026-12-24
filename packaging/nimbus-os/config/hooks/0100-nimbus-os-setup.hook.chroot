@@ -61,6 +61,7 @@ echo "[nimbus-os hook] Enabling system services and daily updater timer..."
 systemctl enable NetworkManager.service || true
 systemctl enable bluetooth.service || true
 systemctl enable seatd.service || true
+systemctl enable zramswap.service || true
 systemctl enable nimbus-os-update.timer || true
 systemctl disable lightdm.service gdm.service gdm3.service sddm.service 2>/dev/null || true
 

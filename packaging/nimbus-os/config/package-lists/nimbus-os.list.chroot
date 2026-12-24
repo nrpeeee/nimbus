@@ -12,11 +12,13 @@ dbus-user-session
 polkitd
 sudo
 acpid
+zram-tools
 
-# Broad old-laptop firmware (Intel, Realtek, Broadcom, Atheros Wi-Fi, GPU, audio, CPU microcode)
+# Broad old-laptop firmware (Intel, Realtek, Broadcom, Atheros Wi-Fi, AMD/Intel GPU, audio, CPU microcode)
 firmware-linux
 firmware-linux-nonfree
 firmware-misc-nonfree
+firmware-amd-graphics
 firmware-iwlwifi
 firmware-realtek
 firmware-brcm80211
