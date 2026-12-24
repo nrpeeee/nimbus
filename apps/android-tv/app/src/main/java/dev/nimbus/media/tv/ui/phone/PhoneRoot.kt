@@ -42,7 +42,11 @@ import dev.nimbus.media.tv.ui.LocalScreenKey
 import dev.nimbus.media.tv.ui.Nav
 import dev.nimbus.media.tv.ui.Screen
 import dev.nimbus.media.tv.ui.rememberScreenStack
+import dev.nimbus.media.tv.ui.components.NimbusIcons
 import dev.nimbus.media.tv.ui.screens.ProfilePicker
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import dev.nimbus.media.tv.ui.screens.clearLoadCache
 import dev.nimbus.media.tv.ui.theme.Neon
 import kotlinx.coroutines.delay
@@ -109,7 +113,7 @@ fun PhoneRoot(
     LaunchedEffect(activeKeys) {
         stack.forEach { seen[it.toString()] = it }
         for (gone in seen.keys - activeKeys.toSet()) {
-            if (seen[gone] !is Screen.Top) stateHolder.removeState(gone)
+            if (seen[gone] !is Screen.Top && seen[gone] != Screen.Discover) stateHolder.removeState(gone)
             seen.remove(gone)
         }
     }
@@ -135,10 +139,12 @@ fun PhoneRoot(
                                     is Screen.Details -> PhoneDetails(core, s)
                                     is Screen.Sources -> PhoneSources(core, s, scope)
                                     Screen.Player -> {}
-                                    Screen.Discover, is Screen.Catalog, Screen.HomeEditor, Screen.AddonBackup -> {}
+                                    Screen.Discover -> PhoneDiscover(core)
+                                    is Screen.Catalog -> PhoneDiscover(core, s)
+                                    Screen.HomeEditor, Screen.AddonBackup -> {}
                                 }
                             }
-                            if (s is Screen.Top) BottomBar(s, nav)
+                            if (s is Screen.Top || s == Screen.Discover) BottomBar(s, nav)
                         }
                     }
                 }
@@ -154,18 +160,26 @@ fun PhoneRoot(
     }
 }
 
+/** The phone's tabs: the TV's sidebar, with Discover after Home. */
+internal val PHONE_TABS: List<Pair<Screen, Pair<String, androidx.compose.ui.graphics.vector.ImageVector>>> =
+    Screen.Top.entries.flatMap { t ->
+        val tab = t to (t.label to t.icon)
+        if (t == Screen.Top.Home) listOf(tab, Screen.Discover to ("Discover" to NimbusIcons.Compass)) else listOf(tab)
+    }
+
 @Composable
-private fun BottomBar(current: Screen.Top, nav: Nav) {
+private fun BottomBar(current: Screen, nav: Nav) {
     val c = Neon.c
     Row(Modifier.fillMaxWidth().background(c.sidebar).navigationBarsPadding().padding(vertical = 6.dp)) {
-        Screen.Top.entries.forEach { t ->
+        PHONE_TABS.forEach { (t, look) ->
+            val (label, icon) = look
             val on = t == current
             Column(
-                Modifier.weight(1f).clickable { if (!on) nav.top(t) }.padding(vertical = 6.dp),
+                Modifier.weight(1f).clickable(role = Role.Tab) { if (!on) nav.top(t) }.semantics { selected = on }.padding(vertical = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Icon(t.icon, contentDescription = t.label, tint = if (on) c.accent else c.muted, modifier = Modifier.size(24.dp))
-                Text(t.label, color = if (on) c.accent else c.muted, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Icon(icon, contentDescription = null, tint = if (on) c.accent else c.muted, modifier = Modifier.size(24.dp))
+                Text(label, color = if (on) c.accent else c.muted, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

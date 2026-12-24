@@ -115,7 +115,9 @@ fun PhoneHome(core: Core) {
                             v.continueWatching.firstOrNull { it.summary.id == m.id }?.progress?.fraction
                         }
                     }
-                    items(rows, key = { it.key }) { r -> PRow(r.title, r.items, { nav.openItem(it) }) }
+                    items(rows, key = { it.key }) { r ->
+                        PRow(r.title, r.items, { nav.openItem(it) }, onSeeAll = { nav.open(Screen.Catalog(r.providerId, r.catalogId, r.mediaType)) })
+                    }
                 }
             }
         }

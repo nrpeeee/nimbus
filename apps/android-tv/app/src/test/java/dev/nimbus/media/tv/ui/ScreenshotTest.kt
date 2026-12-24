@@ -9,6 +9,8 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.pressKey
@@ -190,6 +192,26 @@ class ScreenshotTest {
     @Test @Config(qualifiers = PHONE) fun phoneAddons() = show("22-phone-addons", Screen.Top.Addons, phone = true)
 
     @Test @Config(qualifiers = PHONE) fun phoneSettings() = show("23-phone-settings", Screen.Top.Settings, phone = true, highContrast = true)
+
+    /** The phone's Discover tab: type, catalog and genre filters over a grid; picking a type narrows the catalogs. */
+    @Test @Config(qualifiers = PHONE) fun phoneDiscover() {
+        show("24-phone-discover", Screen.Discover, phone = true)
+        compose.onNodeWithText("Movies").assertExists()
+        compose.onNodeWithText("Series").performClick()
+        settle()
+        compose.onNodeWithText("Series").assertIsSelected()
+        compose.onNodeWithText("Featured series", substring = true).assertIsSelected()
+        compose.onNodeWithText("Featured ·", substring = true).assertDoesNotExist()
+        shot("24b-phone-discover-series")
+    }
+
+    /** "See all" on a phone Home row opens Discover at that catalog, with a way back. */
+    @Test @Config(qualifiers = PHONE) fun phoneSeeAll() {
+        val row = runBlocking { ready.core.home() }.rows.last { it.items.isNotEmpty() }
+        show("25-phone-see-all", Screen.Top.Home, Screen.Catalog(row.providerId, row.catalogId, row.mediaType), phone = true)
+        compose.onNodeWithText("${row.title} · ${row.providerName}").assertIsSelected()
+        compose.onNodeWithContentDescription("Back").assertExists()
+    }
 
     @Test fun homeEditor() = show("12-home-editor", Screen.Top.Home, Screen.HomeEditor)
 
