@@ -190,7 +190,9 @@ echo ""
 echo "[1/5] Partitioning ${TARGET_DISK} (GPT with BIOS boot + EFI + ext4 root)..."
 # Unmount any auto-mounted partitions on the target drive.
 while IFS= read -r part; do
-    [[ -n "$part" ]] && umount -lf "$part" 2>/dev/null || true
+    if [[ -n "$part" ]]; then
+        umount -lf "$part" 2>/dev/null || true
+    fi
 done < <(lsblk -ln -p -o NAME "$TARGET_DISK" | tail -n +2)
 
 wipefs -a "$TARGET_DISK"

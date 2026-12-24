@@ -13,7 +13,8 @@ export LIBVA_MESSAGING_LEVEL=0
 
 # Ensure runtime directory exists for PipeWire and Wayland sockets.
 if [[ -z "${XDG_RUNTIME_DIR:-}" ]]; then
-    export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+    XDG_RUNTIME_DIR="/run/user/$(id -u)"
+    export XDG_RUNTIME_DIR
 fi
 
 LOG_DIR="${HOME}/.local/share/nimbus"
