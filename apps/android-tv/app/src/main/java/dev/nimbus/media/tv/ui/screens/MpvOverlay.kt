@@ -3,6 +3,8 @@ package dev.nimbus.media.tv.ui.screens
 import dev.nimbus.media.tv.core.attempt
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -40,6 +42,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -50,6 +53,8 @@ import dev.nimbus.media.tv.core.Core
 import dev.nimbus.media.tv.core.Track
 import dev.nimbus.media.tv.player.MpvNativePlayer
 import dev.nimbus.media.tv.player.TvStats
+import dev.nimbus.media.tv.player.importPickedSubtitles
+import dev.nimbus.media.tv.ui.LocalNav
 import dev.nimbus.media.tv.ui.components.ButtonRow
 import dev.nimbus.media.tv.ui.components.NeonButton
 import dev.nimbus.media.tv.ui.components.ProgressLine
@@ -102,6 +107,8 @@ fun MpvOverlay(
     modifier: Modifier = Modifier,
 ) {
     val c = Neon.c
+    val nav = LocalNav.current
+    val context = LocalContext.current
     var touch by remember { mutableIntStateOf(0) }
     var pendingSeek by remember { mutableLongStateOf(-1L) }
     var tracks by remember { mutableStateOf<List<Track>>(emptyList()) }
@@ -127,6 +134,18 @@ fun MpvOverlay(
     }
     suspend fun refreshTracks() {
         attempt { core.playerState().snapshot.tracks }.onSuccess { tracks = it }
+    }
+    val subtitlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        appScope.launch {
+            importPickedSubtitles(context, core, uris)
+                .onSuccess { msg ->
+                    nav.toast(msg)
+                    delay(300)
+                    refreshTracks()
+                }
+                .onFailure { nav.toast(it.userMessage(), true) }
+        }
     }
     fun seekBy(delta: Long) {
         val base = if (pendingSeek >= 0) pendingSeek else position
@@ -250,6 +269,11 @@ fun MpvOverlay(
                     selected = subs.none { it.selected },
                 )
                 subs.forEach { t -> NeonButton(label(t), { pick("player_subtitle", t.id) }, selected = t.selected) }
+                NeonButton("Add subtitle file…", {
+                    runCatching { subtitlePicker.launch(arrayOf("*/*")) }
+                        .onFailure { nav.toast("No file picker is available on this device", true) }
+                })
+                Text("SRT, ASS, SSA, VTT, or a VobSub .idx + .sub pair", style = MaterialTheme.typography.bodySmall, color = c.muted)
 
                 Text("Subtitle timing", style = MaterialTheme.typography.titleMedium, color = c.text, modifier = Modifier.padding(top = 12.dp))
                 Text("%+.1f s".format(java.util.Locale.ROOT, subDelay / 1000.0), style = MaterialTheme.typography.bodyMedium, color = c.text2)

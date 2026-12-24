@@ -141,6 +141,22 @@ class Core(dataDir: String, player: NativePlayer, secrets: NativeSecrets, device
 
     suspend fun playerState(): PlayerView = call("player_state")
     suspend fun stop() { raw("player_stop") }
+    /** Load a local text subtitle file (.srt, .ass, .ssa, .vtt or text .sub, up to 5 MB) and select it. */
+    suspend fun addSubtitleFile(fileName: String, bytes: ByteArray) {
+        val encoded = withContext(Dispatchers.Default) { kotlin.io.encoding.Base64.encode(bytes) }
+        raw("player_subtitle_file", buildJsonObject {
+            put("fileName", fileName)
+            put("data", encoded)
+        })
+    }
+    /** Load a local VobSub subtitle pair (.idx + .sub, up to 32 MB) directly as raw bytes and select it. */
+    suspend fun addVobSub(idxName: String, idx: ByteArray, subName: String, pictures: ByteArray) = withContext(Dispatchers.IO) {
+        try {
+            native.addVobsub(idxName, idx, subName, pictures)
+        } catch (e: FfiException.App) {
+            throw decodeError(e.json)
+        }
+    }
     /** The network came, went or changed (Wi-Fi to mobile data, say), so a stalled video can reconnect. */
     suspend fun networkChanged(online: Boolean) { raw("network_changed", buildJsonObject { put("online", online) }) }
 

@@ -43,7 +43,7 @@ class CoreBindingTest {
         override fun setMuted(muted: Boolean) {}
         override fun setAudioDelay(delayMs: Long) {}
         override fun setProperties(properties: List<PlayerProperty>) {}
-        override fun addSubtitleFile(path: String) {}
+        override fun addSubtitleFile(path: String) { calls += "sub_file $path" }
         override fun addsSubtitlesWhilePlaying() = false
         override fun addSubtitle(subtitle: AddonSubtitleFile) {}
         override fun stop() { calls += "stop" }
@@ -125,6 +125,24 @@ class CoreBindingTest {
         val s = core.settings()
         core.saveSettings(s.copy(preferredResolution = "720p", subtitleLanguages = listOf("en")))
         assertEquals("720p", core.settings().preferredResolution)
+
+        // Local VobSub (.idx + .sub) and text subtitle files flow through the core to the native player.
+        val idxBytes = "# VobSub index file, v7 (do not modify this line!)\nsize: 720x480\n".toByteArray()
+        val subBytes = byteArrayOf(0x00, 0x00, 0x01, 0xBA.toByte(), 0x44, 0x00, 0x04, 0x00)
+        core.addVobSub("Film (2024).idx", idxBytes, "Film (2024).sub", subBytes)
+        val addedIdxPath = player.calls.last { it.startsWith("sub_file ") }.removePrefix("sub_file ")
+        assertTrue("expected .idx path, got $addedIdxPath", addedIdxPath.endsWith(".idx"))
+        val idxFile = File(addedIdxPath)
+        val subFile = File(idxFile.parentFile, "${idxFile.nameWithoutExtension}.sub")
+        assertTrue("expected sibling .sub file next to .idx", subFile.isFile)
+        assertEquals(idxBytes.toList(), idxFile.readBytes().toList())
+        assertEquals(subBytes.toList(), subFile.readBytes().toList())
+
+        val badVobSub = runCatching { core.addVobSub("bad.idx", "nope".toByteArray(), "bad.sub", subBytes) }.exceptionOrNull()
+        assertTrue(badVobSub is AppException)
+
+        core.addSubtitleFile("Film.en.srt", "1\n00:00:01,000 --> 00:00:02,000\nHello\n".toByteArray())
+        assertTrue(player.calls.last { it.startsWith("sub_file ") }.endsWith(".srt"))
 
         core.stop()
         assertTrue(player.calls.contains("stop"))

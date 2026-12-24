@@ -922,6 +922,8 @@ internal open class UniffiVTableCallbackInterfaceNativeSecrets(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -974,6 +976,8 @@ fun uniffi_nimbus_ffi_checksum_method_nativesecrets_get(
 fun uniffi_nimbus_ffi_checksum_method_nativesecrets_set(
 ): Short
 fun uniffi_nimbus_ffi_checksum_method_nativesecrets_delete(
+): Short
+fun uniffi_nimbus_ffi_checksum_method_nimbuscore_add_vobsub(
 ): Short
 fun uniffi_nimbus_ffi_checksum_method_nimbuscore_call(
 ): Short
@@ -1097,6 +1101,8 @@ fun uniffi_nimbus_ffi_fn_free_nimbuscore(`ptr`: Pointer,uniffi_out_err: UniffiRu
 ): Unit
 fun uniffi_nimbus_ffi_fn_constructor_nimbuscore_new(`dataDir`: RustBuffer.ByValue,`player`: Pointer,`listener`: Pointer,`secrets`: Pointer,`deviceName`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Pointer
+fun uniffi_nimbus_ffi_fn_method_nimbuscore_add_vobsub(`ptr`: Pointer,`idxName`: RustBuffer.ByValue,`idx`: RustBuffer.ByValue,`subName`: RustBuffer.ByValue,`pictures`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_nimbus_ffi_fn_method_nimbuscore_call(`ptr`: Pointer,`command`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_nimbus_ffi_fn_method_nimbuscore_player_event(`ptr`: Pointer,`json`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1284,6 +1290,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_nimbus_ffi_checksum_method_nativesecrets_delete() != 379.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_nimbus_ffi_checksum_method_nimbuscore_add_vobsub() != 31430.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_nimbus_ffi_checksum_method_nimbuscore_call() != 47424.toShort()) {
@@ -1595,6 +1604,25 @@ public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue> {
         val byteBuf = toUtf8(value)
         buf.putInt(byteBuf.limit())
         buf.put(byteBuf)
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterByteArray: FfiConverterRustBuffer<ByteArray> {
+    override fun read(buf: ByteBuffer): ByteArray {
+        val len = buf.getInt()
+        val byteArr = ByteArray(len)
+        buf.get(byteArr)
+        return byteArr
+    }
+    override fun allocationSize(value: ByteArray): ULong {
+        return 4UL + value.size.toULong()
+    }
+    override fun write(value: ByteArray, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        buf.put(value)
     }
 }
 
@@ -3006,6 +3034,12 @@ public object FfiConverterTypeNativeSecrets: FfiConverter<NativeSecrets, Pointer
 public interface NimbusCoreInterface {
     
     /**
+     * Load a VobSub subtitle pair (an `.idx` index and its binary `.sub` pictures, up to 32 MB)
+     * directly as raw bytes and select it. Blocks: call it off the main thread.
+     */
+    fun `addVobsub`(`idxName`: kotlin.String, `idx`: kotlin.ByteArray, `subName`: kotlin.String, `pictures`: kotlin.ByteArray)
+    
+    /**
      * Run a command (same names and arguments as the desktop app) and return
      * its JSON result. Blocks: call it off the main thread.
      */
@@ -3116,6 +3150,22 @@ open class NimbusCore: Disposable, AutoCloseable, NimbusCoreInterface
             UniffiLib.INSTANCE.uniffi_nimbus_ffi_fn_clone_nimbuscore(pointer!!, status)
         }
     }
+
+    
+    /**
+     * Load a VobSub subtitle pair (an `.idx` index and its binary `.sub` pictures, up to 32 MB)
+     * directly as raw bytes and select it. Blocks: call it off the main thread.
+     */
+    @Throws(FfiException::class)override fun `addVobsub`(`idxName`: kotlin.String, `idx`: kotlin.ByteArray, `subName`: kotlin.String, `pictures`: kotlin.ByteArray)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_nimbus_ffi_fn_method_nimbuscore_add_vobsub(
+        it, FfiConverterString.lower(`idxName`),FfiConverterByteArray.lower(`idx`),FfiConverterString.lower(`subName`),FfiConverterByteArray.lower(`pictures`),_status)
+}
+    }
+    
+    
 
     
     /**

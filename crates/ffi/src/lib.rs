@@ -427,6 +427,13 @@ impl NimbusCore {
         }
     }
 
+    /// Load a VobSub subtitle pair (an `.idx` index and its binary `.sub` pictures, up to 32 MB)
+    /// directly as raw bytes and select it. Blocks: call it off the main thread.
+    pub fn add_vobsub(&self, idx_name: String, idx: Vec<u8>, sub_name: String, pictures: Vec<u8>) -> Result<(), FfiError> {
+        self.rt.block_on(self.core.add_vobsub_bytes(&idx_name, idx, &sub_name, pictures))?;
+        Ok(())
+    }
+
     /// Save progress and release the player; call from `onStop`/`onDestroy`.
     pub fn shutdown(&self) {
         self.core.sync_cancel_sign_in();
@@ -467,7 +474,9 @@ mod tests {
         fn set_muted(&self, _: bool) {}
         fn set_audio_delay(&self, _: i64) {}
         fn set_properties(&self, _: Vec<PlayerProperty>) {}
-        fn add_subtitle_file(&self, _: String) {}
+        fn add_subtitle_file(&self, path: String) {
+            self.calls.lock().unwrap().push(format!("sub_file {path}"));
+        }
         fn adds_subtitles_while_playing(&self) -> bool {
             false
         }
@@ -647,6 +656,29 @@ mod tests {
         core.call("player_pause".into(), "{}".into()).unwrap();
         core.call("player_audio".into(), json!({"trackId": 2}).to_string()).unwrap();
         core.player_event(json!({"type": "stateChanged", "state": "paused"}).to_string());
+
+        // VobSub (.idx + .sub) pair goes straight through FFI as raw bytes and saves both files side by side.
+        let valid_idx = b"# VobSub index file, v7 (do not modify this line!)\nsize: 720x480\n".to_vec();
+        let valid_sub = vec![0x00, 0x00, 0x01, 0xBA, 0x44, 0x00, 0x04, 0x00, 0x04, 0x01];
+        core.add_vobsub("Movie (2024).idx".into(), valid_idx.clone(), "Movie (2024).sub".into(), valid_sub.clone()).unwrap();
+        let added_idx = native
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|c| c.strip_prefix("sub_file "))
+            .expect("native player received the VobSub .idx path")
+            .to_owned();
+        assert!(added_idx.ends_with(".idx"), "expected .idx path, got {added_idx}");
+        let idx_path = std::path::PathBuf::from(&added_idx);
+        let sub_path = idx_path.with_extension("sub");
+        assert_eq!(std::fs::read(&idx_path).unwrap(), valid_idx);
+        assert_eq!(std::fs::read(&sub_path).unwrap(), valid_sub);
+
+        // Invalid VobSub inputs are rejected with structured AppError JSON.
+        assert!(core.add_vobsub("bad.idx".into(), b"not an index".to_vec(), "bad.sub".into(), valid_sub.clone()).is_err());
+        assert!(core.add_vobsub("text.idx".into(), valid_idx.clone(), "text.sub".into(), b"{1}{2}MicroDVD".to_vec()).is_err());
+        assert!(core.add_vobsub("big.idx".into(), valid_idx, "big.sub".into(), vec![0u8; 32 * 1024 * 1024 + 1]).is_err());
         // Pausing saves progress.
         wait(|| {
             let lib: Value = serde_json::from_str(&core.call("library".into(), "{}".into()).unwrap()).unwrap();
