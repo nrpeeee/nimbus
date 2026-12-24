@@ -152,7 +152,9 @@ jobs:
           # A draft until every platform has uploaded; the publish job below makes it public.
           releaseDraft: true
           prerelease: false
-          includeUpdaterJson: true
+          uploadUpdaterJson: true
+          uploadUpdaterSignatures: true
+          updaterJsonPreferNsis: true
           args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} ${{ matrix.config }}
       - name: Verify Linux packages
         if: runner.os == 'Linux'
@@ -286,3 +288,37 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         # Release notes with download guidance: .github/release-notes.md
         run: gh release edit "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --notes-file .github/release-notes.md --draft=false
+      - name: Verify latest.json updater platforms
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --pattern "latest.json" \
+            --output latest.json
+          python3 - <<'PY'
+          import json
+          import sys
+
+          with open("latest.json", "r", encoding="utf-8") as fh:
+              manifest = json.load(fh)
+
+          platforms = manifest.get("platforms") or {}
+          print("latest.json platforms:", sorted(platforms.keys()))
+
+          required = ("windows-x86_64", "linux-x86_64")
+          missing = [
+              plat
+              for plat in required
+              if plat not in platforms
+              or not platforms[plat].get("url")
+              or not platforms[plat].get("signature")
+          ]
+          if missing:
+              print(
+                  f"::error::latest.json is missing required updater platforms (or url/signature): {missing}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          PY
+          rm -f latest.json

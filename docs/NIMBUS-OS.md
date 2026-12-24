@@ -21,12 +21,14 @@
 
 The ISO builder uses Debian 12 (`bookworm`) `live-build` and runs on any Debian/Ubuntu x86_64 Linux machine (or inside a Debian 12 container).
 
-### Prerequisites (Debian / Ubuntu)
+### Prerequisites (Debian / Ubuntu / WSL2)
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y live-build curl jq dpkg-dev
+sudo apt-get install -y live-build debian-archive-keyring curl jq dpkg-dev
 ```
+
+*Note:* `build-iso.sh` defaults its staging directory to `/var/tmp` (instead of `/tmp`, which is often mounted `nodev` or size-limited on WSL2 and Linux hosts). Pass `--work-dir <path>` to place it on another Linux filesystem with at least 6 GB free.
 
 ### Build using the latest GitHub Release `.deb`
 
