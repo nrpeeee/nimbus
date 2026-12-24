@@ -16,6 +16,7 @@ export interface MediaSummary {
   genres: string[]
   description?: string | null
   providerId: string
+  alternateIds?: string[]
 }
 
 export interface Video {

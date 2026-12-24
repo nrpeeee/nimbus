@@ -637,6 +637,7 @@ mod tests {
             genres: vec![],
             description: None,
             provider_id: "p".into(),
+            alternate_ids: vec![],
         }
     }
 

@@ -18,6 +18,7 @@ data class MediaSummary(
     val genres: List<String> = emptyList(),
     val description: String? = null,
     val providerId: String = "",
+    val alternateIds: List<String> = emptyList(),
 ) {
     val wide: Boolean get() = posterShape == "landscape"
 }

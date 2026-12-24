@@ -778,6 +778,7 @@ pub(crate) mod tests {
             genres: vec![],
             description: None,
             provider_id: "p".into(),
+            alternate_ids: vec![],
         }
     }
 
@@ -810,6 +811,7 @@ pub(crate) mod tests {
             genres: vec![],
             description: None,
             provider_id: "gone".into(),
+            alternate_ids: vec![],
         };
         core.pdb(move |s| s.set_favorite(&saved, true)).await.unwrap();
         // No add-on is installed and nothing is cached.

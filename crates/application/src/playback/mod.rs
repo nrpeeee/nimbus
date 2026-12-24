@@ -196,6 +196,7 @@ fn direct_summary(target: &nimbus_domain::PlayableRef, ranked: &RankedStream) ->
         genres: Vec::new(),
         description: None,
         provider_id: DIRECT_NAMESPACE.into(),
+        alternate_ids: Vec::new(),
     }
 }
 

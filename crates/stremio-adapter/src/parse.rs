@@ -193,8 +193,50 @@ fn parse_catalog_def(c: &Value) -> Option<CatalogDef> {
 
 // ───────────────────────────── metas ─────────────────────────────
 
+fn push_alt_id(out: &mut Vec<MediaId>, primary: &MediaId, id: MediaId) {
+    if &id != primary && !out.contains(&id) && out.len() < 8 {
+        out.push(id);
+    }
+}
+
+fn parse_external_id(v: &Value, key: &str, namespace: &str) -> Option<MediaId> {
+    let raw = loose_text(v, key, 64)?;
+    let trimmed = raw.trim();
+    if namespace == "imdb" {
+        return MediaId::imdb(trimmed).ok();
+    }
+    // Accept either a bare id (`603`) or a prefixed one (`tmdb:603`).
+    let val = trimmed.strip_prefix(&format!("{namespace}:")).unwrap_or(trimmed);
+    MediaId::new(namespace, val).ok()
+}
+
+fn parse_alternate_ids(v: &Value, primary: &MediaId) -> Vec<MediaId> {
+    let mut out = Vec::new();
+    for (key, ns) in [
+        ("imdb_id", "imdb"),
+        ("imdbId", "imdb"),
+        ("tmdb_id", "tmdb"),
+        ("tmdbId", "tmdb"),
+        ("tvdb_id", "tvdb"),
+        ("tvdbId", "tvdb"),
+        ("kitsu_id", "kitsu"),
+        ("kitsuId", "kitsu"),
+    ] {
+        if let Some(id) = parse_external_id(v, key, ns) {
+            push_alt_id(&mut out, primary, id);
+        }
+    }
+    if let Some(hints) = v.get("behaviorHints")
+        && let Some(id) = parse_external_id(hints, "imdbId", "imdb")
+    {
+        push_alt_id(&mut out, primary, id);
+    }
+    out
+}
+
 fn parse_summary(v: &Value, provider_id: &str) -> Option<MediaSummary> {
     let id = MediaId::from_stremio(str_of(v, "id")?).ok()?;
+    let alternate_ids = parse_alternate_ids(v, &id);
     let mut genres = string_list(v, "genres", limits::MAX_GENRES, 40);
     if genres.is_empty() {
         genres = string_list(v, "genre", limits::MAX_GENRES, 40);
@@ -210,6 +252,7 @@ fn parse_summary(v: &Value, provider_id: &str) -> Option<MediaSummary> {
         genres,
         description: text(v, "description", 600),
         provider_id: provider_id.to_owned(),
+        alternate_ids,
     })
 }
 
@@ -619,5 +662,25 @@ mod tests {
         assert_eq!(s[0].size_bytes, None);
         assert_eq!(s[0].subtitles[0].label.as_deref(), Some("English (SDH)"));
         assert_eq!(s[0].subtitles[1].label.as_deref(), Some("Forced"));
+    }
+
+    #[test]
+    fn parses_cross_id_fields_into_alternate_ids() {
+        let metas = parse_metas(
+            &json!({"metas": [{
+                "id": "tmdb:603",
+                "imdb_id": "tt0133093",
+                "tvdbId": 169,
+                "tmdb_id": "tmdb:603",
+                "type": "movie",
+                "name": "The Matrix",
+                "releaseInfo": "1999"
+            }]}),
+            "tmdb",
+        )
+        .unwrap();
+        assert_eq!(metas.len(), 1);
+        assert_eq!(metas[0].id.to_stremio(), "tmdb:603");
+        assert_eq!(metas[0].alternate_ids, vec![MediaId::imdb("tt0133093").unwrap(), MediaId::new("tvdb", "169").unwrap()]);
     }
 }
