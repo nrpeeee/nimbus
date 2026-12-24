@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Nimbus OS
+Description=Minimal dark boot splash for Nimbus OS appliance mode
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/nimbus-os
+ScriptFile=/usr/share/plymouth/themes/nimbus-os/nimbus-os.script

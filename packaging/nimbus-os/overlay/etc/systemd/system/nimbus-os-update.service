@@ -1,0 +1,13 @@
+[Unit]
+Description=Nimbus OS automatic OS security and Nimbus app updater
+Documentation=https://github.com/nrpeeee/nimbus/blob/main/docs/NIMBUS-OS.md
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=!/run/live/medium
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nimbus-os-update
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=15min

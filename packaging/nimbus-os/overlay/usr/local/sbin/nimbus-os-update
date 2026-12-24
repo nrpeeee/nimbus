@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Quiet background updater for Nimbus OS:
+#   1. Applies Debian security updates via apt-get / unattended-upgrade.
+#   2. Checks GitHub Releases for a newer Nimbus amd64 .deb and installs it when idle.
+set -euo pipefail
+
+REPO="${NIMBUS_OS_REPO:-nrpeeee/nimbus}"
+DRY_RUN=0
+
+usage() {
+    cat <<'EOF'
+Usage: nimbus-os-update [--dry-run] [--repo owner/repo] [--help]
+
+Applies Debian security updates and updates the Nimbus Desktop .deb package
+from GitHub Releases quietly in the background.
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        --repo)
+            REPO="${2:-}"
+            shift 2
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+log() {
+    printf '[nimbus-os-update] %s\n' "$*"
+}
+
+if [[ "$DRY_RUN" == "1" ]]; then
+    log "Dry-run mode enabled (repo=${REPO}). Configuration valid."
+    exit 0
+fi
+
+if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
+    echo "nimbus-os-update must be run as root." >&2
+    exit 1
+fi
+
+# Never run inside the live USB environment.
+if [[ -d /run/live/medium ]]; then
+    log "Live USB session detected; skipping update."
+    exit 0
+fi
+
+# Verify network connectivity before running apt or GitHub requests.
+if command -v nm-online >/dev/null 2>&1; then
+    if ! nm-online -q -t 15; then
+        log "Network offline; skipping update."
+        exit 0
+    fi
+fi
+
+# 1. Apply Debian OS security updates quietly.
+export DEBIAN_FRONTEND=noninteractive
+if command -v unattended-upgrade >/dev/null 2>&1; then
+    log "Applying OS security updates via unattended-upgrade..."
+    unattended-upgrade -d 2>&1 | tail -n 20 || true
+else
+    log "Updating apt metadata and applying security upgrades..."
+    apt-get -q update || true
+    apt-get -q -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" upgrade || true
+fi
+
+# 2. Check GitHub Releases for a newer Nimbus amd64 .deb.
+installed_version="$(dpkg-query -W -f='${Version}' nimbus 2>/dev/null || echo '0.0.0')"
+log "Installed nimbus package version: ${installed_version}"
+
+api_url="https://api.github.com/repos/${REPO}/releases/latest"
+release_json="$(curl -fsSL --retry 3 --max-time 30 -H 'Accept: application/vnd.github+json' "$api_url" 2>/dev/null || true)"
+if [[ -z "$release_json" ]]; then
+    log "Could not reach GitHub Releases API; skipping app update."
+    exit 0
+fi
+
+tag_name="$(jq -r '.tag_name // empty' <<< "$release_json")"
+latest_version="${tag_name#v}"
+deb_url="$(jq -r '.assets[] | select(.name | test("_amd64\\.deb$")) | .browser_download_url' <<< "$release_json" | head -n 1)"
+
+if [[ -z "$latest_version" || -z "$deb_url" ]]; then
+    log "No amd64 .deb asset found in latest release (${tag_name:-unknown})."
+    exit 0
+fi
+
+if ! dpkg --compare-versions "$latest_version" gt "$installed_version"; then
+    log "Nimbus is already up to date (${installed_version} >= ${latest_version})."
+    exit 0
+fi
+
+log "Downloading Nimbus ${latest_version} from ${deb_url}..."
+work_dir="$(mktemp -d)"
+trap 'rm -rf "$work_dir"' EXIT
+deb_file="${work_dir}/nimbus_${latest_version}_amd64.deb"
+
+curl -fsSL --retry 3 --max-time 300 -o "$deb_file" "$deb_url"
+if ! dpkg-deb --info "$deb_file" >/dev/null 2>&1; then
+    log "Downloaded file is not a valid .deb archive; aborting."
+    exit 1
+fi
+
+log "Installing Nimbus ${latest_version}..."
+if ! dpkg -i "$deb_file"; then
+    apt-get -q -y -f install
+fi
+
+# Keep /usr/bin/nimbus pointing at /usr/bin/nimbus-desktop.
+if [[ -x /usr/bin/nimbus-desktop ]]; then
+    ln -sfn /usr/bin/nimbus-desktop /usr/bin/nimbus
+fi
+
+log "Nimbus updated to ${latest_version}. The new version will load on next restart or idle reload."

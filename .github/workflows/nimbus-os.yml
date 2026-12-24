@@ -1,0 +1,54 @@
+name: nimbus-os
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Ensure shellcheck is installed
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y shellcheck
+          fi
+
+      - name: Lint Nimbus OS shell scripts with shellcheck
+        run: |
+          scripts=(
+            packaging/nimbus-os/build-iso.sh
+            packaging/nimbus-os/config/hooks/0100-nimbus-os-setup.hook.chroot
+            packaging/nimbus-os/overlay/etc/skel/.bash_profile
+            packaging/nimbus-os/overlay/usr/local/bin/nimbus-kiosk-session
+            packaging/nimbus-os/overlay/usr/local/sbin/install-nimbus-os
+            packaging/nimbus-os/overlay/usr/local/sbin/nimbus-os-update
+          )
+          for script in "${scripts[@]}"; do
+            echo "Checking ${script}"
+            bash -n "$script"
+            shellcheck -s bash "$script"
+          done
+
+      - name: Dry-run ISO builder and config validation
+        run: |
+          bash packaging/nimbus-os/build-iso.sh --dry-run
+          bash packaging/nimbus-os/overlay/usr/local/sbin/nimbus-os-update --dry-run
+          bash packaging/nimbus-os/overlay/usr/local/sbin/install-nimbus-os --help >/dev/null
+
+      - name: Validate systemd unit and timer files
+        run: |
+          for unit in \
+            packaging/nimbus-os/overlay/etc/systemd/system/nimbus-os-update.service \
+            packaging/nimbus-os/overlay/etc/systemd/system/nimbus-os-update.timer; do
+            echo "Validating ${unit}"
+            grep -q '^\[Unit\]' "$unit"
+            grep -q '^Description=' "$unit"
+          done
+          grep -q '^ExecStart=/usr/local/sbin/nimbus-os-update' packaging/nimbus-os/overlay/etc/systemd/system/nimbus-os-update.service
+          grep -q '^OnCalendar=' packaging/nimbus-os/overlay/etc/systemd/system/nimbus-os-update.timer
+          grep -q '^ExecStart=-/sbin/agetty --autologin nimbus' packaging/nimbus-os/overlay/etc/systemd/system/getty@tty1.service.d/autologin.conf
+          grep -q '^HandleLidSwitch=suspend' packaging/nimbus-os/overlay/etc/systemd/logind.conf.d/50-nimbus-os.conf

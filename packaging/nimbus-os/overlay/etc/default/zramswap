@@ -1,0 +1,4 @@
+# Nimbus OS compressed in-RAM swap for smooth playback on 2-4 GB RAM laptops/desktops
+ALGO=lz4
+PERCENT=50
+PRIORITY=100
