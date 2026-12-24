@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 # CI builds use the build number committed in version.json instead of bumping their own,
 # so what ships matches the repository. Bump it locally (node scripts/version.mjs bump) and commit.
@@ -13,6 +14,8 @@ env:
 jobs:
   frontend:
     runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.bundle-matrix.outputs.matrix }}
     defaults:
       run:
         working-directory: apps/desktop
@@ -30,22 +33,39 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      # Every PR already validates the macOS bundle before merging, workflow_dispatch can trigger it on demand,
+      # and release.yml builds and publishes the .dmg on v* tags. Skip macos-15 on post-merge pushes to main
+      # so saturated GitHub-hosted macOS arm64 runner pools don't fail main push checks.
+      - id: bundle-matrix
+        shell: bash
+        env:
+          INCLUDE_MACOS: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+        run: |
+          matrix=$(jq -cn --arg include_macos "$INCLUDE_MACOS" '
+            {
+              include: (
+                [
+                  { os: "windows-latest", target: "x86_64-pc-windows-msvc", bundles: "nsis", mpv: "x86_64", config: "", container: "" },
+                  { os: "windows-latest", target: "aarch64-pc-windows-msvc", bundles: "nsis", mpv: "aarch64", config: "--config src-tauri/tauri.windows-arm64.conf.json", container: "" },
+                  { os: "ubuntu-24.04", target: "x86_64-unknown-linux-gnu", bundles: "deb,rpm,appimage", mpv: "", config: "", container: "ubuntu:22.04" },
+                  { os: "ubuntu-24.04-arm", target: "aarch64-unknown-linux-gnu", bundles: "deb,rpm,appimage", mpv: "", config: "", container: "ubuntu:22.04" }
+                ] + (
+                  if $include_macos == "true" then
+                    [{ os: "macos-15", target: "aarch64-apple-darwin", bundles: "app", mpv: "", config: "", container: "" }]
+                  else
+                    []
+                  end
+                )
+              )
+            }
+          ')
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   bundle:
     needs: frontend
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { os: windows-latest, target: x86_64-pc-windows-msvc, bundles: nsis, mpv: x86_64, config: "", container: "" }
-          - { os: windows-latest, target: aarch64-pc-windows-msvc, bundles: nsis, mpv: aarch64, config: "--config src-tauri/tauri.windows-arm64.conf.json", container: "" }
-          # Linux builds run in an Ubuntu 22.04 container: the binary needs the glibc it was built
-          # against (2.35 here), so it also runs on Debian 12, Mint 21, Ubuntu 22.04 and newer.
-          # 22.04 is the oldest Ubuntu with webkit2gtk-4.1, which Tauri 2 needs.
-          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, bundles: "deb,rpm,appimage", config: "", container: "ubuntu:22.04" }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, bundles: "deb,rpm,appimage", config: "", container: "ubuntu:22.04" }
-          # Unsigned Apple Silicon .app -> standalone .dmg (bundles libmpv.2.dylib + Homebrew transitive dylibs).
-          - { os: macos-15, target: aarch64-apple-darwin, bundles: app, mpv: "", config: "", container: "" }
+      matrix: ${{ fromJson(needs.frontend.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
     steps:
