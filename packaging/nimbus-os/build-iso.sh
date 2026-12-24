@@ -229,30 +229,60 @@ mkdir -p \
     "${STAGE_CFG}/hooks/normal" \
     "${STAGE_CFG}/includes.chroot" \
     "${STAGE_CFG}/includes.chroot/tmp/nimbus-debs" \
-    "${STAGE_CFG}/bootloaders/grub-pc"
+    "${STAGE_CFG}/bootloaders/grub-pc" \
+    "${STAGE_CFG}/bootloaders/grub-efi"
 
 cp "${SCRIPT_DIR}/config/package-lists/nimbus-os.list.chroot" "${STAGE_CFG}/package-lists/nimbus-os.list.chroot"
 cp "${SCRIPT_DIR}/config/hooks/0100-nimbus-os-setup.hook.chroot" "${STAGE_CFG}/hooks/normal/0100-nimbus-os-setup.hook.chroot"
 chmod 0755 "${STAGE_CFG}/hooks/normal/0100-nimbus-os-setup.hook.chroot"
 cp -a "${SCRIPT_DIR}/overlay/." "${STAGE_CFG}/includes.chroot/"
 
-# Configure clean GRUB live boot menu with Live Kiosk and Internal Disk Installer entries.
-cat > "${STAGE_CFG}/bootloaders/grub-pc/grub.cfg" <<EOF
+# Configure clean GRUB live boot menu with dynamic kernel/initrd resolution for both BIOS and UEFI.
+# Debian live-build writes versioned filenames (/live/vmlinuz-6.1.0-*-amd64 and
+# /live/initrd.img-6.1.0-*-amd64), so use GRUB's regexp globbing with unversioned fallbacks.
+# Omit "quiet splash" so boot/session errors are never hidden behind a stuck splash screen.
+sed "s|@VERSION@|${VERSION}|g" <<'EOF' > "${STAGE_CFG}/bootloaders/grub-pc/grub.cfg"
 set default=0
 set timeout=5
 set color_normal=light-gray/black
 set color_highlight=white/dark-gray
 
-menuentry "Start Nimbus OS ${VERSION} (Live)" {
-    linux /live/vmlinuz boot=live components quiet splash loglevel=3 vt.global_cursor_default=0
-    initrd /live/initrd.img
+insmod regexp
+
+set live_kernel=""
+set live_initrd=""
+
+if [ -e /live/vmlinuz ]; then
+    set live_kernel="/live/vmlinuz"
+else
+    for f in /live/vmlinuz-*; do
+        if [ -e "$f" ]; then
+            set live_kernel="$f"
+        fi
+    done
+fi
+
+if [ -e /live/initrd.img ]; then
+    set live_initrd="/live/initrd.img"
+else
+    for f in /live/initrd.img-*; do
+        if [ -e "$f" ]; then
+            set live_initrd="$f"
+        fi
+    done
+fi
+
+menuentry "Start Nimbus OS @VERSION@ (Live)" {
+    linux ${live_kernel} boot=live components loglevel=3
+    initrd ${live_initrd}
 }
 
-menuentry "Install Nimbus OS ${VERSION} to Internal Disk" {
-    linux /live/vmlinuz boot=live components nimbus.install=1 loglevel=3
-    initrd /live/initrd.img
+menuentry "Install Nimbus OS @VERSION@ to Internal Disk" {
+    linux ${live_kernel} boot=live components nimbus.install=1 loglevel=3
+    initrd ${live_initrd}
 }
 EOF
+cp "${STAGE_CFG}/bootloaders/grub-pc/grub.cfg" "${STAGE_CFG}/bootloaders/grub-efi/grub.cfg"
 
 DEBOOTSTRAP_OPTS="--include=gpgv,debian-archive-keyring"
 if [[ -f /usr/share/keyrings/debian-archive-keyring.gpg ]]; then
@@ -274,14 +304,77 @@ LB_CONFIG_ARGS=(
     --iso-application "Nimbus OS ${VERSION}"
     --iso-publisher "Nimbus"
     --iso-volume "NIMBUS_OS"
-    --bootappend-live "boot=live components quiet splash loglevel=3 vt.global_cursor_default=0"
+    --bootappend-live "boot=live components loglevel=3"
     --apt-recommends false
     --firmware-chroot true
     --security true
     --updates true
 )
 
+verify_built_iso() {
+    local iso_path="$1"
+    local iso_list=""
+    local grub_cfg=""
+
+    log "Verifying kernel, initrd, and boot/grub/grub.cfg inside $(basename "$iso_path")..."
+
+    if command -v isoinfo >/dev/null 2>&1; then
+        iso_list="$(isoinfo -J -R -f -i "$iso_path" 2>/dev/null || isoinfo -R -f -i "$iso_path")"
+        grub_cfg="$(isoinfo -J -R -x /boot/grub/grub.cfg -i "$iso_path" 2>/dev/null || isoinfo -R -x /boot/grub/grub.cfg -i "$iso_path" 2>/dev/null || true)"
+    elif command -v bsdtar >/dev/null 2>&1; then
+        iso_list="$(bsdtar -tf "$iso_path" | sed 's|^/*|/|')"
+        grub_cfg="$(bsdtar -xOf "$iso_path" boot/grub/grub.cfg 2>/dev/null || true)"
+    elif command -v xorriso >/dev/null 2>&1; then
+        iso_list="$(xorriso -indev "$iso_path" -find / -maxdepth 3 2>/dev/null | sed -n "s|^'\(/.*\)'\$|\1|p")"
+        local tmp_grub="${WORK_DIR}/verify-grub.cfg"
+        rm -f "$tmp_grub"
+        xorriso -osirrox on -indev "$iso_path" -extract /boot/grub/grub.cfg "$tmp_grub" >/dev/null 2>&1 || true
+        if [[ -f "$tmp_grub" ]]; then
+            grub_cfg="$(cat "$tmp_grub")"
+            rm -f "$tmp_grub"
+        fi
+    else
+        fail "Cannot verify built ISO: install isoinfo, bsdtar, or xorriso"
+    fi
+
+    [[ -n "$grub_cfg" ]] || fail "Built ISO is missing /boot/grub/grub.cfg"
+    grep -qx '/live/filesystem.squashfs' <<< "$iso_list" || fail "Built ISO is missing /live/filesystem.squashfs"
+
+    local kernels initrds
+    kernels="$(grep -E '^/live/vmlinuz(-.*)?$' <<< "$iso_list" || true)"
+    initrds="$(grep -E '^/live/initrd\.img(-.*)?$' <<< "$iso_list" || true)"
+    [[ -n "$kernels" ]] || fail "Built ISO has no kernel image matching /live/vmlinuz* in /live/"
+    [[ -n "$initrds" ]] || fail "Built ISO has no initrd image matching /live/initrd.img* in /live/"
+
+    # Verify any literal /live/* paths referenced on linux/initrd lines in grub.cfg exist in the ISO.
+    local ref
+    while IFS= read -r ref; do
+        [[ -n "$ref" ]] || continue
+        if [[ "$ref" == *'$'* || "$ref" == *'*'* ]]; then
+            continue
+        fi
+        grep -qx "$ref" <<< "$iso_list" || fail "boot/grub/grub.cfg references missing ISO path: ${ref}"
+    done < <(awk '$1 == "linux" || $1 == "initrd" { print $2 }' <<< "$grub_cfg")
+
+    # If grub.cfg uses dynamic wildcard resolution, confirm insmod regexp is present.
+    if grep -q '/live/vmlinuz-\*' <<< "$grub_cfg" || grep -q '/live/initrd\.img-\*' <<< "$grub_cfg"; then
+        grep -q 'insmod regexp' <<< "$grub_cfg" || fail "boot/grub/grub.cfg uses wildcards without 'insmod regexp'"
+    fi
+
+    log "Verified ISO boot files: kernel=$(head -n 1 <<< "$kernels"), initrd=$(head -n 1 <<< "$initrds")"
+}
+
 if [[ "$DRY_RUN" == "1" ]]; then
+    for bootloader in grub-pc grub-efi; do
+        cfg="${STAGE_CFG}/bootloaders/${bootloader}/grub.cfg"
+        [[ -f "$cfg" ]] || fail "Missing staged ${bootloader} config: ${cfg}"
+        grep -q 'insmod regexp' "$cfg" || fail "Staged ${bootloader}/grub.cfg is missing 'insmod regexp'"
+        grep -q '/live/vmlinuz-\*' "$cfg" || fail "Staged ${bootloader}/grub.cfg is missing /live/vmlinuz-* resolution"
+        grep -q '/live/initrd\.img-\*' "$cfg" || fail "Staged ${bootloader}/grub.cfg is missing /live/initrd.img-* resolution"
+        if grep -q 'quiet splash' "$cfg"; then
+            fail "Staged ${bootloader}/grub.cfg must not hide boot errors behind 'quiet splash'"
+        fi
+    done
     log "Dry-run validation succeeded!"
     log "Target ISO: ${OUT_DIR}/${ISO_NAME}"
     log "Staged config directory: ${STAGE_CFG}"
@@ -317,6 +410,8 @@ popd >/dev/null
 
 BUILT_ISO="$(find "$WORK_DIR" -maxdepth 1 -type f -name '*.iso' | head -n 1)"
 [[ -n "$BUILT_ISO" && -f "$BUILT_ISO" ]] || fail "live-build finished but no .iso image was produced in ${WORK_DIR}"
+
+verify_built_iso "$BUILT_ISO"
 
 mkdir -p "$OUT_DIR"
 FINAL_ISO="${OUT_DIR}/${ISO_NAME}"

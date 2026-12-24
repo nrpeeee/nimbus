@@ -10,7 +10,7 @@ if ! id -u nimbus >/dev/null 2>&1; then
 fi
 passwd -d nimbus || true
 
-for grp in video audio render input netdev bluetooth plugdev seat; do
+for grp in video audio render input netdev bluetooth plugdev seat _seatd; do
     if getent group "$grp" >/dev/null 2>&1; then
         usermod -aG "$grp" nimbus
     fi

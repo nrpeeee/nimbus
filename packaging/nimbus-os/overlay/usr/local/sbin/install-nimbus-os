@@ -255,14 +255,14 @@ EOF
 # Remove live-only sudoers entry for the installer once installed to disk.
 rm -f "${TARGET_MNT}/etc/sudoers.d/nimbus-live-installer"
 
-# Configure silent dark boot with GRUB.
+# Configure fast boot with GRUB (keep loglevel=3 without quiet splash so errors stay visible).
 mkdir -p "${TARGET_MNT}/etc/default/grub.d"
 cat > "${TARGET_MNT}/etc/default/grub.d/50-nimbus-os.cfg" <<'EOF'
 GRUB_DEFAULT=0
 GRUB_TIMEOUT=1
 GRUB_TIMEOUT_STYLE=hidden
 GRUB_DISTRIBUTOR="Nimbus OS"
-GRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=3 rd.systemd.show_status=auto vt.global_cursor_default=0"
+GRUB_CMDLINE_LINUX_DEFAULT="loglevel=3 rd.systemd.show_status=auto"
 EOF
 
 echo "[4/5] Installing bootloader (GRUB)..."

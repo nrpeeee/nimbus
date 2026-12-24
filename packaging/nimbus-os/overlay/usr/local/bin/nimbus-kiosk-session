@@ -10,11 +10,17 @@ export XDG_CURRENT_DESKTOP=cage
 export MOZ_ENABLE_WAYLAND=1
 export GDK_BACKEND=wayland,x11
 export LIBVA_MESSAGING_LEVEL=0
+# Avoid WebKitGTK DMABUF black-window issues on Linux/Wayland & virtual/legacy GPUs.
+export WEBKIT_DISABLE_DMABUF_RENDERER=1
 
 # Ensure runtime directory exists for PipeWire and Wayland sockets.
 if [[ -z "${XDG_RUNTIME_DIR:-}" ]]; then
     XDG_RUNTIME_DIR="/run/user/$(id -u)"
     export XDG_RUNTIME_DIR
+fi
+if [[ ! -d "$XDG_RUNTIME_DIR" ]]; then
+    mkdir -p "$XDG_RUNTIME_DIR" 2>/dev/null || true
+    chmod 0700 "$XDG_RUNTIME_DIR" 2>/dev/null || true
 fi
 
 LOG_DIR="${HOME}/.local/share/nimbus"
@@ -24,6 +30,19 @@ LOG_FILE="${LOG_DIR}/kiosk-session.log"
 log() {
     printf '[%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" >> "$LOG_FILE"
 }
+
+# Release Plymouth if it is still holding DRM/TTY1.
+if command -v plymouth >/dev/null 2>&1 && plymouth --ping 2>/dev/null; then
+    plymouth quit --retain-splash 2>/dev/null || true
+fi
+
+# Prefer systemd-logind if seatd's socket is absent or not writable by the kiosk user,
+# so libseat acquires DRM/input devices on TTY1 cleanly without hanging.
+if [[ -z "${LIBSEAT_BACKEND:-}" ]]; then
+    if [[ ! -w /run/seatd.sock ]]; then
+        export LIBSEAT_BACKEND=logind
+    fi
+fi
 
 # Start user audio services if systemd user instance is active.
 if command -v systemctl >/dev/null 2>&1; then
@@ -48,16 +67,28 @@ if [[ ! -x "$NIMBUS_BIN" ]]; then
     exit 1
 fi
 
-log "Starting Nimbus OS kiosk session (binary=${NIMBUS_BIN}, NIMBUS_KIOSK=${NIMBUS_KIOSK})"
+USE_PIXMAN=0
+if [[ "${WLR_RENDERER:-}" == "pixman" ]]; then
+    USE_PIXMAN=1
+fi
+
+log "Starting Nimbus OS kiosk session (binary=${NIMBUS_BIN}, NIMBUS_KIOSK=${NIMBUS_KIOSK}, LIBSEAT_BACKEND=${LIBSEAT_BACKEND:-auto}, XDG_VTNR=${XDG_VTNR:-unset}, groups=$(id -Gn 2>/dev/null || true))"
 
 # Automatic restart loop: if Nimbus ever exits or crashes, wait briefly and relaunch.
+# If hardware EGL/DRM initialization fails quickly (e.g., QEMU -vga std/virtio or pre-2012 GPUs),
+# automatically retry cage with software rendering (WLR_RENDERER=pixman).
 while true; do
     start_ts="$(date +%s)"
     rc=0
-    cage -s -- "$NIMBUS_BIN" >> "$LOG_FILE" 2>&1 || rc=$?
+    if [[ "$USE_PIXMAN" == "1" ]]; then
+        WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 LIBGL_ALWAYS_SOFTWARE=1 \
+            cage -s -- "$NIMBUS_BIN" >> "$LOG_FILE" 2>&1 || rc=$?
+    else
+        cage -s -- "$NIMBUS_BIN" >> "$LOG_FILE" 2>&1 || rc=$?
+    fi
     end_ts="$(date +%s)"
     elapsed=$((end_ts - start_ts))
-    log "Nimbus kiosk exited with code ${rc} after ${elapsed}s"
+    log "Nimbus kiosk exited with code ${rc} after ${elapsed}s (pixman=${USE_PIXMAN})"
 
     # Keep the session log bounded (last 1000 lines).
     if [[ -f "$LOG_FILE" ]]; then
@@ -66,8 +97,12 @@ while true; do
         fi
     fi
 
-    # Avoid tight crash loops if graphics initialization fails repeatedly.
-    if (( elapsed < 5 )); then
+    if (( rc != 0 && elapsed < 10 )) && [[ "$USE_PIXMAN" == "0" && -z "${WLR_RENDERER:-}" ]]; then
+        USE_PIXMAN=1
+        log "Hardware EGL/DRM startup failed quickly; retrying cage with WLR_RENDERER=pixman"
+        sleep 1
+    elif (( elapsed < 5 )); then
+        # Avoid tight crash loops if graphics initialization fails repeatedly.
         sleep 4
     else
         sleep 2
