@@ -82,6 +82,15 @@ jobs:
             apps/android-tv/**/*.gradle*
             apps/android-tv/**/gradle-wrapper.properties
             apps/android-tv/gradle/libs.versions.toml
+      - name: Cache Robolectric Maven repository
+        # Robolectric's MavenArtifactFetcher downloads android-all-instrumented SDK jars into ~/.m2/repository
+        # at test runtime; actions/setup-java's Gradle cache doesn't cover it.
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.m2/repository
+          key: robolectric-m2-${{ runner.os }}-${{ hashFiles('apps/android-tv/gradle/libs.versions.toml') }}
+          restore-keys: |
+            robolectric-m2-${{ runner.os }}-
       - run: cargo install cargo-ndk --locked
       - name: Rust core for Android
         # ANDROID_NDK_LATEST_HOME is set by the runner image, so read it in the shell:
@@ -101,7 +110,24 @@ jobs:
         run: bash scripts/fetch-libmpv-android.sh
       - name: Test and assemble
         working-directory: apps/android-tv
-        run: ./gradlew testDebugUnitTest assembleRelease
+        run: |
+          # On a cold ~/.m2/repository cache, Robolectric's MavenArtifactFetcher can hit a transient
+          # IOException fetching android-all-instrumented from Maven Central; retry only on that error.
+          ok=0
+          for attempt in 1 2 3; do
+            if ./gradlew testDebugUnitTest 2>&1 | tee "$RUNNER_TEMP/gradle-test.log"; then
+              ok=1
+              break
+            fi
+            if [ "$attempt" -lt 3 ] && grep -qE "MavenArtifactFetcher|Failed to download|IOException" "$RUNNER_TEMP/gradle-test.log"; then
+              echo "Robolectric artifact download failed (attempt $attempt); retrying in 15s" >&2
+              sleep 15
+            else
+              break
+            fi
+          done
+          [ "$ok" = 1 ]
+          ./gradlew assembleRelease
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nimbus-tv
