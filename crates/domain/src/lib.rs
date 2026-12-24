@@ -215,6 +215,9 @@ pub struct MediaSummary {
     pub description: Option<String>,
     /// The provider this summary came from.
     pub provider_id: String,
+    /// Other identifiers known to refer to the same title (e.g. an IMDb id alongside a TMDB id).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternate_ids: Vec<MediaId>,
 }
 
 /// Full details for a title.
@@ -255,6 +258,7 @@ impl MediaDetails {
             // A summary's description is capped well below a full page's.
             description: self.description.as_deref().map(|d| limits::clip(d, 600)),
             provider_id: self.provider_id.clone(),
+            alternate_ids: vec![],
         }
     }
 }

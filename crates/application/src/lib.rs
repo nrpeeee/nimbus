@@ -19,6 +19,7 @@ mod playback;
 mod presence;
 mod profiles;
 mod providers;
+mod search_dedup;
 mod search_history;
 mod settings;
 mod subtitle_delay;

@@ -278,6 +278,7 @@ fn summary(w: WireSummary, provider_id: &str) -> Option<MediaSummary> {
         genres: list(w.genres, limits::MAX_GENRES, 40),
         description: opt_text(w.description, 600),
         provider_id: provider_id.to_owned(),
+        alternate_ids: vec![],
     })
 }
 

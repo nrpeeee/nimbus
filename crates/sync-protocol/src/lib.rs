@@ -87,6 +87,7 @@ impl SyncMedia {
             genres: vec![],
             description: None,
             provider_id: String::new(),
+            alternate_ids: vec![],
         }
     }
 }
@@ -683,6 +684,7 @@ mod tests {
             genres: vec![],
             description: None,
             provider_id: "p".into(),
+            alternate_ids: vec![],
         };
         let m = SyncMedia::from_summary(&s, |u| !u.contains("token"));
         assert!(m.name.len() <= MAX_NAME);
@@ -824,6 +826,7 @@ mod tests {
             genres: vec![],
             description: None,
             provider_id: "p".into(),
+            alternate_ids: vec![],
         };
         let m = SyncMedia::from_summary(&s, |u| u == "https://img/p.jpg");
         assert_eq!(m.name, "A Film");

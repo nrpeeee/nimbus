@@ -25,6 +25,7 @@ fn summary(id: &str) -> MediaSummary {
         genres: vec![],
         description: None,
         provider_id: "p".into(),
+        alternate_ids: vec![],
     }
 }
 

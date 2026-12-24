@@ -326,12 +326,7 @@ impl AppCore {
             }
         }
         let mut groups = join_all(jobs).await;
-        // Several catalogs of one provider often return the same titles.
-        let mut seen = std::collections::HashSet::new();
-        for g in &mut groups {
-            g.items.retain(|i| seen.insert((i.id.clone(), i.media_type)));
-        }
-        groups.retain(|g| !g.items.is_empty() || g.error.is_some());
+        crate::search_dedup::dedup_search_groups(&mut groups);
         Ok(groups)
     }
 
@@ -547,6 +542,7 @@ mod tests {
             genres: vec![],
             description: None,
             provider_id: "t".into(),
+            alternate_ids: vec![],
         }
     }
 
@@ -637,5 +633,89 @@ mod tests {
         let id = MediaId::new("t", "1").unwrap();
         let view = tokio::time::timeout(PROMPTLY, core.details(MediaType::Movie, &id, Some("dead"))).await.expect("not 15 s").unwrap();
         assert_eq!(view.details.name, "found");
+    }
+
+    struct SearchAddon {
+        manifest: ProviderManifest,
+        results: Vec<MediaSummary>,
+    }
+
+    #[async_trait]
+    impl MediaProvider for SearchAddon {
+        fn manifest(&self) -> &ProviderManifest {
+            &self.manifest
+        }
+        async fn get_catalog(&self, _: &CatalogRequest) -> Result<CatalogPage, ProviderError> {
+            Ok(CatalogPage { items: self.results.clone(), has_more: false })
+        }
+        async fn get_metadata(&self, _: MediaType, _: &MediaId) -> Result<Option<MediaDetails>, ProviderError> {
+            Ok(None)
+        }
+        async fn get_streams(&self, _: &PlayableRef) -> Result<Vec<StreamDescriptor>, ProviderError> {
+            Ok(vec![])
+        }
+        async fn get_subtitles(&self, _: &PlayableRef) -> Result<Vec<SubtitleDescriptor>, ProviderError> {
+            Ok(vec![])
+        }
+    }
+
+    #[tokio::test]
+    async fn search_deduplicates_matching_titles_across_id_systems() {
+        let core = crate::profiles::tests::core().await;
+        let install_search = |name: &str, results: Vec<MediaSummary>| {
+            let manifest = ProviderManifest {
+                id: name.into(),
+                version: "1".into(),
+                name: name.into(),
+                description: None,
+                logo: None,
+                protocol: ProviderProtocol::NimbusV1,
+                types: vec![MediaType::Movie],
+                resources: vec![],
+                catalogs: vec![CatalogDef {
+                    id: "search".into(),
+                    media_type: MediaType::Movie,
+                    name: "Search".into(),
+                    supports_search: true,
+                    search_only: true,
+                    supports_skip: false,
+                    genres: vec![],
+                    genre_required: false,
+                }],
+                expiring_urls: false,
+                requires_auth: false,
+            };
+            let provider = Arc::new(SearchAddon { manifest, results });
+            core.providers.write().push(Installed { provider, manifest_url: name.into(), enabled: true });
+        };
+
+        let make = |id: &str, name: &str, year: Option<&str>, provider: &str| MediaSummary {
+            id: MediaId::from_stremio(id).unwrap(),
+            media_type: MediaType::Movie,
+            name: name.into(),
+            poster: None,
+            poster_shape: Default::default(),
+            release_info: year.map(str::to_owned),
+            rating: None,
+            genres: vec![],
+            description: None,
+            provider_id: provider.into(),
+            alternate_ids: vec![],
+        };
+
+        let mut tmdb_item = make("tmdb:603", "The Matrix", Some("1999"), "tmdb");
+        tmdb_item.rating = Some(8.7);
+        install_search("cinemeta", vec![make("tt0133093", "The Matrix", Some("1999"), "cinemeta")]);
+        install_search("tmdb", vec![tmdb_item, make("tmdb:604", "The Matrix Reloaded", Some("2003"), "tmdb")]);
+        install_search("tvdb", vec![make("tvdb:169", "The Matrix", Some("1999"), "tvdb")]);
+
+        let groups = core.search("matrix").await.unwrap();
+        assert_eq!(groups.len(), 2, "tvdb group was merged away while tmdb keeps Reloaded");
+        assert_eq!(groups[0].items.len(), 1);
+        assert_eq!(groups[0].items[0].id.to_stremio(), "tt0133093");
+        assert_eq!(groups[0].items[0].rating, Some(8.7));
+        assert_eq!(groups[0].items[0].alternate_ids.len(), 2);
+        assert_eq!(groups[1].items.len(), 1);
+        assert_eq!(groups[1].items[0].id.to_stremio(), "tmdb:604");
     }
 }
