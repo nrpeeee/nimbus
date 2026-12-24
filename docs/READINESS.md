@@ -10,7 +10,7 @@ Last updated Dec 24, 2026.
 | Linux desktop | Works. A tester used it in December 2026 and reports it works like the Windows app. It also installs, plays and uses hardware decoding on Ubuntu under WSL2. Most distribution and graphics card combinations are untried. |
 | ARM64 desktop | Experimental. Windows and Linux ARM64 packages build in CI, and nobody has run them. |
 | Android TV | Runs on the emulator and on two real TVs (a Fire TV and a TCL). No automated tests run on a device. |
-| Android phone | A first version, tried on the emulator only. Background audio, notification controls and network-change handling are newer and haven't run on a device or emulator. |
+| Android phone | A first version, tried on the emulator and one real phone, including background audio and the notification controls. |
 | Testing | CI runs on GitHub: formatting, Clippy, the Rust and frontend tests, `cargo audit`, an Android job and desktop bundles for Windows and Linux (x64 and ARM64). All passed for 0.4.1. The Android screenshot tests now also run on Windows. |
 | Publisher identity | Not decided yet: the Windows signing name, app identifier, and Android package and key. |
 | Signing | The release workflow built, signed (updater signatures) and published 0.4.1 on Dec 21, 2026. There's no Windows code signing yet. Android release builds are signed locally with the project's own key since 0.4.3. |
@@ -65,8 +65,8 @@ A bug worth knowing about, since it comes up on any GTK app: GTK sets a non-C nu
 
 **Still open:**
 - Tapping (rather than dragging) the seek bar didn't seek under `adb input tap`.
-- Background audio, the media notification, headset buttons and network changes are built. The core side is tested, but the Android side has only a small service test, so try it on a phone before relying on it.
-- It hasn't been run on a real phone or tablet.
+- Background audio, the media notification, headset buttons and network changes are built. The core side is tested, the Android side has only a small service test, and the owner tried the 0.4.3 build on a phone on Dec 24, 2026 and reported that it passed.
+- It has run on one real phone, and on no tablet.
 
 ## Android TV
 

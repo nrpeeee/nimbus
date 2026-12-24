@@ -2,7 +2,7 @@
 
 Notable changes per release. Dates are when the tag was created. Versions follow [Semantic Versioning](https://semver.org/); while Nimbus is 0.x, any release may change behavior.
 
-## 0.4.3 (not released yet)
+## 0.4.3 (Dec 24, 2026)
 
 ### Added
 - Audio format preference (Any, Atmos, Surround, Stereo) for ranking sources. Labels such as `DDP5.1` and `AAC2.0` are now understood.

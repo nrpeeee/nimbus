@@ -12,7 +12,7 @@ Download the latest build from [**Releases**](https://github.com/nrpeeee/nimbus/
 
 - **Windows 10/11:** run the `x64-setup.exe` installer, or unzip the `portable` zip anywhere and start `Nimbus.exe`. The installer isn't code-signed yet, so SmartScreen may warn you. Choose **More info → Run anyway**.
 - **Linux:** a `.deb` (Ubuntu 23.04+, Debian 12+), an `.rpm`, or an `.AppImage`. On Arch, build it from `packaging/arch/PKGBUILD`.
-- **Android TV and phone:** not on Releases yet. See [Android](#android) below.
+- **Android TV and phone:** the `android.apk` file on the release page. See [Android](#android) below.
 
 Nimbus doesn't come with any content. Open **Extensions** and paste the URL of a Stremio add-on or Nimbus provider. If you just want to look around first, run the built-in test provider, which serves a made-up catalog and a 90-second test video:
 
@@ -49,7 +49,7 @@ Nimbus is an early release. **Verified** below means it has run on real hardware
 | Android TV | ✅ Verified | Kotlin and Compose over the same core. Tried on a TCL Android 12 TV and the emulator; no automated on-device tests. |
 | Linux desktop | ✅ Verified | Used by a tester, who reports it works like the Windows app. Packages are built in CI. Many distribution and graphics card combinations are still untried. |
 | ARM64 desktop (Windows, Linux) | 🧪 Experimental | Builds in CI, but nobody has run it. |
-| Android phone | 🛠️ Built | Touch screens on top of the TV app, tried on the emulator only. |
+| Android phone | 🛠️ Built | Touch screens on top of the TV app, tried on the emulator and one real phone. |
 
 ## Screenshots
 
@@ -73,7 +73,7 @@ Desktop builds are 64-bit only.
 | Windows 10/11 | x64, ARM64 | installer (NSIS), portable zip | The x64 installer and portable zip have been tried on real hardware. ARM64 is experimental: it builds in CI but nobody has run it. |
 | Linux (glibc) | x64, ARM64 | `.deb`, `.rpm`, `.AppImage`, Arch PKGBUILD; Flatpak (x64) | x64 works: a tester reports it runs like the Windows app, and it installs, plays and uses hardware decoding on Ubuntu (WSL2). ARM64 is experimental: it builds in CI but nobody has run it. |
 | Android TV | arm64-v8a, armeabi-v7a (many TVs are still 32-bit) | APK | Builds, passes the JVM tests and runs on the Android Studio TV emulator. Build 24 was reinstalled on a TCL Android 12 TV on Nov 3, 2026 and checked for Discover with live AIOMetadata catalogs, the Home editor, Library tabs and filters, the backup screen, D-pad navigation in Extensions, and MediaCodec playback. |
-| Android phone | arm64-v8a, armeabi-v7a | APK (same app as TV) | A first version with touch screens for Home, Search, Library, Details, Sources, Extensions and Settings, plus a touch player. Emulator only. |
+| Android phone | arm64-v8a, armeabi-v7a | APK (same app as TV) | A first version with touch screens for Home, Search, Library, Details, Sources, Extensions and Settings, plus a touch player. Tried on the emulator, and the 0.4.3 build on one real phone on Dec 24, 2026. |
 
 More detail and open items: [docs/READINESS.md](docs/READINESS.md).
 
