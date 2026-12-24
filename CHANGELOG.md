@@ -2,7 +2,7 @@
 
 Notable changes per release. Dates are when the tag was created. Versions follow [Semantic Versioning](https://semver.org/); while Nimbus is 0.x, any release may change behavior.
 
-## Unreleased
+## 0.4.3 (not released yet)
 
 ### Added
 - Audio format preference (Any, Atmos, Surround, Stereo) for ranking sources. Labels such as `DDP5.1` and `AAC2.0` are now understood.
@@ -20,6 +20,22 @@ Notable changes per release. Dates are when the tag was created. Versions follow
 - Android phone: symbol buttons and the seek bar have names for screen readers.
 - Android TV: the extension buttons sit below the name, so a long name isn't squeezed.
 - The Android screenshot and binding tests, and `scripts/verify-apk.sh`, run on Windows.
+
+## 0.4.2 (Dec 22, 2026)
+
+### Changed
+- Home and Details show up without waiting for slow extensions.
+- "Up next" and the Home layout come from the shared core, so desktop, TV and phone behave the same. The phone has an "Up next" card with Cancel.
+- Subtitles load in the background, and never get the video's login.
+- Android: less work on the UI thread, cheaper posters, smaller release builds, and working playback statistics.
+
+### Fixed
+- Casting: controls, the next episode, position, volume and watch progress follow the TV; ended and dead sessions are noticed; HLS sources that need headers play.
+- Playback: Stop always leaves nothing playing, a new choice interrupts a source that is still starting, and automatic retries don't override your choice.
+- Sync: many fixes around signing in and out, wrong clocks, multi-line titles and settings from newer versions. The identity provider is pinned after sign-in, and playback no longer triggers a full sync every few seconds.
+- Torrents: one that doesn't fit on the disk is refused.
+- Discord: private poster links aren't sent.
+- Android: a phone search crash, and errors shown for cancelled work.
 
 ## 0.4.1 (Dec 21, 2026)
 

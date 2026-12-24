@@ -4039,7 +4039,7 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "nimbus-application"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4075,7 +4075,7 @@ dependencies = [
 
 [[package]]
 name = "nimbus-custom-provider"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "async-trait",
  "jsonschema",
@@ -4089,7 +4089,7 @@ dependencies = [
 
 [[package]]
 name = "nimbus-desktop"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "axum",
  "bytes",
@@ -4136,7 +4136,7 @@ dependencies = [
 
 [[package]]
 name = "nimbus-dev-bridge"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "axum",
  "futures",
@@ -4151,7 +4151,7 @@ dependencies = [
 
 [[package]]
 name = "nimbus-domain"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "chrono",
  "serde",
@@ -4161,7 +4161,7 @@ dependencies = [
 
 [[package]]
 name = "nimbus-ffi"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "nimbus-application",
  "nimbus-playback",
@@ -4177,7 +4177,7 @@ dependencies = [
 
 [[package]]
 name = "nimbus-local-store"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "chrono",
  "nimbus-domain",
@@ -4191,7 +4191,7 @@ dependencies = [
 
 [[package]]
 name = "nimbus-playback"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "nimbus-domain",
  "serde",
@@ -4201,7 +4201,7 @@ dependencies = [
 
 [[package]]
 name = "nimbus-playback-mpv"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "libc",
  "libloading 0.8.9",
@@ -4218,7 +4218,7 @@ dependencies = [
 
 [[package]]
 name = "nimbus-provider-api"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "async-trait",
  "nimbus-domain",
@@ -4230,7 +4230,7 @@ dependencies = [
 
 [[package]]
 name = "nimbus-security"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "futures",
  "reqwest 0.12.28",
@@ -4244,7 +4244,7 @@ dependencies = [
 
 [[package]]
 name = "nimbus-stream-resolver"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "nimbus-domain",
  "regex",
@@ -4254,7 +4254,7 @@ dependencies = [
 
 [[package]]
 name = "nimbus-stremio"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "async-trait",
  "nimbus-domain",
@@ -4268,7 +4268,7 @@ dependencies = [
 
 [[package]]
 name = "nimbus-sync-client"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4289,7 +4289,7 @@ dependencies = [
 
 [[package]]
 name = "nimbus-sync-protocol"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "chrono",
  "nimbus-domain",
@@ -4301,7 +4301,7 @@ dependencies = [
 
 [[package]]
 name = "nimbus-sync-server"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "anyhow",
  "axum",
@@ -4330,7 +4330,7 @@ dependencies = [
 
 [[package]]
 name = "nimbus-test-fixtures"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4345,7 +4345,7 @@ dependencies = [
 
 [[package]]
 name = "nimbus-torrent"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "futures",
  "librqbit",

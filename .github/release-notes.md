@@ -1,4 +1,14 @@
-This is an early release. Windows is the most tested platform. The Linux packages are built and smoke-tested automatically in CI, and the Android TV app isn't on Releases yet.
+This is an early release. Windows is the most tested platform. The Linux packages are built and smoke-tested automatically in CI and used by a tester. The ARM64 builds are experimental: nobody has run them yet, so reports are welcome. The Android app isn't on Releases yet.
+
+### What's new in 0.4.3
+
+- **Linux:** fixes a black window on X11 without a usable graphics card (virtual machines, WSL).
+- **Search:** your recent searches, kept on your device.
+- **Sources:** prefer Atmos, surround or stereo sound.
+- **Accessibility:** a high-contrast mode.
+- **Extensions:** see whether each one is on your local network, encrypted or not encrypted.
+
+The full list, with the Android changes, is in [CHANGELOG.md](https://github.com/nrpeeee/nimbus/blob/main/CHANGELOG.md).
 
 ### Which file do I download?
 
@@ -17,9 +27,9 @@ You can ignore the `.sig` files and `latest.json`. They're only used by the buil
 ### First run
 
 - **Windows says "Windows protected your PC"?** The installer isn't code-signed yet, so click **More info → Run anyway**.
-- **Add an add-on** under **Add-ons**: paste a Stremio add-on or Nimbus provider manifest URL. Cinemeta (metadata only) is offered there as a starting point. Nimbus doesn't come with any content of its own.
+- **Add an extension** under **Extensions**: paste a Stremio add-on or Nimbus provider manifest URL. Cinemeta (metadata only) is offered there as a starting point. Nimbus doesn't come with any content of its own.
 - **Updates:** Settings → About → Check for updates. Updates are signed, and Nimbus only installs ones signed with the project's key.
-- **Ubuntu 22.04 / Mint 21:** their libmpv is too old for Nimbus, so the `.deb` won't install there. A Flatpak is planned.
+- **Ubuntu 22.04 / Mint 21:** their libmpv is too old for Nimbus, so the `.deb` won't install there. You can build a Flatpak yourself with `packaging/flatpak/build.sh`.
 
 ### Licenses
 
