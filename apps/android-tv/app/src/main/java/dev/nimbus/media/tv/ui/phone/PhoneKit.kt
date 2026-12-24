@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -72,9 +73,11 @@ fun PTitle(text: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun PPoster(item: MediaSummary, onClick: () -> Unit, width: Dp = 116.dp, progress: Float? = null) {
+fun PPoster(item: MediaSummary, onClick: () -> Unit, width: Dp? = 116.dp, progress: Float? = null) {
     val c = Neon.c
-    Column(Modifier.width(if (item.wide) width * 1.6f else width).clickable(onClick = onClick)) {
+    // A null width fills the cell it is given (a grid).
+    val size = if (width == null) Modifier.fillMaxWidth() else Modifier.width(if (item.wide) width * 1.6f else width)
+    Column(size.clickable(onClick = onClick)) {
         Box(Modifier.fillMaxWidth().aspectRatio(if (item.wide) 16f / 9f else 2f / 3f).clip(RoundedCornerShape(10.dp))) {
             Art(item.poster, item.name, Modifier.fillMaxWidth().aspectRatio(if (item.wide) 16f / 9f else 2f / 3f))
             if (progress != null && progress > 0f) {
@@ -88,12 +91,30 @@ fun PPoster(item: MediaSummary, onClick: () -> Unit, width: Dp = 116.dp, progres
 
 /** A titled horizontal row of posters. */
 @Composable
-fun PRow(title: String, items: List<MediaSummary>, onOpen: (MediaSummary) -> Unit, progress: ((MediaSummary) -> Float?)? = null) {
+fun PRow(
+    title: String,
+    items: List<MediaSummary>,
+    onOpen: (MediaSummary) -> Unit,
+    onSeeAll: (() -> Unit)? = null,
+    progress: ((MediaSummary) -> Float?)? = null,
+) {
     // A catalog can repeat a title; a LazyRow crashes when two items share a key.
     val items = remember(items) { items.distinctBy { it.mediaType + "|" + it.id } }
     if (items.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, style = MaterialTheme.typography.titleMedium, color = Neon.c.text, modifier = Modifier.padding(horizontal = 16.dp).semantics { heading() }, maxLines = 1)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                title, style = MaterialTheme.typography.titleMedium, color = Neon.c.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).semantics { heading() },
+            )
+            if (onSeeAll != null) {
+                Text(
+                    "See all", style = MaterialTheme.typography.labelLarge, color = Neon.c.accent,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClick = onSeeAll)
+                        .semantics { contentDescription = "See all of $title" }.padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+            }
+        }
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             items(items, key = { it.mediaType + it.id }) { m -> PPoster(m, { onOpen(m) }, progress = progress?.invoke(m)) }
         }
