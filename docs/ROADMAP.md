@@ -22,6 +22,7 @@ Last reviewed Dec 24, 2026. Version 0.4.2 is the latest release, and the items m
 | Extension safety | Extensions are remote HTTP servers, not code that runs locally. The protections are the network policy (private and cloud addresses blocked), validated and size-limited responses, and a header allowlist. See [SECURITY.md](SECURITY.md). |
 | Linux packages | The `.deb` declares `libmpv2` (Ubuntu 22.04 and Mint 21 only have `libmpv1`, which Nimbus refuses, so those need the Flatpak). Release builds run in an Ubuntu 22.04 container to keep the glibc requirement low. The `.rpm` covers Fedora and openSUSE, and `packaging/arch/PKGBUILD` covers Arch and Manjaro. BUILDING.md lists build packages per distribution. *(The PKGBUILD hasn't been run on Arch yet.)* |
 | Chromecast | Cast from the desktop player. |
+| Windows media controls | Play, pause, Stop, Next, Previous and headphone buttons, all tried on a PC. Previous goes back to the start of what is playing. |
 | Search history *(new)* | The last 12 searches per profile, on desktop, TV and phone, with buttons to forget one or all (the TV clears all at once). They stay on the device and never sync. |
 | Appearance | Interface size on the desktop, dark, light and system themes on Android, and a high-contrast mode everywhere *(new)*, which also follows the system's own contrast setting. |
 | Network changes on Android *(new)* | While offline, recovery waits up to 10 minutes and then carries on with the same source. After a switch from Wi-Fi to mobile data, a stalled video reconnects at once. The core has tests. *(Unverified on hardware.)* |
@@ -30,14 +31,13 @@ Last reviewed Dec 24, 2026. Version 0.4.2 is the latest release, and the items m
 
 | Item | What's missing |
 |---|---|
-| Device compatibility | Nimbus learns from how playback actually went and doesn't probe the hardware up front, on purpose, because advertised support is unreliable. It reads the display's HDR state for the Windows HDR-off warning *(not yet tried on a PC)*. There's no audio-chain detection. |
+| Device compatibility | Nimbus learns from how playback actually went and doesn't probe the hardware up front, on purpose, because advertised support is unreliable. It reads the display's HDR state for the Windows HDR-off warning, which was checked on a PC. There's no audio-chain detection. |
 | Advanced playback settings | Decoder, renderer, graphics API, tone mapping, deinterlacing and picture quality are all there (Settings → Advanced → Video). Frame-rate matching isn't, and can't work while mpv draws inside the app window. |
-| Watch history | "Count as watched at" (70 to 100 percent, synced) works in the UI. The button to correct where a title was left hasn't been individually confirmed. Trailers can't play, since YouTube sources aren't supported. |
+| Watch history | "Count as watched at" (70 to 100 percent, synced) works in the UI, and so does the button to correct where a title was left. Trailers can't play, since YouTube sources aren't supported. |
 | Search | It searches providers at the same time and removes duplicates by id. It can't merge across id systems. |
 | VobSub subtitles | `.idx` and `.sub` pairs work on the desktop (up to 32 MB for the `.sub`), with tests. Experimental: used on Windows and reported working, but not formally rechecked for 0.4.3. Not on Android TV, and picture subtitles ignore the font and color settings. |
 | Preloading | "Up next" prepares the following episode. There's no background prefetch of metadata or artwork beyond the cache. |
 | Accessibility | The desktop pages were checked with a script on Dec 24, 2026: every control has a name, text has at least 4.5:1 contrast (7:1 in high contrast), and there's one main heading per page. The phone player's symbol buttons and seek bar now speak. Still open: the desktop player and dialogs weren't part of that check, and nobody has gone through any of it with a real screen reader. |
-| Windows media controls | Play, pause, Stop and headphone buttons work. Next and Previous are written but not yet tried on a PC. |
 | Android TV parity | Subtitle style, audio, buffering, playback stats (Info key), codec, HDR, audio-format and bitrate preferences, live settings, subtitle delay per language, extension backup, refresh *(new)*, "See all" on every Home row *(new)* and a diagnostic report are built. The TV keeps its smaller cache on purpose. The new screens are covered by screenshot tests and haven't been used on a TV. |
 | Android phone | Emulator only so far. Background audio with lock-screen and notification controls is built *(new, off by default, Settings → Background audio)*, and headset buttons work through a media session. None of that has run on a device or emulator yet, and there's no Discover screen on the phone. |
 | Flatpak *(new)* | `packaging/flatpak` wraps the `.deb` with its own libmpv. It builds, installs and plays the test video in the window under WSL2 (X11, software drawing). Still open: a real Linux PC with hardware decoding, an ARM64 build, and building it in CI. |
@@ -48,7 +48,7 @@ Last reviewed Dec 24, 2026. Version 0.4.2 is the latest release, and the items m
 
 1. **More Linux combinations.** One tester is happy with it. Still worth trying: each package format on Debian or Ubuntu, Fedora and Arch; GNOME and KDE, Wayland and X11, AMD and Intel; HiDPI and fullscreen; and `makepkg -si` once. `NIMBUS_SEPARATE_PLAYER_WINDOW=1` is the escape hatch if the picture looks wrong.
 2. **Android on real devices.** Install the release APK on a phone and a TV. On the phone, try background audio (screen off, the notification buttons, the next episode, swiping the app away), a switch from Wi-Fi to mobile data, and TalkBack. On the TV, try "See all", refresh, recent searches and the profile screens.
-3. **Try the code-only desktop features** on a real PC: Next and Previous media keys, the HDR-off warning and position correction. VobSub and Dolby Vision profile 5 are reported working and stay experimental until someone rechecks them with known files.
+3. **Recheck VobSub and Dolby Vision profile 5** with known files. Both are reported working and stay experimental until then.
 4. **Try the Flatpak on a real Linux PC,** ideally Ubuntu 22.04 or Mint 21, and have CI build it for releases.
 5. **A screen-reader pass** over the desktop app and the phone app before a public release.
 6. **Publish the APK from CI.** The release key exists and signs local builds; CI doesn't have it yet, so the APK is uploaded by hand.

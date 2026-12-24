@@ -17,12 +17,7 @@ Last updated Dec 24, 2026.
 
 ## Windows
 
-**Working and tried on a real PC:** the NSIS installer and the portable zip (its own `data` folder, fresh start), libmpv playback inside the window, hardware decoding with a learned fallback, the in-app updater (check, signed download, install, relaunch), Windows media controls (Nimbus shows up in the volume flyout and play/pause works), audio filters, HDR output on a 4K HDR10 file, and the Channels line in the stats overlay.
-
-**Built and unit-tested, but not yet tried on the PC:**
-- Next and Previous media keys
-- the warning shown when Windows HDR is off or the display can't do HDR
-- the button for correcting where a title was left
+**Working and tried on a real PC:** the NSIS installer and the portable zip (its own `data` folder, fresh start), libmpv playback inside the window, hardware decoding with a learned fallback, the in-app updater (check, signed download, install, relaunch), Windows media controls (Nimbus shows up in the volume flyout and play/pause, Next and Previous work), audio filters, the warning shown when Windows HDR is off, correcting where a title was left, HDR output on a 4K HDR10 file, and the Channels line in the stats overlay.
 
 **Still open:**
 - Experimental: VobSub subtitle pairs, and Dolby Vision profile 5 (no HDR10 base layer) with HDR on. Both were used on a real PC and reported working, from memory rather than a recorded test.
