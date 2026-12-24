@@ -141,7 +141,8 @@ fun PhoneRoot(
                                     Screen.Player -> {}
                                     Screen.Discover -> PhoneDiscover(core)
                                     is Screen.Catalog -> PhoneDiscover(core, s)
-                                    Screen.HomeEditor, Screen.AddonBackup -> {}
+                                    Screen.AddonBackup -> PhoneAddonBackup(core)
+                                    Screen.HomeEditor -> {}
                                 }
                             }
                             if (s is Screen.Top || s == Screen.Discover) BottomBar(s, nav)

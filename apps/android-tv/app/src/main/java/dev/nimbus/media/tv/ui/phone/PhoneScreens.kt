@@ -512,7 +512,10 @@ fun PhoneAddons(core: Core) {
                         inner()
                     },
                 )
-                PButton(if (busy) "Looking…" else "Look up", { lookUp() }, primary = true, enabled = !busy && url.isNotBlank())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PButton(if (busy) "Looking…" else "Look up", { lookUp() }, primary = true, enabled = !busy && url.isNotBlank())
+                    PButton("Backup & restore", { nav.open(Screen.AddonBackup) })
+                }
                 needsApproval?.let { host ->
                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.surface).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("$host is an address on your own network. Allow Nimbus to reach it?", color = c.text2, style = MaterialTheme.typography.bodyMedium)
