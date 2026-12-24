@@ -109,6 +109,12 @@ class Core(dataDir: String, player: NativePlayer, secrets: NativeSecrets, device
             })
         })
     suspend fun search(query: String): List<SearchGroup> = call("search", buildJsonObject { put("query", query) })
+    /** This profile's recent searches, newest first. */
+    suspend fun searchHistory(): List<String> = call("search_history")
+    suspend fun addSearch(query: String): List<String> = call("search_history_add", buildJsonObject { put("query", query) })
+    /** Forget one search, or all of them with null. */
+    suspend fun removeSearch(query: String?): List<String> =
+        call("search_history_remove", buildJsonObject { put("query", query?.let { JsonPrimitive(it) } ?: JsonNull) })
     suspend fun details(mediaType: String, id: String, providerHint: String? = null): DetailsView =
         call("details", buildJsonObject {
             put("mediaType", mediaType)
@@ -135,6 +141,8 @@ class Core(dataDir: String, player: NativePlayer, secrets: NativeSecrets, device
 
     suspend fun playerState(): PlayerView = call("player_state")
     suspend fun stop() { raw("player_stop") }
+    /** The network came, went or changed (Wi-Fi to mobile data, say), so a stalled video can reconnect. */
+    suspend fun networkChanged(online: Boolean) { raw("network_changed", buildJsonObject { put("online", online) }) }
 
     // ── library ──
     suspend fun library(): LibraryView = call("library")

@@ -81,6 +81,7 @@ fun HomeScreen(core: Core) {
                             onOpen = { nav.open(detailsOf(it)) },
                             trailing = listOfNotNull(typeLabel(row.mediaType), row.providerName, "offline".takeIf { row.stale }).joinToString(" · "),
                             initialFocus = i == firstRow,
+                            onSeeAll = { nav.open(Screen.Catalog(row.providerId, row.catalogId, row.mediaType)) },
                         )
                     }
                 }

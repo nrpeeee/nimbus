@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { AlertTriangle, ArrowDown, ArrowUp, Clock, Code2, Copy, Plus, RefreshCw, Search, ShieldCheck, Trash2 } from 'lucide-react'
+import { AlertTriangle, ArrowDown, ArrowUp, Clock, Code2, Copy, House, Lock, LockOpen, Plus, RefreshCw, Search, ShieldCheck, Trash2 } from 'lucide-react'
 import { MaskedUrl } from '../../components/Masked'
 import { api, isAppError } from '../../services/api'
 import { artUrl } from '../../services/artwork'
-import type { AppError, BackupEntry, ProviderHealth, ProviderInfo, ProviderManifest, ProviderPreview } from '../../services/types'
+import type { AppError, BackupEntry, ProviderHealth, ProviderInfo, ProviderManifest, ProviderPreview, ProviderTrust } from '../../services/types'
 import { useAppEvents, useAsync, useToast } from '../../app/state'
 import { ErrorNotice, Notice, Spinner } from '../../components/ui'
 import { BTN_GHOST_SM, BTN_GLASS_SM, BTN_PRIMARY_SM, PAGE_SUB, PAGE_TITLE, TAG, TAG_ACCENT, TAG_DANGER, TAG_OK, TAG_WARN } from '../../components/glass'
@@ -60,6 +60,24 @@ function Capabilities({ m }: { m: ProviderManifest }) {
       </div>
       {sourcesOnly && <p className="mt-2 text-xs text-muted">Streams only: it won't add rows to Home or Discover. Open a title to see its streams.</p>}
     </>
+  )
+}
+
+const TRUST: Record<ProviderTrust, { label: string; help: string; className: string; icon: typeof Lock }> = {
+  local: { label: 'Local network', help: 'Runs on this computer or your own network, at an address you allowed.', className: TAG, icon: House },
+  encrypted: { label: 'Encrypted', help: "Reached over HTTPS, so nobody in between can read or change what it sends. This doesn't vouch for who runs it.", className: TAG_OK, icon: Lock },
+  unencrypted: { label: 'Not encrypted', help: 'Reached over plain HTTP: anyone on the way can see your requests and change the answers.', className: TAG_WARN, icon: LockOpen },
+}
+
+/** How the extension is reached. Who runs it is something Nimbus can't know, so this doesn't suggest otherwise. */
+function Trust({ trust }: { trust: ProviderTrust }) {
+  const t = TRUST[trust]
+  return (
+    <span className={t.className} title={t.help}>
+      <t.icon className="h-3 w-3" aria-hidden="true" />
+      {t.label}
+      <span className="sr-only">. {t.help}</span>
+    </span>
   )
 }
 
@@ -195,6 +213,10 @@ function Installer({ onInstalled }: { onInstalled: () => void }) {
           </div>
           {preview.manifest.description && <p className="text-sm text-mist">{preview.manifest.description}</p>}
           <Capabilities m={preview.manifest} />
+          <div className="space-y-1.5">
+            <Trust trust={preview.trust} />
+            <p className="text-xs leading-relaxed text-muted">{TRUST[preview.trust].help}</p>
+          </div>
           <MaskedUrl url={preview.manifestUrl} />
           <div className="flex gap-2 pt-1">
             <button type="button" className={BTN_PRIMARY_SM} onClick={install} disabled={busy !== null}>
@@ -261,6 +283,7 @@ function ProviderCard({ p, first, last, onChange }: { p: ProviderInfo; first: bo
             <div className="flex flex-wrap items-center gap-2">
               <h3 className={CARD_TITLE}>{m.name}</h3>
               <span className="text-xs tabular-nums text-muted">v{m.version}</span>
+              <Trust trust={p.trust} />
               {!p.enabled && <span className={TAG}>Disabled</span>}
             </div>
             <p className="mt-0.5 truncate font-mono text-xs text-muted">{m.id}</p>

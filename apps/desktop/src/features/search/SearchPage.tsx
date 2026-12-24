@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { AlertTriangle, Search } from 'lucide-react'
 import { api } from '../../services/api'
@@ -6,6 +7,7 @@ import { typeLabel } from '../../services/format'
 import { Carousel, Empty, ErrorNotice, PosterCard, SkeletonRow, listShape } from '../../components/ui'
 import { BTN_PRIMARY_SM, PAGE_SUB, PAGE_TITLE } from '../../components/glass'
 import { openPalette } from '../../components/CommandPalette'
+import { RecentSearches } from './RecentSearches'
 
 /** Every searchable add-on catalog's answer for `?q=`, one row per catalog. */
 export function SearchPage() {
@@ -13,6 +15,10 @@ export function SearchPage() {
   const q = (params.get('q') ?? '').trim()
   // Nothing typed: nothing to ask the add-ons.
   const res = useAsync(() => (q ? api.search(q) : Promise.resolve([] as Awaited<ReturnType<typeof api.search>>)), [q])
+
+  useEffect(() => {
+    if (q) api.addSearch(q).catch(() => {})
+  }, [q])
 
   if (!q) {
     return (
@@ -32,6 +38,7 @@ export function SearchPage() {
         >
           Press Ctrl+K or use the search box above
         </Empty>
+        <RecentSearches />
       </div>
     )
   }

@@ -294,6 +294,49 @@ async fn dropped_connection() -> (std::sync::Arc<nimbus_application::AppCore>, s
 }
 
 #[tokio::test]
+async fn while_offline_nothing_is_tried_and_the_same_source_carries_on_afterwards() {
+    let addr = mock().await;
+    let (core, fake) = core_with_fake().await;
+    core.approve_host(&addr.to_string()).await.unwrap();
+    core.install_provider(&format!("http://{addr}/stremio/manifest.json")).await.unwrap();
+    let id = MediaId::new("nmock", "1").unwrap();
+    let sv = core.streams(PlayableRef { media_type: MediaType::Movie, id, video_id: None }).await.unwrap();
+    let playing = sv.streams.iter().find(|s| s.playable).unwrap().id.clone();
+    core.play(&playing, false).await.unwrap();
+    fake.emit(PlayerEvent::StateChanged { state: PlaybackState::Playing });
+    fake.emit(PlayerEvent::Position { position_ms: 40_000, duration_ms: 90_000 });
+    core.network_changed(false);
+    fake.emit(PlayerEvent::StateChanged { state: PlaybackState::Failed });
+    tokio::time::sleep(std::time::Duration::from_millis(2_500)).await;
+    assert_eq!(fake.prepared.lock().unwrap().len(), 1, "no retry and no switch without a network");
+
+    core.network_changed(true);
+    eventually_within(5, || async { fake.prepared.lock().unwrap().len() == 2 }).await;
+    assert_eq!(core.player_view().now_playing.unwrap().stream_id, playing);
+    assert_eq!(fake.prepared.lock().unwrap()[1].start_ms, Some(38_000));
+}
+
+#[tokio::test]
+async fn a_video_stuck_after_changing_networks_connects_again() {
+    let addr = mock().await;
+    let (core, fake) = core_with_fake().await;
+    core.approve_host(&addr.to_string()).await.unwrap();
+    core.install_provider(&format!("http://{addr}/stremio/manifest.json")).await.unwrap();
+    let id = MediaId::new("nmock", "1").unwrap();
+    let sv = core.streams(PlayableRef { media_type: MediaType::Movie, id, video_id: None }).await.unwrap();
+    let first = sv.streams.iter().find(|s| s.playable).unwrap().id.clone();
+    core.play(&first, false).await.unwrap();
+    fake.emit(PlayerEvent::StateChanged { state: PlaybackState::Playing });
+    fake.emit(PlayerEvent::Position { position_ms: 40_000, duration_ms: 90_000 });
+    eventually(|| async { core.player_view().now_playing.is_some() }).await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    core.network_changed(true);
+    fake.emit(PlayerEvent::StateChanged { state: PlaybackState::Buffering });
+    eventually_within(12, || async { fake.prepared.lock().unwrap().len() == 2 }).await;
+    assert_eq!(core.player_view().now_playing.unwrap().stream_id, first, "the same source");
+}
+
+#[tokio::test]
 async fn stop_during_the_retry_pause_keeps_the_film_from_starting_again() {
     let (core, fake, ..) = dropped_connection().await;
     core.stop().await.unwrap();

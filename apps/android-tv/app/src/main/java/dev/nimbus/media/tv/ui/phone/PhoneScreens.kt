@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Row
@@ -43,6 +44,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,10 +73,14 @@ import dev.nimbus.media.tv.ui.components.LoadingBox
 import dev.nimbus.media.tv.ui.components.MessageBox
 import dev.nimbus.media.tv.ui.components.episodeLabel
 import dev.nimbus.media.tv.ui.components.formatSize
+import dev.nimbus.media.tv.ui.screens.AUDIO_FORMATS
 import dev.nimbus.media.tv.ui.screens.Load
 import dev.nimbus.media.tv.ui.screens.ProfilesPanel
 import dev.nimbus.media.tv.ui.screens.SyncPanel
+import dev.nimbus.media.tv.ui.screens.TrustPill
+import dev.nimbus.media.tv.ui.screens.healthText
 import dev.nimbus.media.tv.ui.screens.rememberLoad
+import dev.nimbus.media.tv.ui.screens.trustHelp
 import dev.nimbus.media.tv.ui.screens.userMessage
 import dev.nimbus.media.tv.ui.theme.Neon
 import kotlinx.coroutines.CoroutineScope
@@ -149,7 +156,7 @@ private fun PhoneHero(core: Core, item: MediaSummary, onOpen: () -> Unit, onPlay
                 Text(it, color = c.text2, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 6.dp)) {
-                PButton("▶ Play", {
+                PButton("Play", {
                     // A series needs an episode id; until details arrive, send the viewer to the title instead
                     // of opening a source list that can't resolve anything.
                     if (item.mediaType != "movie" && firstEpisode == null) onOpen()
@@ -167,23 +174,55 @@ fun PhoneSearch(core: Core) {
     val c = Neon.c
     var text by rememberSaveable { mutableStateOf("") }
     var submitted by rememberSaveable { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    var recent by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(Unit) { attempt { core.searchHistory() }.onSuccess { recent = it } }
+    fun submit(q: String) {
+        text = q
+        submitted = q.trim()
+        if (submitted.isNotBlank()) scope.launch { attempt { core.addSearch(submitted) }.onSuccess { recent = it } }
+    }
+    fun forget(q: String?) { scope.launch { attempt { core.removeSearch(q) }.onSuccess { recent = it } } }
     val r = rememberLoad(core, "search:$submitted") { if (submitted.isBlank()) emptyList() else core.search(submitted) }
     Column(Modifier.fillMaxSize()) {
         PTitle("Search", Modifier.padding(top = 12.dp))
         BasicTextField(
             value = text,
-            onValueChange = { text = it },
+            onValueChange = {
+                text = it
+                if (it.isBlank()) submitted = "" // an empty box brings the recent searches back
+            },
             singleLine = true,
             textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.text),
             cursorBrush = SolidColor(c.accent),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { submitted = text.trim() }),
+            keyboardActions = KeyboardActions(onSearch = { submit(text) }),
             modifier = Modifier.fillMaxWidth().padding(16.dp).clip(RoundedCornerShape(12.dp)).background(c.surface2).padding(horizontal = 16.dp, vertical = 14.dp),
             decorationBox = { inner ->
                 if (text.isEmpty()) Text("Movies, series, channels…", color = c.muted, style = MaterialTheme.typography.bodyLarge)
                 inner()
             },
         )
+        if (submitted.isBlank()) {
+            if (recent.isNotEmpty()) LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
+                item {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Recent searches", color = c.text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                        PButton("Clear all", { forget(null) })
+                    }
+                }
+                items(recent, key = { it }) { q ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { submit(q) }.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(q, color = c.text2, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        PButton("✕", { forget(q) }, description = "Forget $q")
+                    }
+                }
+            }
+            return@Column
+        }
         when (val s = r.state) {
             Load.Loading -> LoadingBox(Modifier.fillMaxSize())
             is Load.Err -> MessageBox("Search failed", s.message) { PButton("Try again", r.reload, primary = true) }
@@ -271,7 +310,7 @@ private fun PhoneDetailsContent(core: Core, view: DetailsView) {
                 Box(
                     Modifier.padding(12.dp).clip(RoundedCornerShape(50)).background(c.bg.copy(alpha = .6f)).clickable { nav.back() }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
-                ) { Text("‹ Back", color = c.text, style = MaterialTheme.typography.labelLarge) }
+                ) { Text("‹ Back", color = c.text, style = MaterialTheme.typography.labelLarge, modifier = Modifier.semantics { contentDescription = "Back" }) }
             }
         }
         item("info") {
@@ -290,7 +329,7 @@ private fun PhoneDetailsContent(core: Core, view: DetailsView) {
                     } else {
                         PButton("Play", { open(null) }, primary = true)
                     }
-                    PButton(if (favorite) "♥ Saved" else "♡ Save", {
+                    PButton(if (favorite) "♥ Saved" else "♡ Save", description = if (favorite) "Remove from library" else "Save to library", onClick = {
                         val next = !favorite
                         favorite = next
                         scope.launch { attempt { core.setFavorite(m.mediaType, m.id, next) }.onFailure { favorite = !next; nav.toast(it.userMessage(), true) } }
@@ -361,7 +400,7 @@ fun PhoneSources(core: Core, screen: Screen.Sources, appScope: CoroutineScope) {
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            PButton("‹", { nav.back() })
+            PButton("‹", { nav.back() }, description = "Back")
             Column {
                 Text("Choose a source", style = MaterialTheme.typography.titleLarge, color = c.text)
                 Text(screen.title, style = MaterialTheme.typography.bodyMedium, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -483,6 +522,8 @@ fun PhoneAddons(core: Core) {
                         Text(p.manifest.name + "  ·  " + p.manifest.version, color = c.text, style = MaterialTheme.typography.titleSmall)
                         p.manifest.description?.let { Text(it, color = c.muted, style = MaterialTheme.typography.bodySmall, maxLines = 4) }
                         Text("Provides: " + p.manifest.types.joinToString(", ").ifBlank { "sources" }, color = c.text2, style = MaterialTheme.typography.bodySmall)
+                        TrustPill(p.trust)
+                        Text(trustHelp(p.trust), color = c.muted, style = MaterialTheme.typography.bodySmall)
                         if (p.alreadyInstalled) Text("Already installed", color = c.ok, style = MaterialTheme.typography.labelMedium)
                         else PButton("Install", {
                             scope.launch {
@@ -502,10 +543,22 @@ fun PhoneAddons(core: Core) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(12.dp)).background(c.surface).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(p.manifest.name, color = if (p.enabled) c.text else c.faint, style = MaterialTheme.typography.titleSmall)
                     p.manifest.description?.let { Text(it, color = c.muted, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PButton(if (p.enabled) "On" else "Off", { scope.launch { attempt { core.setEnabled(p.manifest.id, !p.enabled) } } }, primary = p.enabled)
-                        PButton("↑", { scope.launch { attempt { core.move(p.manifest.id, true) } } })
-                        PButton("↓", { scope.launch { attempt { core.move(p.manifest.id, false) } } })
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TrustPill(p.trust)
+                        Text(healthText(p.health), color = if (p.health.failures > 0) c.warn else c.muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PButton(if (p.enabled) "On" else "Off", description = if (p.enabled) "Turn ${p.manifest.name} off" else "Turn ${p.manifest.name} on", onClick = { scope.launch { attempt { core.setEnabled(p.manifest.id, !p.enabled) } } }, primary = p.enabled)
+                        PButton("↑", { scope.launch { attempt { core.move(p.manifest.id, true) } } }, description = "Move ${p.manifest.name} up")
+                        PButton("↓", { scope.launch { attempt { core.move(p.manifest.id, false) } } }, description = "Move ${p.manifest.name} down")
+                        PButton("Refresh", {
+                            scope.launch {
+                                attempt { core.refreshProvider(p.manifest.id) }
+                                    .onSuccess { nav.toast("${p.manifest.name} is up to date") }
+                                    .onFailure { nav.toast(it.userMessage(), true) }
+                                list.reload()
+                            }
+                        })
                         PButton("Remove", { scope.launch { attempt { core.remove(p.manifest.id) }.onFailure { nav.toast(it.userMessage(), true) } } })
                     }
                 }
@@ -540,7 +593,7 @@ fun PhoneSettings(core: Core, onChanged: (Settings) -> Unit) {
     val nav = LocalNav.current
     val c = Neon.c
     val scope = rememberCoroutineScope()
-    val loaded = rememberLoad(core, "settings", setOf(CoreEvent.SettingsChanged)) { core.settings() to core.status() }
+    val loaded = rememberLoad(core, "phone-settings", setOf(CoreEvent.SettingsChanged)) { core.settings() to core.status() }
     var settings by remember { mutableStateOf<Settings?>(null) }
     LaunchedEffect(loaded.state) { (loaded.state as? Load.Ok)?.value?.let { settings = it.first } }
     fun save(next: Settings) {
@@ -580,6 +633,7 @@ fun PhoneSettings(core: Core, onChanged: (Settings) -> Unit) {
             }
         }
         item { PSetting("HDR") { PChoices(listOf("any" to "Any", "hdr" to "HDR", "sdr" to "SDR"), s.hdrPreference) { save(s.copy(hdrPreference = it)) } } }
+        item { PSetting("Audio format", "Sources with this sound are ranked first.") { PChoices(AUDIO_FORMATS, s.audioFormat) { save(s.copy(audioFormat = it)) } } }
         item {
             PSetting("Biggest bitrate (Mbps)") {
                 PChoices(listOf<Pair<Int?, String>>(null to "No limit", 10 to "10", 25 to "25", 50 to "50", 100 to "100"), s.maxBitrateMbps) { save(s.copy(maxBitrateMbps = it)) }
@@ -589,6 +643,12 @@ fun PhoneSettings(core: Core, onChanged: (Settings) -> Unit) {
         item { PSetting("Subtitles from extensions") { PToggle(s.addonSubtitles) { save(s.copy(addonSubtitles = it)) } } }
         item { PSetting("Mix down to stereo", "For phone speakers or headphones.") { PToggle(s.audioDownmix) { save(s.copy(audioDownmix = it)) } } }
         item { PSetting("Sound") { PChoices(listOf("off" to "Off", "normalize" to "Even out", "night" to "Night"), s.audioProcessing) { save(s.copy(audioProcessing = it)) } } }
+        item {
+            PSetting("Background audio", "Keep the sound going when the screen is off, with controls in the notification. Applies from the next video.") {
+                PToggle(s.backgroundAudio) { save(s.copy(backgroundAudio = it)) }
+            }
+        }
+        item { PSetting("High contrast", "Stronger text, borders and selections.") { PToggle(s.highContrast) { save(s.copy(highContrast = it)) } } }
         item { PSetting("Theme") { PChoices(listOf("dark" to "Dark", "light" to "Light", "system" to "System"), s.theme) { save(s.copy(theme = it)) } } }
         item { Text("Profiles", style = MaterialTheme.typography.titleLarge, color = c.text, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
         item { Box(Modifier.padding(horizontal = 8.dp)) { ProfilesPanel(core, compact = true) } }

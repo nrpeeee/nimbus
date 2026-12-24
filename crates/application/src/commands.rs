@@ -38,6 +38,9 @@ pub async fn dispatch(core: &std::sync::Arc<AppCore>, cmd: &str, a: &Value) -> R
         "discover_catalogs" => ok(core.discover_catalogs()),
         "catalog_page" => ok(core.catalog_page(arg::<CatalogQuery>(a, "query")?).await?),
         "search" => ok(core.search(&arg::<String>(a, "query")?).await?),
+        "search_history" => ok(core.search_history().await?),
+        "search_history_add" => ok(core.search_history_add(&arg::<String>(a, "query")?).await?),
+        "search_history_remove" => ok(core.search_history_remove(arg(a, "query")?).await?),
         "details" => {
             let hint: Option<String> = arg(a, "providerHint")?;
             ok(core.details(arg::<MediaType>(a, "mediaType")?, &arg::<MediaId>(a, "id")?, hint.as_deref()).await?)
@@ -66,6 +69,10 @@ pub async fn dispatch(core: &std::sync::Arc<AppCore>, cmd: &str, a: &Value) -> R
         "player_sub_delay" => ok(core.set_subtitle_delay(arg(a, "delayMs")?)?),
         "player_volume" => ok(core.set_volume(arg(a, "volume")?)?),
         "player_mute" => ok(core.set_muted(arg(a, "muted")?)?),
+        "network_changed" => {
+            core.network_changed(arg(a, "online")?);
+            ok(())
+        }
         "player_stop" => ok(core.stop().await?),
         "library" => ok(core.library().await?),
         "favorite_set" => ok(core.set_favorite(arg(a, "mediaType")?, &arg::<MediaId>(a, "id")?, arg(a, "favorite")?).await?),

@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollToIndex
@@ -18,6 +19,8 @@ import com.github.takahirom.roborazzi.captureRoboImage
 import dev.nimbus.media.tv.NimbusApp
 import dev.nimbus.media.tv.Startup
 import dev.nimbus.media.tv.core.PlayableRef
+import dev.nimbus.media.tv.ui.phone.PhoneRoot
+import dev.nimbus.media.tv.ui.screens.clearLoadCache
 import dev.nimbus.media.tv.ui.theme.Neon
 import dev.nimbus.media.tv.ui.theme.NimbusTheme
 import kotlinx.coroutines.runBlocking
@@ -31,6 +34,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLooper
 import java.io.File
+
+private const val PHONE = "w411dp-h891dp-port-night-xhdpi"
 
 /**
  * Renders the real screens (real Rust core, real mock provider, Coil loading
@@ -51,8 +56,11 @@ class ScreenshotTest {
 
     @Before
     fun setUp() {
-        assumeTrue(File(target, "libnimbus_ffi.so").exists() && File(target, "nimbus-mock-provider").exists())
-        val p = ProcessBuilder(File(target, "nimbus-mock-provider").absolutePath, "--port", "0").redirectErrorStream(true).start()
+        clearLoadCache() // another test's screens, from another library
+        val windows = System.getProperty("os.name").startsWith("Windows")
+        val provider = File(target, if (windows) "nimbus-mock-provider.exe" else "nimbus-mock-provider")
+        assumeTrue(File(target, System.mapLibraryName("nimbus_ffi")).exists() && provider.exists())
+        val p = ProcessBuilder(provider.absolutePath, "--port", "0").redirectErrorStream(true).start()
         mock = p
         val reader = p.inputStream.bufferedReader()
         base = generateSequence { reader.readLine() }.first { it.contains("mock provider on") }.substringAfter("on ").trim()
@@ -114,11 +122,12 @@ class ScreenshotTest {
         shot("09-back-home-focus")
     }
 
-    private fun show(name: String, vararg stack: Screen) {
+    private fun show(name: String, vararg stack: Screen, phone: Boolean = false, highContrast: Boolean = false) {
         compose.setContent {
-            NimbusTheme(dark = true) {
+            NimbusTheme(dark = true, phone = phone, highContrast = highContrast) {
                 Box(Modifier.fillMaxSize().background(Neon.c.bg)) {
-                    NimbusRoot(ready.core, ready.player, {}, stack.toList())
+                    if (phone) PhoneRoot(ready.core, ready.player, {}, start = stack.toList())
+                    else NimbusRoot(ready.core, ready.player, {}, stack.toList())
                 }
             }
         }
@@ -153,9 +162,34 @@ class ScreenshotTest {
 
     @Test fun settings() = show("06-settings", Screen.Top.Settings)
 
-    @Test fun search() = show("07-search", Screen.Top.Search)
+    @Test fun search() {
+        remember("signal", "harbor lights")
+        show("07-search", Screen.Top.Search)
+    }
+
+    private fun remember(vararg searches: String) = runBlocking { searches.forEach { ready.core.addSearch(it) } }
+
+    @Test fun highContrast() = show("14-high-contrast", Screen.Top.Home, highContrast = true)
 
     @Test fun discover() = show("11-discover", Screen.Discover)
+
+    /** "See all" on the last Home row opens that catalog, not the first one. */
+    @Test fun seeAll() {
+        val row = runBlocking { ready.core.home() }.rows.last { it.items.isNotEmpty() }
+        show("11b-see-all", Screen.Top.Home, Screen.Catalog(row.providerId, row.catalogId, row.mediaType))
+        compose.onNodeWithText("${row.title} · ${row.providerName}").assertIsSelected()
+    }
+
+    @Test @Config(qualifiers = PHONE) fun phoneHome() = show("20-phone-home", Screen.Top.Home, phone = true)
+
+    @Test @Config(qualifiers = PHONE) fun phoneSearch() {
+        remember("signal", "harbor lights")
+        show("21-phone-search", Screen.Top.Search, phone = true)
+    }
+
+    @Test @Config(qualifiers = PHONE) fun phoneAddons() = show("22-phone-addons", Screen.Top.Addons, phone = true)
+
+    @Test @Config(qualifiers = PHONE) fun phoneSettings() = show("23-phone-settings", Screen.Top.Settings, phone = true, highContrast = true)
 
     @Test fun homeEditor() = show("12-home-editor", Screen.Top.Home, Screen.HomeEditor)
 

@@ -152,6 +152,18 @@ function SettingsProvider({ children }: { children: ReactNode }) {
     document.documentElement.dataset.theme = 'dark'
     api.settings().then(setSettings).catch(() => {})
   }, [])
+  // More contrast: chosen here, or asked for by the system.
+  const highContrast = settings?.highContrast ?? false
+  useEffect(() => {
+    const wanted = window.matchMedia('(prefers-contrast: more)')
+    const apply = () => {
+      if (highContrast || wanted.matches) document.documentElement.dataset.contrast = 'more'
+      else delete document.documentElement.dataset.contrast
+    }
+    apply()
+    wanted.addEventListener('change', apply)
+    return () => wanted.removeEventListener('change', apply)
+  }, [highContrast])
   // A change shows at once, so the next one builds on it instead of undoing it. Saves go to the core one at a time,
   // and only the newest answer is applied.
   const saveSeq = useRef(0)

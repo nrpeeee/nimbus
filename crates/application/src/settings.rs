@@ -2,7 +2,7 @@ use crate::{AppCore, AppError, AppResult};
 use nimbus_local_store::Store;
 use nimbus_playback::{AudioProcessing, AudioTuning, BufferTuning, PlayerTuning, SubtitleStyle, VideoTuning};
 use nimbus_security::NetworkPolicy;
-use nimbus_stream_resolver::{CodecPreference, HdrPreference, RankingPreferences, Resolution};
+use nimbus_stream_resolver::{AudioFormatPreference, CodecPreference, HdrPreference, RankingPreferences, Resolution};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -65,6 +65,8 @@ pub struct Settings {
     pub subtitle_languages: Vec<String>,
     pub hardware_decoding: bool,
     pub theme: Theme,
+    /// Stronger text, borders and focus marks. Per device.
+    pub high_contrast: bool,
     /// Start playing the top-ranked source straight away from "Play".
     pub quick_play: bool,
     /// Offer the next episode near the end of one and play it automatically.
@@ -78,6 +80,8 @@ pub struct Settings {
     /// Favour this codec when sources offer a choice. `None` has no preference.
     pub preferred_codec: Option<CodecPreference>,
     pub hdr_preference: HdrPreference,
+    /// Favour Atmos, surround or stereo sources.
+    pub audio_format: AudioFormatPreference,
     /// Rank sources that need more than this many Mbit/s far down (needs a known runtime and file size).
     pub max_bitrate_mbps: Option<u32>,
     // Buffering (per device: it depends on the connection this machine has).
@@ -105,6 +109,8 @@ pub struct Settings {
     pub audio_processing: AudioProcessing,
     /// Output device name from the player's list; empty is the system default.
     pub audio_device: String,
+    /// Phones: carry on with the sound when Nimbus leaves the screen. Per device.
+    pub background_audio: bool,
     // Video (per device, expert): see `VideoTuning` for the allowed values.
     pub video_decoder: String,
     pub video_renderer: String,
@@ -139,6 +145,7 @@ impl Default for Settings {
             subtitle_languages: vec![],
             hardware_decoding: true,
             theme: Theme::Dark,
+            high_contrast: false,
             quick_play: true,
             autoplay_next: true,
             torrent_enabled: true,
@@ -146,6 +153,7 @@ impl Default for Settings {
             auto_switch_source: true,
             preferred_codec: None,
             hdr_preference: HdrPreference::Any,
+            audio_format: AudioFormatPreference::Any,
             max_bitrate_mbps: None,
             buffer_cache_mib: buffer.cache_mib,
             buffer_resume_secs: buffer.resume_after_secs,
@@ -161,6 +169,7 @@ impl Default for Settings {
             audio_downmix: false,
             audio_processing: AudioProcessing::Off,
             audio_device: String::new(),
+            background_audio: false,
             video_decoder: video.decoder,
             video_renderer: video.renderer,
             video_graphics_api: video.graphics_api,
@@ -190,6 +199,7 @@ impl Settings {
             runtime_minutes: None,
             codec: self.preferred_codec,
             hdr: self.hdr_preference,
+            audio_format: self.audio_format,
             max_bitrate_mbps: self.max_bitrate_mbps.map(f64::from),
             avoid_codecs: Vec::new(), // filled in from what this device has struggled with (see `compat`)
         }
@@ -362,6 +372,7 @@ pub(crate) fn expand_language(code: &str) -> Vec<String> {
 /// Settings that describe this machine rather than the user; never synced.
 pub(crate) const LOCAL_ONLY_FIELDS: &[&str] = &[
     "hardwareDecoding",
+    "highContrast",
     "torrentEnabled",
     "torrentProfile",
     "autoSwitchSource",
@@ -379,6 +390,7 @@ pub(crate) const LOCAL_ONLY_FIELDS: &[&str] = &[
     "audioDownmix",
     "audioProcessing",
     "audioDevice",
+    "backgroundAudio",
     "videoDecoder",
     "videoRenderer",
     "videoGraphicsApi",
@@ -599,6 +611,8 @@ mod tests {
             "audioDownmix",
             "audioProcessing",
             "audioDevice",
+            "backgroundAudio",
+            "highContrast",
             "videoDecoder",
             "videoRenderer",
             "videoGraphicsApi",
@@ -610,7 +624,7 @@ mod tests {
             assert!(!fields.iter().any(|f| f == local), "{local} must not sync");
         }
         // The stream-ranking preferences are the account's.
-        for synced in ["preferredCodec", "hdrPreference", "maxBitrateMbps"] {
+        for synced in ["preferredCodec", "hdrPreference", "audioFormat", "maxBitrateMbps"] {
             assert!(fields.iter().any(|f| f == synced), "{synced} should sync");
         }
     }

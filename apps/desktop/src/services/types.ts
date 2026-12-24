@@ -95,9 +95,13 @@ export interface BackupEntry {
   enabled: boolean
 }
 
+/** How an add-on is reached: on this network, over HTTPS, or over plain HTTP. */
+export type ProviderTrust = 'local' | 'encrypted' | 'unencrypted'
+
 export interface ProviderInfo {
   manifest: ProviderManifest
   manifestUrl: string
+  trust: ProviderTrust
   enabled: boolean
   /** How its recent requests went. */
   health: ProviderHealth
@@ -135,6 +139,7 @@ export interface DiagnosticReport {
 export interface ProviderPreview {
   manifest: ProviderManifest
   manifestUrl: string
+  trust: ProviderTrust
   alreadyInstalled: boolean
 }
 
@@ -353,6 +358,8 @@ export interface Settings {
   subtitleLanguages: string[]
   hardwareDecoding: boolean
   theme: Theme
+  /** Per device: stronger text, borders and focus marks. */
+  highContrast: boolean
   quickPlay: boolean
   autoplayNext: boolean
   torrentEnabled: boolean
@@ -360,6 +367,7 @@ export interface Settings {
   autoSwitchSource: boolean
   preferredCodec: CodecPreference | null
   hdrPreference: HdrPreference
+  audioFormat: AudioFormatPreference
   /** Mbit/s; sources needing more are ranked far down. `null` is no limit. */
   maxBitrateMbps: number | null
   // Per device: buffering
@@ -384,6 +392,8 @@ export interface Settings {
   audioProcessing: AudioProcessing
   /** The output device's name from `audioDevices`; empty is the system default. */
   audioDevice: string
+  /** Used by the phone app only; carried so saving here never changes it. */
+  backgroundAudio: boolean
   // Per device, expert: see `videoChoices` for the values on this computer
   videoDecoder: string
   videoRenderer: string
@@ -454,6 +464,7 @@ export interface AudioDevice {
 
 export type CodecPreference = 'av1' | 'hevc' | 'h264'
 export type HdrPreference = 'any' | 'hdr' | 'sdr'
+export type AudioFormatPreference = 'any' | 'atmos' | 'surround' | 'stereo'
 
 export type TorrentProfile = 'soft' | 'standard' | 'fast' | 'ultraFast'
 

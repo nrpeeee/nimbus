@@ -31,6 +31,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -53,6 +54,8 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -314,6 +317,31 @@ fun PosterCard(
     }
 }
 
+/** The last card of a row: the rest of its catalog. */
+@Composable
+private fun SeeAllCard(title: String, wide: Boolean, onClick: () -> Unit) {
+    val c = Neon.c
+    Card(
+        onClick = onClick,
+        modifier = Modifier.width(if (wide) WideW else PosterW).height(if (wide) WideH else PosterH)
+            .rememberedFocus("$title|see-all", false)
+            .semantics { contentDescription = "See all of $title" },
+        shape = CardDefaults.shape(RoundedCornerShape(12.dp)),
+        colors = CardDefaults.colors(containerColor = c.surface),
+        scale = CardDefaults.scale(focusedScale = 1.05f),
+        border = CardDefaults.border(focusedBorder = focusBorder(12.dp)),
+    ) {
+        Column(
+            Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = c.text2, modifier = Modifier.size(32.dp))
+            Text("See all", style = MaterialTheme.typography.titleSmall, color = c.text2)
+        }
+    }
+}
+
 @Composable
 fun MediaRow(
     title: String,
@@ -322,6 +350,7 @@ fun MediaRow(
     modifier: Modifier = Modifier,
     trailing: String? = null,
     initialFocus: Boolean = false,
+    onSeeAll: (() -> Unit)? = null,
 ) {
     // A catalog can repeat a title; a LazyRow crashes when two items share a key.
     val items = remember(items) { items.distinctBy { it.mediaType + "|" + it.providerId + "|" + it.id } }
@@ -335,6 +364,7 @@ fun MediaRow(
             itemsIndexed(items, key = { _, m -> m.mediaType + "|" + m.providerId + "|" + m.id }) { i, m ->
                 PosterCard(m, { onOpen(m) }, wide = wide, focusId = "$title|${m.mediaType}|${m.providerId}|${m.id}", initialFocus = initialFocus && i == 0)
             }
+            if (onSeeAll != null) item("see-all") { SeeAllCard(title, wide, onSeeAll) }
         }
     }
 }

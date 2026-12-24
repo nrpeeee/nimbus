@@ -135,7 +135,7 @@ fun PhoneRoot(
                                     is Screen.Details -> PhoneDetails(core, s)
                                     is Screen.Sources -> PhoneSources(core, s, scope)
                                     Screen.Player -> {}
-                                    Screen.Discover, Screen.HomeEditor, Screen.AddonBackup -> {}
+                                    Screen.Discover, is Screen.Catalog, Screen.HomeEditor, Screen.AddonBackup -> {}
                                 }
                             }
                             if (s is Screen.Top) BottomBar(s, nav)

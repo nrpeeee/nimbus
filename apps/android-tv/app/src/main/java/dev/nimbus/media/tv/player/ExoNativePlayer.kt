@@ -156,7 +156,7 @@ class ExoNativePlayer(context: Context) : TvPlayer {
                 .setPreferredAudioLanguages(*src.audioLanguages.toTypedArray())
                 .setPreferredTextLanguages(*src.subtitleLanguages.toTypedArray())
                 .build()
-            p.playWhenReady = AppVisibility.visible
+            p.playWhenReady = AppVisibility.mayPlay
             p.prepare()
         }
     }

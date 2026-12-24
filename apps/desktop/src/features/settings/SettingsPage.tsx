@@ -15,6 +15,7 @@ import { SubtitlesTab } from './SubtitlesTab'
 import { useUpdater } from './updater'
 import { UI_SCALES, getUiScale, onUiScale, setUiScale } from '../../services/uiScale'
 import { PAGE_SUB, PAGE_TITLE } from '../../components/glass'
+import { Switch } from '../../components/controls'
 import { Choice, Group, Row } from './rows'
 
 const SCALE_OPTIONS = UI_SCALES.map((x) => ({ v: x, label: `${Math.round(x * 100)}%` }))
@@ -100,6 +101,9 @@ export function SettingsPage() {
             <Group title="Appearance">
               <Row labelId="ui-scale-label" label="Interface size" help="Makes text, controls and artwork bigger or smaller on this device. Ctrl + and Ctrl − do the same; Ctrl 0 resets.">
                 <Choice labelledBy="ui-scale-label" value={uiScale} options={SCALE_OPTIONS} onChange={setUiScale} />
+              </Row>
+              <Row label="High contrast" help="Brighter text, visible borders and a stronger focus outline on this device. It also turns on by itself when your system asks for more contrast.">
+                <Switch checked={settings.highContrast} onChange={(v) => update({ highContrast: v })} label="High contrast" />
               </Row>
             </Group>
             <ProfilesSection />

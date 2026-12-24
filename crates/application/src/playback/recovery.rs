@@ -12,6 +12,16 @@ const STALL_WINDOW: Duration = Duration::from_secs(45);
 const MAX_AUTO_SWITCHES: u8 = 2;
 /// How long to wait before trying a source again after the connection dropped.
 const RETRY_PAUSE: Duration = Duration::from_millis(1500);
+/// How long a video whose connection is gone waits for the device to be online again.
+const OFFLINE_WAIT: Duration = Duration::from_secs(10 * 60);
+/// After the device moved to another network, how long to watch for a video that got stuck on the old connection, and
+/// how many seconds in a row it has to be stuck.
+const NETWORK_WATCH: Duration = Duration::from_secs(90);
+const STUCK_SECS: u32 = 4;
+
+/// Reasons that mean the connection went away, not that the source is bad: the same source gets another chance.
+const FAILED: &str = "couldn't be played";
+const NETWORK_LOST: &str = "lost its connection";
 
 /// Watches the current playback. Only plain web sources are watched; seeking and the first seconds of
 /// playback are expected to buffer, so they don't count.
@@ -100,7 +110,7 @@ impl AppCore {
             }
             PlaybackState::Failed => {
                 t.fired = true;
-                return Some("couldn't be played");
+                return Some(FAILED);
             }
             PlaybackState::Buffering if t.reached_playing => {
                 // The first seconds and the seconds after a seek are expected to buffer.
@@ -248,15 +258,18 @@ impl AppCore {
     ///
     /// If the user stops or picks something else meanwhile (the pause below is long enough for that), the retry gives
     /// way: it belongs to the play request in `failed`, not to whichever is newest by the time it runs.
-    async fn retry_same_source(&self, failed: &Playing) -> bool {
+    ///
+    /// `was_offline`: the device had no network at all, which says nothing about the source. It is tried again even if
+    /// it hadn't started yet, and this doesn't use up its second chance.
+    async fn retry_same_source(&self, failed: &Playing, was_offline: bool) -> bool {
         let Ok(settings) = self.settings().await else { return false };
-        if !settings.auto_switch_source || !self.trouble.lock().reached_playing {
+        if !settings.auto_switch_source || !(was_offline || self.trouble.lock().reached_playing) {
             return false;
         }
         let Playing { stream_id: id, position_ms, generation, .. } = failed.clone();
         {
             let mut a = self.auto_switch.lock();
-            if !a.retried.insert(id.clone()) {
+            if !was_offline && !a.retried.insert(id.clone()) {
                 return false; // already had its second chance
             }
         }
@@ -333,9 +346,70 @@ impl AppCore {
             if core.playing_snapshot().is_none_or(|n| n.stream_id != current.stream_id) {
                 return;
             }
+            let was_offline = !*core.online.borrow();
+            if was_offline && !core.wait_until_online(current.generation).await {
+                return;
+            }
             // A drop part-way through gets one quiet retry; everything else (or a second failure) moves on.
-            if !(reason == "couldn't be played" && core.retry_same_source(&current).await) {
+            let retry = was_offline || reason == FAILED || reason == NETWORK_LOST;
+            if !(retry && core.retry_same_source(&current, was_offline).await) {
                 core.switch_source_from(reason, current).await;
+            }
+        });
+    }
+
+    /// Nothing can be reached while the device is offline, so neither a retry nor another source would do any good. Wait
+    /// for the network, and say so. Returns false if there is nothing to carry on with: it took too long, something else
+    /// was asked for, or the user wants to deal with trouble themselves.
+    async fn wait_until_online(&self, generation: u64) -> bool {
+        if !self.settings().await.is_ok_and(|s| s.auto_switch_source) || !self.is_current_request(generation) {
+            return false;
+        }
+        self.emit(AppEvent::Notice { message: "You're offline. The video carries on when the connection is back.".into() });
+        let mut online = self.online.subscribe();
+        tokio::select! {
+            back = online.wait_for(|o| *o) => back.is_ok(),
+            () = self.superseded(generation) => false,
+            () = tokio::time::sleep(OFFLINE_WAIT) => false,
+        }
+    }
+
+    /// The device went online or offline, or moved to another network (which is reported as online again). Sent by the
+    /// Android app; elsewhere the device counts as online.
+    pub fn network_changed(self: &Arc<Self>, online: bool) {
+        self.online.send_replace(online);
+        let change = self.network_changes.fetch_add(1, Ordering::SeqCst) + 1;
+        if !online {
+            return;
+        }
+        let watched = {
+            let t = self.trouble.lock();
+            t.active && t.reached_playing && !t.fired
+        };
+        let Some(current) = self.playing_snapshot().filter(|_| watched) else { return };
+        // A connection made over the old network is dead, but nobody says so: the player would sit out its whole
+        // network timeout once the buffer has run dry. Notice that, and connect again at once.
+        let core = self.clone();
+        tokio::spawn(async move {
+            let mut stuck = 0;
+            for _ in 0..NETWORK_WATCH.as_secs() {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if !core.is_current_request(current.generation) || core.network_changes.load(Ordering::SeqCst) != change {
+                    return;
+                }
+                stuck = if core.player.snapshot().state == PlaybackState::Buffering { stuck + 1 } else { 0 };
+                if stuck < STUCK_SECS {
+                    continue;
+                }
+                {
+                    let mut t = core.trouble.lock();
+                    if t.fired {
+                        return; // being dealt with already
+                    }
+                    t.fired = true;
+                }
+                core.recover(NETWORK_LOST);
+                return;
             }
         });
     }

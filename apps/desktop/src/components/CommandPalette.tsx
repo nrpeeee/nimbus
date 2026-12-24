@@ -12,7 +12,7 @@ import { useFocusTrap } from './a11y'
 import { Art, Spinner } from './ui'
 import { SEGMENT, SEGMENT_IDLE, SEGMENT_ON } from './glass'
 import {
-  AlertTriangle, Bookmark, ChevronRight, Compass, Home, Pause, Play, Puzzle, Radio, Search, Settings, Square, UserRound, X,
+  AlertTriangle, Bookmark, ChevronRight, Compass, History, Home, Pause, Play, Puzzle, Radio, Search, Settings, Square, UserRound, X,
 } from 'lucide-react'
 
 const ICON = 'h-4 w-4'
@@ -45,8 +45,8 @@ interface Item {
 }
 
 const SETTINGS_TABS: [id: string, label: string, keywords: string][] = [
-  ['general', 'General', 'appearance interface size profiles'],
-  ['playback', 'Playback', 'quality resolution autoplay next episode watched quick play sources'],
+  ['general', 'General', 'appearance interface size high contrast accessibility profiles'],
+  ['playback', 'Playback', 'quality resolution codec hdr atmos surround autoplay next episode watched quick play sources'],
   ['subtitles', 'Subtitles', 'captions font size color outline delay add-on subtitles'],
   ['audio', 'Audio', 'sound language downmix stereo device output leveling'],
   ['advanced', 'Advanced', 'decoder hardware renderer hdr tone mapping buffer cache timeout'],
@@ -128,6 +128,12 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
         setContinuing(lib.continueWatching.slice(0, 4).map((e) => e.summary))
       })
       .catch(() => {})
+  }, [])
+
+  // Offered again before anything is typed.
+  const [recent, setRecent] = useState<string[]>([])
+  useEffect(() => {
+    api.searchHistory().then(setRecent).catch(() => {})
   }, [])
 
   // Installed add-ons, for the Extensions filter and to know whether Live applies.
@@ -230,6 +236,25 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
     if (!query) {
       return [
         ...continuing.map((m) => titleItem(m, 'Continue watching', go)),
+        ...recent.slice(0, 5).map((r): Item => ({
+          id: `r:${r}`,
+          group: 'Recent searches',
+          label: r,
+          icon: <History className={ICON} />,
+          run: () => go(`/search?q=${encodeURIComponent(r)}`),
+        })),
+        ...(recent.length > 0
+          ? [{
+              id: 'act:forget',
+              group: 'Recent searches',
+              label: 'Clear recent searches',
+              icon: <X className={ICON} />,
+              run: () => {
+                setRecent([])
+                api.removeSearch(null).catch(() => {})
+              },
+            }]
+          : []),
         ...commands.filter((c) => c.group === 'Go to' || c.group === 'Actions'),
       ]
     }
@@ -256,7 +281,7 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
       ...rest,
     ]
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, filter, continuing, remote, commands, providers])
+  }, [q, filter, continuing, recent, remote, commands, providers])
 
   useEffect(() => setActiveId(null), [q.trim(), filter])
   const current = Math.max(0, items.findIndex((x) => x.id === activeId))

@@ -440,6 +440,23 @@ pub async fn play_direct(core: Core<'_>, source: String) -> R<PlayerView> {
     core.play_direct(&source).await
 }
 
+/// What this profile searched for lately, newest first.
+#[tauri::command]
+pub async fn search_history(core: Core<'_>) -> R<Vec<String>> {
+    core.search_history().await
+}
+
+#[tauri::command]
+pub async fn search_history_add(core: Core<'_>, query: String) -> R<Vec<String>> {
+    core.search_history_add(&query).await
+}
+
+/// Forget one search, or all of them without a `query`.
+#[tauri::command]
+pub async fn search_history_remove(core: Core<'_>, query: Option<String>) -> R<Vec<String>> {
+    core.search_history_remove(query).await
+}
+
 /// The active profile's ratings and collections (kept in its own database, behind its PIN).
 #[tauri::command]
 pub async fn user_lists_get(core: Core<'_>) -> R<Option<serde_json::Value>> {

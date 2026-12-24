@@ -144,6 +144,11 @@ fun SettingsScreen(core: Core, onChanged: (Settings) -> Unit) {
                 }
             }
         }
+        item {
+            Setting("High contrast", "Stronger text, borders and selections, easier to see from far away.") {
+                Toggle(s.highContrast) { save(s.copy(highContrast = it)) }
+            }
+        }
 
         item { SectionTitle("Profiles", Modifier.padding(top = 10.dp)) }
         item { ProfilesPanel(core) }
@@ -159,6 +164,11 @@ fun SettingsScreen(core: Core, onChanged: (Settings) -> Unit) {
         item {
             Setting("HDR", "Rank HDR sources higher, lower, or leave the order alone.") {
                 Choices(listOf("any" to "Any", "hdr" to "HDR", "sdr" to "SDR"), s.hdrPreference) { save(s.copy(hdrPreference = it)) }
+            }
+        }
+        item {
+            Setting("Audio format", "Rank sources with this sound higher. Atmos needs a TV or receiver that decodes it.") {
+                Choices(AUDIO_FORMATS, s.audioFormat) { save(s.copy(audioFormat = it)) }
             }
         }
         item {
@@ -188,7 +198,7 @@ fun SettingsScreen(core: Core, onChanged: (Settings) -> Unit) {
             }
         }
         item {
-            Setting("Remember subtitle timing", "Keep a subtitle delay you set for a title the next time you watch it.") {
+            Setting("Remember subtitle timing", "Keep a subtitle delay you set, for each subtitle language, and use it for the next video too.") {
                 Toggle(s.rememberSubtitleDelay) { save(s.copy(rememberSubtitleDelay = it)) }
             }
         }
@@ -288,6 +298,8 @@ internal fun Setting(title: String, help: String?, controls: @Composable () -> U
 }
 
 /** One button per choice; the current one is checked. */
+internal val AUDIO_FORMATS = listOf("any" to "Any", "atmos" to "Atmos", "surround" to "Surround", "stereo" to "Stereo")
+
 @Composable
 private fun <T> Choices(options: List<Pair<T, String>>, current: T, onPick: (T) -> Unit) {
     options.forEach { (value, label) -> NeonButton(label, { onPick(value) }, selected = value == current) }

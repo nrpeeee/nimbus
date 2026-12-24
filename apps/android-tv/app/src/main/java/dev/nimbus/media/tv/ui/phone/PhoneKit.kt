@@ -19,6 +19,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.remember
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -33,18 +39,19 @@ import dev.nimbus.media.tv.ui.theme.Neon
 /** Open a title's page. */
 fun Nav.openItem(m: MediaSummary) = open(Screen.Details(m.mediaType, m.id, m.providerId.ifBlank { null }))
 
-/** Touch button in the app's colors. */
+/** Touch button in the app's colors. [description] is what a screen reader says when the label is a symbol. */
 @Composable
-fun PButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, primary: Boolean = false, enabled: Boolean = true) {
+fun PButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, primary: Boolean = false, enabled: Boolean = true, description: String? = null) {
     val c = Neon.c
     Box(
         modifier.clip(RoundedCornerShape(12.dp))
             .background(if (!enabled) c.surface else if (primary) c.accent else c.surface2)
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .then(if (description != null) Modifier.semantics { contentDescription = description } else Modifier)
             .padding(horizontal = 18.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = if (!enabled) c.faint else if (primary) c.onAccent else c.text, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+        Text(label, color = if (!enabled) c.faint else if (primary) c.onAccent else c.text, style = MaterialTheme.typography.labelLarge, maxLines = 1, modifier = if (description != null) Modifier.clearAndSetSemantics {} else Modifier)
     }
 }
 
@@ -54,13 +61,14 @@ fun PChip(label: String, selected: Boolean, onClick: () -> Unit) {
     val c = Neon.c
     Box(
         Modifier.clip(RoundedCornerShape(50)).background(if (selected) c.accent else c.surface2)
-            .clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
+            .semantics { this.selected = selected }
+            .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
     ) { Text(label, color = if (selected) c.onAccent else c.text2, style = MaterialTheme.typography.labelLarge, maxLines = 1) }
 }
 
 @Composable
 fun PTitle(text: String, modifier: Modifier = Modifier) {
-    Text(text, style = MaterialTheme.typography.headlineMedium, color = Neon.c.text, modifier = modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+    Text(text, style = MaterialTheme.typography.headlineMedium, color = Neon.c.text, modifier = modifier.padding(horizontal = 16.dp, vertical = 4.dp).semantics { heading() })
 }
 
 @Composable
@@ -85,7 +93,7 @@ fun PRow(title: String, items: List<MediaSummary>, onOpen: (MediaSummary) -> Uni
     val items = remember(items) { items.distinctBy { it.mediaType + "|" + it.id } }
     if (items.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, style = MaterialTheme.typography.titleMedium, color = Neon.c.text, modifier = Modifier.padding(horizontal = 16.dp), maxLines = 1)
+        Text(title, style = MaterialTheme.typography.titleMedium, color = Neon.c.text, modifier = Modifier.padding(horizontal = 16.dp).semantics { heading() }, maxLines = 1)
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             items(items, key = { it.mediaType + it.id }) { m -> PPoster(m, { onOpen(m) }, progress = progress?.invoke(m)) }
         }

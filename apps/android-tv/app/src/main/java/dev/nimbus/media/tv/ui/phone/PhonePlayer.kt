@@ -42,6 +42,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -313,7 +319,7 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        PButton("‹", { leave() })
+                        PButton("‹", { leave() }, description = "Back")
                         Column(Modifier.weight(1f)) {
                             Text(np?.summary?.name ?: "", style = MaterialTheme.typography.titleLarge, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             val sub = listOfNotNull(np?.videoTitle, np?.streamLabel?.replace('\n', ' ')).joinToString("  ·  ")
@@ -326,10 +332,10 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally),
                     ) {
-                        PButton("⏪ 10", { seekBy(-SEEK_STEP_MS) })
-                        PButton(if (state == "paused") "▶" else "❚❚", { send(if (state == "paused") "player_resume" else "player_pause"); touch++ }, primary = true)
-                        PButton("10 ⏩", { seekBy(SEEK_STEP_MS) })
-                        if (next != null) PButton("Next ⏭", { playNext() })
+                        PButton("⏪ 10", { seekBy(-SEEK_STEP_MS) }, description = "Back 10 seconds")
+                        PButton(if (state == "paused") "▶" else "❚❚", { send(if (state == "paused") "player_resume" else "player_pause"); touch++ }, primary = true, description = if (state == "paused") "Play" else "Pause")
+                        PButton("10 ⏩", { seekBy(SEEK_STEP_MS) }, description = "Forward 10 seconds")
+                        if (next != null) PButton("Next ⏭", { playNext() }, description = "Next episode")
                     }
                     Column(
                         Modifier.fillMaxWidth().background(Brush.verticalGradient(0f to Color.Transparent, .45f to Color.Black.copy(alpha = .5f), 1f to Color.Black.copy(alpha = .92f)))
@@ -438,6 +444,15 @@ private fun SeekBar(position: Long, duration: Long, dragging: Float?, onDrag: (F
     val frac = dragging ?: if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
     Box(
         Modifier.fillMaxWidth().height(36.dp)
+            .semantics {
+                contentDescription = "Position"
+                stateDescription = if (duration > 0) "${formatTime(position)} of ${formatTime(duration)}" else formatTime(position)
+                progressBarRangeInfo = ProgressBarRangeInfo(frac, 0f..1f)
+                if (duration > 0) setProgress { f ->
+                    currentOnSeek(f.coerceIn(0f, 1f))
+                    true
+                }
+            }
             .pointerInput(Unit) {
                 detectTapGestures { o -> if (currentDuration > 0L && size.width > 0) currentOnSeek((o.x / size.width).coerceIn(0f, 1f)) }
             }

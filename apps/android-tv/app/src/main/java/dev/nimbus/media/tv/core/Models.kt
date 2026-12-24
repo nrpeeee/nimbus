@@ -315,12 +315,14 @@ data class ProviderManifest(
 data class ProviderInfo(
     val manifest: ProviderManifest,
     val manifestUrl: String,
+    /** How the add-on is reached: `local`, `encrypted` or `unencrypted`. */
+    val trust: String = "encrypted",
     val enabled: Boolean,
     val health: ProviderHealth = ProviderHealth(),
 )
 
 @Serializable
-data class ProviderPreview(val manifest: ProviderManifest, val manifestUrl: String, val alreadyInstalled: Boolean = false)
+data class ProviderPreview(val manifest: ProviderManifest, val manifestUrl: String, val trust: String = "encrypted", val alreadyInstalled: Boolean = false)
 
 @Serializable
 data class Settings(
@@ -329,12 +331,15 @@ data class Settings(
     val subtitleLanguages: List<String> = emptyList(),
     val hardwareDecoding: Boolean = true,
     val theme: String = "dark",
+    /** Per device: stronger text, borders and focus marks. */
+    val highContrast: Boolean = false,
     val quickPlay: Boolean = false,
     val autoplayNext: Boolean = true,
-    // Stream ranking preferences chosen on other devices. The TV doesn't show them yet, but it must carry
-    // them through when it saves settings, or saving here would reset them for the whole account.
+    // Stream ranking preferences, for the whole account.
     val preferredCodec: String? = null,
     val hdrPreference: String = "any",
+    /** `any`, `atmos`, `surround` or `stereo`. */
+    val audioFormat: String = "any",
     val maxBitrateMbps: Int? = null,
     // Per-device choices. The TV shows some of them; it carries all of them (with the core's defaults), or saving
     // here would reset the rest to the core's defaults.
@@ -355,6 +360,8 @@ data class Settings(
     val audioDownmix: Boolean = false,
     val audioProcessing: String = "off",
     val audioDevice: String = "",
+    /** Phones: carry on with the sound when the app leaves the screen. */
+    val backgroundAudio: Boolean = false,
     val videoDecoder: String = "auto-safe",
     val videoRenderer: String = "auto",
     val videoGraphicsApi: String = "auto",
