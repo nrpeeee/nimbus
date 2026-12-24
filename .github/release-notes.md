@@ -33,4 +33,4 @@ You can ignore the `.sig` files and `latest.json`. They're only used by the buil
 
 ### Licenses
 
-Nimbus is GPL-3.0-or-later. `THIRD_PARTY_LICENSES.md` (below) lists every bundled library and its license. The Windows downloads include libmpv (mpv 0.42.0, commit 3138fc8eea); its source is in the [`deps-libmpv`](https://github.com/nrpeeee/nimbus/releases/tag/deps-libmpv) release.
+Nimbus is GPL-3.0-or-later. `THIRD_PARTY_LICENSES.md` (below) lists every bundled library and its license. The Windows downloads include libmpv (mpv 0.42.0, commit 3138fc8eea); the source of it and the libraries inside it is in the [`deps-libmpv`](https://github.com/nrpeeee/nimbus/releases/tag/deps-libmpv) release.

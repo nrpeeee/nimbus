@@ -167,7 +167,7 @@ The app is a Gradle project in `apps/android-tv` (Kotlin, Compose for TV). The R
 
 Release APKs contain only `arm64-v8a` and `armeabi-v7a` (the ABIs real TVs use). The debug build also includes `x86_64` for the Android TV emulator; the native libraries are stored uncompressed, so dropping it from release saves tens of MB. `cargo ndk` still builds all three.
 
-Video plays through libmpv on Android 8.0+ and through Media3 on Android 7.x. The libmpv library (mpv 0.41 + FFmpeg + the JNI wrapper, from `jarnedemeulemeester/libmpv-android` v1.0.0) is a local AAR in `apps/android-tv/app/libs/`. It isn't committed: `scripts/fetch-libmpv-android.sh` (or `.ps1`) downloads it from this repository's `deps-libmpv` release and checks its SHA-256, and `build-android.*` and CI run that for you.
+Video plays through libmpv on Android 8.0+ and through Media3 on Android 7.x. The libmpv library (mpv 0.41 + FFmpeg + the JNI wrapper, from `jarnedemeulemeester/libmpv-android` v1.0.0) is a local AAR in `apps/android-tv/app/libs/`. It isn't committed: `scripts/fetch-libmpv-android.sh` (or `.ps1`) downloads it from Maven Central and checks its SHA-256, and `build-android.*` and CI run that for you.
 
 ### Install a build on a TV
 

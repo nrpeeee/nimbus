@@ -20,9 +20,9 @@ The GPL text and this file are included in every download. Every release also ha
 | x64 archive | `mpv-dev-x86_64-20261105-git-3138fc8eea.7z`, SHA-256 `f463cc69a7a1610937688b837be9f005cf163c26f2e35e50aec8cc7bde2894b4` |
 | ARM64 archive | `mpv-dev-aarch64-20261105-git-3138fc8eea.7z`, SHA-256 `ebfd0e1f571f87e6a577da95ed6a58d90cc3ad2fe17c9af34ffcc4f75343bdd9` |
 
-The DLL is statically linked with FFmpeg, x264, x265, Rubber Band, libass, libplacebo, OpenSSL, FreeType, HarfBuzz, FriBidi, dav1d and the other libraries named in the `packages/` directory of the build recipes. Each recipe names the library's source repository and patches, but most follow the latest commit on the day of the build instead of naming a version.
+The DLL is statically linked with FFmpeg, x264, x265, Rubber Band, libass, libplacebo, OpenSSL, FreeType, HarfBuzz, FriBidi, dav1d and the other libraries named in the `packages/` directory of the build recipes. Most recipes follow the latest commit on the day of the build instead of naming a version, so the versions were worked out from the build log and the push history of each project.
 
-Copies of both archives and of the mpv source at that commit (`mpv-3138fc8eea22f7898f91208bb6ea53514db29ba5.tar.gz`) are kept in this repository's [`deps-libmpv` release](https://github.com/nrpeeee/nimbus/releases/tag/deps-libmpv).
+**Source code:** [`libmpv-windows-20261105-sources.tar`](https://github.com/nrpeeee/nimbus/releases/download/deps-libmpv/libmpv-windows-20261105-sources.tar) (660 MB) has the source of all 87 libraries, the build recipes and their patches. [`libmpv-windows-20261105-SOURCES.md`](https://github.com/nrpeeee/nimbus/releases/download/deps-libmpv/libmpv-windows-20261105-SOURCES.md) lists each version, how it was found, and its checksum. They are kept with copies of both archives in this repository's [`deps-libmpv` release](https://github.com/nrpeeee/nimbus/releases/tag/deps-libmpv).
 
 ### Typefaces (desktop app)
 
@@ -30,7 +30,7 @@ The desktop UI bundles two typefaces as WOFF2 files in `apps/desktop/public/font
 
 ### Android app (TV and phone, not yet released)
 
-- libmpv for Android: [jarnedemeulemeester/libmpv-android](https://github.com/jarnedemeulemeester/libmpv-android) `v1.0.0` (`libmpv-release.aar`, SHA-256 `53748961efbbdbc7e6ed9142296185256531037cd45f1df0e734997c522182fe`, also in the `deps-libmpv` release), which contains mpv 0.41.0, FFmpeg and their dependencies. Its wrapper is MIT; FFmpeg is built with `--enable-gpl --enable-version3`, so the library as a whole is GPL-3.0-or-later. The versions and download addresses of every part are in `buildscripts/include/` of that repository. This copy is not byte-identical to the file upstream publishes for `v1.0.0` (SHA-256 `df146592480fc8418415a06b1f1a1d6318b0088e21f52254b0e9a82b61ca8fa2`), so it is to be replaced with that one before the app is released.
+- libmpv for Android: [jarnedemeulemeester/libmpv-android](https://github.com/jarnedemeulemeester/libmpv-android) `v1.0.0` (`libmpv-1.0.0.aar` from Maven Central, SHA-256 `df146592480fc8418415a06b1f1a1d6318b0088e21f52254b0e9a82b61ca8fa2`), which contains mpv 0.41.0, FFmpeg and their dependencies. Its wrapper is MIT; FFmpeg is built with `--enable-gpl --enable-version3`, so the library as a whole is GPL-3.0-or-later. The versions and download addresses of every part are in `buildscripts/include/` of that repository.
 - AndroidX, Jetpack Compose and Media3: Apache-2.0.
 
 ## Loaded from the system, not shipped

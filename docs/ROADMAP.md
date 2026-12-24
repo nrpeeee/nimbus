@@ -51,8 +51,7 @@ Last reviewed Dec 24, 2026. Version 0.4.2 is the latest release, and the items m
 3. **Recheck VobSub and Dolby Vision profile 5** with known files. Both are reported working and stay experimental until then.
 4. **Try the Flatpak on a real Linux PC,** ideally Ubuntu 22.04 or Mint 21, and have CI build it for releases.
 5. **A screen-reader pass** over the desktop app and the phone app before a public release.
-6. **Finish the libmpv paperwork.** Keep copies of the source for the libraries inside the Windows DLL (only mpv's is mirrored so far), and move the Android app to the libmpv file upstream publishes, because the current copy's checksum doesn't match it.
-7. **Publish the APK from CI.** The release key exists and signs local builds; CI doesn't have it yet, so the APK is uploaded by hand.
+6. **Publish the APK from CI.** The release key exists and signs local builds; CI doesn't have it yet, so the APK is uploaded by hand.
 
 ## Deferred or not planned
 
