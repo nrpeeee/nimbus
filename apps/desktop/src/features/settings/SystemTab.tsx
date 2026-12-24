@@ -465,13 +465,13 @@ export function CaregiverPinLockCard({
         lock.enabled ? (
           <span className={TAG_ACCENT}>
             <Lock className="h-3 w-3" aria-hidden="true" />
-            {lock.mode === 'profile' ? `Profile PIN (${lock.profileName ?? 'profile'})` : 'Caregiver PIN active'}
+            {lock.mode === 'profile' ? `Profile PIN (${lock.profileName ?? 'profile'})` : 'Settings PIN active'}
           </span>
         ) : (
           <span className={TAG}>Off</span>
         )
       }
-      intro="Lock Extensions and System settings behind an existing profile PIN or a dedicated caregiver PIN so non-technical users cannot accidentally delete add-ons or change Wi-Fi."
+      intro="Lock Extensions and System settings behind an existing profile PIN or a dedicated Settings PIN — great for shared living-room TVs, guests, kids, or family members so nobody accidentally removes extensions or disconnects Wi-Fi."
     >
       <Row labelId="kiosk-lock-mode-label" label="Protection mode" help="Applies to the Extensions page and Settings → System on this device.">
         <Select
@@ -480,7 +480,7 @@ export function CaregiverPinLockCard({
           onChange={(e) => onModeChange(e.target.value as KioskLockMode)}
         >
           <option value="off">Off (unlocked)</option>
-          <option value="caregiver">Dedicated caregiver PIN</option>
+          <option value="caregiver">Dedicated Settings PIN</option>
           <option value="profile" disabled={pinProfiles.length === 0}>
             {pinProfiles.length > 0 ? 'Existing profile PIN' : 'Existing profile PIN (no profile has a PIN yet)'}
           </option>
@@ -504,7 +504,7 @@ export function CaregiverPinLockCard({
       )}
 
       {draftMode === 'caregiver' && (
-        <Row label="Caregiver PIN" help="Choose a 4 to 8 digit PIN stored locally on this device.">
+        <Row label="Settings PIN" help="Choose a 4 to 8 digit PIN stored locally on this device.">
           <div className="relative flex w-48 items-center">
             <TextField
               type={showDraftPin ? 'text' : 'password'}
@@ -514,13 +514,13 @@ export function CaregiverPinLockCard({
               value={draftPin}
               onChange={(e) => onPinChange(digitsOnly(e.target.value))}
               placeholder="4–8 digits"
-              aria-label="New caregiver PIN"
+              aria-label="New Settings PIN"
               className="w-full pr-9 font-mono"
             />
             <button
               type="button"
               onClick={onToggleShowPin}
-              aria-label={showDraftPin ? 'Hide caregiver PIN' : 'Show caregiver PIN'}
+              aria-label={showDraftPin ? 'Hide Settings PIN' : 'Show Settings PIN'}
               aria-pressed={showDraftPin}
               className="absolute right-1 flex h-6 w-6 cursor-pointer items-center justify-center rounded text-muted hover:text-pearl nimbus-focus"
             >

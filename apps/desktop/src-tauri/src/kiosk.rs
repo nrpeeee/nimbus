@@ -762,7 +762,7 @@ impl KioskLockState {
                 LockConfig::Profile { profile_id: pid }
             }
             "caregiver" => {
-                let pin = new_pin.ok_or_else(|| AppError::invalid("Enter a 4 to 8 digit caregiver PIN"))?;
+                let pin = new_pin.ok_or_else(|| AppError::invalid("Enter a 4 to 8 digit Settings PIN"))?;
                 if !valid_pin(&pin) {
                     return Err(AppError::invalid("A PIN is 4 to 8 digits"));
                 }

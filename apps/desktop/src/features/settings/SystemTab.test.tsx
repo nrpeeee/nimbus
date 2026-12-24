@@ -225,7 +225,7 @@ describe('CaregiverPinLockCard and PinLockGateView', () => {
         onRelock={noop}
       />,
     )
-    expect(html).toContain('Caregiver PIN active')
+    expect(html).toContain('Settings PIN active')
     expect(html).toContain('Caregiver')
     expect(html).not.toContain('>Grandma<')
     expect(html).toContain('Lock now')

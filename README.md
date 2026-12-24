@@ -11,7 +11,9 @@ It's one Rust core shared by a Windows and Linux desktop app and an Android TV a
 Download the latest build from [**Releases**](https://github.com/nrpeeee/nimbus/releases/latest):
 
 - **Windows 10/11:** run the `x64-setup.exe` installer, or unzip the `portable` zip anywhere and start `Nimbus.exe`. The installer isn't code-signed yet, so SmartScreen may warn you. Choose **More info → Run anyway**.
-- **Linux:** a `.deb` (Ubuntu 23.04+, Debian 12+), an `.rpm`, or an `.AppImage`. On Arch, build it from `packaging/arch/PKGBUILD`.
+- **Linux:** a `.deb` (Ubuntu 23.04+, Debian 12+), an `.rpm`, a `.flatpak`, or an `.AppImage`. On Arch, build it from `packaging/arch/PKGBUILD`.
+- **macOS (Apple Silicon):** the unsigned `aarch64.dmg` installer (drag `Nimbus.app` to Applications, then allow it via **System Settings → Privacy & Security → Open Anyway** or `xattr -cr /Applications/Nimbus.app`).
+- **Nimbus OS (dedicated streaming box `.iso`):** turn any spare 64-bit laptop, mini-PC, or HTPC into a zero-bloat living-room streaming box (similar to LibreELEC/Kodi or SteamOS) that boots straight into Nimbus fullscreen with hardware video decoding and built-in Wi-Fi, Bluetooth, audio, and power controls. See [Nimbus OS](docs/NIMBUS-OS.md).
 - **Android TV and phone:** the `android.apk` file on the release page. See [Android](#android) below.
 
 Nimbus doesn't come with any content. Open **Extensions** and paste the URL of a Stremio add-on or Nimbus provider. If you just want to look around first, run the built-in test provider, which serves a made-up catalog and a 90-second test video:
@@ -29,6 +31,7 @@ Then add `http://127.0.0.1:7878/stremio/manifest.json` under **Extensions**. Add
 - **Torrent streams:** extensions that list a torrent can play too, through a built-in engine that downloads only the file you're watching and clears it when you stop. Peers can see your IP address, so you can cap uploads or bind it to a VPN adapter; see [Playback](docs/PLAYBACK.md#torrent-streaming-desktop-and-android-tv).
 - **A real player:** libmpv inside the app window with hardware decoding, Up next, playback stats (press **I**), subtitle and audio options, and subtitle delay you can remember per language.
 - **Profiles:** each person gets their own library, history and settings, with an optional PIN.
+- **Appliance mode & Nimbus OS:** run `NIMBUS_KIOSK=1` (or flash the Debian 12 [Nimbus OS](docs/NIMBUS-OS.md) `.iso`) to turn a spare laptop, mini-PC, or HTPC into a dedicated living-room streaming appliance with built-in Wi-Fi, Bluetooth, brightness, audio, and power controls plus an optional Settings PIN lock.
 - **Casting and Discord:** cast to a Chromecast, and show a "Watching Nimbus" status in Discord if you want it (off any time in Settings → Playback).
 - **Optional sync:** keep favorites, progress and settings in step across your devices through a server you host. See [Account sync](docs/SYNC.md).
 - **Private by default:** extensions can't reach devices on your network unless you approve them, and bug reports are redacted before you share them.
@@ -72,6 +75,8 @@ Desktop builds are 64-bit only.
 |---|---|---|---|
 | Windows 10/11 | x64, ARM64 | installer (NSIS), portable zip | The x64 installer and portable zip have been tried on real hardware. ARM64 is experimental: it builds in CI but nobody has run it. |
 | Linux (glibc) | x64, ARM64 | `.deb`, `.rpm`, `.AppImage`, Arch PKGBUILD; Flatpak (x64) | x64 works: a tester reports it runs like the Windows app, and it installs, plays and uses hardware decoding on Ubuntu (WSL2). ARM64 is experimental: it builds in CI but nobody has run it. |
+| Nimbus OS (appliance Linux) | x64 | Debian 12 bootable `.iso` (`packaging/nimbus-os/`) | Turns any spare 64-bit laptop, mini-PC, or HTPC into a dedicated fullscreen streaming box with zero desktop overhead, VA-API hardware decoding, and in-app system controls. Scripts and configs validated in CI; untried on real hardware yet. |
+| macOS (Apple Silicon) | ARM64 | unsigned `.dmg` (bundled `libmpv`) | Experimental: builds and smoke-tests in CI on `macos-15`, untried on a real Mac. |
 | Android TV | arm64-v8a, armeabi-v7a (many TVs are still 32-bit) | APK | Builds, passes the JVM tests and runs on the Android Studio TV emulator. Build 24 was reinstalled on a TCL Android 12 TV on Nov 3, 2026 and checked for Discover with live AIOMetadata catalogs, the Home editor, Library tabs and filters, the backup screen, D-pad navigation in Extensions, and MediaCodec playback. |
 | Android phone | arm64-v8a, armeabi-v7a | APK (same app as TV) | A first version with touch screens for Home, Search, Library, Details, Sources, Extensions and Settings, plus a touch player. Tried on the emulator, and the 0.4.3 build on one real phone on Dec 24, 2026. |
 
@@ -135,7 +140,7 @@ apps/
   sync-server         the sync service (Axum and PostgreSQL)
   dev-bridge          dev-only HTTP bridge for browser testing
 deploy/sync/          Dockerfile and compose file for the sync server
-packaging/            Arch Linux PKGBUILD, Flatpak
+packaging/            Arch Linux PKGBUILD, Flatpak, Nimbus OS kiosk ISO builder
 docs/                 architecture, protocol, security, playback, building
 schemas/              custom provider JSON schema
 migrations/local/     SQLite migrations
@@ -159,6 +164,7 @@ cd apps/android-tv && ./gradlew testDebugUnitTest   # Kotlin bindings and TV scr
 - [Playback](docs/PLAYBACK.md)
 - [Database](docs/DATABASE.md)
 - [Building](docs/BUILDING.md)
+- [Nimbus OS](docs/NIMBUS-OS.md): turning a spare laptop, mini-PC, or HTPC into a dedicated living-room streaming box
 - [Readiness](docs/READINESS.md) and the [roadmap](docs/ROADMAP.md)
 - [Operations](docs/OPERATIONS.md): installing, upgrading, backup, restore, deleting your data, uninstalling, and the release checklist
 - [Account sync](docs/SYNC.md) (running your own server) and its [API](docs/sync-api.yaml)
