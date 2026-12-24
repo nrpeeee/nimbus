@@ -39,6 +39,17 @@ libmpv is only needed at runtime (the player loads it with `dlopen`), but the he
 
 Under WSL2 the window shows through WSLg. Playback opens mpv in its own window on Linux; in-app video needs mpv's render API (see docs/PLAYBACK.md).
 
+### macOS (Apple Silicon)
+
+1. Install Xcode Command Line Tools (`xcode-select --install`).
+2. Install libmpv and `dylibbundler` via Homebrew:
+
+```bash
+brew install mpv dylibbundler
+```
+
+At runtime Nimbus looks for `libmpv.2.dylib` / `libmpv.dylib` in `Nimbus.app/Contents/Frameworks/` first (for standalone `.dmg` installs), then in `/opt/homebrew/lib` and `/usr/local/lib`, or at `$NIMBUS_LIBMPV`. On macOS, playback opens mpv in its own native Cocoa/Metal/OpenGL window.
+
 ## Run
 
 ```bash
@@ -106,7 +117,23 @@ flatpak install --user target/flatpak/nimbus.flatpak
 
 Its libmpv has no Lua, so mpv's own on-screen controller isn't in it; Nimbus draws its own controls.
 
-CI (`desktop.yml`) builds Windows x64/ARM64 and Linux x64/ARM64 (deb, rpm, AppImage).
+### macOS Apple Silicon (.dmg)
+
+Build the unsigned `.app` bundle, bundle `libmpv.2.dylib` and its transitive Homebrew dylibs into `Nimbus.app/Contents/Frameworks/` with `@executable_path/../Frameworks/` install names, verify with `otool -L` that no `/opt/homebrew` or `/usr/local` references remain, and package `Nimbus-<version>-aarch64.dmg`:
+
+```bash
+cd apps/desktop
+pnpm tauri build --target aarch64-apple-darwin --bundles app --config src-tauri/tauri.ci.conf.json
+cd ../..
+bash scripts/bundle-macos-libmpv.sh target/aarch64-apple-darwin/release/bundle/macos/Nimbus.app
+bash scripts/verify-macos-bundle.sh target/aarch64-apple-darwin/release/bundle/macos/Nimbus.app
+bash scripts/make-macos-dmg.sh target/aarch64-apple-darwin/release/bundle/macos/Nimbus.app target/aarch64-apple-darwin/release/bundle/dmg
+bash scripts/smoke-macos-dmg.sh target/aarch64-apple-darwin/release/bundle/dmg
+```
+
+When Apple Developer signing secrets are absent, the bundle is ad-hoc signed (`codesign --force --sign -`) and Apple notarization is skipped. To open an unsigned build on macOS, drag `Nimbus.app` to `/Applications`, then either allow it under **System Settings → Privacy & Security → Open Anyway** or run `xattr -cr /Applications/Nimbus.app`.
+
+CI (`desktop.yml`) builds Windows x64/ARM64, Linux x64/ARM64 (deb, rpm, AppImage), and unsigned macOS Apple Silicon (`.dmg`).
 
 `bash scripts/verify-linux-packages.sh target/release/bundle` checks a Linux build's deb/rpm dependency fields, installed binary, desktop entry and icons (needs `dpkg-deb` and `rpm`). CI runs it for both Linux architectures after the build.
 
@@ -252,7 +279,7 @@ The screenshot tests render each screen at TV size with Robolectric, using the r
 
 ## Data location
 
-The desktop app keeps `nimbus.db` (SQLite) in the OS app-data folder, for example `%APPDATA%\dev.nimbus.media` or `~/.local/share/dev.nimbus.media`. Settings → About shows the exact path. On Android TV it lives in the app's private storage (`/data/data/dev.nimbus.media.tv/files/nimbus`) and is removed when the app is uninstalled.
+The desktop app keeps `nimbus.db` (SQLite) in the OS app-data folder, for example `%APPDATA%\dev.nimbus.media`, `~/.local/share/dev.nimbus.media`, or `~/Library/Application Support/dev.nimbus.media`. Settings → About shows the exact path. On Android TV it lives in the app's private storage (`/data/data/dev.nimbus.media.tv/files/nimbus`) and is removed when the app is uninstalled.
 
 ## Updates
 
@@ -271,6 +298,7 @@ Nimbus can check for and install its own updates (Settings → About → Check f
   | Linux AppImage | Install and restart (the only Linux format Tauri's updater can replace) |
   | Linux deb / rpm / Arch | Says to install the new package or use the package manager |
   | Flatpak | Says to install the new `.flatpak` from the release page |
+  | macOS (`.dmg`) | Says to download the new `.dmg` from the release page |
 
   The core also has an `update_check` command (`crates/application/src/updates.rs`, `{"manifestUrl": ...}`) that compares a manifest's version with the running build; the Android TV app will use it with an Android manifest (version, `url`, `sha256`) published next to `latest.json`. That manifest and the TV install flow are not built yet.
 - **Windows** installs with `installMode: passive` (a progress window, no questions) and then restarts the app.

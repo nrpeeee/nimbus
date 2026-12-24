@@ -44,6 +44,8 @@ jobs:
           # 22.04 is the oldest Ubuntu with webkit2gtk-4.1, which Tauri 2 needs.
           - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, bundles: "deb,rpm,appimage", config: "", container: "ubuntu:22.04" }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, bundles: "deb,rpm,appimage", config: "", container: "ubuntu:22.04" }
+          # Unsigned Apple Silicon .app -> standalone .dmg (bundles libmpv.2.dylib + Homebrew transitive dylibs).
+          - { os: macos-latest, target: aarch64-apple-darwin, bundles: app, mpv: "", config: "", container: "" }
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
     steps:
@@ -99,6 +101,23 @@ jobs:
       - if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/fetch-libmpv-windows.ps1 -Arch ${{ matrix.mpv }}
+      # macOS standalone .dmg bundles Homebrew libmpv.2.dylib and its transitive dylibs.
+      - name: Install mpv and dylibbundler (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          ok=0
+          for attempt in 1 2 3; do
+            if brew install mpv dylibbundler; then
+              ok=1
+              break
+            fi
+            echo "brew attempt $attempt failed; retrying in 15s" >&2
+            sleep 15
+          done
+          [ "$ok" = 1 ]
+      - name: Test macOS libmpv loader
+        if: runner.os == 'macOS'
+        run: cargo test -p nimbus-playback-mpv --lib
       # Test bundles skip the updater signature: that needs the private key, which only release.yml has.
       - run: pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config src-tauri/tauri.ci.conf.json ${{ matrix.config }}
         working-directory: apps/desktop
@@ -112,6 +131,18 @@ jobs:
       - name: Smoke-test the packaged Linux app
         if: runner.os == 'Linux'
         run: bash scripts/smoke-linux-package.sh "target/${{ matrix.target }}/release/bundle"
+      - name: Bundle libmpv into Nimbus.app (macOS)
+        if: runner.os == 'macOS'
+        run: bash scripts/bundle-macos-libmpv.sh "target/${{ matrix.target }}/release/bundle/macos/Nimbus.app"
+      - name: Verify macOS bundle (otool -L)
+        if: runner.os == 'macOS'
+        run: bash scripts/verify-macos-bundle.sh "target/${{ matrix.target }}/release/bundle/macos/Nimbus.app"
+      - name: Package macOS .dmg
+        if: runner.os == 'macOS'
+        run: bash scripts/make-macos-dmg.sh "target/${{ matrix.target }}/release/bundle/macos/Nimbus.app" "target/${{ matrix.target }}/release/bundle/dmg"
+      - name: Smoke-test macOS .dmg
+        if: runner.os == 'macOS'
+        run: bash scripts/smoke-macos-dmg.sh "target/${{ matrix.target }}/release/bundle/dmg"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nimbus-${{ matrix.target }}
