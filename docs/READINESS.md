@@ -2,15 +2,16 @@
 
 This page is an honest look at how well each part of Nimbus has been tested, and it's kept in step with [ROADMAP.md](ROADMAP.md). "Ready" here means there's evidence for it in the repository: automated tests, CI, or a note about what was tried and where. It isn't a promise that Nimbus will work on every machine.
 
-Last updated Dec 21, 2026.
+Last updated Dec 24, 2026.
 
 | Area | State |
 |---|---|
 | Windows desktop | The most complete. Playback, diagnostics, recovery, database upgrades and in-app video have all been tried on a real PC. |
-| Linux desktop | Partly there. It installs, plays and uses hardware decoding on Ubuntu under WSL2. Video renders inside the window, but that has only been tested with software GL in a sandbox. |
+| Linux desktop | Works. A tester used it in December 2026 and reports it works like the Windows app. It also installs, plays and uses hardware decoding on Ubuntu under WSL2. Most distribution and graphics card combinations are untried. |
+| ARM64 desktop | Experimental. Windows and Linux ARM64 packages build in CI, and nobody has run them. |
 | Android TV | Runs on the emulator and on two real TVs (a Fire TV and a TCL). No automated tests run on a device. |
-| Android phone | A first version, tried on the emulator only. |
-| Testing | CI runs on GitHub: formatting, Clippy, the Rust and frontend tests, `cargo audit`, an Android job and desktop bundles for Windows and Linux (x64 and ARM64). All passed for 0.4.1. |
+| Android phone | A first version, tried on the emulator only. Background audio, notification controls and network-change handling are newer and haven't run on a device or emulator. |
+| Testing | CI runs on GitHub: formatting, Clippy, the Rust and frontend tests, `cargo audit`, an Android job and desktop bundles for Windows and Linux (x64 and ARM64). All passed for 0.4.1. The Android screenshot tests now also run on Windows. |
 | Publisher identity | Not decided yet: the Windows signing name, app identifier, and Android package and key. |
 | Signing | The release workflow built, signed (updater signatures) and published 0.4.1 on Dec 21, 2026. There's no Windows code signing or Android release key yet. |
 
@@ -22,13 +23,12 @@ Last updated Dec 21, 2026.
 - Next and Previous media keys
 - the warning shown when Windows HDR is off or the display can't do HDR
 - VobSub subtitle pairs in "Add subtitle file…"
-- the "Count as watched at" setting and the button for correcting where a title was left
-- extension backup and restore in the UI
+- the button for correcting where a title was left
 
 **Still open:**
 - Dolby Vision profile 5 (no HDR10 base layer) hasn't been tried.
 - Updating with a wrong signing key hasn't been tried.
-- The ARM64 build has never run on an ARM PC.
+- The ARM64 build is experimental: it has never run on an ARM PC.
 
 One lesson from real use: slow providers can take around 30 seconds to open a stream, so the start deadline is the "give up on a stalled connection" setting plus 10 seconds (40 seconds by default). The same allowance covers resolving a playback link, redirects included.
 
@@ -51,12 +51,17 @@ You'll need an ARM64 PC (Snapdragon X, Surface Pro 11 and similar) and the ARM64
 - Secrets use the Secret Service, with a file as a fallback.
 - On Debian 13 (WSL) the release deb and rpm build. The deb declares `libmpv2 | libmpv1`, `libwebkit2gtk-4.1-0` and `libgtk-3-0`, the rpm requires the matching sonames and `libmpv.so.2`, and the extracted binary opens a window.
 
-**Video in the window:** since Nov 27, 2026 video renders inside the app window through mpv's render API into a GTK GL area, with the Nimbus controls on top. It has only been tested in a sandbox: X11 (Xvfb, with and without a compositor) and a headless Weston, all on Mesa software GL, including stop, replay, resume, closing and resizing. It hasn't been tried on a real GPU, with VA-API or NVDEC through this path, on a real Wayland desktop, at HiDPI scales, or fullscreen. If the picture looks wrong on your hardware, set `NIMBUS_SEPARATE_PLAYER_WINDOW=1` to get mpv's own window back, and please tell us your GPU, driver and session type.
+**Tester report, December 2026:** someone other than the author used the Linux app and says it works great, just like the Windows version. The package, distribution, desktop and graphics card weren't recorded.
+
+**Video in the window:** since Nov 27, 2026 video renders inside the app window through mpv's render API into a GTK GL area, with the Nimbus controls on top. Our own testing was in a sandbox: X11 (Xvfb, with and without a compositor) and a headless Weston, all on Mesa software GL, including stop, replay, resume, closing and resizing. We haven't separately checked VA-API or NVDEC through this path, a real Wayland desktop, HiDPI scales or fullscreen. If the picture looks wrong on your hardware, set `NIMBUS_SEPARATE_PLAYER_WINDOW=1` to get mpv's own window back, and please tell us your GPU, driver and session type.
 
 **Still open:**
 - The PKGBUILD has only been simulated with a stub, never run through `makepkg` on Arch.
-- The AppImage is built and published, but hasn't been tried on a real machine, and it doesn't bundle libmpv.
-- Nothing has been tried on real Debian, Pop!_OS, Fedora or Arch, on GNOME or KDE, or with AMD or Intel graphics.
+- The Flatpak (`packaging/flatpak`) was built on Dec 24, 2026 and played the test video in the window on Debian 13 under WSL2, with software drawing and decoding. It hasn't been tried with a real GPU, and Discord status, casting and the keyring weren't checked in it.
+- The AppImage is built and published, but we have no report of it on a real machine, and it doesn't bundle libmpv.
+- We have no recorded result for a particular distribution (Debian, Pop!_OS, Fedora, Arch), desktop (GNOME, KDE) or AMD and Intel graphics.
+
+**Black window on X11 without a usable GPU** (VMs, WSL): fixed on Dec 24, 2026, after 0.4.2. GTK's quick way of drawing the page fails with software OpenGL, so Nimbus now sets `GDK_GL=software-draw-surface` when no `/dev/dri/renderD*` node can be opened. On 0.4.2 and older, set it yourself.
 
 A bug worth knowing about, since it comes up on any GTK app: GTK sets a non-C numeric locale, which made `mpv_create` return null. The player now forces `LC_NUMERIC=C`.
 
@@ -66,12 +71,12 @@ A bug worth knowing about, since it comes up on any GTK app: GTK sets a non-C nu
 
 **Still open:**
 - Tapping (rather than dragging) the seek bar didn't seek under `adb input tap`.
-- There's no background audio or notification controls, and no handling of network changes.
+- Background audio, the media notification, headset buttons and network changes are built. The core side is tested, but the Android side has only a small service test, so try it on a phone before relying on it.
 - It hasn't been run on a real phone or tablet.
 
 ## Android TV
 
-**Working:** a Leanback launcher entry and banner, and the native core and debug APK build on Windows. The unit and screenshot tests pass (the core binding test is skipped without a host build of the Rust core).
+**Working:** a Leanback launcher entry and banner, and the native core, debug APK and release APK build on Windows. The release APK passes `scripts/verify-apk.sh` with the debug key. The unit and screenshot tests pass against a host build of the Rust core, and skip themselves without one.
 
 **Real hardware:**
 - *Amazon Fire TV (Android 9, armeabi-v7a, 1080p), Nov 2, 2026:* build 24 installed and launched, and D-pad navigation to Extensions works.
@@ -84,5 +89,5 @@ A bug worth knowing about, since it comes up on any GTK app: GTK sets a non-C nu
 - Torrentio rows show as playable and reach the torrent backend, but every Big Buck Bunny row tried had too few peers, so torrent playback isn't verified on the TV.
 - The TV keyboard eats the first Back press, so leaving Extensions from an open keyboard takes two presses.
 - No automated tests cover focus, playback controls or overscan on a device, and 4K and HDR on TV are untested.
-- Desktop-only for now: per-language subtitle delay, extension refresh, per-row "See all" and live settings.
+- "See all", extension refresh, recent searches, high contrast and the audio-format setting are covered by screenshot tests but haven't been used on a TV.
 - The profile panels compile and pass JVM tests but haven't been used on a TV.

@@ -2,6 +2,25 @@
 
 Notable changes per release. Dates are when the tag was created. Versions follow [Semantic Versioning](https://semver.org/); while Nimbus is 0.x, any release may change behavior.
 
+## Unreleased
+
+### Added
+- Audio format preference (Any, Atmos, Surround, Stereo) for ranking sources. Labels such as `DDP5.1` and `AAC2.0` are now understood.
+- Recent searches, per profile, on desktop, TV and phone. They stay on the device.
+- High-contrast mode, which also follows the system's contrast setting.
+- Extensions show how they are reached: local network, encrypted or not encrypted.
+- Android TV: "See all" at the end of each Home row, and Refresh for extensions.
+- Android phone: background audio with notification and lock-screen controls (off by default), extension health and Refresh.
+- Android: headset and remote media buttons work through a media session. A video waits while the device is offline and reconnects when the network changes.
+- Linux: Flatpak packaging with its own libmpv, for distributions whose libmpv is too old.
+
+### Fixed
+- Linux: the window stayed black on X11 without a usable graphics card (virtual machines, WSL).
+- Playback works with a libmpv built without Lua.
+- Android phone: symbol buttons and the seek bar have names for screen readers.
+- Android TV: the extension buttons sit below the name, so a long name isn't squeezed.
+- The Android screenshot and binding tests, and `scripts/verify-apk.sh`, run on Windows.
+
 ## 0.4.1 (Dec 21, 2026)
 
 ### Changed
