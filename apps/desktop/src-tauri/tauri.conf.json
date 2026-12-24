@@ -36,6 +36,10 @@
     "publisher": "nrpe",
     "copyright": "Copyright (c) 2026 nrpe",
     "license": "GPL-3.0-or-later",
+    "resources": {
+      "../../../LICENSE": "LICENSE.txt",
+      "../../../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"
+    },
     "shortDescription": "A media app that keeps your library on your own devices",
     "linux": {
       "deb": { "depends": ["libmpv2"] },

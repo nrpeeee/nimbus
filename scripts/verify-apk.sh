@@ -40,4 +40,6 @@ for abi in arm64-v8a armeabi-v7a; do
   done
 done
 if grep -Eq '^lib/x86_64/' <<<"$LIBS"; then echo "!! x86_64 libraries in a release APK (debug-only)" >&2; exit 1; fi
+echo "== license texts"
+unzip -Z1 "$APK" | grep -x 'assets/licenses/LICENSE.txt' || { echo "!! missing assets/licenses/LICENSE.txt" >&2; exit 1; }
 echo "APK looks good."

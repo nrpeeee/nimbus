@@ -96,6 +96,15 @@ android {
     }
 }
 
+// The GPL text and the third-party notices go into the APK as assets/licenses/.
+val licenseAssets by tasks.registering(Sync::class) {
+    from(rootProject.file("../../LICENSE")) { rename { "LICENSE.txt" } }
+    from(rootProject.file("../../THIRD_PARTY_NOTICES.md"))
+    into(layout.buildDirectory.dir("generated/licenseAssets/licenses"))
+}
+android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/licenseAssets"))
+tasks.named("preBuild") { dependsOn(licenseAssets) }
+
 kotlin {
     compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
 }

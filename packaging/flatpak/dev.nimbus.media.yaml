@@ -113,6 +113,7 @@ modules:
       - install -Dm644 logo.svg /app/share/icons/hicolor/scalable/apps/dev.nimbus.media.svg
       - install -Dm644 dev.nimbus.media.desktop -t /app/share/applications
       - install -Dm644 dev.nimbus.media.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 LICENSE THIRD_PARTY_NOTICES.md -t /app/share/licenses/dev.nimbus.media
     sources:
       # build.sh copies the .deb here.
       - type: file
@@ -121,6 +122,10 @@ modules:
         path: dev.nimbus.media.desktop
       - type: file
         path: dev.nimbus.media.metainfo.xml
+      - type: file
+        path: ../../LICENSE
+      - type: file
+        path: ../../THIRD_PARTY_NOTICES.md
       - type: file
         path: ../../apps/desktop/src-tauri/icons/32x32.png
       - type: file
