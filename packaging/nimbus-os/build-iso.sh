@@ -155,6 +155,7 @@ validate_source_tree() {
         "usr/local/bin/nimbus-kiosk-session"
         "usr/local/sbin/install-nimbus-os"
         "usr/local/sbin/nimbus-os-update"
+        "usr/share/plymouth/themes/nimbus-os/logo.png"
         "usr/share/plymouth/themes/nimbus-os/nimbus-os.plymouth"
         "usr/share/plymouth/themes/nimbus-os/nimbus-os.script"
     )

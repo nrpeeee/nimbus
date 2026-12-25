@@ -2,16 +2,17 @@
 Window.SetBackgroundTopColor(0.078, 0.078, 0.082);
 Window.SetBackgroundBottomColor(0.078, 0.078, 0.082);
 
-# Subtle centered amber progress dots while booting.
-title_image = Image.Text("NIMBUS", 0.93, 0.93, 0.94, 1, "Sans Bold 22");
-title_sprite = Sprite(title_image);
-title_sprite.SetX(Window.GetWidth() / 2 - title_image.GetWidth() / 2);
-title_sprite.SetY(Window.GetHeight() / 2 - title_image.GetHeight() / 2 - 12);
-
-sub_image = Image.Text("Starting...", 0.61, 0.61, 0.64, 1, "Sans 12");
-sub_sprite = Sprite(sub_image);
-sub_sprite.SetX(Window.GetWidth() / 2 - sub_image.GetWidth() / 2);
-sub_sprite.SetY(Window.GetHeight() / 2 + 22);
+# Centered logo, shrunk if needed so its longest side is at most 256 px.
+logo_image = Image("logo.png");
+max_size = 256;
+longest = Math.Max(logo_image.GetWidth(), logo_image.GetHeight());
+if (longest > max_size) {
+    logo_image = logo_image.Scale(logo_image.GetWidth() * max_size / longest,
+                                  logo_image.GetHeight() * max_size / longest);
+}
+logo_sprite = Sprite(logo_image);
+logo_sprite.SetX(Window.GetWidth() / 2 - logo_image.GetWidth() / 2);
+logo_sprite.SetY(Window.GetHeight() / 2 - logo_image.GetHeight() / 2);
 
 fun refresh_callback() {
     # Keep splash calm and static so old laptops boot smoothly without flicker.
