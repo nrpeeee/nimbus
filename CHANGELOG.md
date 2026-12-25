@@ -2,16 +2,19 @@
 
 Notable changes per release. Dates are when the tag was created. Versions follow [Semantic Versioning](https://semver.org/); while Nimbus is 0.x, any release may change behavior.
 
-## 0.4.7 (Dec 25, 2026)
+## 0.5.0 (Dec 25, 2026)
 
-### Added
-- **Nimbus Connect (cross-device handoff & companion remote):** zero-URL playback handoff and companion remote control across Desktop, Android TV, and Android Phone, supporting offline LAN discovery (`_nimbus-remote._tcp.local.`) with pinned mutual-TLS Ed25519 pairing, ephemeral sync-server presence relay (`/v1/presence/stream`, `/v1/presence/command`), and profile PIN lock enforcement on receiving screens.
-- **Zero-knowledge extension vault & synced collections:** client-side encrypted extension vault sync and synced per-profile collections/ratings.
-- **Android TV playback parity:** playback brain parity, silent-track recovery, and live source switcher on Android TV.
-- **Swarm & debrid-cache stream ranking:** swarm- and debrid-cache-aware stream ranking with unified torrent recovery.
+- **Stream ranking & torrent recovery:** Added seeder and debrid-cache ([RD+], [TB+], uncached) scoring, pre-flight disk space filtering, fast-fail startup timeouts, and unified HTTP/Torrent mid-stream auto-failover.
+- **Android TV playback parity:** Bridged non-blocking PlaybackStats across UniFFI for codec drop-rate learning, added silent-audio-track failover, mid-playback stream switching, and device-local Torrent/Compatibility settings.
+- **Zero-knowledge extension vault & synced collections:** Added client-side PBKDF2 + AES-256-GCM extension vault sync (preserving per-device LAN approvals) and typed synced Collections and ratings across Desktop and Android TV.
+- **Nimbus Connect:** Added offline LAN mDNS + pinned Ed25519 mTLS and ephemeral Sync presence for zero-URL cross-device playback handoff, PIN-gated receiver enforcement, and companion remote control.
+- **Home-theater A/V chain:** Added HDMI/S/PDIF bitstream passthrough, HDMI sink-aware audio ranking, and display frame-rate matching on Desktop and Android TV.
+- **Native Jellyfin provider:** Added 
+imbus-jellyfin-adapter with OS Keychain/Keystore token storage, LAN approval enforcement, cross-ID stream lookup, and personal-server ranking boost.
+- **Bounded torrent ring storage & loopback HLS proxy:** Added sliding-window ring-buffer storage for low-flash TVs and a DNS-pinned loopback HTTP/HLS .m3u8 policy proxy.
+- **Chapters, offline Skip Intro & TV Live Channels:** Added container chapter parsing and Skip Intro/Credits pills on Desktop and Android TV, plus Android TV Live Channels with Now/Next EPG and channel zapping.
+- **Nimbus OS:** Switched Plymouth boot splash to logo.png and added asset checks to uild-iso.sh.
 
-### Changed
-- **Nimbus OS boot splash:** use `logo.png` in the Plymouth boot splash theme.
 
 ## 0.4.6 (Dec 24, 2026)
 
