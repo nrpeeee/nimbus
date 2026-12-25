@@ -1,9 +1,12 @@
 This is an early release. Windows is the most tested platform. The Linux packages are built and smoke-tested automatically in CI and used by a tester. The ARM64 builds (Windows, Linux, and unsigned macOS Apple Silicon `.dmg`) are experimental: nobody has run them yet, so reports are welcome. The Android app and x64 Flatpak are built and attached automatically by CI; expect rough edges and please report them.
 
-### What's new in 0.4.6 (December 24, 2026)
+### What's new in 0.4.7 (December 25, 2026)
 
-- **In-app updater (`latest.json`) fix:** fixed Tauri updater manifest generation and added CI verification so `latest.json` always includes signed `windows-x86_64` and `linux-x86_64` update entries.
-- **Nimbus OS boot, installer, and updater hardening:** fixed Debian 12 TTY1 autologin and `live-config` override ordering, hardened WebKitGTK + `cage` software rendering fallback (`WEBKIT_DISABLE_COMPOSITING_MODE=1`) for QEMU and legacy GPUs, verified live boot and disk-installed boot in QEMU, hardened `build-iso.sh` version resolution and cleanup, and added minisign signature verification (`.deb.sig`) for `nimbus-os-update` (see [docs/NIMBUS-OS.md](https://github.com/nrpeeee/nimbus/blob/main/docs/NIMBUS-OS.md)).
+- **Nimbus Connect:** zero-URL cross-device playback handoff and companion remote across Desktop, Android TV, and Android Phone over offline LAN mDNS + pinned Ed25519 mutual TLS or ephemeral sync-server presence relay, with profile PIN lock enforcement on receivers.
+- **Zero-knowledge extension vault & synced collections:** client-encrypted extension vault sync and synced per-profile collections/ratings.
+- **Android TV playback parity & live source switcher:** playback brain parity, silent-track recovery, and in-player source switching on Android TV.
+- **Swarm & debrid-cache stream ranking:** swarm- and debrid-cache-aware ranking with unified torrent recovery.
+- **Nimbus OS boot splash:** updated Plymouth theme to use `logo.png`.
 
 The full list is in [CHANGELOG.md](https://github.com/nrpeeee/nimbus/blob/main/CHANGELOG.md).
 

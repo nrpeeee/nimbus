@@ -40,7 +40,7 @@ sudo packaging/nimbus-os/build-iso.sh
 
 ```bash
 sudo packaging/nimbus-os/build-iso.sh \
-  --deb target/x86_64-unknown-linux-gnu/release/bundle/deb/Nimbus_0.4.6_amd64.deb
+  --deb target/x86_64-unknown-linux-gnu/release/bundle/deb/Nimbus_0.4.7_amd64.deb
 ```
 
 When complete, the bootable hybrid ISO (BIOS + UEFI) and its SHA-256 checksum are written to:
@@ -63,7 +63,7 @@ packaging/nimbus-os/build-iso.sh --dry-run
 You can boot and test the live ISO (or an installed virtual disk) in QEMU before flashing a USB drive:
 
 ```bash
-qemu-system-x86_64 -m 4096 -smp 4 -cdrom dist/nimbus-os/Nimbus-OS-0.4.6-amd64.iso -device virtio-vga -display gtk
+qemu-system-x86_64 -m 4096 -smp 4 -cdrom dist/nimbus-os/Nimbus-OS-0.4.7-amd64.iso -device virtio-vga -display gtk
 ```
 
 Booting after installing to disk with `install-nimbus-os` works out of the box (both UEFI and Legacy BIOS).

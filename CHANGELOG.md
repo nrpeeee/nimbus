@@ -2,6 +2,17 @@
 
 Notable changes per release. Dates are when the tag was created. Versions follow [Semantic Versioning](https://semver.org/); while Nimbus is 0.x, any release may change behavior.
 
+## 0.4.7 (Dec 25, 2026)
+
+### Added
+- **Nimbus Connect (cross-device handoff & companion remote):** zero-URL playback handoff and companion remote control across Desktop, Android TV, and Android Phone, supporting offline LAN discovery (`_nimbus-remote._tcp.local.`) with pinned mutual-TLS Ed25519 pairing, ephemeral sync-server presence relay (`/v1/presence/stream`, `/v1/presence/command`), and profile PIN lock enforcement on receiving screens.
+- **Zero-knowledge extension vault & synced collections:** client-side encrypted extension vault sync and synced per-profile collections/ratings.
+- **Android TV playback parity:** playback brain parity, silent-track recovery, and live source switcher on Android TV.
+- **Swarm & debrid-cache stream ranking:** swarm- and debrid-cache-aware stream ranking with unified torrent recovery.
+
+### Changed
+- **Nimbus OS boot splash:** use `logo.png` in the Plymouth boot splash theme.
+
 ## 0.4.6 (Dec 24, 2026)
 
 ### Fixed
