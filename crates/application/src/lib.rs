@@ -181,6 +181,8 @@ pub struct AppCore {
     /// Counts the network changes, so watching for the effects of one ends when the next one comes.
     pub(crate) network_changes: std::sync::atomic::AtomicU64,
     pub(crate) details: Arc<Mutex<cache::Lru<MediaId, MediaDetails>>>,
+    /// Bidirectional cross-ID links learned from search dedup, catalogs, and details (e.g. `imdb:tt... <-> tmdb:... <-> jellyfin:...`).
+    pub(crate) alternate_ids: Arc<Mutex<cache::Lru<MediaId, Vec<MediaId>>>>,
     pub(crate) now_playing: Mutex<Option<NowPlaying>>,
     /// Settings → Subtitles → remember the delay per language (mirrors the saved setting).
     pub(crate) remember_sub_delay: std::sync::atomic::AtomicBool,
@@ -268,6 +270,7 @@ impl AppCore {
             auto_switch: Mutex::new(AutoSwitch::default()),
             speed: Mutex::new(SpeedTracker::default()),
             details: Arc::new(Mutex::new(cache::Lru::new(catalog::REMEMBERED_DETAILS))),
+            alternate_ids: Arc::new(Mutex::new(cache::Lru::new(2048))),
             now_playing: Mutex::new(None),
             remember_sub_delay: std::sync::atomic::AtomicBool::new(remember_delay),
             sub_delay_lang: Mutex::new(None),
@@ -423,6 +426,46 @@ impl AppCore {
         })
         .await
         .map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))?
+    }
+
+    /// Record cross-ID equivalences bidirectionally so `AppCore::streams` can query every capable provider.
+    pub(crate) fn record_alternate_ids(&self, primary: &MediaId, alts: &[MediaId]) {
+        if alts.is_empty() {
+            return;
+        }
+        let mut all = Vec::with_capacity(alts.len() + 1);
+        all.push(primary.clone());
+        for a in alts {
+            if !all.contains(a) {
+                all.push(a.clone());
+            }
+        }
+        if all.len() < 2 {
+            return;
+        }
+        let mut map = self.alternate_ids.lock();
+        for id in &all {
+            let mut merged = map.get(id).cloned().unwrap_or_default();
+            for other in &all {
+                if other != id && !merged.contains(other) && merged.len() < 16 {
+                    merged.push(other.clone());
+                }
+            }
+            map.insert(id.clone(), merged);
+        }
+    }
+
+    /// Return all known alternate IDs for `id` (excluding `id` itself).
+    pub(crate) fn known_alternate_ids(&self, id: &MediaId) -> Vec<MediaId> {
+        let mut out = self.alternate_ids.lock().get(id).cloned().unwrap_or_default();
+        if let Some(d) = self.details.lock().get(id) {
+            for a in &d.alternate_ids {
+                if a != id && !out.contains(a) {
+                    out.push(a.clone());
+                }
+            }
+        }
+        out
     }
 
     pub(crate) fn enabled_providers(&self) -> Vec<Arc<dyn MediaProvider>> {

@@ -52,6 +52,7 @@ data class MediaDetails(
     val cast: List<String> = emptyList(),
     val directors: List<String> = emptyList(),
     val videos: List<Video> = emptyList(),
+    val alternateIds: List<String> = emptyList(),
 )
 
 @Serializable
@@ -328,6 +329,14 @@ data class ProviderInfo(
 
 @Serializable
 data class ProviderPreview(val manifest: ProviderManifest, val manifestUrl: String, val trust: String = "encrypted", val alreadyInstalled: Boolean = false)
+
+@Serializable
+data class JellyfinCredentials(
+    val serverUrl: String,
+    val apiKey: String? = null,
+    val username: String? = null,
+    val password: String? = null,
+)
 
 @Serializable
 data class Settings(

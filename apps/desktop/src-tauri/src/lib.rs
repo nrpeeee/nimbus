@@ -302,6 +302,8 @@ pub fn run() {
             commands::providers_list,
             commands::provider_preview,
             commands::provider_install,
+            commands::provider_test_jellyfin,
+            commands::provider_add_jellyfin,
             commands::provider_remove,
             commands::provider_set_enabled,
             commands::provider_move,

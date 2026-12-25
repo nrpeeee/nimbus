@@ -30,6 +30,8 @@ pub async fn dispatch(core: &std::sync::Arc<AppCore>, cmd: &str, a: &Value) -> R
         "providers_list" => ok(core.list_providers()),
         "provider_preview" => ok(core.preview_provider(&arg::<String>(a, "url")?).await?),
         "provider_install" => ok(core.install_provider(&arg::<String>(a, "url")?).await?),
+        "provider_test_jellyfin" => ok(core.provider_test_jellyfin(arg(a, "credentials")?).await?),
+        "provider_add_jellyfin" => ok(core.provider_add_jellyfin(arg(a, "credentials")?).await?),
         "provider_remove" => ok(core.remove_provider(&arg::<String>(a, "id")?).await?),
         "provider_set_enabled" => ok(core.set_provider_enabled(&arg::<String>(a, "id")?, arg(a, "enabled")?).await?),
         "provider_move" => ok(core.move_provider(&arg::<String>(a, "id")?, arg(a, "up")?).await?),

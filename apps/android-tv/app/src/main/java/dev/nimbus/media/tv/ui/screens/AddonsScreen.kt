@@ -48,6 +48,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import dev.nimbus.media.tv.core.Core
 import dev.nimbus.media.tv.core.CoreEvent
+import dev.nimbus.media.tv.core.JellyfinCredentials
 import dev.nimbus.media.tv.core.ProviderHealth
 import dev.nimbus.media.tv.core.ProviderInfo
 import dev.nimbus.media.tv.core.ProviderPreview
@@ -81,7 +82,54 @@ fun AddonsScreen(core: Core) {
     val list = rememberLoad(core, "providers", setOf(CoreEvent.ProvidersChanged)) { core.providers() }
     var url by rememberSaveable { mutableStateOf("") }
     var add by remember { mutableStateOf<AddState>(AddState.Idle) }
+    var showJellyfin by rememberSaveable { mutableStateOf(false) }
+    var jfUrl by rememberSaveable { mutableStateOf("") }
+    var jfUseSignIn by rememberSaveable { mutableStateOf(false) }
+    var jfApiKey by remember { mutableStateOf("") }
+    var jfUser by rememberSaveable { mutableStateOf("") }
+    var jfPassword by remember { mutableStateOf("") }
+    var jfState by remember { mutableStateOf<AddState>(AddState.Idle) }
+    var jfPendingConnect by remember { mutableStateOf(false) }
     val previewFocus = remember { FocusRequester() }
+    fun jfCreds() = JellyfinCredentials(
+        serverUrl = jfUrl.trim(),
+        apiKey = if (!jfUseSignIn) jfApiKey.trim() else null,
+        username = if (jfUseSignIn) jfUser.trim() else null,
+        password = if (jfUseSignIn) jfPassword else null,
+    )
+    fun runJellyfin(connect: Boolean) {
+        if (jfUrl.isBlank()) return
+        keyboard?.hide()
+        jfPendingConnect = connect
+        jfState = AddState.Busy
+        scope.launch {
+            try {
+                if (connect) {
+                    val info = core.addJellyfin(jfCreds())
+                    jfApiKey = ""
+                    jfPassword = ""
+                    jfUser = ""
+                    jfUrl = ""
+                    jfState = AddState.Idle
+                    showJellyfin = false
+                    nav.toast("Connected ${info.manifest.name}")
+                    list.reload()
+                } else {
+                    jfState = AddState.Preview(core.testJellyfin(jfCreds()))
+                }
+            } catch (e: dev.nimbus.media.tv.core.AppException) {
+                jfState = if (e.code == "localNeedsApproval" && e.host != null) {
+                    AddState.NeedsApproval(e.host, e.message)
+                } else {
+                    AddState.Failed(e.message)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                jfState = AddState.Failed(e.userMessage())
+            }
+        }
+    }
     fun preview() {
         val u = url.trim()
         if (u.isEmpty()) return
@@ -167,7 +215,7 @@ fun AddonsScreen(core: Core) {
                         Art(m.logo, m.name.take(1), Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)))
                         Column {
                             Text(m.name, style = MaterialTheme.typography.titleLarge, color = c.text)
-                            Text("v${m.version} · ${if (m.protocol == "stremio") "Stremio add-on" else "Nimbus provider"} · ${m.catalogs.size} catalogs", color = c.muted)
+                            Text("v${m.version} · ${protocolLabel(m.protocol)} · ${m.catalogs.size} catalogs", color = c.muted)
                         }
                     }
                     m.description?.let { Text(it, color = c.text2, maxLines = 3, overflow = TextOverflow.Ellipsis) }
@@ -203,7 +251,93 @@ fun AddonsScreen(core: Core) {
         }
         item("backup") {
             ButtonRow {
+                NeonButton(
+                    if (showJellyfin) "Hide Jellyfin setup" else "Connect Jellyfin Server",
+                    { showJellyfin = !showJellyfin; if (!showJellyfin) jfState = AddState.Idle },
+                    primary = !showJellyfin,
+                )
                 NeonButton("Backup & restore", { nav.open(Screen.AddonBackup) })
+            }
+        }
+        if (showJellyfin) {
+            item("jellyfin") {
+                Panel {
+                    Text("Connect Jellyfin Server", style = MaterialTheme.typography.titleMedium, color = c.text)
+                    Text(
+                        "Direct-play streams from your personal server. Your API token is encrypted in the Android Keystore, never stored in the database.",
+                        style = MaterialTheme.typography.bodySmall, color = c.muted,
+                    )
+                    ButtonRow {
+                        NeonButton("API key", { jfUseSignIn = false; jfState = AddState.Idle }, primary = !jfUseSignIn)
+                        NeonButton("Sign in", { jfUseSignIn = true; jfState = AddState.Idle }, primary = jfUseSignIn)
+                    }
+                    TvTextField(
+                        jfUrl, { jfUrl = it; if (jfState !is AddState.Busy) jfState = AddState.Idle },
+                        "http://192.168.1.50:8096",
+                        Modifier.widthIn(max = 620.dp).fillMaxWidth(),
+                        keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next,
+                    )
+                    if (!jfUseSignIn) {
+                        TvTextField(
+                            jfApiKey, { jfApiKey = it; if (jfState !is AddState.Busy) jfState = AddState.Idle },
+                            "Jellyfin API key",
+                            Modifier.widthIn(max = 620.dp).fillMaxWidth(),
+                            keyboardType = KeyboardType.Password, imeAction = ImeAction.Done,
+                            onSubmit = { runJellyfin(false) },
+                        )
+                    } else {
+                        TvTextField(
+                            jfUser, { jfUser = it; if (jfState !is AddState.Busy) jfState = AddState.Idle },
+                            "Username",
+                            Modifier.widthIn(max = 620.dp).fillMaxWidth(),
+                            imeAction = ImeAction.Next,
+                        )
+                        TvTextField(
+                            jfPassword, { jfPassword = it; if (jfState !is AddState.Busy) jfState = AddState.Idle },
+                            "Password",
+                            Modifier.widthIn(max = 620.dp).fillMaxWidth(),
+                            keyboardType = KeyboardType.Password, imeAction = ImeAction.Done,
+                            onSubmit = { runJellyfin(false) },
+                        )
+                    }
+                    val jfReady = jfUrl.isNotBlank() && if (!jfUseSignIn) jfApiKey.isNotBlank() else jfUser.isNotBlank()
+                    ButtonRow {
+                        NeonButton("Test connection", { runJellyfin(false) }, enabled = jfReady && jfState !is AddState.Busy)
+                        NeonButton("Connect server", { runJellyfin(true) }, icon = Icons.Filled.Add, primary = true, enabled = jfReady && jfState !is AddState.Busy)
+                    }
+                    when (val js = jfState) {
+                        AddState.Idle -> {}
+                        AddState.Busy -> Spinner(28.dp)
+                        is AddState.Failed -> Text(js.message, color = c.danger)
+                        is AddState.NeedsApproval -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Allow local server ${js.host}?", style = MaterialTheme.typography.titleSmall, color = c.text)
+                            Text(
+                                "Nimbus blocks private and LAN addresses until you approve them on this TV.",
+                                style = MaterialTheme.typography.bodySmall, color = c.text2,
+                            )
+                            ButtonRow {
+                                NeonButton("Allow ${js.host}", {
+                                    scope.launch {
+                                        attempt { core.approveHost(js.host) }
+                                            .onSuccess { runJellyfin(jfPendingConnect) }
+                                            .onFailure { jfState = AddState.Failed(it.userMessage()) }
+                                    }
+                                }, primary = true)
+                                NeonButton("Cancel", { jfState = AddState.Idle })
+                            }
+                        }
+                        is AddState.Preview -> {
+                            val m = js.p.manifest
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Connected to ${m.name} (v${m.version}) · ${m.catalogs.size} libraries", color = c.ok)
+                                ButtonRow {
+                                    NeonButton(if (js.p.alreadyInstalled) "Update server" else "Save & connect", { runJellyfin(true) }, primary = true)
+                                    NeonButton("Close", { jfState = AddState.Idle })
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         item("installed") { SectionTitle("Installed", Modifier.padding(top = 12.dp)) }
@@ -285,15 +419,23 @@ private fun ProviderRow(p: ProviderInfo, first: Boolean, last: Boolean, onToggle
 /** How an extension is reached. Who runs it is something Nimbus can't know, so this doesn't suggest otherwise. */
 @Composable
 internal fun TrustPill(trust: String) = when (trust) {
+    "personal" -> Pill("Personal server", Neon.c.ok)
     "local" -> Pill("Local network")
     "unencrypted" -> Pill("Not encrypted", Neon.c.warn)
     else -> Pill("Encrypted", Neon.c.ok)
 }
 
 internal fun trustHelp(trust: String): String = when (trust) {
+    "personal" -> "Your own media server (direct play). Its API token is stored only in the Android Keystore."
     "local" -> "Runs on this device or your own network, at an address you allowed."
     "unencrypted" -> "Reached over plain HTTP: anyone on the way can see your requests and change the answers."
     else -> "Reached over HTTPS, so nobody in between can read or change what it sends. This doesn't vouch for who runs it."
+}
+
+private fun protocolLabel(protocol: String): String = when (protocol) {
+    "stremio" -> "Stremio add-on"
+    "jellyfin" -> "Jellyfin server"
+    else -> "Nimbus provider"
 }
 
 internal fun healthText(health: ProviderHealth): String = when {

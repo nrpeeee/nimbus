@@ -318,6 +318,7 @@ fn details(w: WireDetails, provider_id: &str) -> Option<MediaDetails> {
         directors: list(w.directors, 10, 80),
         videos,
         provider_id: provider_id.to_owned(),
+        alternate_ids: vec![],
     })
 }
 

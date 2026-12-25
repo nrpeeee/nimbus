@@ -533,6 +533,10 @@ impl Store {
         Ok(())
     }
 
+    pub fn delete_pref(&mut self, key: &str) -> Result<bool> {
+        Ok(self.conn.execute("DELETE FROM user_preferences WHERE key = ?1", params![key])? > 0)
+    }
+
     // ───────────────────────────── providers ─────────────────────────────
 
     pub fn providers(&self) -> Result<Vec<ProviderRow>> {

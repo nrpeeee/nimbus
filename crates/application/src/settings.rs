@@ -210,6 +210,8 @@ impl Settings {
             avoid_codecs: Vec::new(), // filled in from what this device has struggled with (see `compat`)
             free_disk_bytes: None,
             audio_capabilities: None, // filled in from the platform shell's reported audio sink
+            personal_provider_ids: Vec::new(), // filled in from ProviderTrust::Personal / Local
+            personal_server_boost: nimbus_stream_resolver::DEFAULT_PERSONAL_SERVER_BOOST,
         }
     }
 

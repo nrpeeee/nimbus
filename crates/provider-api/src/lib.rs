@@ -14,6 +14,30 @@ pub enum ProviderProtocol {
     Stremio,
     /// The Nimbus custom provider API (`/v1/manifest`).
     NimbusV1,
+    /// A personal Jellyfin media server.
+    Jellyfin,
+}
+
+impl ProviderProtocol {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProviderProtocol::Stremio => "stremio",
+            ProviderProtocol::NimbusV1 => "nimbusV1",
+            ProviderProtocol::Jellyfin => "jellyfin",
+        }
+    }
+}
+
+impl std::str::FromStr for ProviderProtocol {
+    type Err = ProviderError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "stremio" => Ok(ProviderProtocol::Stremio),
+            "nimbusv1" | "nimbus-v1" | "nimbus_v1" => Ok(ProviderProtocol::NimbusV1),
+            "jellyfin" => Ok(ProviderProtocol::Jellyfin),
+            other => Err(ProviderError::NotAManifest(format!("unknown provider protocol '{other}'"))),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -151,6 +175,16 @@ pub trait MediaProvider: Send + Sync {
     async fn get_metadata(&self, media_type: MediaType, id: &nimbus_domain::MediaId) -> Result<Option<MediaDetails>, ProviderError>;
 
     async fn get_streams(&self, target: &PlayableRef) -> Result<Vec<StreamDescriptor>, ProviderError>;
+
+    /// Like [`Self::get_streams`], with additional known identifiers for the same title (e.g., IMDb, TMDB, TVDB)
+    /// so multi-ID providers such as Jellyfin can resolve across identifier systems in one call.
+    async fn get_streams_with_ids(
+        &self,
+        target: &PlayableRef,
+        _alternate_ids: &[nimbus_domain::MediaId],
+    ) -> Result<Vec<StreamDescriptor>, ProviderError> {
+        self.get_streams(target).await
+    }
 
     async fn get_subtitles(&self, target: &PlayableRef) -> Result<Vec<SubtitleDescriptor>, ProviderError>;
 }
@@ -327,5 +361,15 @@ mod tests {
         assert!(!m.supports(Resource::Stream, MediaType::Series, Some("kitsu:1")));
         assert!(!m.supports(Resource::Stream, MediaType::Movie, Some("tt1")));
         assert!(!m.supports(Resource::Meta, MediaType::Series, None));
+    }
+
+    #[test]
+    fn protocol_round_trips() {
+        for p in [ProviderProtocol::Stremio, ProviderProtocol::NimbusV1, ProviderProtocol::Jellyfin] {
+            assert_eq!(p.as_str().parse::<ProviderProtocol>().unwrap(), p);
+        }
+        assert!("nimbus-v1".parse::<ProviderProtocol>().unwrap() == ProviderProtocol::NimbusV1);
+        assert!("JELLYFIN".parse::<ProviderProtocol>().unwrap() == ProviderProtocol::Jellyfin);
+        assert!("unknown".parse::<ProviderProtocol>().is_err());
     }
 }

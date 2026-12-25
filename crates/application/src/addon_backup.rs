@@ -93,8 +93,13 @@ pub fn parse(text: &str) -> Result<Vec<BackupEntry>, String> {
 impl AppCore {
     /// The installed add-ons as backup text (see [`build`]).
     pub fn addons_backup(&self) -> String {
-        let entries: Vec<BackupEntry> =
-            self.list_providers().into_iter().map(|p| BackupEntry { url: p.manifest_url, enabled: p.enabled }).collect();
+        let entries: Vec<BackupEntry> = self
+            .list_providers()
+            .into_iter()
+            // Personal media servers store tokens in the OS credential store, not in their URL.
+            .filter(|p| p.manifest.protocol != nimbus_provider_api::ProviderProtocol::Jellyfin)
+            .map(|p| BackupEntry { url: p.manifest_url, enabled: p.enabled })
+            .collect();
         build(&entries)
     }
 }

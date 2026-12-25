@@ -30,6 +30,8 @@
     "allow-providers-list",
     "allow-provider-preview",
     "allow-provider-install",
+    "allow-provider-test-jellyfin",
+    "allow-provider-add-jellyfin",
     "allow-provider-remove",
     "allow-provider-set-enabled",
     "allow-provider-move",

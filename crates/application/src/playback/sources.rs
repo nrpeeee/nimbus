@@ -2,6 +2,9 @@
 //! (the UI never hands back a URL).
 
 use super::*;
+use crate::ProviderTrust;
+use nimbus_domain::MediaId;
+use nimbus_provider_api::{ProviderManifest, ProviderProtocol};
 
 /// Wait for `primary`. `secondary` runs alongside it and is used if it finishes by then (or within `grace` after);
 /// otherwise carry on without it.
@@ -50,6 +53,41 @@ impl Drop for LookupSlot<'_> {
     }
 }
 
+/// Choose the best `PlayableRef` for `manifest`: keep `target` if the provider accepts its ID, otherwise pick the
+/// first known alternate ID the provider declares support for (preserving season/episode suffixes for series).
+fn best_target_for_provider(manifest: &ProviderManifest, target: &PlayableRef, alt_ids: &[MediaId]) -> PlayableRef {
+    let raw_target = match manifest.protocol {
+        ProviderProtocol::Stremio => target.id.to_stremio(),
+        ProviderProtocol::NimbusV1 | ProviderProtocol::Jellyfin => target.id.to_string(),
+    };
+    if manifest.supports(Resource::Stream, target.media_type, Some(&raw_target)) {
+        return target.clone();
+    }
+    for alt in alt_ids {
+        let raw_alt = match manifest.protocol {
+            ProviderProtocol::Stremio => alt.to_stremio(),
+            ProviderProtocol::NimbusV1 | ProviderProtocol::Jellyfin => alt.to_string(),
+        };
+        if manifest.supports(Resource::Stream, target.media_type, Some(&raw_alt)) {
+            let video_id = target.video_id.as_deref().map(|vid| rewrite_episode_video_id(vid, alt));
+            return PlayableRef { media_type: target.media_type, id: alt.clone(), video_id };
+        }
+    }
+    target.clone()
+}
+
+/// If `video_id` has a Stremio-style `:season:episode` suffix, swap the prefix to `new_id`'s Stremio form.
+fn rewrite_episode_video_id(video_id: &str, new_id: &MediaId) -> String {
+    let mut parts = video_id.rsplitn(3, ':');
+    if let (Some(ep), Some(season), Some(_prefix)) = (parts.next(), parts.next(), parts.next())
+        && ep.parse::<u32>().is_ok()
+        && season.parse::<u32>().is_ok()
+    {
+        return format!("{}:{season}:{ep}", new_id.to_stremio());
+    }
+    video_id.to_owned()
+}
+
 impl AppCore {
     fn video_title(&self, target: &PlayableRef) -> Option<String> {
         let vid = target.video_id.as_ref()?;
@@ -86,11 +124,13 @@ impl AppCore {
             return Ok(view);
         }
         let providers = self.enabled_providers();
+        let alt_ids = self.known_alternate_ids(&target.id);
         let stream_jobs = providers.iter().filter(|p| p.manifest().has_resource(Resource::Stream)).map(|p| {
-            let (p, t) = (p.clone(), target.clone());
+            let (p, t, alts) = (p.clone(), target.clone(), alt_ids.clone());
             async move {
                 let asked = Instant::now();
-                let result = timed(p.get_streams(&t)).await;
+                let query_target = best_target_for_provider(p.manifest(), &t, &alts);
+                let result = timed(p.get_streams_with_ids(&query_target, &alts)).await;
                 (p.manifest().clone(), result, asked.elapsed())
             }
         });
@@ -124,6 +164,12 @@ impl AppCore {
         let extra_subtitles: Vec<SubtitleDescriptor> =
             sub_results.into_iter().flatten().filter(|s| seen_subtitle_urls.insert(s.url.clone())).take(100).collect();
         let mut ranking = settings.ranking();
+        ranking.personal_provider_ids = self
+            .list_providers()
+            .into_iter()
+            .filter(|p| matches!(p.trust, ProviderTrust::Personal | ProviderTrust::Local))
+            .map(|p| p.manifest.id)
+            .collect();
         ranking.avoid_codecs = self.codec_troubles_async().await;
         ranking.audio_capabilities = self.audio_capabilities();
         if settings.torrent_enabled && all.iter().any(|s| matches!(s.source, StreamSource::Torrent { .. })) {

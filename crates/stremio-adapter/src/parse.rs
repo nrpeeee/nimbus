@@ -320,6 +320,7 @@ pub fn parse_meta(v: &Value, provider_id: &str) -> Result<Option<MediaDetails>, 
         directors,
         videos,
         provider_id: provider_id.to_owned(),
+        alternate_ids: vec![],
     }))
 }
 

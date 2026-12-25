@@ -242,6 +242,9 @@ pub struct MediaDetails {
     /// Episodes for a series; empty for movies.
     pub videos: Vec<Video>,
     pub provider_id: String,
+    /// Other identifiers known to refer to the same title (e.g. an IMDb id alongside a TMDB or Jellyfin id).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternate_ids: Vec<MediaId>,
 }
 
 impl MediaDetails {
@@ -258,7 +261,7 @@ impl MediaDetails {
             // A summary's description is capped well below a full page's.
             description: self.description.as_deref().map(|d| limits::clip(d, 600)),
             provider_id: self.provider_id.clone(),
-            alternate_ids: vec![],
+            alternate_ids: self.alternate_ids.clone(),
         }
     }
 }

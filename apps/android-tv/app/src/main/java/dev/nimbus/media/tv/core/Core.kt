@@ -205,6 +205,10 @@ class Core(dataDir: String, player: NativePlayer, secrets: NativeSecrets, device
     suspend fun parseAddonsBackup(text: String): List<AddonBackupEntry> = call("addons_backup_parse", buildJsonObject { put("text", text) })
     suspend fun preview(url: String): ProviderPreview = call("provider_preview", buildJsonObject { put("url", url) })
     suspend fun install(url: String) { raw("provider_install", buildJsonObject { put("url", url) }) }
+    suspend fun testJellyfin(credentials: JellyfinCredentials): ProviderPreview =
+        call("provider_test_jellyfin", buildJsonObject { put("credentials", CoreJson.encodeToJsonElement(credentials)) })
+    suspend fun addJellyfin(credentials: JellyfinCredentials): ProviderInfo =
+        call("provider_add_jellyfin", buildJsonObject { put("credentials", CoreJson.encodeToJsonElement(credentials)) })
     suspend fun remove(id: String) { raw("provider_remove", buildJsonObject { put("id", id) }) }
     suspend fun setEnabled(id: String, enabled: Boolean) {
         raw("provider_set_enabled", buildJsonObject {

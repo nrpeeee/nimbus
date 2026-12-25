@@ -17,6 +17,7 @@ nimbus-provider-api.workspace = true
 nimbus-security.workspace = true
 nimbus-stremio.workspace = true
 nimbus-custom-provider.workspace = true
+nimbus-jellyfin-adapter.workspace = true
 nimbus-stream-resolver.workspace = true
 nimbus-playback.workspace = true
 nimbus-local-store.workspace = true

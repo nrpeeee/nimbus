@@ -1,16 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { AlertTriangle, ArrowDown, ArrowUp, Clock, Code2, Copy, House, KeyRound, Lock, LockOpen, Plus, RefreshCw, Search, ShieldCheck, Trash2, Unlock } from 'lucide-react'
+import { AlertTriangle, ArrowDown, ArrowUp, Clock, Code2, Copy, House, KeyRound, Lock, LockOpen, Plus, RefreshCw, Search, Server, ShieldCheck, Trash2, Unlock } from 'lucide-react'
 import { MaskedUrl } from '../../components/Masked'
 import { api, isAppError } from '../../services/api'
 import { artUrl } from '../../services/artwork'
-import type { AppError, BackupEntry, ProviderHealth, ProviderInfo, ProviderManifest, ProviderPreview, ProviderTrust, VaultStatusView } from '../../services/types'
+import type { AppError, BackupEntry, JellyfinCredentials, ProviderHealth, ProviderInfo, ProviderManifest, ProviderPreview, ProviderTrust, VaultStatusView } from '../../services/types'
 import { useAppEvents, useAsync, useToast } from '../../app/state'
 import { useKiosk } from '../../app/kiosk'
 import { ErrorNotice, Notice, Spinner } from '../../components/ui'
 import { PinLockGate } from '../../components/PinLockGate'
 import { BTN_GHOST_SM, BTN_GLASS_SM, BTN_PRIMARY_SM, PAGE_SUB, PAGE_TITLE, TAG, TAG_ACCENT, TAG_DANGER, TAG_OK, TAG_WARN } from '../../components/glass'
-import { Switch, TextField } from '../../components/controls'
+import { Segmented, Switch, TextField } from '../../components/controls'
 import { CINEMETA_URL } from '../home/HomePage'
 import { hostOf, typeLabel } from '../../services/format'
 import { BTN_DANGER_SM } from '../settings/rows'
@@ -41,7 +41,7 @@ function Capabilities({ m }: { m: ProviderManifest }) {
   return (
     <>
       <div className="flex flex-wrap gap-1.5">
-        <span className={TAG}>{m.protocol === 'stremio' ? 'Stremio add-on' : 'Nimbus provider'}</span>
+        <span className={TAG}>{m.protocol === 'stremio' ? 'Stremio add-on' : m.protocol === 'jellyfin' ? 'Jellyfin server' : 'Nimbus provider'}</span>
         {resources.map((r) => (
           <span key={r} className={TAG}>{RES_LABEL[r] ?? r}</span>
         ))}
@@ -66,6 +66,7 @@ function Capabilities({ m }: { m: ProviderManifest }) {
 }
 
 const TRUST: Record<ProviderTrust, { label: string; help: string; className: string; icon: typeof Lock }> = {
+  personal: { label: 'Personal server', help: 'Your own media server (direct play). Its API token is stored only in your OS credential store.', className: TAG_ACCENT, icon: Server },
   local: { label: 'Local network', help: 'Runs on this computer or your own network, at an address you allowed.', className: TAG, icon: House },
   encrypted: { label: 'Encrypted', help: "Reached over HTTPS, so nobody in between can read or change what it sends. This doesn't vouch for who runs it.", className: TAG_OK, icon: Lock },
   unencrypted: { label: 'Not encrypted', help: 'Reached over plain HTTP: anyone on the way can see your requests and change the answers.', className: TAG_WARN, icon: LockOpen },
@@ -95,9 +96,222 @@ function Panel({ title, action, children, label }: { title: string; action?: Rea
   )
 }
 
-/** Install by URL: check the manifest first (what it can do), then install. Local addresses need approving once. */
+/** Connect a personal Jellyfin server via API key or username/password sign-in. */
+function JellyfinConnector({ onInstalled }: { onInstalled: () => void }) {
+  const toast = useToast()
+  const [serverUrl, setServerUrl] = useState('')
+  const [authMode, setAuthMode] = useState<'apiKey' | 'signIn'>('apiKey')
+  const [apiKey, setApiKey] = useState('')
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [busy, setBusy] = useState<'test' | 'connect' | 'approve' | null>(null)
+  const [preview, setPreview] = useState<ProviderPreview | null>(null)
+  const [error, setError] = useState<AppError | null>(null)
+  const [pendingAction, setPendingAction] = useState<'test' | 'connect'>('test')
+
+  const buildCredentials = (): JellyfinCredentials => ({
+    serverUrl: serverUrl.trim(),
+    apiKey: authMode === 'apiKey' ? apiKey.trim() : null,
+    username: authMode === 'signIn' ? username.trim() : null,
+    password: authMode === 'signIn' ? password : null,
+  })
+
+  const canSubmit =
+    serverUrl.trim().length > 0 &&
+    (authMode === 'apiKey' ? apiKey.trim().length > 0 : username.trim().length > 0)
+
+  const runTest = async () => {
+    setBusy('test')
+    setPendingAction('test')
+    setError(null)
+    setPreview(null)
+    try {
+      const found = await api.testJellyfin(buildCredentials())
+      setPreview(found)
+    } catch (e) {
+      setError(isAppError(e) ? e : { code: 'invalid', message: String(e) })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const runConnect = async () => {
+    setBusy('connect')
+    setPendingAction('connect')
+    setError(null)
+    try {
+      const info = await api.addJellyfin(buildCredentials())
+      toast('ok', `${info.manifest.name} connected`)
+      setPreview(null)
+      setApiKey('')
+      setPassword('')
+      setUsername('')
+      setServerUrl('')
+      onInstalled()
+    } catch (e) {
+      setError(isAppError(e) ? e : { code: 'invalid', message: String(e) })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const approve = async () => {
+    const host = error?.host || hostOf(serverUrl)
+    if (!host) return
+    setBusy('approve')
+    try {
+      await api.approveHost(host)
+      toast('ok', `Allowed ${host}`)
+      if (pendingAction === 'connect') await runConnect()
+      else await runTest()
+    } catch (e) {
+      setError(isAppError(e) ? e : { code: 'invalid', message: String(e) })
+      setBusy(null)
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      <p className="text-xs leading-relaxed text-muted">
+        Connect your personal Jellyfin server for direct-play streams and unified IMDb/TMDB search. Your API token is stored only in your OS credential store, never in SQLite or sync.
+      </p>
+      <Segmented
+        label="Jellyfin sign-in method"
+        value={authMode}
+        onChange={(v) => {
+          setAuthMode(v)
+          setError(null)
+          setPreview(null)
+        }}
+        options={[
+          ['apiKey', 'API key'],
+          ['signIn', 'Sign in'],
+        ]}
+      />
+      <form
+        className="space-y-2.5"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (canSubmit && busy === null) void runTest()
+        }}
+      >
+        <TextField
+          value={serverUrl}
+          onChange={(e) => {
+            setServerUrl(e.target.value)
+            setError(null)
+            setPreview(null)
+          }}
+          placeholder="http://192.168.1.50:8096"
+          aria-label="Jellyfin server URL"
+          spellCheck={false}
+          className="w-full font-mono text-xs"
+        />
+        {authMode === 'apiKey' ? (
+          <TextField
+            type="password"
+            value={apiKey}
+            onChange={(e) => {
+              setApiKey(e.target.value)
+              setError(null)
+            }}
+            placeholder="Jellyfin API key"
+            aria-label="Jellyfin API key"
+            spellCheck={false}
+            autoComplete="off"
+            className="w-full font-mono text-xs"
+          />
+        ) : (
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <TextField
+              value={username}
+              onChange={(e) => {
+                setUsername(e.target.value)
+                setError(null)
+              }}
+              placeholder="Username"
+              aria-label="Jellyfin username"
+              spellCheck={false}
+              autoComplete="username"
+              className="w-full text-xs"
+            />
+            <TextField
+              type="password"
+              value={password}
+              onChange={(e) => {
+                setPassword(e.target.value)
+                setError(null)
+              }}
+              placeholder="Password"
+              aria-label="Jellyfin password"
+              autoComplete="current-password"
+              className="w-full text-xs"
+            />
+          </div>
+        )}
+        <div className="flex flex-wrap gap-2 pt-0.5">
+          <button type="submit" className={BTN_GLASS_SM} disabled={!canSubmit || busy !== null}>
+            {busy === 'test' ? <Spinner small /> : <Search className="h-4 w-4" aria-hidden="true" />}
+            Test connection
+          </button>
+          <button type="button" className={`${BTN_PRIMARY_SM} flex-1`} onClick={() => void runConnect()} disabled={!canSubmit || busy !== null}>
+            {busy === 'connect' ? <Spinner small /> : <Server className="h-4 w-4" aria-hidden="true" />}
+            Connect server
+          </button>
+        </div>
+      </form>
+      {error?.code === 'localNeedsApproval' ? (
+        <Notice
+          kind="warn"
+          title="This Jellyfin server is on your local network"
+          actions={
+            <>
+              <button type="button" className={BTN_PRIMARY_SM} onClick={() => void approve()} disabled={busy !== null}>
+                <ShieldCheck className="h-4 w-4" aria-hidden="true" /> Allow {error.host || hostOf(serverUrl)}
+              </button>
+              <button type="button" className={BTN_GLASS_SM} onClick={() => setError(null)}>
+                Cancel
+              </button>
+            </>
+          }
+        >
+          Nimbus blocks local and private addresses by default until you approve them on this device. Allow this address to connect to your Jellyfin server.
+        </Notice>
+      ) : error ? (
+        <ErrorNotice error={error} />
+      ) : null}
+      {preview && (
+        <div className="space-y-2.5 rounded-lg border border-white/15 bg-white/[0.04] p-3" role="region" aria-label={`Preview of ${preview.manifest.name}`}>
+          <div className="flex items-start gap-3">
+            <Logo m={preview.manifest} />
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-pearl">
+                {preview.manifest.name} <span className="text-xs font-normal tabular-nums text-muted">v{preview.manifest.version}</span>
+              </p>
+              <p className="truncate font-mono text-xs text-muted">{preview.manifest.id}</p>
+            </div>
+          </div>
+          <Capabilities m={preview.manifest} />
+          <Trust trust={preview.trust} />
+          <div className="flex gap-2 pt-1">
+            <button type="button" className={BTN_PRIMARY_SM} onClick={() => void runConnect()} disabled={busy !== null}>
+              {busy === 'connect' ? <Spinner small /> : <Plus className="h-4 w-4" aria-hidden="true" />}
+              {preview.alreadyInstalled ? 'Update server' : 'Connect'}
+            </button>
+            <button type="button" className={BTN_GHOST_SM} onClick={() => setPreview(null)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Install by URL or connect a personal Jellyfin server. Local addresses need approving once. */
 function Installer({ onInstalled }: { onInstalled: () => void }) {
   const [params] = useSearchParams()
+  const [tab, setTab] = useState<'url' | 'jellyfin'>('url')
   const [url, setUrl] = useState(params.get('url') ?? '')
   const [busy, setBusy] = useState<'preview' | 'install' | 'approve' | null>(null)
   const [preview, setPreview] = useState<ProviderPreview | null>(null)
@@ -116,7 +330,10 @@ function Installer({ onInstalled }: { onInstalled: () => void }) {
   // A link to this page can carry a new address while it is already open.
   const linked = params.get('url')
   useEffect(() => {
-    if (linked) changeUrl(linked)
+    if (linked) {
+      setTab('url')
+      changeUrl(linked)
+    }
   }, [linked])
 
   const doPreview = async (target = url) => {
@@ -163,7 +380,20 @@ function Installer({ onInstalled }: { onInstalled: () => void }) {
   }
 
   return (
-    <Panel title="Install by URL">
+    <Panel title={tab === 'url' ? 'Install by URL' : 'Connect Personal Server (Jellyfin)'}>
+      <Segmented
+        label="Add extension method"
+        value={tab}
+        onChange={setTab}
+        options={[
+          ['url', 'Extension URL'],
+          ['jellyfin', 'Jellyfin server'],
+        ]}
+      />
+      {tab === 'jellyfin' ? (
+        <JellyfinConnector onInstalled={onInstalled} />
+      ) : (
+        <>
       <p className="text-xs leading-relaxed text-muted">
         Paste a Stremio add-on <code className="text-pearl">manifest.json</code> link, a <code className="text-pearl">stremio://</code> link or a Nimbus
         provider URL. You'll see what it can do before anything is installed.
@@ -230,6 +460,8 @@ function Installer({ onInstalled }: { onInstalled: () => void }) {
             </button>
           </div>
         </div>
+      )}
+        </>
       )}
     </Panel>
   )

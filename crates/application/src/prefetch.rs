@@ -399,6 +399,7 @@ mod tests {
             directors: vec![],
             videos,
             provider_id: "p".into(),
+            alternate_ids: vec![],
         };
         let urls = select_details_artwork(&d, Some("ep3"));
         assert_eq!(
@@ -448,6 +449,7 @@ mod tests {
                 directors: vec![],
                 videos: vec![],
                 provider_id: self.manifest.id.clone(),
+                alternate_ids: vec![],
             }))
         }
         async fn get_streams(&self, _: &PlayableRef) -> Result<Vec<StreamDescriptor>, ProviderError> {

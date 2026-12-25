@@ -1,8 +1,28 @@
-use crate::{AppCore, AppError, AppEvent, AppResult, ErrorCode, Installed, ProviderInfo, ProviderPreview, ProviderTrust};
+use crate::{
+    AppCore, AppError, AppEvent, AppResult, ErrorCode, Installed, JellyfinCredentials, ProviderInfo, ProviderPreview, ProviderTrust,
+};
 use nimbus_custom_provider::CustomProvider;
+use nimbus_jellyfin_adapter::{JellyfinAuth, JellyfinProvider, authenticate_by_name, authenticate_with_api_key};
 use nimbus_provider_api::{MediaProvider, ProviderError, ProviderManifest, ProviderProtocol};
 use nimbus_stremio::StremioProvider;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+
+/// OS credential-store key holding a provider's API token (never written to SQLite, logs, or sync).
+pub fn provider_secret_key(provider_id: &str) -> String {
+    format!("provider.secret.{provider_id}")
+}
+
+/// Local-only non-secret Jellyfin metadata (currently `user_id`) stored in `user_preferences` with `sync = false`.
+fn jellyfin_meta_key(provider_id: &str) -> String {
+    format!("jellyfin.meta.{provider_id}")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JellyfinMeta {
+    user_id: String,
+}
 
 /// Normalize what the user pasted: trim, accept `stremio://` install links,
 /// default to https.
@@ -43,15 +63,21 @@ fn trust_of(manifest_url: &str, policy: &nimbus_security::NetworkPolicy) -> Prov
 }
 
 fn protocol_name(p: ProviderProtocol) -> &'static str {
-    match p {
-        ProviderProtocol::Stremio => "stremio",
-        ProviderProtocol::NimbusV1 => "nimbusV1",
+    p.as_str()
+}
+
+fn trust_for(protocol: ProviderProtocol, manifest_url: &str, policy: &nimbus_security::NetworkPolicy) -> ProviderTrust {
+    if protocol == ProviderProtocol::Jellyfin {
+        ProviderTrust::Personal
+    } else {
+        trust_of(manifest_url, policy)
     }
 }
 
 impl AppCore {
     pub(crate) fn reload_providers(&self) -> AppResult<()> {
         let rows = self.store.lock().providers()?;
+        let secrets = self.sync_platform_secrets();
         let mut list = Vec::new();
         for r in rows {
             let manifest: ProviderManifest = match serde_json::from_str(&r.manifest_json) {
@@ -67,6 +93,39 @@ impl AppCore {
                 }
                 ProviderProtocol::NimbusV1 => {
                     CustomProvider::from_cached(self.http.clone(), &r.manifest_url, manifest).map(|p| Arc::new(p) as _)
+                }
+                ProviderProtocol::Jellyfin => {
+                    let Some(ref store) = secrets else {
+                        tracing::debug!(provider = %r.provider_id, "deferring Jellyfin provider load until SecretStore is configured");
+                        continue;
+                    };
+                    let key = provider_secret_key(&r.provider_id);
+                    let token = match store.get(&key) {
+                        Ok(Some(t)) if !t.trim().is_empty() => t,
+                        Ok(_) => {
+                            tracing::warn!(provider = %r.provider_id, "missing Jellyfin token in SecretStore; reconnect required");
+                            continue;
+                        }
+                        Err(e) => {
+                            tracing::warn!(provider = %r.provider_id, "could not read Jellyfin token from SecretStore: {e}");
+                            continue;
+                        }
+                    };
+                    let meta_key = jellyfin_meta_key(&r.provider_id);
+                    let user_id = self
+                        .store
+                        .lock()
+                        .get_pref::<JellyfinMeta>(&meta_key)
+                        .ok()
+                        .flatten()
+                        .map(|m| m.user_id)
+                        .unwrap_or_default();
+                    if user_id.trim().is_empty() {
+                        tracing::warn!(provider = %r.provider_id, "missing Jellyfin user id; reconnect required");
+                        continue;
+                    }
+                    JellyfinProvider::from_cached(self.http.clone(), &r.manifest_url, token, user_id, manifest)
+                        .map(|p| Arc::new(p) as _)
                 }
             };
             let provider =
@@ -85,20 +144,24 @@ impl AppCore {
         Ok(())
     }
 
-    fn trust(&self, manifest_url: &str) -> ProviderTrust {
-        trust_of(manifest_url, &self.policy.read().unwrap_or_else(|e| e.into_inner()))
+    pub(crate) fn trust_for_provider(&self, protocol: ProviderProtocol, manifest_url: &str) -> ProviderTrust {
+        trust_for(protocol, manifest_url, &self.policy.read().unwrap_or_else(|e| e.into_inner()))
     }
 
     pub fn list_providers(&self) -> Vec<ProviderInfo> {
         self.providers
             .read()
             .iter()
-            .map(|i| ProviderInfo {
-                manifest: i.provider.manifest().clone(),
-                manifest_url: i.manifest_url.clone(),
-                trust: self.trust(&i.manifest_url),
-                enabled: i.enabled,
-                health: self.requests.health(i.provider.provider_id()),
+            .map(|i| {
+                let m = i.provider.manifest().clone();
+                let trust = self.trust_for_provider(m.protocol, &i.manifest_url);
+                ProviderInfo {
+                    manifest: m,
+                    manifest_url: i.manifest_url.clone(),
+                    trust,
+                    enabled: i.enabled,
+                    health: self.requests.health(i.provider.provider_id()),
+                }
             })
             .collect()
     }
@@ -148,13 +211,71 @@ impl AppCore {
         let (p, manifest_url) = self.load_provider(url).await?;
         let id = p.provider_id().to_owned();
         let already_installed = self.providers.read().iter().any(|i| i.provider.provider_id() == id);
-        let trust = self.trust(&manifest_url);
+        let trust = self.trust_for_provider(p.manifest().protocol, &manifest_url);
         Ok(ProviderPreview { manifest: p.manifest().clone(), manifest_url, trust, already_installed })
     }
 
     pub async fn install_provider(&self, url: &str) -> AppResult<ProviderInfo> {
         let (p, manifest_url) = self.load_provider(url).await?;
         self.save_provider(&p, manifest_url, true).await
+    }
+
+    async fn authenticate_jellyfin(&self, creds: &JellyfinCredentials) -> AppResult<JellyfinAuth> {
+        let api_key = creds.api_key.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let username = creds.username.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        if let Some(key) = api_key {
+            Ok(authenticate_with_api_key(&self.http, &creds.server_url, key).await?)
+        } else if let Some(user) = username {
+            Ok(authenticate_by_name(&self.http, &creds.server_url, user, creds.password.as_deref().unwrap_or("")).await?)
+        } else {
+            Err(AppError::invalid("Provide either an API key or a username and password"))
+        }
+    }
+
+    /// Test connectivity and credentials against a Jellyfin server without persisting the token or provider.
+    pub async fn provider_test_jellyfin(&self, creds: JellyfinCredentials) -> AppResult<ProviderPreview> {
+        let auth = self.authenticate_jellyfin(&creds).await?;
+        let base_url = auth.base_url.to_string();
+        let p = JellyfinProvider::connect(self.http.clone(), auth).await?;
+        let id = p.provider_id().to_owned();
+        let already_installed = self.providers.read().iter().any(|i| i.provider.provider_id() == id);
+        Ok(ProviderPreview {
+            manifest: p.manifest().clone(),
+            manifest_url: base_url,
+            trust: ProviderTrust::Personal,
+            already_installed,
+        })
+    }
+
+    /// Authenticate against a Jellyfin server, store its API token exclusively in the OS `SecretStore`
+    /// (`provider.secret.<provider_id>`), and persist only the clean base URL and library manifest locally.
+    pub async fn provider_add_jellyfin(&self, creds: JellyfinCredentials) -> AppResult<ProviderInfo> {
+        let secrets = self
+            .sync_platform_secrets()
+            .ok_or_else(|| AppError::invalid("Secure credential storage isn't available in this build"))?;
+        let auth = self.authenticate_jellyfin(&creds).await?;
+        let token = auth.access_token.clone();
+        let user_id = auth.user_id.clone();
+        let base_url = auth.base_url.to_string();
+        let p = JellyfinProvider::connect(self.http.clone(), auth).await?;
+        let provider_id = p.provider_id().to_owned();
+        let secret_key = provider_secret_key(&provider_id);
+        let meta_key = jellyfin_meta_key(&provider_id);
+
+        // Save token exclusively in OS credential store (off async worker).
+        let s = secrets.clone();
+        let sk = secret_key.clone();
+        let tok = token;
+        tokio::task::spawn_blocking(move || s.set(&sk, &tok))
+            .await
+            .map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))?
+            .map_err(|e| AppError::new(ErrorCode::Storage, format!("couldn't save Jellyfin token in credential store: {e}")))?;
+
+        // Save non-secret user_id locally only (never synced).
+        self.db(move |st| st.set_pref(&meta_key, &JellyfinMeta { user_id }, false)).await?;
+
+        let arc: Arc<dyn MediaProvider> = Arc::new(p);
+        self.save_provider(&arc, base_url, true).await
     }
 
     /// Write a loaded add-on to the database and make it live. `default_enabled` is what the result says if the add-on
@@ -169,7 +290,7 @@ impl AppCore {
         self.push_vault_if_enabled().await;
         let enabled = self.list_providers().iter().find(|i| i.manifest.id == m.id).map(|i| i.enabled).unwrap_or(default_enabled);
         let health = self.requests.health(&m.id);
-        let trust = self.trust(&manifest_url);
+        let trust = self.trust_for_provider(m.protocol, &manifest_url);
         Ok(ProviderInfo { manifest: m, manifest_url, trust, enabled, health })
     }
 
@@ -182,7 +303,29 @@ impl AppCore {
             .ok_or_else(|| AppError::not_found("That add-on isn't installed"))?;
         // Re-fetching the manifest doubles as a health check, so it is timed like any other request.
         let started = std::time::Instant::now();
-        let loaded = self.load_provider(&existing.manifest_url).await;
+        let loaded = if existing.manifest.protocol == ProviderProtocol::Jellyfin {
+            let Some(secrets) = self.sync_platform_secrets() else {
+                return Err(AppError::invalid("Secure credential storage isn't available in this build"));
+            };
+            let sk = provider_secret_key(provider_id);
+            let token = tokio::task::spawn_blocking(move || secrets.get(&sk))
+                .await
+                .map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))?
+                .map_err(|e| AppError::new(ErrorCode::Storage, e))?
+                .ok_or_else(|| AppError::not_found("Jellyfin API token is missing; reconnect the server"))?;
+            match authenticate_with_api_key(&self.http, &existing.manifest_url, &token).await {
+                Ok(auth) => {
+                    let base_url = auth.base_url.to_string();
+                    let user_id = auth.user_id.clone();
+                    let meta_key = jellyfin_meta_key(provider_id);
+                    let _ = self.db(move |st| st.set_pref(&meta_key, &JellyfinMeta { user_id }, false)).await;
+                    JellyfinProvider::connect(self.http.clone(), auth).await.map(|p| (Arc::new(p) as Arc<dyn MediaProvider>, base_url)).map_err(AppError::from)
+                }
+                Err(e) => Err(AppError::from(e)),
+            }
+        } else {
+            self.load_provider(&existing.manifest_url).await
+        };
         self.requests.record(
             provider_id,
             "manifest",
@@ -200,7 +343,16 @@ impl AppCore {
 
     pub async fn remove_provider(&self, provider_id: &str) -> AppResult<()> {
         let id = provider_id.to_owned();
-        self.db(move |s| s.remove_provider(&id)).await?;
+        let meta_key = jellyfin_meta_key(provider_id);
+        self.db(move |s| {
+            let _ = s.delete_pref(&meta_key);
+            s.remove_provider(&id)
+        })
+        .await?;
+        if let Some(secrets) = self.sync_platform_secrets() {
+            let sk = provider_secret_key(provider_id);
+            let _ = tokio::task::spawn_blocking(move || secrets.delete(&sk)).await;
+        }
         self.requests.clear_provider(provider_id);
         self.reload_providers()?;
         self.emit(AppEvent::ProvidersChanged);
@@ -261,5 +413,118 @@ mod tests {
         );
         assert_eq!(normalize_input("http://127.0.0.1:7878/stremio/manifest.json").unwrap(), "http://127.0.0.1:7878/stremio/manifest.json");
         assert!(normalize_input("  ").is_err());
+    }
+
+    #[tokio::test]
+    async fn jellyfin_token_lives_exclusively_in_secret_store_and_is_purged_on_remove() {
+        use crate::SecretStore;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { break };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first = req.lines().next().unwrap_or("");
+                    let body = if first.starts_with("GET /System/Info ") {
+                        r#"{"Id":"srv-iso","ServerName":"MyJelly","Version":"10.9.11"}"#
+                    } else if first.starts_with("GET /Users/Me ") {
+                        r#"{"Id":"u1","Name":"Alice"}"#
+                    } else if first.starts_with("GET /Users/u1/Views ") {
+                        r#"{"Items":[{"Id":"mov","Name":"Movies","CollectionType":"movies"}],"TotalRecordCount":1}"#
+                    } else if first.contains("AnyProviderIdEquals=") && first.contains("Imdb.tt0133093") {
+                        r#"{"Items":[{"Id":"jf-m1","Name":"The Matrix","Type":"Movie","ProviderIds":{"Imdb":"tt0133093","Tmdb":"603"},"MediaSources":[{"Id":"ms1","Container":"mkv","Size":10737418240,"MediaStreams":[{"Index":0,"Type":"Video","Codec":"hevc","Width":1920,"Height":1080}]}]}],"TotalRecordCount":1}"#
+                    } else {
+                        let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                        return;
+                    };
+                    let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let secrets = Arc::new(crate::MemorySecrets::default());
+        let core = crate::profiles::tests::core().await;
+        core.configure_sync(crate::SyncPlatform {
+            device_name: "Test".into(),
+            platform: "test".into(),
+            secrets: secrets.clone(),
+        })
+        .await
+        .unwrap();
+
+        let url = format!("http://{addr}");
+        let secret_token = "super-secret-jellyfin-api-token-99999";
+
+        // Unapproved LAN server fails with LocalNeedsApproval.
+        let err = core
+            .provider_add_jellyfin(JellyfinCredentials {
+                server_url: url.clone(),
+                api_key: Some(secret_token.into()),
+                username: None,
+                password: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::LocalNeedsApproval);
+
+        // Approve the host and connect.
+        core.approve_host(&addr.to_string()).await.unwrap();
+        let info = core
+            .provider_add_jellyfin(JellyfinCredentials {
+                server_url: url.clone(),
+                api_key: Some(secret_token.into()),
+                username: None,
+                password: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(info.trust, ProviderTrust::Personal);
+        assert_eq!(info.manifest.protocol, ProviderProtocol::Jellyfin);
+        assert!(!info.manifest_url.contains(secret_token));
+
+        // Token MUST exist ONLY in SecretStore under `provider.secret.<provider_id>`.
+        let sk = provider_secret_key(&info.manifest.id);
+        assert_eq!(secrets.get(&sk).unwrap().as_deref(), Some(secret_token));
+
+        // Token MUST NOT appear in SQLite provider_installs, user_preferences, or sync_outbox.
+        let rows = core.db(|s| s.providers()).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].manifest_url.contains(secret_token));
+        assert!(!rows[0].manifest_json.contains(secret_token));
+        let outbox = core.db(|s| s.pending_outbox(50)).await.unwrap();
+        for op in outbox {
+            assert!(!op.payload.to_string().contains(secret_token), "token leaked into outbox: {:?}", op.payload);
+        }
+
+        // Cross-ID stream lookup by IMDb ID finds Jellyfin stream and boosts it (+30).
+        let view = core
+            .streams(nimbus_domain::PlayableRef {
+                media_type: nimbus_domain::MediaType::Movie,
+                id: nimbus_domain::MediaId::imdb("tt0133093").unwrap(),
+                video_id: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(view.streams.len(), 1);
+        assert_eq!(view.streams[0].stream.provider_id, info.manifest.id);
+        assert!(
+            view.streams[0].reasons.iter().any(|r| r.contains("personal media server (direct play)")),
+            "{:?}",
+            view.streams[0].reasons
+        );
+
+        // Removing the provider purges the token from SecretStore.
+        core.remove_provider(&info.manifest.id).await.unwrap();
+        assert_eq!(secrets.get(&sk).unwrap(), None);
     }
 }

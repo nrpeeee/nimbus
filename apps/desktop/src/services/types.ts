@@ -72,7 +72,7 @@ export interface ProviderManifest {
   name: string
   description?: string | null
   logo?: string | null
-  protocol: 'stremio' | 'nimbusV1'
+  protocol: 'stremio' | 'nimbusV1' | 'jellyfin'
   types: MediaType[]
   resources: { resource: ResourceName; types: MediaType[]; idPrefixes?: string[] | null }[]
   catalogs: CatalogDef[]
@@ -96,8 +96,15 @@ export interface BackupEntry {
   enabled: boolean
 }
 
-/** How an add-on is reached: on this network, over HTTPS, or over plain HTTP. */
-export type ProviderTrust = 'local' | 'encrypted' | 'unencrypted'
+/** How an add-on is reached: personal server, on this network, over HTTPS, or over plain HTTP. */
+export type ProviderTrust = 'personal' | 'local' | 'encrypted' | 'unencrypted'
+
+export interface JellyfinCredentials {
+  serverUrl: string
+  apiKey?: string | null
+  username?: string | null
+  password?: string | null
+}
 
 export interface ProviderInfo {
   manifest: ProviderManifest

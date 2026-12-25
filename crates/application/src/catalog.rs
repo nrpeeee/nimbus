@@ -94,10 +94,16 @@ impl AppCore {
         if let Ok(Some(hit)) = self.db(move |s| s.cache_get(&k)).await
             && let Ok(page) = serde_json::from_str::<CatalogPage>(&hit)
         {
+            for item in &page.items {
+                self.record_alternate_ids(&item.id, &item.alternate_ids);
+            }
             return (Ok(page), false);
         }
         match timed(p.get_catalog(&req)).await {
             Ok(page) => {
+                for item in &page.items {
+                    self.record_alternate_ids(&item.id, &item.alternate_ids);
+                }
                 let json = serde_json::to_string(&page).expect("serializes");
                 let k = key.clone();
                 let _ = self.db(move |s| s.cache_put(&k, &json, ChronoDuration::minutes(CATALOG_TTL_MIN))).await;
@@ -329,6 +335,11 @@ impl AppCore {
         }
         let mut groups = join_all(jobs).await;
         crate::search_dedup::dedup_search_groups(&mut groups);
+        for g in &groups {
+            for item in &g.items {
+                self.record_alternate_ids(&item.id, &item.alternate_ids);
+            }
+        }
         Ok(groups)
     }
 
@@ -372,6 +383,7 @@ impl AppCore {
                 }
             }
         };
+        self.record_alternate_ids(&details.id, &details.alternate_ids);
         self.details.lock().insert(details.id.clone(), details.clone());
         let id2 = details.id.clone();
         let (favorite, progress) = self.pdb(move |s| Ok((s.is_favorite(&id2)?, s.progress_for_media(&id2)?))).await?;
@@ -483,6 +495,7 @@ fn summary_to_details(s: MediaSummary) -> MediaDetails {
         directors: vec![],
         videos: vec![],
         provider_id: s.provider_id,
+        alternate_ids: s.alternate_ids,
     }
 }
 

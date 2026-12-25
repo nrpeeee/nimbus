@@ -23,6 +23,8 @@ pub struct AppStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ProviderTrust {
+    /// A personal media server owned by the user (e.g., Jellyfin).
+    Personal,
     /// On this device or the home network, at an address the user approved.
     Local,
     /// Over HTTPS.
@@ -49,6 +51,16 @@ pub struct ProviderPreview {
     pub manifest_url: String,
     pub trust: ProviderTrust,
     pub already_installed: bool,
+}
+
+/// Request payload for testing or adding a personal Jellyfin server.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JellyfinCredentials {
+    pub server_url: String,
+    pub api_key: Option<String>,
+    pub username: Option<String>,
+    pub password: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

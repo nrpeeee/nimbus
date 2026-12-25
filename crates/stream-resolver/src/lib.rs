@@ -50,6 +50,13 @@ pub enum SourceKind {
 /// Space kept free on the device when streaming a torrent (matches `nimbus-torrent`'s 1 GiB reserve).
 pub const TORRENT_DISK_RESERVE_BYTES: u64 = 1 << 30;
 
+/// Default ranking boost applied to streams served from a personal or local-network media server.
+pub const DEFAULT_PERSONAL_SERVER_BOOST: i32 = 30;
+
+fn default_personal_server_boost() -> i32 {
+    DEFAULT_PERSONAL_SERVER_BOOST
+}
+
 /// Whether an HTTP stream is already cached by a provider/debrid service for instant playback,
 /// or is a placeholder that triggers a remote download first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +186,12 @@ pub struct RankingPreferences {
     /// Hardware audio sink capabilities reported by the platform shell. Used when `audio_format` is `Any`.
     #[serde(default)]
     pub audio_capabilities: Option<AudioChainCapabilities>,
+    /// Provider IDs belonging to personal or local-network media servers (`ProviderTrust::Personal` / `Local`).
+    #[serde(default)]
+    pub personal_provider_ids: Vec<String>,
+    /// Score boost given to streams from `personal_provider_ids` (defaults to `+30`).
+    #[serde(default = "default_personal_server_boost")]
+    pub personal_server_boost: i32,
 }
 
 /// Average bitrate in Mbit/s of a file of `size_bytes` that plays for `runtime_minutes`.
@@ -202,6 +215,8 @@ impl Default for RankingPreferences {
             avoid_codecs: Vec::new(),
             free_disk_bytes: None,
             audio_capabilities: None,
+            personal_provider_ids: Vec::new(),
+            personal_server_boost: DEFAULT_PERSONAL_SERVER_BOOST,
         }
     }
 }
@@ -787,6 +802,10 @@ pub fn rank_streams(streams: Vec<StreamDescriptor>, prefs: &RankingPreferences) 
                 reasons.push(format!("Needs about {needed:.0} Mbit/s, close to the roughly {mbps:.0} downloads have recently run at"));
             }
         }
+        if prefs.personal_server_boost != 0 && prefs.personal_provider_ids.iter().any(|id| id == &s.provider_id) {
+            score += prefs.personal_server_boost;
+            reasons.push("On your personal media server (direct play)".into());
+        }
         if s.expires {
             reasons.push("Link expires; it is fetched fresh each time and never saved".into());
         }
@@ -1207,5 +1226,31 @@ mod tests {
         assert!(!r[1].playable);
         let reason = r[1].unsupported_reason.as_deref().unwrap();
         assert!(reason.contains("12.0 GB") && reason.contains("4.0 GB"), "{reason}");
+    }
+
+    #[test]
+    fn personal_server_streams_receive_configurable_boost_and_reason() {
+        let remote = s("remote", "https://cdn.example/1", "Remote\n1080p", "Movie.1080p.WEB-DL.x264 4.0 GB");
+        let local = s("jellyfin.srv1", "http://192.168.1.50:8096/Videos/1/stream?static=true", "HomeNAS\n1080p", "Direct Play · MKV · 1080p");
+
+        let prefs = RankingPreferences {
+            personal_provider_ids: vec!["jellyfin.srv1".into()],
+            ..Default::default()
+        };
+        assert_eq!(prefs.personal_server_boost, DEFAULT_PERSONAL_SERVER_BOOST);
+        let r = rank_streams(vec![remote.clone(), local.clone()], &prefs);
+        assert_eq!(r[0].stream.provider_id, "jellyfin.srv1");
+        assert!(r[0].reasons.iter().any(|x| x.contains("personal media server (direct play)")), "{:?}", r[0].reasons);
+        assert_eq!(r[0].score, r[1].score + DEFAULT_PERSONAL_SERVER_BOOST - 3); // remote has WEB +3
+
+        // Custom boost (or 0 to disable) is respected.
+        let custom = RankingPreferences {
+            personal_provider_ids: vec!["jellyfin.srv1".into()],
+            personal_server_boost: 0,
+            ..Default::default()
+        };
+        let r_disabled = rank_streams(vec![remote, local], &custom);
+        assert_eq!(r_disabled[0].stream.provider_id, "remote");
+        assert!(r_disabled[1].reasons.iter().all(|x| !x.contains("personal media server")));
     }
 }

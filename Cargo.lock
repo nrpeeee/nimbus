@@ -4052,6 +4052,7 @@ dependencies = [
  "mdns-sd",
  "nimbus-custom-provider",
  "nimbus-domain",
+ "nimbus-jellyfin-adapter",
  "nimbus-local-store",
  "nimbus-playback",
  "nimbus-provider-api",
@@ -4181,6 +4182,21 @@ dependencies = [
  "tokio",
  "tracing",
  "uniffi",
+]
+
+[[package]]
+name = "nimbus-jellyfin-adapter"
+version = "0.4.7"
+dependencies = [
+ "async-trait",
+ "nimbus-domain",
+ "nimbus-provider-api",
+ "nimbus-security",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]

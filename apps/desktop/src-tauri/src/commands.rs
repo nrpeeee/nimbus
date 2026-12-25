@@ -218,6 +218,16 @@ pub async fn provider_install(core: Core<'_>, url: String) -> R<ProviderInfo> {
 }
 
 #[tauri::command]
+pub async fn provider_test_jellyfin(core: Core<'_>, credentials: JellyfinCredentials) -> R<ProviderPreview> {
+    core.provider_test_jellyfin(credentials).await
+}
+
+#[tauri::command]
+pub async fn provider_add_jellyfin(core: Core<'_>, credentials: JellyfinCredentials) -> R<ProviderInfo> {
+    core.provider_add_jellyfin(credentials).await
+}
+
+#[tauri::command]
 pub async fn provider_remove(core: Core<'_>, id: String) -> R<()> {
     core.remove_provider(&id).await
 }

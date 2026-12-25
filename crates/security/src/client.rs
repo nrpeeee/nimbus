@@ -106,7 +106,18 @@ impl SafeHttpClient {
 
     /// GET a URL and return at most `max_bytes` of body.
     pub async fn fetch(&self, raw: &str, max_bytes: usize) -> Result<FetchedBytes, SecurityError> {
-        let (final_url, resp, _) = self.send_following(raw, HeaderMap::new(), None).await?;
+        self.fetch_with_headers(raw, &[], max_bytes).await
+    }
+
+    /// GET a URL with validated headers and return at most `max_bytes` of body.
+    pub async fn fetch_with_headers(
+        &self,
+        raw: &str,
+        headers: &[(String, String)],
+        max_bytes: usize,
+    ) -> Result<FetchedBytes, SecurityError> {
+        let map = build_headers(headers)?;
+        let (final_url, resp, _) = self.send_following(raw, map, None).await?;
         let content_type = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_owned);
         let bytes = read_limited(resp, max_bytes, &final_url).await?;
         Ok(FetchedBytes { final_url, content_type, bytes })
@@ -140,9 +151,48 @@ impl SafeHttpClient {
     }
 
     pub async fn get_json<T: DeserializeOwned>(&self, raw: &str, max_bytes: usize) -> Result<(Url, T), SecurityError> {
-        let f = self.fetch(raw, max_bytes).await?;
+        self.get_json_with_headers(raw, &[], max_bytes).await
+    }
+
+    pub async fn get_json_with_headers<T: DeserializeOwned>(
+        &self,
+        raw: &str,
+        headers: &[(String, String)],
+        max_bytes: usize,
+    ) -> Result<(Url, T), SecurityError> {
+        let f = self.fetch_with_headers(raw, headers, max_bytes).await?;
         let v = serde_json::from_slice(&f.bytes).map_err(|e| SecurityError::Decode(e.to_string()))?;
         Ok((f.final_url, v))
+    }
+
+    /// POST JSON to a URL validated by the [`NetworkPolicy`] (no automatic redirects, so credentials in the body or
+    /// headers are never bounced elsewhere) and decode a size-capped JSON response.
+    pub async fn post_json<B: serde::Serialize, T: DeserializeOwned>(
+        &self,
+        raw: &str,
+        headers: &[(String, String)],
+        body: &B,
+        max_bytes: usize,
+    ) -> Result<(Url, T), SecurityError> {
+        let policy = self.snapshot();
+        let url = policy.check_url(raw)?;
+        let map = build_headers(headers)?;
+        tracing::debug!(url = %redact_url(url.as_str()), "POST");
+        let resp = self
+            .inner
+            .post(url.clone())
+            .headers(map)
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| map_reqwest(e, &url))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(SecurityError::HttpStatus { status: status.as_u16(), url: redact_url(url.as_str()) });
+        }
+        let bytes = read_limited(resp, max_bytes, &url).await?;
+        let v = serde_json::from_slice(&bytes).map_err(|e| SecurityError::Decode(e.to_string()))?;
+        Ok((url, v))
     }
 
     /// Follow a playback URL's redirects (validating each hop) without
@@ -294,6 +344,17 @@ impl SafeHttpClient {
         }
         Err(SecurityError::TooManyRedirects)
     }
+}
+
+fn build_headers(headers: &[(String, String)]) -> Result<HeaderMap, SecurityError> {
+    let mut map = HeaderMap::new();
+    for (k, v) in headers {
+        let (name, value) = crate::validate_header(k, v)?;
+        let hname = HeaderName::from_bytes(name.as_bytes()).map_err(|_| SecurityError::InvalidHeader(k.clone()))?;
+        let hvalue = HeaderValue::from_str(&value).map_err(|_| SecurityError::InvalidHeader(k.clone()))?;
+        map.insert(hname, hvalue);
+    }
+    Ok(map)
 }
 
 async fn read_limited(resp: reqwest::Response, max: usize, url: &Url) -> Result<Vec<u8>, SecurityError> {

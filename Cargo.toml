@@ -6,6 +6,7 @@ members = [
     "crates/security",
     "crates/stremio-adapter",
     "crates/custom-provider",
+    "crates/jellyfin-adapter",
     "crates/stream-resolver",
     "crates/playback-contract",
     "crates/playback-mpv",
@@ -33,6 +34,7 @@ nimbus-provider-api = { path = "crates/provider-api" }
 nimbus-security = { path = "crates/security" }
 nimbus-stremio = { path = "crates/stremio-adapter" }
 nimbus-custom-provider = { path = "crates/custom-provider" }
+nimbus-jellyfin-adapter = { path = "crates/jellyfin-adapter" }
 nimbus-stream-resolver = { path = "crates/stream-resolver" }
 nimbus-playback = { path = "crates/playback-contract" }
 nimbus-playback-mpv = { path = "crates/playback-mpv" }
