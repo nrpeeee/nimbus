@@ -40,7 +40,7 @@ sudo packaging/nimbus-os/build-iso.sh
 
 ```bash
 sudo packaging/nimbus-os/build-iso.sh \
-  --deb target/x86_64-unknown-linux-gnu/release/bundle/deb/Nimbus_0.4.5_amd64.deb
+  --deb target/x86_64-unknown-linux-gnu/release/bundle/deb/Nimbus_0.4.6_amd64.deb
 ```
 
 When complete, the bootable hybrid ISO (BIOS + UEFI) and its SHA-256 checksum are written to:
@@ -57,6 +57,16 @@ To verify scripts, package lists, overlay files, and staging configuration witho
 ```bash
 packaging/nimbus-os/build-iso.sh --dry-run
 ```
+
+### Testing in QEMU
+
+You can boot and test the live ISO (or an installed virtual disk) in QEMU before flashing a USB drive:
+
+```bash
+qemu-system-x86_64 -m 4096 -smp 4 -cdrom dist/nimbus-os/Nimbus-OS-0.4.6-amd64.iso -device virtio-vga -display gtk
+```
+
+Booting after installing to disk with `install-nimbus-os` works out of the box (both UEFI and Legacy BIOS).
 
 ---
 
@@ -90,7 +100,7 @@ You'll need a **4 GB or larger** USB flash drive (all data on the USB stick will
 4. At the Nimbus OS boot screen:
    - Choose **Start Nimbus OS (Live)** to test Wi-Fi, sound, and hardware video decoding without touching the internal drive, **or**
    - Choose **Install Nimbus OS to Internal Disk** to launch the interactive installer immediately.
-     *(You can also launch the installer anytime from the Live session by pressing `Ctrl+Alt+F2`, logging in as `nimbus` with no password, and running `sudo install-nimbus-os`.)*
+     *(You can also launch the installer anytime from the Live session by pressing `Ctrl+Alt+F2`, logging in as `nimbus` with password `nimbus`, and running `sudo install-nimbus-os`.)*
 5. Follow the on-screen prompts in `install-nimbus-os`:
    - It automatically hides the Live USB drive and lists only internal SSDs/HDDs.
    - Enter the number of the target internal drive.
@@ -125,7 +135,7 @@ Once Nimbus OS boots up, configure the box right inside Nimbus:
 ## 5. Automatic Updates & Maintenance
 
 - **Daily silent updates:** Installed systems enable `nimbus-os-update.timer`, which runs once per day around 04:00 (with randomized jitter and `Persistent=true` so machines that were turned off overnight catch up cleanly).
-- It applies Debian security updates (`unattended-upgrades`) and checks GitHub Releases for newer `Nimbus_*_amd64.deb` packages.
+- It applies Debian security updates (`unattended-upgrades`) and checks GitHub Releases for newer `Nimbus_*_amd64.deb` packages, verifying each `.deb` against its `.deb.sig` minisign release signature before installing.
 - You can also trigger an update manually from a recovery TTY (`Ctrl+Alt+F2`) with:
 
 ```bash
@@ -134,6 +144,6 @@ sudo /usr/local/sbin/nimbus-os-update
 
 ## Troubleshooting
 
-- **Recovery terminal:** Press `Ctrl+Alt+F2` to switch to a text console (login `nimbus`, no password), and `Ctrl+Alt+F1` to return to Nimbus.
+- **Recovery terminal:** Press `Ctrl+Alt+F2` to switch to a text console (login `nimbus`, password `nimbus`), and `Ctrl+Alt+F1` to return to Nimbus. Passwordless autologin is restricted to TTY1 only.
 - **Session log:** Kiosk launch and restart logs are stored in `/home/nimbus/.local/share/nimbus/kiosk-session.log`.
 - **Testing Appliance Mode on a normal desktop:** Run Nimbus with `NIMBUS_KIOSK=1`, or toggle **Settings → General → Appliance mode (Kiosk)** to preview the status badge and System settings tab without rebooting into Nimbus OS.

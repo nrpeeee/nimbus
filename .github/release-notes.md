@@ -1,10 +1,9 @@
 This is an early release. Windows is the most tested platform. The Linux packages are built and smoke-tested automatically in CI and used by a tester. The ARM64 builds (Windows, Linux, and unsigned macOS Apple Silicon `.dmg`) are experimental: nobody has run them yet, so reports are welcome. The Android app and x64 Flatpak are built and attached automatically by CI; expect rough edges and please report them.
 
-### What's new in 0.4.5 (December 24, 2026)
+### What's new in 0.4.6 (December 24, 2026)
 
-- **macOS Apple Silicon (`.dmg`):** automated unsigned `aarch64.dmg` builds with self-contained `libmpv.2.dylib` attached directly to releases.
-- **Nimbus OS & Kiosk / Appliance Mode (`NIMBUS_KIOSK=1`):** an instant, zero-bloat way to turn any spare 64-bit laptop, mini-PC, or HTPC into a dedicated living-room streaming box (similar to LibreELEC/Kodi or SteamOS) — booting straight into Nimbus fullscreen with zero desktop overhead, full hardware video decoding, built-in Wi-Fi (`nmcli`), Bluetooth (`bluetoothctl`), display brightness, audio, and power controls, an optional Settings PIN lock, and a reproducible Debian 12 bootable `.iso` builder (`packaging/nimbus-os/`) with an internal disk installer (see [docs/NIMBUS-OS.md](https://github.com/nrpeeee/nimbus/blob/main/docs/NIMBUS-OS.md)).
-- **CI stability:** cached Robolectric Maven dependencies and pinned `macos-15` runners.
+- **In-app updater (`latest.json`) fix:** fixed Tauri updater manifest generation and added CI verification so `latest.json` always includes signed `windows-x86_64` and `linux-x86_64` update entries.
+- **Nimbus OS boot, installer, and updater hardening:** fixed Debian 12 TTY1 autologin and `live-config` override ordering, hardened WebKitGTK + `cage` software rendering fallback (`WEBKIT_DISABLE_COMPOSITING_MODE=1`) for QEMU and legacy GPUs, verified live boot and disk-installed boot in QEMU, hardened `build-iso.sh` version resolution and cleanup, and added minisign signature verification (`.deb.sig`) for `nimbus-os-update` (see [docs/NIMBUS-OS.md](https://github.com/nrpeeee/nimbus/blob/main/docs/NIMBUS-OS.md)).
 
 The full list is in [CHANGELOG.md](https://github.com/nrpeeee/nimbus/blob/main/CHANGELOG.md).
 

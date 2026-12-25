@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reproducible Debian 12 (bookworm) live-build ISO builder for Nimbus OS (x86_64).
+# Debian 12 (bookworm) live-build ISO builder for Nimbus OS (x86_64).
 # Produces: Nimbus-OS-<version>-amd64.iso (hybrid BIOS + UEFI bootable live/installable image).
 #
 # Usage:
@@ -134,6 +134,7 @@ validate_source_tree() {
         plymouth
         cage
         libmpv2
+        minisign
     )
     for pkg in "${required_pkgs[@]}"; do
         grep -qx "$pkg" "$pkg_list" || fail "Package list is missing required package: ${pkg}"
@@ -142,6 +143,7 @@ validate_source_tree() {
     # Verify required overlay files exist.
     local required_files=(
         "etc/default/zramswap"
+        "etc/nimbus-os/release-signing.pub"
         "etc/polkit-1/rules.d/50-nimbus-kiosk.rules"
         "etc/udev/rules.d/90-nimbus-backlight.rules"
         "etc/systemd/logind.conf.d/50-nimbus-os.conf"
@@ -173,7 +175,7 @@ fetch_release_deb() {
         api_url="https://api.github.com/repos/${REPO}/releases/tags/${RELEASE_TAG}"
     fi
 
-    log "Querying GitHub Releases (${api_url})..."
+    log "Querying GitHub Releases (${api_url})..." >&2
     local json
     json="$(curl -fsSL --retry 3 -H 'Accept: application/vnd.github+json' "$api_url")"
     local tag_name deb_url deb_name
@@ -184,11 +186,8 @@ fetch_release_deb() {
     [[ -n "$deb_url" ]] || fail "No amd64 .deb asset found in release ${tag_name:-$RELEASE_TAG} of ${REPO}"
 
     local out_file="${dest_dir}/${deb_name}"
-    log "Downloading ${deb_name}..."
+    log "Downloading ${deb_name}..." >&2
     curl -fsSL --retry 3 -o "$out_file" "$deb_url"
-    if [[ -z "$VERSION" && -n "$tag_name" ]]; then
-        VERSION="${tag_name#v}"
-    fi
     printf '%s\n' "$out_file"
 }
 
@@ -206,14 +205,45 @@ fi
 
 cleanup() {
     if [[ "$CREATED_TMP" == "1" && -d "$WORK_DIR" ]]; then
-        rm -rf "$WORK_DIR"
+        if command -v findmnt >/dev/null 2>&1; then
+            if findmnt -R -n -o TARGET "$WORK_DIR" >/dev/null 2>&1; then
+                printf 'WARNING: Refusing to delete %s because active mount(s) remain underneath it.\n' "$WORK_DIR" >&2
+                findmnt -R -n -o TARGET "$WORK_DIR" >&2 || true
+                return 0
+            fi
+        else
+            local real_work
+            real_work="$(readlink -f "$WORK_DIR" 2>/dev/null || printf '%s' "$WORK_DIR")"
+            if [[ -r /proc/mounts ]] && awk -v p="$real_work" '$2 == p || index($2, p "/") == 1 { found=1; exit } END { exit !found }' /proc/mounts; then
+                printf 'WARNING: Refusing to delete %s because active mount(s) remain underneath it.\n' "$WORK_DIR" >&2
+                return 0
+            fi
+        fi
+        rm -rf --one-file-system "$WORK_DIR"
     fi
 }
 trap cleanup EXIT
 
+if [[ "$DRY_RUN" != "1" && "${EUID:-$(id -u)}" -ne 0 ]]; then
+    fail "Building the ISO requires root (run with sudo, or pass --dry-run to validate config)."
+fi
+
+if [[ -z "$DEB_PATH" && "$DRY_RUN" == "0" ]]; then
+    mkdir -p "${WORK_DIR}/download"
+    DEB_PATH="$(fetch_release_deb "${WORK_DIR}/download")"
+fi
+
 if [[ -z "$VERSION" ]]; then
-    if [[ -n "$DEB_PATH" && -f "$DEB_PATH" ]] && command -v dpkg-deb >/dev/null 2>&1; then
-        VERSION="$(dpkg-deb -f "$DEB_PATH" Version 2>/dev/null || true)"
+    if [[ -n "$DEB_PATH" && -f "$DEB_PATH" ]]; then
+        if command -v dpkg-deb >/dev/null 2>&1; then
+            VERSION="$(dpkg-deb -f "$DEB_PATH" Version 2>/dev/null || true)"
+        fi
+        if [[ -z "$VERSION" ]]; then
+            deb_base="$(basename "$DEB_PATH")"
+            if [[ "$deb_base" =~ _([0-9][^_]*)_amd64\.deb$ ]]; then
+                VERSION="${BASH_REMATCH[1]}"
+            fi
+        fi
     fi
 fi
 if [[ -z "$VERSION" ]]; then
@@ -224,7 +254,10 @@ VERSION="${VERSION:-0.0.0}"
 ISO_NAME="Nimbus-OS-${VERSION}-amd64.iso"
 
 # Stage live-build config tree inside WORK_DIR.
+# Clear any stale staged .deb packages and earlier .iso outputs when reusing --work-dir.
 STAGE_CFG="${WORK_DIR}/config"
+rm -rf "${STAGE_CFG}/includes.chroot/tmp/nimbus-debs"
+rm -f "${WORK_DIR}"/*.iso
 mkdir -p \
     "${STAGE_CFG}/package-lists" \
     "${STAGE_CFG}/hooks/normal" \
@@ -386,22 +419,14 @@ if [[ "$DRY_RUN" == "1" ]]; then
     exit 0
 fi
 
-if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
-    fail "Building the ISO requires root (run with sudo, or pass --dry-run to validate config)."
-fi
-
 command -v lb >/dev/null 2>&1 || fail "Debian live-build ('lb') is required. Install with: sudo apt-get install live-build"
 
-if [[ -n "$DEB_PATH" ]]; then
-    [[ -f "$DEB_PATH" ]] || fail "Specified .deb not found: ${DEB_PATH}"
-    if command -v dpkg-deb >/dev/null 2>&1; then
-        dpkg-deb --info "$DEB_PATH" >/dev/null || fail "Invalid .deb package: ${DEB_PATH}"
-    fi
-    cp "$DEB_PATH" "${STAGE_CFG}/includes.chroot/tmp/nimbus-debs/"
-else
-    fetched="$(fetch_release_deb "${STAGE_CFG}/includes.chroot/tmp/nimbus-debs")"
-    log "Staged release package: $(basename "$fetched")"
+[[ -n "$DEB_PATH" && -f "$DEB_PATH" ]] || fail "Specified .deb not found: ${DEB_PATH:-<unset>}"
+if command -v dpkg-deb >/dev/null 2>&1; then
+    dpkg-deb --info "$DEB_PATH" >/dev/null || fail "Invalid .deb package: ${DEB_PATH}"
 fi
+cp "$DEB_PATH" "${STAGE_CFG}/includes.chroot/tmp/nimbus-debs/"
+log "Staged package: $(basename "$DEB_PATH")"
 
 log "Configuring live-build for Debian 12 (bookworm) amd64..."
 pushd "$WORK_DIR" >/dev/null

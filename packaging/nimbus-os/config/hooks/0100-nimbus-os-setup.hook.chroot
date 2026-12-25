@@ -9,10 +9,11 @@ if ! id -u nimbus >/dev/null 2>&1; then
     useradd -m -s /bin/bash -c "Nimbus Kiosk" nimbus
 fi
 # Set default password (nimbus/nimbus) for Ctrl+Alt+F2 recovery login and
-# allow passwordless TTY1 autologin via PAM without Authentication failure.
+# allow passwordless autologin ONLY on tty1 via PAM so tty2+ still require a password.
 echo "nimbus:nimbus" | chpasswd
 if [[ -f /etc/pam.d/login ]] && ! grep -q 'pam_succeed_if\.so user = nimbus' /etc/pam.d/login; then
     {
+        echo "auth [success=ignore default=1] pam_succeed_if.so tty in tty1:/dev/tty1 quiet"
         echo "auth sufficient pam_succeed_if.so user = nimbus quiet"
         cat /etc/pam.d/login
     } > /etc/pam.d/login.tmp

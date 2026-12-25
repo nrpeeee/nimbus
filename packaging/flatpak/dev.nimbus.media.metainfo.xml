@@ -12,7 +12,7 @@
   <url type="homepage">https://github.com/nrpeeee/nimbus</url>
   <!-- The date the tag is made: set it when releasing. -->
   <releases>
-    <release version="0.4.5" date="2026-12-24" />
+    <release version="0.4.6" date="2026-12-24" />
   </releases>
   <content_rating type="oars-1.1" />
 </component>
