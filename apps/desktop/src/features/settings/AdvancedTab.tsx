@@ -5,7 +5,7 @@ import { fmtDate } from '../../services/format'
 import type { Settings } from '../../services/types'
 import { Switch } from '../../components/controls'
 import { BTN_GLASS_SM } from '../../components/glass'
-import { CACHE_SIZES, RESUME_WAITS, TIMEOUTS } from './choices'
+import { CACHE_SIZES, RESUME_WAITS, TIMEOUTS, TORRENT_CACHE_BUDGETS } from './choices'
 import { hdrStatus, hdrWarning } from './hdr'
 import { Choice, Group, KBD, Row, Select, TAG_WARN } from './rows'
 
@@ -103,6 +103,9 @@ export function AdvancedTab({ settings, update }: {
         </Row>
         <Row label="Give up on a stalled connection after" help="A server that stops answering for this long is treated as failed (and, with automatic source switching on, replaced).">
           <Choice label="Give up on a stalled connection after" value={settings.networkTimeoutSecs} options={GIVE_UP} onChange={(v) => update({ networkTimeoutSecs: v })} />
+        </Row>
+        <Row label="Max torrent cache budget" help={TORRENT_CACHE_BUDGETS.find((b) => b.v === (settings.torrentCacheBudgetMb ?? null))?.help ?? TORRENT_CACHE_BUDGETS[0]?.help}>
+          <Choice label="Max torrent cache budget" value={settings.torrentCacheBudgetMb ?? null} options={TORRENT_CACHE_BUDGETS} onChange={(v) => update({ torrentCacheBudgetMb: v })} />
         </Row>
         {(compat.data ?? []).length > 0 && (
           <Row top label="Learned about this device" help="Nimbus noticed these didn't play well here, so sources using them rank lower (you can still pick one yourself). Forget one if you've updated your graphics driver or it was a one-off.">

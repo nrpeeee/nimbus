@@ -1,14 +1,17 @@
 use crate::disk;
 use crate::http::{self, BadRange};
+use crate::ring_storage::{self, AdaptiveStorageFactory, RingCore};
 use futures::future::BoxFuture;
 use librqbit::api::TorrentIdOrHash;
 use librqbit::limits::LimitsConfig;
+use librqbit::storage::StorageFactoryExt;
 use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, ManagedTorrent, Session, SessionOptions};
-use nimbus_application::{SwarmStats, TorrentBackend, TorrentRequest, TorrentStream};
+use nimbus_application::{SwarmStats, TorrentBackend, TorrentProfile, TorrentRequest, TorrentStream};
 use std::collections::{HashMap, HashSet};
 use std::io::SeekFrom;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
@@ -34,29 +37,51 @@ pub struct TorrentConfig {
     /// this: librqbit's persistent DHT fails to initialize there, while an
     /// in-memory DHT still provides peer discovery.
     pub dht_persistence: bool,
+    /// Optional default ring-buffer cache budget in bytes.
+    /// `None` = Auto (switches to bounded ring storage up to 1536 MiB when free disk is tight),
+    /// `Some(0)` = Full file (never use ring storage), `Some(b)` = bounded ring budget (floored at 512 MiB).
+    pub default_cache_budget_bytes: Option<u64>,
 }
 
 impl TorrentConfig {
     /// 256 KiB/s upload, no interface binding. Override with `NIMBUS_TORRENT_UPLOAD_KBPS`
-    /// (0 turns uploading off as far as the protocol allows) and `NIMBUS_TORRENT_BIND`.
+    /// (0 turns uploading off as far as the protocol allows), `NIMBUS_TORRENT_BIND`,
+    /// and `NIMBUS_TORRENT_CACHE_MB` (0 = full file).
     pub fn from_env(cache_dir: PathBuf) -> Self {
         let kbps: u32 = std::env::var("NIMBUS_TORRENT_UPLOAD_KBPS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(256);
+        let default_cache_budget_bytes = std::env::var("NIMBUS_TORRENT_CACHE_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|mb| if mb == 0 { 0 } else { mb.saturating_mul(1024 * 1024) });
         Self {
             cache_dir,
             upload_bytes_per_sec: Some(kbps.saturating_mul(1024).max(1024)),
             bind_device: std::env::var("NIMBUS_TORRENT_BIND").ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()),
             enable_dht: std::env::var("NIMBUS_TORRENT_DHT").map(|v| v.trim() != "0").unwrap_or(true),
             dht_persistence: std::env::var("NIMBUS_TORRENT_DHT_PERSIST").map(|v| v.trim() != "0").unwrap_or(true),
+            default_cache_budget_bytes,
         }
     }
 }
 
-struct Route {
-    handle: Arc<ManagedTorrent>,
+struct RouteInner {
+    session: Arc<Session>,
+    torrent_id: Arc<AtomicUsize>,
+    handle: Mutex<Arc<ManagedTorrent>>,
+    ring: Option<Arc<RingCore>>,
+    factory: Option<AdaptiveStorageFactory>,
+    trackers: Vec<String>,
+    profile: TorrentProfile,
+    upload_bps: Option<u32>,
+    refetch_lock: tokio::sync::Mutex<()>,
     file_idx: usize,
     len: u64,
     mime: &'static str,
-    /// Dropped with the route, which ends the connections still reading from it.
+}
+
+struct Route {
+    inner: Arc<RouteInner>,
+    /// Dropped with the route, which ends the connections still reading from it immediately.
     open: watch::Sender<()>,
 }
 
@@ -68,6 +93,7 @@ struct Shared {
 pub struct TorrentEngine {
     cache_dir: PathBuf,
     upload_bps: Option<u32>,
+    default_cache_budget_bytes: Option<u64>,
     session: Arc<Session>,
     shared: Arc<Shared>,
     /// The accept loop, stopped when the engine is dropped.
@@ -91,7 +117,7 @@ impl Drop for TorrentEngine {
 }
 
 struct Active {
-    id: usize,
+    id: Arc<AtomicUsize>,
     /// The info hash it was opened with, lowercase.
     hash: String,
     /// The key of its entry in `Shared::routes`.
@@ -127,6 +153,7 @@ impl TorrentEngine {
         Ok(Arc::new(Self {
             cache_dir: cfg.cache_dir,
             upload_bps: cfg.upload_bytes_per_sec,
+            default_cache_budget_bytes: cfg.default_cache_budget_bytes,
             session,
             shared,
             server_task,
@@ -178,10 +205,17 @@ impl TorrentEngine {
         };
         if let Some(a) = same_old {
             self.remove_route(&a.token);
-            self.delete_torrent(a.id).await;
+            self.delete_torrent(a.id.load(Ordering::Acquire)).await;
         }
         let deadline = tokio::time::Instant::now() + req.open_timeout.unwrap_or(OPEN_TIMEOUT);
         let magnet = format!("magnet:?xt=urn:btih:{norm_hash}");
+        let effective_budget = req.cache_budget_bytes.or(self.default_cache_budget_bytes);
+        let storage_factory = AdaptiveStorageFactory::new(
+            self.cache_dir.clone(),
+            norm_hash.clone(),
+            req.file_idx.map(|i| i as usize),
+            effective_budget,
+        );
         let opts = AddTorrentOptions {
             overwrite: true,
             only_files: req.file_idx.map(|i| vec![i as usize]),
@@ -192,6 +226,7 @@ impl TorrentEngine {
                 upload_bps: self.upload_bps.and_then(NonZeroU32::new),
                 download_bps: req.profile.download_bytes_per_sec().and_then(NonZeroU32::new),
             },
+            storage_factory: Some(storage_factory.clone().boxed()),
             ..Default::default()
         };
         // For a magnet link, adding waits until the torrent's file list has been found.
@@ -210,11 +245,12 @@ impl TorrentEngine {
             AddTorrentResponse::AlreadyManaged(id, h) => (id, h, false),
             AddTorrentResponse::ListOnly(_) => return Err("Couldn't open the torrent".into()),
         };
+        let id_cell = Arc::new(AtomicUsize::new(id));
         // (`start_stream` publishes its route as its last act, so one dropped part-way hasn't published any.)
         let started = tokio::select! {
             biased;
             stale = self.superseded(ticket) => stale,
-            r = self.start_stream(&handle, &req, deadline) => r,
+            r = self.start_stream(&handle, id_cell.clone(), Some(storage_factory), &req, deadline) => r,
         };
         match started {
             Ok((stream, token)) => {
@@ -224,15 +260,15 @@ impl TorrentEngine {
                     drop(cur);
                     self.remove_route(&token);
                     if ours {
-                        self.delete_torrent(id).await;
+                        self.delete_torrent(id_cell.load(Ordering::Acquire)).await;
                     }
                     return Err(SUPERSEDED.into());
                 }
-                let old = cur.replace(Active { id, hash: norm_hash, token });
+                let old = cur.replace(Active { id: id_cell, hash: norm_hash, token });
                 *self.active_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle.clone());
                 drop(cur);
                 if let Some(old) = old {
-                    if old.id == id {
+                    if old.id.load(Ordering::Acquire) == id {
                         self.remove_route(&old.token);
                     } else {
                         self.retired.lock().await.push(old);
@@ -243,7 +279,7 @@ impl TorrentEngine {
             Err(e) => {
                 // Only the torrent this call started is cleaned up; what was playing goes on.
                 if ours {
-                    self.delete_torrent(id).await;
+                    self.delete_torrent(id_cell.load(Ordering::Acquire)).await;
                 }
                 Err(e)
             }
@@ -254,6 +290,8 @@ impl TorrentEngine {
     async fn start_stream(
         &self,
         handle: &Arc<ManagedTorrent>,
+        torrent_id: Arc<AtomicUsize>,
+        factory: Option<AdaptiveStorageFactory>,
         req: &TorrentRequest,
         deadline: tokio::time::Instant,
     ) -> Result<(TorrentStream, String), String> {
@@ -274,9 +312,10 @@ impl TorrentEngine {
         if len == 0 {
             return Err("This torrent file is empty".into());
         }
-        // The whole file ends up on disk while it plays. (Its space isn't taken yet: librqbit makes sparse files.)
+        // Check room using the configured (or Auto bounded ring-buffer) budget rather than always requiring the full file.
         let dir = self.cache_dir.clone();
-        tokio::task::spawn_blocking(move || disk::check_room(&dir, len)).await.map_err(|e| e.to_string())??;
+        let budget = req.cache_budget_bytes.or(self.default_cache_budget_bytes);
+        tokio::task::spawn_blocking(move || disk::check_room(&dir, len, budget)).await.map_err(|e| e.to_string())??;
         if files.len() > 1 {
             // Narrow the fetch to the one file being watched, also when reusing a torrent that was already managed.
             self.session
@@ -288,8 +327,23 @@ impl TorrentEngine {
         let token = uuid::Uuid::new_v4().simple().to_string();
         let leaf = http::safe_name(&name);
         let mime = http::mime_for(&leaf);
+        let ring = factory.as_ref().and_then(AdaptiveStorageFactory::ring_core);
+        let inner = Arc::new(RouteInner {
+            session: self.session.clone(),
+            torrent_id,
+            handle: Mutex::new(handle.clone()),
+            ring,
+            factory,
+            trackers: req.trackers.clone(),
+            profile: req.profile,
+            upload_bps: self.upload_bps,
+            refetch_lock: tokio::sync::Mutex::new(()),
+            file_idx: idx,
+            len,
+            mime,
+        });
         if let Ok(mut routes) = self.shared.routes.lock() {
-            routes.insert(token.clone(), Route { handle: handle.clone(), file_idx: idx, len, mime, open: watch::Sender::new(()) });
+            routes.insert(token.clone(), Route { inner, open: watch::Sender::new(()) });
         }
         let stream = TorrentStream { url: format!("http://127.0.0.1:{}/t/{token}/{leaf}", self.shared.port), title: handle.name() };
         Ok((stream, token))
@@ -312,7 +366,7 @@ impl TorrentEngine {
         let old: Vec<Active> = std::mem::take(&mut *self.retired.lock().await);
         for a in old {
             self.remove_route(&a.token);
-            self.delete_torrent(a.id).await;
+            self.delete_torrent(a.id.load(Ordering::Acquire)).await;
         }
     }
 
@@ -325,7 +379,7 @@ impl TorrentEngine {
         *self.active_handle.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let current = self.current.lock().await.take();
         let retired = std::mem::take(&mut *self.retired.lock().await);
-        for id in current.into_iter().chain(retired).map(|a| a.id) {
+        for id in current.into_iter().chain(retired).map(|a| a.id.load(Ordering::Acquire)) {
             self.delete_torrent(id).await;
         }
     }
@@ -434,20 +488,20 @@ async fn serve(shared: Arc<Shared>, mut sock: TcpStream) -> std::io::Result<()> 
     if req.browser_headers || !http::host_ok(req.host.as_deref(), shared.port) {
         return reply(&mut sock, "403 Forbidden", "").await;
     }
-    let route = http::route_token(&req.path).and_then(|t| {
-        shared.routes.lock().ok().and_then(|r| r.get(t).map(|r| (r.handle.clone(), r.file_idx, r.len, r.mime, r.open.subscribe())))
-    });
-    let Some((handle, idx, len, mime, mut open)) = route else { return reply(&mut sock, "404 Not Found", "").await };
+    let route = http::route_token(&req.path)
+        .and_then(|t| shared.routes.lock().ok().and_then(|r| r.get(t).map(|r| (r.inner.clone(), r.open.subscribe()))));
+    let Some((route, mut open)) = route else { return reply(&mut sock, "404 Not Found", "").await };
 
-    let (start, end, partial) = match http::resolve_range(req.range.as_deref(), len) {
+    let (start, end, partial) = match http::resolve_range(req.range.as_deref(), route.len) {
         Ok(r) => r,
-        Err(BadRange) => return reply(&mut sock, "416 Range Not Satisfiable", &format!("Content-Range: bytes */{len}\r\n")).await,
+        Err(BadRange) => return reply(&mut sock, "416 Range Not Satisfiable", &format!("Content-Range: bytes */{}\r\n", route.len)).await,
     };
     let body_len = end - start + 1;
     let status = if partial { "206 Partial Content" } else { "200 OK" };
-    let content_range = if partial { format!("Content-Range: bytes {start}-{end}/{len}\r\n") } else { String::new() };
+    let content_range = if partial { format!("Content-Range: bytes {start}-{end}/{}\r\n", route.len) } else { String::new() };
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {body_len}\r\nAccept-Ranges: bytes\r\n{content_range}Cache-Control: no-store\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 {status}\r\nContent-Type: {}\r\nContent-Length: {body_len}\r\nAccept-Ranges: bytes\r\n{content_range}Cache-Control: no-store\r\nConnection: close\r\n\r\n",
+        route.mime
     );
     sock.write_all(head.as_bytes()).await?;
     if req.method == "HEAD" {
@@ -458,32 +512,113 @@ async fn serve(shared: Arc<Shared>, mut sock: TcpStream) -> std::io::Result<()> 
     // up as soon as the player hangs up or the torrent is closed, or the abandoned ones would use up every slot.
     let (mut from_player, mut to_player) = sock.split();
     tokio::select! {
-        r = send_file(&handle, idx, start, body_len, &mut to_player) => r,
+        r = send_file(&route, start, body_len, &mut to_player) => r,
         _ = hung_up(&mut from_player) => Ok(()),
         _ = open.changed() => Ok(()), // only ever "fails", when the route is dropped
     }
 }
 
-async fn send_file(
-    handle: &Arc<ManagedTorrent>,
-    idx: usize,
-    start: u64,
-    mut remaining: u64,
-    out: &mut (impl AsyncWrite + Unpin),
-) -> std::io::Result<()> {
-    let mut stream = Box::pin(handle.clone().stream(idx).await.map_err(std::io::Error::other)?);
-    stream.seek(SeekFrom::Start(start)).await?;
-    let mut buf = vec![0u8; 64 * 1024];
-    while remaining > 0 {
-        let want = remaining.min(buf.len() as u64) as usize;
-        let n = stream.read(&mut buf[..want]).await?;
-        if n == 0 {
-            break;
+/// Build minimal bencoded `.torrent` bytes from raw `info` dictionary bytes and tracker URLs so an evicted-piece
+/// seek can re-initialize the torrent against the same [`RingCore`] without waiting on magnet metadata again.
+fn build_torrent_bytes(info_bytes: &[u8], trackers: &[String]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(info_bytes.len() + 256);
+    out.push(b'd');
+    if !trackers.is_empty() {
+        out.extend_from_slice(b"13:announce-listl");
+        for tr in trackers {
+            out.extend_from_slice(format!("l{}:{}e", tr.len(), tr).as_bytes());
         }
-        out.write_all(&buf[..n]).await?;
-        remaining -= n as u64;
+        out.push(b'e');
     }
-    Ok(())
+    out.extend_from_slice(b"4:info");
+    out.extend_from_slice(info_bytes);
+    out.push(b'e');
+    out
+}
+
+/// Re-add the torrent using the existing [`AdaptiveStorageFactory`] / [`RingCore`] so `librqbit` resets its
+/// in-memory `have` bitfield for evicted pieces and re-fetches the sought region cleanly.
+async fn refetch_route(route: &RouteInner, failed_handle_id: usize) -> std::io::Result<Arc<ManagedTorrent>> {
+    let _guard = route.refetch_lock.lock().await;
+    let current_id = route.torrent_id.load(Ordering::Acquire);
+    if current_id != failed_handle_id {
+        // Another concurrent range request already refreshed this route.
+        return Ok(route.handle.lock().unwrap_or_else(|e| e.into_inner()).clone());
+    }
+    let Some(factory) = route.factory.clone() else {
+        return Err(std::io::Error::other("cannot refetch without ring storage factory"));
+    };
+    let old_handle = route.handle.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let info_bytes = old_handle
+        .with_metadata(|m| m.info_bytes.clone())
+        .map_err(|e| std::io::Error::other(format!("missing metadata for refetch: {e}")))?;
+    let torrent_bytes = build_torrent_bytes(&info_bytes, &route.trackers);
+    let _ = route.session.delete(TorrentIdOrHash::Id(current_id), false).await;
+
+    let opts = AddTorrentOptions {
+        overwrite: true,
+        only_files: Some(vec![route.file_idx]),
+        trackers: (!route.trackers.is_empty()).then(|| route.trackers.clone()),
+        peer_limit: Some(route.profile.peer_limit()),
+        ratelimits: LimitsConfig {
+            upload_bps: route.upload_bps.and_then(NonZeroU32::new),
+            download_bps: route.profile.download_bytes_per_sec().and_then(NonZeroU32::new),
+        },
+        storage_factory: Some(factory.boxed()),
+        ..Default::default()
+    };
+    let added = route
+        .session
+        .add_torrent(AddTorrent::from_bytes(torrent_bytes), Some(opts))
+        .await
+        .map_err(std::io::Error::other)?;
+    let (new_id, new_handle) = match added {
+        AddTorrentResponse::Added(id, h) | AddTorrentResponse::AlreadyManaged(id, h) => (id, h),
+        AddTorrentResponse::ListOnly(_) => return Err(std::io::Error::other("refetch returned ListOnly")),
+    };
+    new_handle.wait_until_initialized().await.map_err(std::io::Error::other)?;
+    route.torrent_id.store(new_id, Ordering::Release);
+    *route.handle.lock().unwrap_or_else(|e| e.into_inner()) = new_handle.clone();
+    Ok(new_handle)
+}
+
+async fn send_file(route: &RouteInner, mut start: u64, mut remaining: u64, out: &mut (impl AsyncWrite + Unpin)) -> std::io::Result<()> {
+    const MAX_REFETCHES: usize = 4;
+    let mut refetches = 0usize;
+    let mut buf = vec![0u8; 64 * 1024];
+
+    'outer: loop {
+        if let Some(ring) = &route.ring {
+            ring.set_playhead(route.file_idx, start);
+        }
+        let handle = route.handle.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let handle_id = handle.id();
+        let mut stream = Box::pin(handle.stream(route.file_idx).await.map_err(std::io::Error::other)?);
+        stream.seek(SeekFrom::Start(start)).await?;
+        while remaining > 0 {
+            let want = remaining.min(buf.len() as u64) as usize;
+            match stream.read(&mut buf[..want]).await {
+                Ok(0) => return Ok(()),
+                Ok(n) => {
+                    out.write_all(&buf[..n]).await?;
+                    start += n as u64;
+                    remaining -= n as u64;
+                    if let Some(ring) = &route.ring {
+                        ring.set_playhead(route.file_idx, start);
+                    }
+                }
+                Err(e) if ring_storage::is_evicted_piece_error(&e) && refetches < MAX_REFETCHES => {
+                    refetches += 1;
+                    drop(stream);
+                    tracing::info!(offset = start, attempt = refetches, "ring piece evicted on seek; re-fetching from peers");
+                    refetch_route(route, handle_id).await?;
+                    continue 'outer;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        return Ok(());
+    }
 }
 
 /// Resolves when the other side closes the connection. Whatever it still sends is ignored: one request per connection.
@@ -507,6 +642,7 @@ mod tests {
             bind_device: None,
             enable_dht: false,
             dht_persistence: false,
+            default_cache_budget_bytes: None,
         })
         .await
         .unwrap()
@@ -522,6 +658,7 @@ mod tests {
             trackers: vec![url],
             profile: TorrentProfile::default(),
             open_timeout: None,
+            cache_budget_bytes: None,
         };
         (tracker, request)
     }
@@ -557,15 +694,16 @@ mod tests {
         let made = librqbit::create_torrent(&film, Default::default(), &spawner).await.unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         let added = engine.session.add_torrent(AddTorrent::from_bytes(made.as_bytes().unwrap()), None).await.unwrap();
-        let AddTorrentResponse::Added(_, handle) = added else { panic!("not added") };
+        let AddTorrentResponse::Added(id, handle) = added else { panic!("not added") };
         let request = TorrentRequest {
             info_hash: String::new(),
             file_idx: None,
             trackers: vec![],
             profile: TorrentProfile::default(),
             open_timeout: None,
+            cache_budget_bytes: None,
         };
-        let token = engine.start_stream(&handle, &request, tokio::time::Instant::now() + OPEN_TIMEOUT).await.unwrap().1;
+        let token = engine.start_stream(&handle, Arc::new(AtomicUsize::new(id)), None, &request, tokio::time::Instant::now() + OPEN_TIMEOUT).await.unwrap().1;
         *engine.active_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
         token
     }

@@ -222,6 +222,36 @@ fn stream_label(r: &RankedStream) -> String {
 const SEEK_ARRIVES_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 const SEEK_NEAR_MS: i64 = 3000;
 
+/// Automatically revokes a newly registered stream proxy session if `play_inner` returns early before committing it.
+struct ProxySessionGuard<'a> {
+    core: &'a AppCore,
+    id: Option<u64>,
+}
+
+impl<'a> ProxySessionGuard<'a> {
+    fn none(core: &'a AppCore) -> Self {
+        Self { core, id: None }
+    }
+
+    fn set(&mut self, id: u64) {
+        if let Some(old) = self.id.replace(id) {
+            self.core.revoke_proxy_session(old);
+        }
+    }
+
+    fn take(&mut self) -> Option<u64> {
+        self.id.take()
+    }
+}
+
+impl Drop for ProxySessionGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            self.core.revoke_proxy_session(id);
+        }
+    }
+}
+
 impl AppCore {
     /// Play a source previously returned by [`AppCore::streams`].
     pub async fn play(&self, stream_id: &str, from_start: bool) -> AppResult<PlayerView> {
@@ -466,10 +496,11 @@ impl AppCore {
         let settings = self.settings().await.map_err(|e| (e, false))?;
         // Whatever was streaming before (a torrent's data) stays until the new source has been handed to the player,
         // so a switch that can't start leaves the old picture playing.
-        let (play_url, play_headers) = match &ranked.stream.source {
+        let mut proxy_guard = ProxySessionGuard::none(self);
+        let (play_url, play_headers, cast_url, cast_headers) = match &ranked.stream.source {
             StreamSource::Url { url } => {
                 let headers: Vec<(String, String)> = ranked.stream.headers.iter().map(|h| (h.name.clone(), h.value.clone())).collect();
-                // Follow and validate redirects ourselves; the player gets the final URL.
+                // Follow and validate redirects ourselves; the player gets a loopback capability URL through StreamProxy.
                 let checked = Instant::now();
                 // Some providers resolve the real address on demand and need well over 20 s when busy, so the check gets
                 // the same allowance as a source gets to start (the connection time-out setting plus a margin).
@@ -482,7 +513,7 @@ impl AppCore {
                 };
                 tracing::info!(ms = checked.elapsed().as_millis() as u64, "play: link checked");
                 // Only the headers that may go to where the link ended up: credentials meant for the provider's own
-                // origin were dropped if a redirect left it, and the player mustn't send them there either.
+                // origin were dropped if a redirect left it, and the proxy/cast mustn't send them there either.
                 let kept: Vec<HttpHeader> = ranked
                     .stream
                     .headers
@@ -490,7 +521,14 @@ impl AppCore {
                     .filter(|h| resolved.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(&h.name)))
                     .cloned()
                     .collect();
-                (resolved.url.to_string(), kept)
+                let proxy = self.ensure_stream_proxy().await.map_err(|e| (e, false))?;
+                let session = proxy
+                    .register(resolved.url.clone(), resolved.headers.clone())
+                    .map_err(|e| (link_error(url, e), true))?;
+                proxy_guard.set(session.id);
+                // Hand the loopback proxy URL (with no raw upstream headers) to libmpv/ExoPlayer, while keeping
+                // the validated upstream URL and headers for LAN casting.
+                (session.url, Vec::new(), resolved.url.to_string(), kept)
             }
             StreamSource::Torrent { info_hash, file_idx, trackers } => {
                 self.ensure_torrent().await;
@@ -512,6 +550,7 @@ impl AppCore {
                     trackers,
                     profile: settings.torrent_profile,
                     open_timeout: fast_fail.then_some(FAST_TORRENT_OPEN_TIMEOUT),
+                    cache_budget_bytes: settings.torrent_cache_budget_bytes(),
                 });
                 let opened = tokio::select! {
                     // The open goes first, so that it is under way (and can be called off) before giving up on it.
@@ -527,7 +566,7 @@ impl AppCore {
                     }
                 };
                 // The engine serves this on loopback itself, so the network policy (which is about add-on-supplied URLs) doesn't apply.
-                (opened.url, Vec::new())
+                (opened.url.clone(), Vec::new(), opened.url, Vec::new())
             }
             _ => return Err((AppError::new(ErrorCode::Player, "This source can't be played"), false)),
         };
@@ -592,8 +631,8 @@ impl AppCore {
             None => summary.name.clone(),
         };
         let cast = crate::CastTarget {
-            url: play_url.clone(),
-            headers: play_headers.iter().map(|h| (h.name.clone(), h.value.clone())).collect(),
+            url: cast_url,
+            headers: cast_headers.iter().map(|h| (h.name.clone(), h.value.clone())).collect(),
             torrent: matches!(ranked.stream.source, StreamSource::Torrent { .. }),
             file_name: ranked.stream.filename.clone(),
         };
@@ -657,6 +696,8 @@ impl AppCore {
         self.forget_subtitle_language();
         self.reset_speed_samples();
         self.compat_reset();
+        let committed_proxy_id = proxy_guard.take();
+        self.replace_active_proxy_session(committed_proxy_id);
         let is_torrent = matches!(ranked.stream.source, StreamSource::Torrent { .. });
         let player = self.player.clone();
         let volume = *self.session_volume.lock();
@@ -678,6 +719,7 @@ impl AppCore {
                 let mut np = self.now_playing.lock();
                 *np = None;
             }
+            self.revoke_active_proxy();
             self.close_torrent().await;
             return Err((e.into(), recoverable));
         }
@@ -861,12 +903,16 @@ impl AppCore {
             None => (None, false),
         };
         let mut snapshot = self.player.snapshot();
-        if is_torrent
-            && let Some(sw) = self.torrent_backend().and_then(|b| b.swarm_stats())
+        if is_torrent {
+            if let Some(sw) = self.torrent_backend().and_then(|b| b.swarm_stats()) {
+                snapshot.swarm_peers = Some(sw.connected_peers);
+                snapshot.swarm_seen_peers = Some(sw.seen_peers);
+                snapshot.net_bytes_per_sec = sw.download_bytes_per_sec.min(i64::MAX as u64) as i64;
+            }
+        } else if let Some(rate) = self.proxy_bytes_per_sec()
+            && (rate > 0 || snapshot.net_bytes_per_sec == 0)
         {
-            snapshot.swarm_peers = Some(sw.connected_peers);
-            snapshot.swarm_seen_peers = Some(sw.seen_peers);
-            snapshot.net_bytes_per_sec = sw.download_bytes_per_sec.min(i64::MAX as u64) as i64;
+            snapshot.net_bytes_per_sec = rate.min(i64::MAX as u64) as i64;
         }
         PlayerView { snapshot, now_playing }
     }
@@ -930,6 +976,7 @@ impl AppCore {
         // The rest happens even if the player failed to stop, or the app would go on showing (and downloading) it.
         if self.is_current_request(generation) {
             self.presence_sync(Some(PlaybackState::Idle), true).await;
+            self.revoke_active_proxy();
             self.close_torrent().await;
         }
         stopped
@@ -948,6 +995,7 @@ impl AppCore {
             *np = None;
         }
         let stopped = self.tell_player_to_stop().await;
+        self.revoke_active_proxy();
         self.close_torrent().await;
         stopped
     }

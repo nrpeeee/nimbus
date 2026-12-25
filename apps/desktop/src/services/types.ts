@@ -385,6 +385,8 @@ export interface Settings {
   autoplayNext: boolean
   torrentEnabled: boolean
   torrentProfile: TorrentProfile
+  /** Per device: max torrent ring-buffer cache budget in MiB. `null` = Auto, `0` = Full file. */
+  torrentCacheBudgetMb: number | null
   autoSwitchSource: boolean
   preferredCodec: CodecPreference | null
   hdrPreference: HdrPreference

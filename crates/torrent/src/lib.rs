@@ -13,4 +13,8 @@ mod disk;
 #[cfg(feature = "engine")]
 mod engine;
 #[cfg(feature = "engine")]
+pub mod ring_storage;
+#[cfg(feature = "engine")]
 pub use engine::{TorrentConfig, TorrentEngine};
+#[cfg(feature = "engine")]
+pub use ring_storage::{BoundedRingStorage, EvictedPieceError, RingCore, is_evicted_piece_error};

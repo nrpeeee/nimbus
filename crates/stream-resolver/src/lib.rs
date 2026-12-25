@@ -49,6 +49,10 @@ pub enum SourceKind {
 
 /// Space kept free on the device when streaming a torrent (matches `nimbus-torrent`'s 1 GiB reserve).
 pub const TORRENT_DISK_RESERVE_BYTES: u64 = 1 << 30;
+/// Minimum ring-buffer cache budget supported when streaming large torrents on small disks (512 MiB).
+pub const TORRENT_MIN_CACHE_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
+/// Default auto ring-buffer cache budget on tight disks (1536 MiB / 1.5 GiB).
+pub const TORRENT_DEFAULT_AUTO_CACHE_BUDGET_BYTES: u64 = 1536 * 1024 * 1024;
 
 /// Default ranking boost applied to streams served from a personal or local-network media server.
 pub const DEFAULT_PERSONAL_SERVER_BOOST: i32 = 30;
@@ -179,10 +183,14 @@ pub struct RankingPreferences {
     /// Codecs that have struggled on this device: sources using them rank lower, with the reason shown.
     #[serde(default)]
     pub avoid_codecs: Vec<CodecTrouble>,
-    /// Free bytes in the device's torrent cache directory. Torrent sources whose known size plus
-    /// [`TORRENT_DISK_RESERVE_BYTES`] exceeds this are marked unplayable up front.
+    /// Free bytes in the device's torrent cache directory. Torrent sources are checked against
+    /// `torrent_cache_budget_bytes` (or Auto bounded ring storage) plus [`TORRENT_DISK_RESERVE_BYTES`].
     #[serde(default)]
     pub free_disk_bytes: Option<u64>,
+    /// Optional torrent cache budget in bytes. `None` = Auto (bounded ring buffer when tight),
+    /// `Some(0)` = Full file required, `Some(b)` = bounded ring buffer of `b` bytes (floored at 512 MiB).
+    #[serde(default)]
+    pub torrent_cache_budget_bytes: Option<u64>,
     /// Hardware audio sink capabilities reported by the platform shell. Used when `audio_format` is `Any`.
     #[serde(default)]
     pub audio_capabilities: Option<AudioChainCapabilities>,
@@ -197,6 +205,18 @@ pub struct RankingPreferences {
 /// Average bitrate in Mbit/s of a file of `size_bytes` that plays for `runtime_minutes`.
 pub fn estimated_mbps(size_bytes: u64, runtime_minutes: u32) -> f64 {
     size_bytes as f64 * 8.0 / (f64::from(runtime_minutes.max(1)) * 60.0) / 1_000_000.0
+}
+
+fn torrent_fits_disk(file_size: u64, free: u64, budget: Option<u64>) -> bool {
+    let reserve = TORRENT_DISK_RESERVE_BYTES;
+    match budget {
+        // Explicitly disabled ring storage: full file must fit with 1 GiB reserve.
+        Some(0) => file_size.saturating_add(reserve) <= free,
+        // Explicit ring budget: effective footprint is min(file_size, budget) + 1 GiB reserve.
+        Some(b) => file_size.min(b.max(TORRENT_MIN_CACHE_BUDGET_BYTES)).saturating_add(reserve) <= free,
+        // Auto: playable when either the full file fits or the minimum ring buffer fits with 1 GiB spare.
+        None => file_size.saturating_add(reserve) <= free || free >= TORRENT_MIN_CACHE_BUDGET_BYTES.saturating_add(reserve),
+    }
 }
 
 impl Default for RankingPreferences {
@@ -214,6 +234,7 @@ impl Default for RankingPreferences {
             max_bitrate_mbps: None,
             avoid_codecs: Vec::new(),
             free_disk_bytes: None,
+            torrent_cache_budget_bytes: None,
             audio_capabilities: None,
             personal_provider_ids: Vec::new(),
             personal_server_boost: DEFAULT_PERSONAL_SERVER_BOOST,
@@ -658,12 +679,17 @@ pub fn rank_streams(streams: Vec<StreamDescriptor>, prefs: &RankingPreferences) 
         if unsupported.is_none()
             && matches!(s.source, StreamSource::Torrent { .. })
             && let (Some(size), Some(free)) = (quality.size_bytes, prefs.free_disk_bytes)
-            && size.saturating_add(TORRENT_DISK_RESERVE_BYTES) > free
+            && !torrent_fits_disk(size, free, prefs.torrent_cache_budget_bytes)
         {
             let gib = |b: u64| b as f64 / TORRENT_DISK_RESERVE_BYTES as f64;
+            let needed = match prefs.torrent_cache_budget_bytes {
+                Some(0) => size,
+                Some(b) => size.min(b.max(TORRENT_MIN_CACHE_BUDGET_BYTES)),
+                None => TORRENT_MIN_CACHE_BUDGET_BYTES,
+            };
             unsupported = Some(format!(
                 "There isn't enough free space for this torrent: it needs {:.1} GB, and {:.1} GB is free (Nimbus leaves 1.0 GB unused)",
-                gib(size),
+                gib(needed),
                 gib(free),
             ));
         }
@@ -1209,23 +1235,60 @@ mod tests {
     }
 
     #[test]
-    fn oversized_torrents_are_marked_unplayable_when_free_disk_space_is_known() {
+    fn oversized_torrents_respect_cache_budget_and_full_file_disk_checks() {
         let mut big = s("big", "", "1080p", "Movie.1080p.WEB-DL 12.0 GB 👤 80");
         big.source = StreamSource::Torrent { info_hash: "a".repeat(40), file_idx: None, trackers: vec![] };
         let mut small = s("small", "", "1080p", "Movie.1080p.WEB-DL 2.0 GB 👤 40");
         small.source = StreamSource::Torrent { info_hash: "b".repeat(40), file_idx: None, trackers: vec![] };
-        let prefs = RankingPreferences {
+
+        // Full file mode (Some(0)) rejects 12 GB on 4 GiB free space.
+        let full_prefs = RankingPreferences {
             capabilities: PlayerCapabilities { http: true, torrent: true, youtube: false },
             free_disk_bytes: Some(4 * TORRENT_DISK_RESERVE_BYTES),
+            torrent_cache_budget_bytes: Some(0),
             ..Default::default()
         };
-        let r = rank_streams(vec![big, small], &prefs);
+        let r = rank_streams(vec![big.clone(), small.clone()], &full_prefs);
         assert_eq!(r[0].stream.provider_id, "small");
         assert!(r[0].playable);
         assert_eq!(r[1].stream.provider_id, "big");
         assert!(!r[1].playable);
         let reason = r[1].unsupported_reason.as_deref().unwrap();
         assert!(reason.contains("12.0 GB") && reason.contains("4.0 GB"), "{reason}");
+
+        // Auto mode (None) keeps 12 GB playable on 4 GiB free space via bounded ring storage.
+        let auto_prefs = RankingPreferences {
+            capabilities: PlayerCapabilities { http: true, torrent: true, youtube: false },
+            free_disk_bytes: Some(4 * TORRENT_DISK_RESERVE_BYTES),
+            torrent_cache_budget_bytes: None,
+            ..Default::default()
+        };
+        let r_auto = rank_streams(vec![big.clone(), small.clone()], &auto_prefs);
+        assert!(r_auto.iter().all(|x| x.playable), "auto ring storage keeps 12 GB playable on 4 GiB free");
+
+        // Explicit 2 GiB budget keeps 12 GB playable on 3 GiB free, but rejects on 2.5 GiB free.
+        let fits_budget = RankingPreferences {
+            capabilities: PlayerCapabilities { http: true, torrent: true, youtube: false },
+            free_disk_bytes: Some(3 * TORRENT_DISK_RESERVE_BYTES),
+            torrent_cache_budget_bytes: Some(2 * TORRENT_DISK_RESERVE_BYTES),
+            ..Default::default()
+        };
+        assert!(rank_streams(vec![big.clone()], &fits_budget)[0].playable);
+
+        let tight_budget = RankingPreferences {
+            free_disk_bytes: Some(2 * TORRENT_DISK_RESERVE_BYTES + 512 * 1024 * 1024),
+            ..fits_budget
+        };
+        assert!(!rank_streams(vec![big.clone()], &tight_budget)[0].playable);
+
+        // Below minimum ring floor + 1 GiB reserve (< 1.5 GiB free) is still rejected in Auto mode.
+        let tiny_disk = RankingPreferences {
+            capabilities: PlayerCapabilities { http: true, torrent: true, youtube: false },
+            free_disk_bytes: Some(TORRENT_DISK_RESERVE_BYTES),
+            torrent_cache_budget_bytes: None,
+            ..Default::default()
+        };
+        assert!(!rank_streams(vec![big], &tiny_disk)[0].playable);
     }
 
     #[test]

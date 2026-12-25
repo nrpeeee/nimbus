@@ -133,6 +133,31 @@ impl SafeHttpClient {
         range: Option<&str>,
         if_range: Option<&str>,
     ) -> Result<(Url, reqwest::Response), SecurityError> {
+        let (url, resp, _) = self.open_stream_inner(raw, headers, range, if_range, false).await?;
+        Ok((url, resp))
+    }
+
+    /// Like [`Self::open_stream`], but returns non-2xx upstream HTTP responses intact (e.g. `416`, `404`) along with
+    /// the post-redirect filtered request headers so the loopback policy proxy can faithfully relay status codes and
+    /// derive headers for rewritten HLS child resources.
+    pub(crate) async fn open_stream_raw(
+        &self,
+        raw: &str,
+        headers: &[(String, String)],
+        range: Option<&str>,
+        if_range: Option<&str>,
+    ) -> Result<(Url, reqwest::Response, HeaderMap), SecurityError> {
+        self.open_stream_inner(raw, headers, range, if_range, true).await
+    }
+
+    async fn open_stream_inner(
+        &self,
+        raw: &str,
+        headers: &[(String, String)],
+        range: Option<&str>,
+        if_range: Option<&str>,
+        allow_non_2xx: bool,
+    ) -> Result<(Url, reqwest::Response, HeaderMap), SecurityError> {
         let mut map = HeaderMap::new();
         for (k, v) in headers {
             let (name, value) = crate::validate_header(k, v)?;
@@ -146,8 +171,7 @@ impl SafeHttpClient {
         if let Some(r) = if_range {
             map.insert(reqwest::header::IF_RANGE, HeaderValue::from_str(r).map_err(|_| SecurityError::InvalidHeader("if-range".into()))?);
         }
-        let (url, resp, _) = self.send_following_on(&self.stream, raw, map, None).await?;
-        Ok((url, resp))
+        self.send_following_on(&self.stream, raw, map, None, allow_non_2xx).await
     }
 
     pub async fn get_json<T: DeserializeOwned>(&self, raw: &str, max_bytes: usize) -> Result<(Url, T), SecurityError> {
@@ -291,7 +315,7 @@ impl SafeHttpClient {
         headers: HeaderMap,
         timeout: Option<Duration>,
     ) -> Result<(Url, reqwest::Response, HeaderMap), SecurityError> {
-        self.send_following_on(&self.inner, raw, headers, timeout).await
+        self.send_following_on(&self.inner, raw, headers, timeout, false).await
     }
 
     async fn send_following_on(
@@ -300,6 +324,7 @@ impl SafeHttpClient {
         raw: &str,
         mut headers: HeaderMap,
         timeout: Option<Duration>,
+        allow_non_2xx: bool,
     ) -> Result<(Url, reqwest::Response, HeaderMap), SecurityError> {
         let policy = self.snapshot();
         let mut url = policy.check_url(raw)?;
@@ -337,7 +362,7 @@ impl SafeHttpClient {
                 url = next;
                 continue;
             }
-            if !status.is_success() {
+            if !allow_non_2xx && !status.is_success() {
                 return Err(SecurityError::HttpStatus { status: status.as_u16(), url: redact_url(url.as_str()) });
             }
             return Ok((url, resp, headers));

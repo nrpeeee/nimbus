@@ -202,6 +202,11 @@ fun SettingsScreen(core: Core, onChanged: (Settings) -> Unit) {
                 Choices(TORRENT_PROFILES, s.torrentProfile) { save(s.copy(torrentProfile = it)) }
             }
         }
+        item {
+            Setting("Torrent cache budget", "Limits disk usage for large streams using a sliding ring buffer. This device only.") {
+                Choices(TORRENT_CACHE_BUDGETS, s.torrentCacheBudgetMb) { save(s.copy(torrentCacheBudgetMb = it)) }
+            }
+        }
 
         item { SectionTitle("Device compatibility", Modifier.padding(top = 10.dp)) }
         item { CompatPanel(core) }
@@ -330,6 +335,14 @@ internal fun Setting(title: String, help: String?, controls: @Composable () -> U
 }
 
 internal val TORRENT_PROFILES = listOf("soft" to "Soft", "standard" to "Standard", "fast" to "Fast", "ultraFast" to "Ultra fast")
+
+internal val TORRENT_CACHE_BUDGETS = listOf<Pair<Long?, String>>(
+    null to "Auto (1.5 GB)",
+    512L to "512 MB",
+    1024L to "1 GB",
+    2048L to "2 GB",
+    4096L to "4 GB",
+)
 
 /** One button per choice; the current one is checked. */
 internal val AUDIO_FORMATS = listOf("any" to "Any", "atmos" to "Atmos", "surround" to "Surround", "stereo" to "Stereo")

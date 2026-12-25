@@ -17,6 +17,9 @@ pub struct TorrentRequest {
     pub profile: TorrentProfile,
     /// Optional peer-discovery/initialization deadline override (used for faster failover when alternatives exist).
     pub open_timeout: Option<Duration>,
+    /// Optional torrent cache budget in bytes. `None` = Auto (bounded ring buffer when disk space is tight),
+    /// `Some(0)` = Full file required, `Some(b)` = bounded ring buffer capped at `b` bytes.
+    pub cache_budget_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone)]

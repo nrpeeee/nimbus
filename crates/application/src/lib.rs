@@ -166,6 +166,12 @@ pub struct AppCore {
     /// How to start the engine the first time a torrent source is needed (and torrents are turned on).
     pub(crate) torrent_factory: RwLock<Option<TorrentFactory>>,
     pub(crate) torrent_start: tokio::sync::Mutex<()>,
+    /// Loopback HTTP/HLS policy proxy for `StreamSource::Url` playback (lazily started on first HTTP play).
+    pub(crate) stream_proxy: tokio::sync::Mutex<Option<Arc<nimbus_security::StreamProxy>>>,
+    /// Non-blocking handle to the started stream proxy for throughput metering and session revocation.
+    pub(crate) stream_proxy_ref: RwLock<Option<Arc<nimbus_security::StreamProxy>>>,
+    /// Active stream proxy session id belonging to the currently playing HTTP stream.
+    pub(crate) active_proxy_session: Mutex<Option<u64>>,
     /// Held while a source starts (see `play_inner`), so two start-ups never overlap.
     pub(crate) play_lock: tokio::sync::Mutex<()>,
     /// Moved on by every `play` and `stop`; a start-up that sees it change gives way to the newer request.
@@ -259,6 +265,9 @@ impl AppCore {
             torrent: RwLock::new(None),
             torrent_factory: RwLock::new(None),
             torrent_start: tokio::sync::Mutex::new(()),
+            stream_proxy: tokio::sync::Mutex::new(None),
+            stream_proxy_ref: RwLock::new(None),
+            active_proxy_session: Mutex::new(None),
             play_lock: tokio::sync::Mutex::new(()),
             play_generation: tokio::sync::watch::Sender::new(0),
             player_session: std::sync::atomic::AtomicU64::new(0),
@@ -372,6 +381,55 @@ impl AppCore {
         if let Some(b) = self.torrent_backend() {
             b.close().await;
         }
+    }
+
+    /// Lazily start the loopback HTTP/HLS policy proxy and return a handle to it.
+    pub(crate) async fn ensure_stream_proxy(&self) -> AppResult<Arc<nimbus_security::StreamProxy>> {
+        if let Some(p) = self.stream_proxy_ref.read().clone() {
+            return Ok(p);
+        }
+        let mut slot = self.stream_proxy.lock().await;
+        if let Some(p) = slot.as_ref() {
+            return Ok(p.clone());
+        }
+        let proxy = nimbus_security::StreamProxy::start(self.http.clone())
+            .await
+            .map_err(|e| AppError::new(ErrorCode::Player, format!("Couldn't start stream proxy: {e}")))?;
+        *self.stream_proxy_ref.write() = Some(proxy.clone());
+        *slot = Some(proxy.clone());
+        Ok(proxy)
+    }
+
+    pub(crate) fn stream_proxy(&self) -> Option<Arc<nimbus_security::StreamProxy>> {
+        self.stream_proxy_ref.read().clone()
+    }
+
+    pub(crate) fn proxy_bytes_per_sec(&self) -> Option<u64> {
+        let session_id = (*self.active_proxy_session.lock())?;
+        let proxy = self.stream_proxy()?;
+        Some(proxy.session_bytes_per_sec(session_id))
+    }
+
+    pub(crate) fn revoke_proxy_session(&self, session_id: u64) {
+        if let Some(proxy) = self.stream_proxy() {
+            proxy.revoke(session_id);
+        }
+    }
+
+    pub(crate) fn replace_active_proxy_session(&self, next: Option<u64>) {
+        let prev = {
+            let mut slot = self.active_proxy_session.lock();
+            std::mem::replace(&mut *slot, next)
+        };
+        if let Some(id) = prev
+            && Some(id) != next
+        {
+            self.revoke_proxy_session(id);
+        }
+    }
+
+    pub(crate) fn revoke_active_proxy(&self) {
+        self.replace_active_proxy_session(None);
     }
 
     pub(crate) fn clear_streams_view(&self) {

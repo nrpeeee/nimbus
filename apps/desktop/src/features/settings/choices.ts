@@ -9,6 +9,14 @@ export const TORRENT_PROFILES: { v: TorrentProfile; label: string; help: string 
   { v: 'ultraFast', label: 'Ultra fast', help: 'Up to 500 peers, no speed cap. Uses as much of your connection as it can; other devices may slow down.' },
 ]
 
+export const TORRENT_CACHE_BUDGETS: { v: number | null; label: string; help: string }[] = [
+  { v: null, label: 'Auto', help: 'Uses a bounded ring buffer automatically when free space is tight (up to 1.5 GB).' },
+  { v: 1024, label: '1 GB', help: 'Keeps torrent data inside a 1 GB ring buffer on disk.' },
+  { v: 2048, label: '2 GB', help: 'Keeps torrent data inside a 2 GB ring buffer on disk.' },
+  { v: 4096, label: '4 GB', help: 'Keeps torrent data inside a 4 GB ring buffer on disk.' },
+  { v: 0, label: 'Full file', help: 'Stores the full file on disk while playing (requires enough free space for the whole file).' },
+]
+
 export const RESOLUTIONS: { v: Resolution | null; label: string }[] = [
   { v: null, label: 'Any' },
   { v: '480p', label: '480p' },

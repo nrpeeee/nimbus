@@ -17,12 +17,14 @@ mod client;
 mod headers;
 mod ip;
 mod policy;
+pub mod proxy;
 pub mod vault;
 
 pub use client::{FetchedBytes, ResolvedPlayback, SafeHttpClient};
 pub use headers::{ALLOWED_PLAYBACK_HEADERS, validate_header};
 pub use ip::{IpClass, classify_ip};
 pub use policy::{NetworkPolicy, SharedPolicy, is_never_allowed_url, is_shareable_url, redact_url};
+pub use proxy::{MAX_HLS_PLAYLIST_BYTES, ProxySession, StreamProxy};
 pub use vault::{
     DEFAULT_PBKDF2_ITERS, MAX_PBKDF2_ITERS, MAX_VAULT_CIPHERTEXT_BYTES, MIN_PBKDF2_ITERS, VAULT_KEY_LEN, VAULT_NONCE_LEN, VAULT_SALT_LEN,
     VaultEnvelope, VaultError, decode_key_b64, decrypt_vault, derive_vault_key, encode_key_b64, encrypt_vault, generate_pairing_key,

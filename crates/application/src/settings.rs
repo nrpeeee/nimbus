@@ -75,6 +75,10 @@ pub struct Settings {
     pub torrent_enabled: bool,
     /// Per device.
     pub torrent_profile: TorrentProfile,
+    /// Optional max torrent ring-buffer cache budget in MiB. `None` = Auto (platform default),
+    /// `Some(0)` = Full file (disable bounded ring storage), `Some(n)` = bounded ring budget (min 512 MiB).
+    /// Per device; never synced.
+    pub torrent_cache_budget_mb: Option<u64>,
     /// Move to another source when this one won't start or keeps stalling. Per device.
     pub auto_switch_source: bool,
     /// Favour this codec when sources offer a choice. `None` has no preference.
@@ -154,6 +158,7 @@ impl Default for Settings {
             autoplay_next: true,
             torrent_enabled: true,
             torrent_profile: TorrentProfile::Standard,
+            torrent_cache_budget_mb: None,
             auto_switch_source: true,
             preferred_codec: None,
             hdr_preference: HdrPreference::Any,
@@ -209,10 +214,22 @@ impl Settings {
             max_bitrate_mbps: self.max_bitrate_mbps.map(f64::from),
             avoid_codecs: Vec::new(), // filled in from what this device has struggled with (see `compat`)
             free_disk_bytes: None,
+            torrent_cache_budget_bytes: self.torrent_cache_budget_bytes(),
             audio_capabilities: None, // filled in from the platform shell's reported audio sink
             personal_provider_ids: Vec::new(), // filled in from ProviderTrust::Personal / Local
             personal_server_boost: nimbus_stream_resolver::DEFAULT_PERSONAL_SERVER_BOOST,
         }
+    }
+
+    /// Configured torrent cache budget in bytes (`None` = Auto, `Some(0)` = Full file, `Some(b)` = ring budget).
+    pub fn torrent_cache_budget_bytes(&self) -> Option<u64> {
+        self.torrent_cache_budget_mb.map(|mb| {
+            if mb == 0 {
+                0
+            } else {
+                mb.clamp(512, 65_536).saturating_mul(1024 * 1024)
+            }
+        })
     }
 
     /// Buffering and subtitle look for the player, forced into safe ranges.
@@ -326,6 +343,7 @@ impl Settings {
         self.video_tone_mapping = t.video.tone_mapping;
         self.video_quality = t.video.quality;
         self.max_bitrate_mbps = self.max_bitrate_mbps.filter(|n| *n > 0).map(|n| n.min(1000));
+        self.torrent_cache_budget_mb = self.torrent_cache_budget_mb.map(|mb| if mb == 0 { 0 } else { mb.clamp(512, 65_536) });
         Ok(())
     }
 }
@@ -392,6 +410,7 @@ pub(crate) const LOCAL_ONLY_FIELDS: &[&str] = &[
     "highContrast",
     "torrentEnabled",
     "torrentProfile",
+    "torrentCacheBudgetMb",
     "autoSwitchSource",
     "bufferCacheMib",
     "bufferResumeSecs",
@@ -601,6 +620,30 @@ mod tests {
         // Torrent settings are per device and must not sync.
         let keys: Vec<String> = sync_fields(&Settings::default()).into_iter().map(|(k, _)| k).collect();
         assert!(!keys.iter().any(|k| k.starts_with("torrent")));
+    }
+
+    #[test]
+    fn torrent_cache_budget_validates_and_never_syncs() {
+        let d = Settings::default();
+        assert_eq!(d.torrent_cache_budget_mb, None);
+        assert_eq!(d.torrent_cache_budget_bytes(), None);
+        assert_eq!(d.ranking().torrent_cache_budget_bytes, None);
+
+        let mut s = Settings { torrent_cache_budget_mb: Some(0), ..Default::default() };
+        s.validate().unwrap();
+        assert_eq!(s.torrent_cache_budget_mb, Some(0));
+        assert_eq!(s.torrent_cache_budget_bytes(), Some(0));
+
+        s.torrent_cache_budget_mb = Some(128);
+        s.validate().unwrap();
+        assert_eq!(s.torrent_cache_budget_mb, Some(512));
+        assert_eq!(s.torrent_cache_budget_bytes(), Some(512 * 1024 * 1024));
+
+        s.torrent_cache_budget_mb = Some(2048);
+        s.validate().unwrap();
+        assert_eq!(s.ranking().torrent_cache_budget_bytes, Some(2048 * 1024 * 1024));
+
+        assert!(LOCAL_ONLY_FIELDS.contains(&"torrentCacheBudgetMb"));
     }
 
     #[test]

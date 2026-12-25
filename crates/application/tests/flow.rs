@@ -79,11 +79,14 @@ async fn browse_to_play_vertical_slice() {
     assert!(cam > redirect, "CAM ranks below a normal 1080p source");
     assert!(core.play(&blocked.id, false).await.is_err());
 
-    // 4. The player gets a validated, redirect-resolved source.
+    // 4. The player gets a loopback policy-proxy capability URL; cast_target keeps the redirect-resolved upstream URL.
     let redirect_id = sv.streams[redirect].id.clone();
     core.play(&redirect_id, false).await.unwrap();
     let src = fake.prepared.lock().unwrap().last().cloned().unwrap();
-    assert!(src.url.contains("/media/1080/sample.mp4") && src.url.contains("via=redirect"), "{}", src.url);
+    assert!(src.url.starts_with("http://127.0.0.1:") && src.url.contains("/s/") && src.url.ends_with("/sample.mp4"), "{}", src.url);
+    assert!(src.headers.is_empty(), "upstream headers stay inside the policy proxy");
+    let cast = core.cast_target().unwrap();
+    assert!(cast.url.contains("/media/1080/sample.mp4") && cast.url.contains("via=redirect"), "{}", cast.url);
     assert_eq!(src.start_ms, None);
     assert!(src.audio_languages.contains(&"eng".to_string()));
 
@@ -255,22 +258,28 @@ async fn a_connection_that_drops_mid_playback_is_retried_once_before_switching_s
     let sv = core.streams(PlayableRef { media_type: MediaType::Movie, id, video_id: None }).await.unwrap();
     let first = sv.streams.iter().find(|s| s.stream.name.as_deref().unwrap_or("").contains("Redirect")).unwrap();
     core.play(&first.id, false).await.unwrap();
+    let first_cast = core.cast_target().unwrap().url;
+    let first_stream = core.player_view().now_playing.unwrap().stream_id;
     let prepared = || fake.prepared.lock().unwrap().len();
     let url_of = |i: usize| fake.prepared.lock().unwrap()[i].url.clone();
     assert_eq!(prepared(), 1);
+    assert!(url_of(0).starts_with("http://127.0.0.1:") && url_of(0).contains("/s/"));
 
     // It plays for a while, then the player reports a failure: the same source is tried again, from just before where it stopped.
     fake.emit(PlayerEvent::StateChanged { state: PlaybackState::Playing });
     fake.emit(PlayerEvent::Position { position_ms: 40_000, duration_ms: 90_000 });
     fake.emit(PlayerEvent::StateChanged { state: PlaybackState::Failed });
     eventually(|| async { prepared() == 2 }).await;
-    assert_eq!(url_of(1), url_of(0), "same source");
+    assert_eq!(core.cast_target().unwrap().url, first_cast, "same upstream source");
+    assert_eq!(core.player_view().now_playing.unwrap().stream_id, first_stream, "same stream id");
+    assert_ne!(url_of(1), url_of(0), "retry mints a fresh capability token");
     assert_eq!(fake.prepared.lock().unwrap()[1].start_ms, Some(38_000));
 
     // It fails again without ever getting going: no second retry, a different source instead.
     fake.emit(PlayerEvent::StateChanged { state: PlaybackState::Failed });
     eventually(|| async { prepared() == 3 }).await;
-    assert_ne!(url_of(2), url_of(0), "switched to another source");
+    assert_ne!(core.cast_target().unwrap().url, first_cast, "switched to another source");
+    assert_ne!(core.player_view().now_playing.unwrap().stream_id, first_stream, "switched stream id");
 }
 
 /// A film that has been playing for a while, whose connection then drops. Returns the ids of the playing source and of
@@ -960,10 +969,19 @@ async fn preflight_disk_space_and_live_swarm_stats_are_exposed_to_clients() {
     core.approve_host(base.trim_start_matches("http://")).await.unwrap();
     core.install_provider(&format!("{base}/manifest.json")).await.unwrap();
 
+    // Auto mode (default): bounded ring storage keeps the 10 GB torrent playable with 2 GB free.
+    let sv_auto = core.streams(PlayableRef { media_type: MediaType::Movie, id: MediaId::new("nmock", "1").unwrap(), video_id: None }).await.unwrap();
+    let huge_auto = sv_auto.streams.iter().find(|s| s.stream.name.as_deref().unwrap_or("").contains("Huge")).unwrap();
+    assert!(huge_auto.playable, "Auto bounded ring storage keeps 10 GB torrent playable on 2 GB free");
+
+    // Full-file mode (Some(0)): 10 GB torrent with 2 GB free must be marked unplayable.
+    let mut s = core.settings().await.unwrap();
+    s.torrent_cache_budget_mb = Some(0);
+    core.set_settings(s).await.unwrap();
     let sv = core.streams(PlayableRef { media_type: MediaType::Movie, id: MediaId::new("nmock", "1").unwrap(), video_id: None }).await.unwrap();
     let huge = sv.streams.iter().find(|s| s.stream.name.as_deref().unwrap_or("").contains("Huge")).unwrap();
     let small = sv.streams.iter().find(|s| s.stream.name.as_deref().unwrap_or("").contains("Small")).unwrap();
-    assert!(!huge.playable, "10 GB torrent with 2 GB free must be marked unplayable");
+    assert!(!huge.playable, "10 GB torrent with 2 GB free must be marked unplayable in Full file mode");
     assert!(huge.unsupported_reason.as_deref().unwrap_or("").contains("10.0 GB"));
     assert!(small.playable);
 

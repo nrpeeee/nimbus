@@ -761,7 +761,8 @@ mod tests {
         let prepared = native.calls.lock().unwrap().iter().find(|c| c.starts_with("prepare ")).cloned().unwrap();
         let src: Value = serde_json::from_str(prepared.trim_start_matches("prepare ")).unwrap();
         assert!(src["mpvOptions"].as_array().unwrap().iter().any(|o| o["name"] == "demuxer-lavf-o"));
-        assert!(src["url"].as_str().unwrap().contains("/media/"));
+        let url = src["url"].as_str().unwrap();
+        assert!(url.starts_with("http://127.0.0.1:") && url.contains("/s/"), "expected loopback policy proxy URL, got {url}");
 
         // Kotlin reports events; the core sees them and forwards them back out.
         core.player_event(json!({"type": "stateChanged", "state": "playing"}).to_string());

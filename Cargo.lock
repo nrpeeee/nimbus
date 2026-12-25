@@ -4375,10 +4375,14 @@ dependencies = [
 name = "nimbus-torrent"
 version = "0.4.7"
 dependencies = [
+ "anyhow",
  "futures",
  "librqbit",
+ "librqbit-core",
  "nimbus-application",
+ "parking_lot 0.12.5",
  "rustix",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
  "uuid 1.29.3",

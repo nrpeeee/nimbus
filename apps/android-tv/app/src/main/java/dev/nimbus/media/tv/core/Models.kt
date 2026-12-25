@@ -359,6 +359,7 @@ data class Settings(
     // here would reset the rest to the core's defaults.
     val torrentEnabled: Boolean = true,
     val torrentProfile: String = "standard",
+    val torrentCacheBudgetMb: Long? = null,
     val autoSwitchSource: Boolean = true,
     val bufferCacheMib: Int = 150,
     val bufferResumeSecs: Int = 4,

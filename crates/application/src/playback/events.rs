@@ -26,14 +26,22 @@ pub(crate) fn spawn_event_pump(core: Arc<AppCore>, mut rx: mpsc::UnboundedReceiv
                     }
                     core.compat_tick().await;
                     let is_torrent = core.now_playing.lock().as_ref().is_some_and(|n| n.cast.torrent);
-                    if is_torrent
-                        && let Some(sw) = core.torrent_backend().and_then(|b| b.swarm_stats())
-                    {
+                    if is_torrent {
+                        if let Some(sw) = core.torrent_backend().and_then(|b| b.swarm_stats()) {
+                            core.emit(AppEvent::Player {
+                                event: PlayerEvent::SwarmStats {
+                                    connected_peers: sw.connected_peers,
+                                    seen_peers: sw.seen_peers,
+                                    bytes_per_sec: sw.download_bytes_per_sec.min(i64::MAX as u64) as i64,
+                                },
+                            });
+                        }
+                    } else if let Some(rate) = core.proxy_bytes_per_sec() {
+                        let buffered_ms = core.player.snapshot().buffered_ms;
                         core.emit(AppEvent::Player {
-                            event: PlayerEvent::SwarmStats {
-                                connected_peers: sw.connected_peers,
-                                seen_peers: sw.seen_peers,
-                                bytes_per_sec: sw.download_bytes_per_sec.min(i64::MAX as u64) as i64,
+                            event: PlayerEvent::NetStats {
+                                bytes_per_sec: rate.min(i64::MAX as u64) as i64,
+                                buffered_ms,
                             },
                         });
                     }
@@ -166,6 +174,7 @@ async fn handle_event(core: &Arc<AppCore>, session: u64, ev: PlayerEvent) {
                 && core.is_current_session(session)
             {
                 let _ = core.tell_player_to_stop().await;
+                core.revoke_active_proxy();
                 core.close_torrent().await;
             }
         }
@@ -192,6 +201,14 @@ async fn handle_event(core: &Arc<AppCore>, session: u64, ev: PlayerEvent) {
                     bytes_per_sec: sw.download_bytes_per_sec.min(i64::MAX as u64) as i64,
                     buffered_ms,
                 }
+            } else if !is_torrent
+                && let Some(rate) = core.proxy_bytes_per_sec()
+                && (rate > 0 || bytes_per_sec == 0)
+            {
+                PlayerEvent::NetStats {
+                    bytes_per_sec: rate.min(i64::MAX as u64) as i64,
+                    buffered_ms,
+                }
             } else {
                 PlayerEvent::NetStats { bytes_per_sec, buffered_ms }
             }
@@ -202,6 +219,9 @@ async fn handle_event(core: &Arc<AppCore>, session: u64, ev: PlayerEvent) {
     if let Some(reason) = trouble {
         core.recover(reason);
     } else if failed {
+        if core.is_current_session(session) {
+            core.revoke_active_proxy();
+        }
         // Torrent sources aren't watched for trouble, so nothing else would release one that failed.
         core.close_torrent().await;
     }

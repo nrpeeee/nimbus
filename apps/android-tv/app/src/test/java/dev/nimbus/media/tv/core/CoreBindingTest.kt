@@ -110,7 +110,7 @@ class CoreBindingTest {
         core.play(pick.id, fromStart = false)
         val prepared = player.calls.first { it.startsWith("prepare ") }.removePrefix("prepare ")
         val src = CoreJson.decodeFromString<MediaSourceJson>(prepared)
-        assertTrue(src.url.startsWith(base))
+        assertTrue("expected loopback policy proxy URL, got ${src.url}", src.url.startsWith("http://127.0.0.1:") && src.url.contains("/s/"))
         assertTrue(src.subtitles.isNotEmpty())
 
         // What the Android player reports flows back out as typed events.
