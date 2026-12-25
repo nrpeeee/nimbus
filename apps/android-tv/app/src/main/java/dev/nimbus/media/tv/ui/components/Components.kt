@@ -72,6 +72,8 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
+import dev.nimbus.media.tv.core.Chapter
+import dev.nimbus.media.tv.core.ChapterKind
 import dev.nimbus.media.tv.core.MediaSummary
 import dev.nimbus.media.tv.ui.rememberedFocus
 import dev.nimbus.media.tv.ui.theme.Neon
@@ -258,11 +260,32 @@ fun Art(url: String?, name: String, modifier: Modifier = Modifier, contentScale:
 }
 
 @Composable
-fun ProgressLine(fraction: Float, modifier: Modifier = Modifier, thickness: Dp = 3.dp) {
+fun ProgressLine(
+    fraction: Float,
+    modifier: Modifier = Modifier,
+    thickness: Dp = 3.dp,
+    chapters: List<Chapter> = emptyList(),
+    durationMs: Long = 0L,
+) {
     val c = Neon.c
     val shape = RoundedCornerShape(if (thickness > 3.dp) 50 else 0)
     Box(modifier.fillMaxWidth().height(thickness).clip(shape).background(Color.White.copy(alpha = .16f))) {
         Box(Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(thickness).clip(shape).background(c.accent))
+        if (durationMs > 0L && chapters.isNotEmpty()) {
+            Canvas(Modifier.fillMaxSize()) {
+                val tickW = 2.dp.toPx()
+                for (ch in chapters) {
+                    if (ch.startMs <= 0L || ch.startMs >= durationMs) continue
+                    val x = (ch.startMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) * size.width
+                    val color = when (ch.kind) {
+                        ChapterKind.Intro, ChapterKind.Recap -> Color(0xFFFCD34D).copy(alpha = 0.9f)
+                        ChapterKind.Credits -> Color.White.copy(alpha = 0.8f)
+                        else -> Color.Black.copy(alpha = 0.75f)
+                    }
+                    drawRect(color = color, topLeft = Offset(x - tickW / 2f, 0f), size = Size(tickW, size.height))
+                }
+            }
+        }
     }
 }
 

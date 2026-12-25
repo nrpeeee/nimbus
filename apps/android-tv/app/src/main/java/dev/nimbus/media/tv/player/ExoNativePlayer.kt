@@ -27,8 +27,11 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import dev.nimbus.media.tv.core.Chapter
 import dev.nimbus.media.tv.core.CoreJson
 import dev.nimbus.media.tv.core.MediaSourceJson
+import dev.nimbus.media.tv.core.chaptersToJsonArray
+import dev.nimbus.media.tv.core.normalizeChapters
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.json.JsonArray
@@ -124,6 +127,9 @@ class ExoNativePlayer(context: Context) : TvPlayer {
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
             _player.value?.let(::reportPosition)
         }
+        override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+            _player.value?.let(::reportTimelineChapters)
+        }
         override fun onTracksChanged(tracks: Tracks) = reportTracks(tracks)
         override fun onVolumeChanged(volume: Float) {
             emit(buildJsonObject {
@@ -207,6 +213,7 @@ class ExoNativePlayer(context: Context) : TvPlayer {
                 .build()
             p.playWhenReady = AppVisibility.mayPlay
             p.prepare()
+            emitChapters(emptyList())
         }
     }
 
@@ -433,7 +440,32 @@ class ExoNativePlayer(context: Context) : TvPlayer {
         _player.value?.let {
             maybeMatchFrameRate(it)
             reportPlaybackStats(it)
+            reportTimelineChapters(it)
         } // the picture's format is known by now
+    }
+
+    /** Expose multi-window timeline titles as chapters when Media3 surfaces them. */
+    private fun reportTimelineChapters(p: ExoPlayer) {
+        val timeline = p.currentTimeline
+        if (timeline.isEmpty || timeline.windowCount <= 1) return
+        val window = androidx.media3.common.Timeline.Window()
+        var offsetMs = 0L
+        val raw = mutableListOf<Chapter>()
+        for (i in 0 until timeline.windowCount) {
+            timeline.getWindow(i, window)
+            val dur = window.durationMs.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L
+            val title = window.mediaItem.mediaMetadata.title?.toString()
+            raw += Chapter(title = title, startMs = offsetMs, endMs = offsetMs + dur)
+            offsetMs += dur
+        }
+        emitChapters(normalizeChapters(raw, offsetMs))
+    }
+
+    private fun emitChapters(chapters: List<Chapter>) {
+        emit(buildJsonObject {
+            put("type", "chaptersChanged")
+            put("chapters", chaptersToJsonArray(chapters))
+        })
     }
 
     private fun emit(o: JsonObject) {

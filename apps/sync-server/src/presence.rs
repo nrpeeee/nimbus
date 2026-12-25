@@ -38,7 +38,13 @@ impl PresenceHub {
 
     /// Register an online device SSE connection. Returns `(conn_id, receiver)`
     /// and notifies all online devices belonging to `user_id` of the updated roster.
-    pub async fn connect(&self, user_id: Uuid, device_id: Uuid, name: String, platform: String) -> Option<(u64, mpsc::Receiver<PresenceEvent>)> {
+    pub async fn connect(
+        &self,
+        user_id: Uuid,
+        device_id: Uuid,
+        name: String,
+        platform: String,
+    ) -> Option<(u64, mpsc::Receiver<PresenceEvent>)> {
         let conn_id = self.next_conn_id.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = mpsc::channel(DEVICE_CHANNEL_CAP);
         let mut users = self.users.write().await;

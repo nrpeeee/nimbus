@@ -113,10 +113,7 @@ mod tests {
         // Fits as full file -> FullFile.
         assert_eq!(plan_storage(4 * RESERVE, Some(6 * RESERVE), None), Ok(StoragePlan::FullFile));
         // 40 GB remux on 4 GB free -> Auto ring buffer capped at 1536 MiB.
-        assert_eq!(
-            plan_storage(40 * RESERVE, Some(4 * RESERVE), None),
-            Ok(StoragePlan::Ring { budget_bytes: DEFAULT_AUTO_RING_BUDGET })
-        );
+        assert_eq!(plan_storage(40 * RESERVE, Some(4 * RESERVE), None), Ok(StoragePlan::Ring { budget_bytes: DEFAULT_AUTO_RING_BUDGET }));
         // 40 GB remux on 2 GB free -> Auto ring buffer shrinks to free - 1 GiB (1 GiB).
         assert_eq!(plan_storage(40 * RESERVE, Some(2 * RESERVE), None), Ok(StoragePlan::Ring { budget_bytes: RESERVE }));
         // Less than 512 MiB + 1 GiB free -> rejected.

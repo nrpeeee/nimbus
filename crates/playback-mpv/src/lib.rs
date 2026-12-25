@@ -24,8 +24,8 @@ mod tracks;
 
 use ffi::*;
 use nimbus_playback::{
-    AudioDevice, AudioTuning, EventSink, MediaSource, MpvTarget, PlaybackState, PlaybackStats, Player, PlayerError, PlayerEvent,
-    PlayerSnapshot, SubtitleFile, SubtitleStyle, Track, TrackKind, VideoTuning, mpv_options,
+    AudioDevice, AudioTuning, Chapter, ChapterKind, EventSink, MediaSource, MpvTarget, PlaybackState, PlaybackStats, Player, PlayerError,
+    PlayerEvent, PlayerSnapshot, SubtitleFile, SubtitleStyle, Track, TrackKind, VideoTuning, mpv_options, normalize_chapters,
 };
 use parking_lot::Mutex;
 use std::ffi::{CStr, c_int};
@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use events::event_loop;
 pub use options::{audio_properties, base_options, colorspace_hint, subtitle_style_properties, video_properties};
-pub use tracks::{parse_audio_devices, parse_tracks, prefer_audio_track};
+pub use tracks::{parse_audio_devices, parse_chapters, parse_tracks, prefer_audio_track};
 
 #[derive(Debug, Clone)]
 pub struct MpvConfig {
@@ -337,6 +337,7 @@ const OBS_VOLUME: u64 = 6;
 const OBS_MUTE: u64 = 7;
 const OBS_SUB_DELAY: u64 = 8;
 const OBS_AUDIO_DELAY: u64 = 9;
+const OBS_CHAPTERS: u64 = 10;
 
 /// libmpv refuses to create a player (it returns null) unless `LC_NUMERIC` is "C". GTK, which the Linux
 /// shell runs on, sets the process locale from the environment at startup, so put it back before each
@@ -410,6 +411,7 @@ impl MpvPlayer {
             (OBS_MUTE, "mute", MPV_FORMAT_FLAG),
             (OBS_SUB_DELAY, "sub-delay", MPV_FORMAT_DOUBLE),
             (OBS_AUDIO_DELAY, "audio-delay", MPV_FORMAT_DOUBLE),
+            (OBS_CHAPTERS, "chapter-list", MPV_FORMAT_NONE),
         ] {
             let n = cstr(name);
             // SAFETY: valid handle and property name.
@@ -453,11 +455,8 @@ impl MpvPlayer {
         let embed = if config.headless || surface.is_some() { None } else { config.embed_window };
         let thread = {
             let (lib, snap, sink, requests) = (lib.clone(), self.snap.clone(), self.sink.clone(), requests.clone());
-            let display_ctx = events::DisplayContext {
-                embed,
-                fullscreen: self.fullscreen.clone(),
-                match_frame_rate: self.match_frame_rate.clone(),
-            };
+            let display_ctx =
+                events::DisplayContext { embed, fullscreen: self.fullscreen.clone(), match_frame_rate: self.match_frame_rate.clone() };
             std::thread::Builder::new()
                 .name("mpv-events".into())
                 .spawn(move || event_loop(lib, h, snap, sink, requests, source, display_ctx))

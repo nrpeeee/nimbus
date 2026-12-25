@@ -234,7 +234,9 @@ impl RingCore {
                     let dist = p_start.abs_diff(st.playhead_abs_offset);
                     let replace = match best {
                         None => true,
-                        Some((_, _, best_used, best_dist)) => (entry.last_used, std::cmp::Reverse(dist)) < (best_used, std::cmp::Reverse(best_dist)),
+                        Some((_, _, best_used, best_dist)) => {
+                            (entry.last_used, std::cmp::Reverse(dist)) < (best_used, std::cmp::Reverse(best_dist))
+                        }
                     };
                     if replace {
                         best = Some((pid, entry.slot, entry.last_used, dist));
@@ -475,13 +477,7 @@ pub struct AdaptiveStorageFactory {
 
 impl AdaptiveStorageFactory {
     pub fn new(cache_dir: PathBuf, info_hash: String, requested_file_idx: Option<usize>, configured_budget_bytes: Option<u64>) -> Self {
-        Self {
-            cache_dir,
-            info_hash,
-            requested_file_idx,
-            configured_budget_bytes,
-            ring_slot: Arc::new(Mutex::new(None)),
-        }
+        Self { cache_dir, info_hash, requested_file_idx, configured_budget_bytes, ring_slot: Arc::new(Mutex::new(None)) }
     }
 
     /// Returns the active [`RingCore`] if this torrent is using bounded ring storage.

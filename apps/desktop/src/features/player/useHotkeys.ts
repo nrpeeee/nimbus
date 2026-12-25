@@ -1,9 +1,10 @@
 import { useEffect, useRef } from 'react'
-import type { PlayerSnapshot } from '../../services/types'
-import { changeVolume, skip, toggleMute, togglePause } from './controls'
+import type { Chapter, PlayerSnapshot } from '../../services/types'
+import { changeVolume, seek, skip, toggleMute, togglePause } from './controls'
 
 interface Hotkeys {
   s?: PlayerSnapshot
+  chapters?: Chapter[]
   fail: (e: unknown) => void
   /** Called on every key, to show hidden controls. */
   wake?: () => void
@@ -17,8 +18,28 @@ interface Hotkeys {
   onEscape?: () => void
 }
 
+/** Find the previous chapter start before `posMs` (with a small rewind hysteresis). */
+export function prevChapterMs(chapters: Chapter[], posMs: number): number | null {
+  const first = chapters[0]
+  if (!first) return null
+  const threshold = Math.max(0, posMs - 2_000)
+  for (let i = chapters.length - 1; i >= 0; i--) {
+    const ch = chapters[i]
+    if (ch && ch.startMs < threshold) return ch.startMs
+  }
+  return first.startMs
+}
+
+/** Find the next chapter start strictly after `posMs`. */
+export function nextChapterMs(chapters: Chapter[], posMs: number): number | null {
+  for (const ch of chapters) {
+    if (ch.startMs > posMs + 500) return ch.startMs
+  }
+  return null
+}
+
 /**
- * The player's keyboard: Space/K pause, ← → 10 s, ↑ ↓ volume, M mute, I info, Shift+N next episode, F fullscreen,
+ * The player's keyboard: Space/K pause, ← → 10 s, [ ] prev/next chapter, ↑ ↓ volume, M mute, I info, Shift+N next episode, F fullscreen,
  * Escape back out. One listener for the player's lifetime, reading the newest values from a ref, because the
  * snapshot changes several times a second while playing.
  */
@@ -27,7 +48,7 @@ export function useHotkeys(h: Hotkeys) {
   latest.current = h
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const { s, fail, wake, volumeKeys, page, onInfo, onNext, onFullscreen, onEscape } = latest.current
+      const { s, chapters, fail, wake, volumeKeys, page, onInfo, onNext, onFullscreen, onEscape } = latest.current
       if (!s) return
       const target = e.target as HTMLElement | null
       if (target?.closest('input,select,textarea')) return
@@ -39,6 +60,7 @@ export function useHotkeys(h: Hotkeys) {
       wake?.()
       // Space on a focused button presses that button instead of pausing the video.
       if ((e.key === ' ' || e.key === 'k') && target?.closest('button,a,[role="slider"],[role="tab"]')) return
+      const chList = chapters ?? s.chapters ?? []
       switch (e.key) {
         case ' ':
         case 'k':
@@ -53,6 +75,22 @@ export function useHotkeys(h: Hotkeys) {
           e.preventDefault()
           skip(s, 10_000).catch(fail)
           break
+        case '[': {
+          const dest = prevChapterMs(chList, s.positionMs)
+          if (dest != null) {
+            e.preventDefault()
+            seek(dest).catch(fail)
+          }
+          break
+        }
+        case ']': {
+          const dest = nextChapterMs(chList, s.positionMs)
+          if (dest != null) {
+            e.preventDefault()
+            seek(dest).catch(fail)
+          }
+          break
+        }
         case 'ArrowUp':
           if (!volumeKeys) return
           e.preventDefault()

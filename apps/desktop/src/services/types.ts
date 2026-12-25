@@ -5,6 +5,12 @@ export type Resolution = '480p' | '720p' | '1080p' | '2160p'
 
 export type PosterShape = 'poster' | 'landscape' | 'square'
 
+export interface ProgramSlot {
+  title: string
+  startUtc?: string | null
+  endUtc?: string | null
+}
+
 export interface MediaSummary {
   id: string
   mediaType: MediaType
@@ -17,6 +23,8 @@ export interface MediaSummary {
   description?: string | null
   providerId: string
   alternateIds?: string[]
+  epgNow?: ProgramSlot | null
+  epgNext?: ProgramSlot | null
 }
 
 export interface Video {
@@ -277,6 +285,15 @@ export interface Track {
   source?: string | null
 }
 
+export type ChapterKind = 'normal' | 'recap' | 'intro' | 'credits' | 'preview'
+
+export interface Chapter {
+  title?: string | null
+  startMs: number
+  endMs: number
+  kind: ChapterKind
+}
+
 export interface PlayerSnapshot {
   state: PlaybackState
   positionMs: number
@@ -297,6 +314,8 @@ export interface PlayerSnapshot {
   swarmPeers?: number | null
   /** Total BitTorrent peers discovered for the active torrent. */
   swarmSeenPeers?: number | null
+  /** Container-native chapters, sanitized and bounded. */
+  chapters?: Chapter[]
 }
 
 export interface NextVideo {
@@ -327,12 +346,14 @@ export interface EpisodeStart {
 export interface PlayerView {
   snapshot: PlayerSnapshot
   nowPlaying?: NowPlayingInfo | null
+  chapters?: Chapter[]
 }
 
 export type PlayerEvent =
   | { type: 'stateChanged'; state: PlaybackState }
   | { type: 'position'; positionMs: number; durationMs: number }
   | { type: 'tracksChanged'; tracks: Track[] }
+  | { type: 'chaptersChanged'; chapters: Chapter[] }
   | { type: 'volumeChanged'; volume: number; muted: boolean }
   | { type: 'subtitleDelayChanged'; delayMs: number }
   | { type: 'audioDelayChanged'; delayMs: number }

@@ -761,11 +761,7 @@ impl AppCore {
         self.refresh_server_info().await?;
         let info = self.sync_prefs().await?.info;
         Ok(match info {
-            Some(i) => (
-                i.config.supports(FEATURE_PROFILES),
-                i.config.supports(FEATURE_VAULT),
-                i.config.supports(FEATURE_COLLECTIONS),
-            ),
+            Some(i) => (i.config.supports(FEATURE_PROFILES), i.config.supports(FEATURE_VAULT), i.config.supports(FEATURE_COLLECTIONS)),
             None => (false, false, false),
         })
     }
@@ -1223,11 +1219,7 @@ fn build_ops(
             "rating" => {
                 if let Some(m) = media("mediaId") {
                     let stars = p.get("stars").and_then(|v| v.as_u64()).map(|n| n as u8);
-                    produced.push(PushOp {
-                        operation_id: op_id,
-                        op: Operation::Rating { media: m, stars, at },
-                        profile: None,
-                    });
+                    produced.push(PushOp { operation_id: op_id, op: Operation::Rating { media: m, stars, at }, profile: None });
                 }
             }
             _ => {}

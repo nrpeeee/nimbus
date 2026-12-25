@@ -2,9 +2,17 @@
 // the same shapes the desktop UI uses in services/types.ts.
 package dev.nimbus.media.tv.core
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+
+@Serializable
+data class ProgramSlot(
+    val title: String,
+    val startUtc: String? = null,
+    val endUtc: String? = null,
+)
 
 @Serializable
 data class MediaSummary(
@@ -19,6 +27,8 @@ data class MediaSummary(
     val description: String? = null,
     val providerId: String = "",
     val alternateIds: List<String> = emptyList(),
+    val epgNow: ProgramSlot? = null,
+    val epgNext: ProgramSlot? = null,
 ) {
     val wide: Boolean get() = posterShape == "landscape"
 }
@@ -229,6 +239,23 @@ data class Track(
 )
 
 @Serializable
+enum class ChapterKind(val wire: String) {
+    @SerialName("normal") Normal("normal"),
+    @SerialName("recap") Recap("recap"),
+    @SerialName("intro") Intro("intro"),
+    @SerialName("credits") Credits("credits"),
+    @SerialName("preview") Preview("preview"),
+}
+
+@Serializable
+data class Chapter(
+    val title: String? = null,
+    val startMs: Long = 0,
+    val endMs: Long = 0,
+    val kind: ChapterKind = ChapterKind.Normal,
+)
+
+@Serializable
 data class PlayerSnapshot(
     val state: String = "idle",
     val positionMs: Long = 0,
@@ -244,10 +271,15 @@ data class PlayerSnapshot(
     val bufferedMs: Long = 0,
     val swarmPeers: Int? = null,
     val swarmSeenPeers: Int? = null,
+    val chapters: List<Chapter> = emptyList(),
 )
 
 @Serializable
-data class PlayerView(val snapshot: PlayerSnapshot = PlayerSnapshot(), val nowPlaying: NowPlayingInfo? = null)
+data class PlayerView(
+    val snapshot: PlayerSnapshot = PlayerSnapshot(),
+    val nowPlaying: NowPlayingInfo? = null,
+    val chapters: List<Chapter> = emptyList(),
+)
 
 @Serializable
 data class LibraryView(

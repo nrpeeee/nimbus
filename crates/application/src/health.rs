@@ -134,11 +134,7 @@ impl MediaProvider for Timed {
         r
     }
 
-    async fn get_streams_with_ids(
-        &self,
-        target: &PlayableRef,
-        alternate_ids: &[MediaId],
-    ) -> Result<Vec<StreamDescriptor>, ProviderError> {
+    async fn get_streams_with_ids(&self, target: &PlayableRef, alternate_ids: &[MediaId]) -> Result<Vec<StreamDescriptor>, ProviderError> {
         let t = Instant::now();
         let r = self.inner.get_streams_with_ids(target, alternate_ids).await;
         self.note("streams", t, &r);

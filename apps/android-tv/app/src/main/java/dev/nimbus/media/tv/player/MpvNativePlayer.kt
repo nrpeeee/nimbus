@@ -10,8 +10,12 @@ import android.view.Surface
 import android.view.Window
 import java.lang.ref.WeakReference
 import dev.jdtech.mpv.MPVLib
+import dev.nimbus.media.tv.core.Chapter
 import dev.nimbus.media.tv.core.CoreJson
 import dev.nimbus.media.tv.core.MediaSourceJson
+import dev.nimbus.media.tv.core.chaptersToJsonArray
+import dev.nimbus.media.tv.core.normalizeChapters
+import dev.nimbus.media.tv.core.parseMpvChapters
 import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -97,6 +101,7 @@ class MpvNativePlayer(context: Context) : TvPlayer {
     private var lastError: String? = null
     /** Track ids we reported -> (kind, mpv's own id for that kind). */
     private var trackMap: Map<Long, Pair<String, Long>> = emptyMap()
+    private var chapters: List<Chapter> = emptyList()
     /** Subtitles that arrived before the video was open. */
     private val waitingSubtitles = mutableListOf<AddonSubtitleFile>()
 
@@ -348,6 +353,7 @@ class MpvNativePlayer(context: Context) : TvPlayer {
             "paused-for-cache" to F.MPV_FORMAT_FLAG,
             "eof-reached" to F.MPV_FORMAT_FLAG,
             "track-list" to F.MPV_FORMAT_NONE,
+            "chapter-list" to F.MPV_FORMAT_NONE,
             "aid" to F.MPV_FORMAT_NONE,
             "sid" to F.MPV_FORMAT_NONE,
             "volume" to F.MPV_FORMAT_DOUBLE,
@@ -391,6 +397,7 @@ class MpvNativePlayer(context: Context) : TvPlayer {
         lastError = null
         parkedVideo = null
         trackMap = emptyMap()
+        chapters = emptyList()
         waitingSubtitles.clear()
         _subDelayMs.value = 0
         _audioDelayMs.value = 0
@@ -431,7 +438,17 @@ class MpvNativePlayer(context: Context) : TvPlayer {
 
     private fun onProperty(name: String, value: Any?) {
         when (name) {
-            "duration" -> (value as? Double)?.let { durationMs = (it * 1000).toLong().coerceAtLeast(0) }
+            "duration" -> (value as? Double)?.let {
+                val dur = (it * 1000).toLong().coerceAtLeast(0)
+                durationMs = dur
+                if (chapters.isNotEmpty()) {
+                    val reclassified = normalizeChapters(chapters, dur)
+                    if (reclassified != chapters) {
+                        chapters = reclassified
+                        emitChapters()
+                    }
+                }
+            }
             "pause" -> (value as? Boolean)?.let {
                 paused = it
                 recompute()
@@ -444,6 +461,7 @@ class MpvNativePlayer(context: Context) : TvPlayer {
                 recompute()
             }
             "track-list", "aid", "sid" -> reportTracks()
+            "chapter-list" -> reportChapters()
             "volume" -> (value as? Double)?.let { volume = it; reportVolume() }
             "mute" -> (value as? Boolean)?.let { muted = it; reportVolume() }
             "sub-delay" -> (value as? Double)?.let {
@@ -667,6 +685,23 @@ class MpvNativePlayer(context: Context) : TvPlayer {
         emit(buildJsonObject {
             put("type", "tracksChanged")
             put("tracks", list)
+        })
+    }
+
+    private fun reportChapters() {
+        val m = mpv ?: return
+        val raw = runCatching { m.getPropertyString("chapter-list") }.getOrNull()
+        val parsed = parseMpvChapters(raw, durationMs)
+        if (parsed != chapters) {
+            chapters = parsed
+            emitChapters()
+        }
+    }
+
+    private fun emitChapters() {
+        emit(buildJsonObject {
+            put("type", "chaptersChanged")
+            put("chapters", chaptersToJsonArray(chapters))
         })
     }
 

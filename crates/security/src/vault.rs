@@ -178,38 +178,24 @@ pub fn open_vault_with_passphrase(envelope: &VaultEnvelope, passphrase: &str) ->
 
 /// 256 short, distinct, easy-to-type English words (1 byte per word, zero modulo bias).
 const PAIRING_WORDS: &[&str; 256] = &[
-    "acorn", "amber", "anchor", "apple", "apron", "arbor", "archer", "arena",
-    "arrow", "aspen", "atlas", "attic", "autumn", "badge", "baker", "bamboo",
-    "barrel", "basin", "beacon", "berry", "birch", "blade", "bloom", "board",
-    "boulder", "breeze", "brick", "bridge", "brook", "brush", "cabin", "cactus",
-    "camel", "canal", "candle", "canyon", "cargo", "carpet", "castle", "cedar",
-    "cello", "chalk", "charm", "cherry", "chess", "chime", "cider", "circle",
-    "cliff", "clock", "cloud", "clover", "coach", "cobalt", "coffee", "comet",
-    "compass", "copper", "coral", "cotton", "cove", "crane", "creek", "crest",
-    "crown", "crystal", "daisy", "dawn", "delta", "desert", "dock", "drift",
-    "drum", "dune", "eagle", "echo", "ember", "emerald", "engine", "fable",
-    "falcon", "feather", "ferry", "field", "fig", "finch", "fjord", "flame",
-    "flint", "flora", "flute", "forest", "forge", "fossil", "fox", "frost",
-    "gable", "garden", "garnet", "gate", "gecko", "ginger", "glade", "glass",
-    "glen", "globe", "grain", "grape", "grove", "guitar", "harbor", "harp",
-    "haven", "hazel", "hearth", "heath", "helm", "heron", "hill", "hollow",
-    "honey", "horizon", "hound", "indigo", "inlet", "island", "ivory", "jade",
-    "jasper", "jetty", "juniper", "kayak", "kettle", "kite", "knoll", "lagoon",
-    "larch", "lark", "laurel", "leaf", "ledge", "lemon", "lichen", "lilac",
-    "linden", "linen", "lotus", "lunar", "maple", "marble", "marsh", "meadow",
-    "melon", "mesa", "mint", "mirror", "mist", "moss", "moth", "mount",
-    "mulberry", "nectar", "needle", "nettle", "nimbus", "noble", "north", "nutmeg",
-    "oak", "oasis", "ocean", "ochre", "olive", "onyx", "opal", "orbit",
-    "orchid", "osprey", "otter", "owl", "paddle", "palm", "panda", "paper",
-    "path", "peach", "pearl", "pebble", "peony", "pepper", "petal", "pine",
-    "planet", "plaza", "plover", "plum", "pocket", "poplar", "porch", "prairie",
-    "prism", "puffin", "quartz", "quill", "quilt", "radish", "rain", "raven",
-    "reed", "ridge", "ripple", "river", "robin", "rock", "rowan", "ruby",
-    "rush", "saffron", "sage", "sail", "salmon", "sand", "scarf", "seed",
-    "shade", "shell", "shore", "silver", "slate", "slope", "smoke", "snow",
-    "solar", "sorrel", "spark", "sparrow", "spire", "spruce", "star", "stone",
-    "stork", "storm", "stream", "sugar", "summit", "sun", "swift", "tangle",
-    "thistle", "thorn", "thrush", "tide", "timber", "topaz", "trail", "willow",
+    "acorn", "amber", "anchor", "apple", "apron", "arbor", "archer", "arena", "arrow", "aspen", "atlas", "attic", "autumn", "badge",
+    "baker", "bamboo", "barrel", "basin", "beacon", "berry", "birch", "blade", "bloom", "board", "boulder", "breeze", "brick", "bridge",
+    "brook", "brush", "cabin", "cactus", "camel", "canal", "candle", "canyon", "cargo", "carpet", "castle", "cedar", "cello", "chalk",
+    "charm", "cherry", "chess", "chime", "cider", "circle", "cliff", "clock", "cloud", "clover", "coach", "cobalt", "coffee", "comet",
+    "compass", "copper", "coral", "cotton", "cove", "crane", "creek", "crest", "crown", "crystal", "daisy", "dawn", "delta", "desert",
+    "dock", "drift", "drum", "dune", "eagle", "echo", "ember", "emerald", "engine", "fable", "falcon", "feather", "ferry", "field", "fig",
+    "finch", "fjord", "flame", "flint", "flora", "flute", "forest", "forge", "fossil", "fox", "frost", "gable", "garden", "garnet", "gate",
+    "gecko", "ginger", "glade", "glass", "glen", "globe", "grain", "grape", "grove", "guitar", "harbor", "harp", "haven", "hazel",
+    "hearth", "heath", "helm", "heron", "hill", "hollow", "honey", "horizon", "hound", "indigo", "inlet", "island", "ivory", "jade",
+    "jasper", "jetty", "juniper", "kayak", "kettle", "kite", "knoll", "lagoon", "larch", "lark", "laurel", "leaf", "ledge", "lemon",
+    "lichen", "lilac", "linden", "linen", "lotus", "lunar", "maple", "marble", "marsh", "meadow", "melon", "mesa", "mint", "mirror",
+    "mist", "moss", "moth", "mount", "mulberry", "nectar", "needle", "nettle", "nimbus", "noble", "north", "nutmeg", "oak", "oasis",
+    "ocean", "ochre", "olive", "onyx", "opal", "orbit", "orchid", "osprey", "otter", "owl", "paddle", "palm", "panda", "paper", "path",
+    "peach", "pearl", "pebble", "peony", "pepper", "petal", "pine", "planet", "plaza", "plover", "plum", "pocket", "poplar", "porch",
+    "prairie", "prism", "puffin", "quartz", "quill", "quilt", "radish", "rain", "raven", "reed", "ridge", "ripple", "river", "robin",
+    "rock", "rowan", "ruby", "rush", "saffron", "sage", "sail", "salmon", "sand", "scarf", "seed", "shade", "shell", "shore", "silver",
+    "slate", "slope", "smoke", "snow", "solar", "sorrel", "spark", "sparrow", "spire", "spruce", "star", "stone", "stork", "storm",
+    "stream", "sugar", "summit", "sun", "swift", "tangle", "thistle", "thorn", "thrush", "tide", "timber", "topaz", "trail", "willow",
 ];
 
 /// Generate a random 6-word hyphen-separated pairing key (48 bits of entropy,
@@ -227,7 +213,8 @@ mod tests {
 
     #[test]
     fn round_trips_with_passphrase_and_cached_key() {
-        let secret = br#"{"format":"nimbus-addons","version":1,"addons":[{"url":"https://addon.example/tok/manifest.json","enabled":true}]}"#;
+        let secret =
+            br#"{"format":"nimbus-addons","version":1,"addons":[{"url":"https://addon.example/tok/manifest.json","enabled":true}]}"#;
         let (env, key) = seal_vault_with_passphrase(secret, "correct horse battery staple").unwrap();
         assert_eq!(env.kdf_iters, DEFAULT_PBKDF2_ITERS);
         assert!(!env.ciphertext_b64.contains("addon.example"));

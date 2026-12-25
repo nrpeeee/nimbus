@@ -2,7 +2,7 @@
 
 use nimbus_domain::{MediaDetails, MediaSummary, MediaType, PlaybackProgress, SubtitleDescriptor};
 use nimbus_local_store::WatchEntry;
-use nimbus_playback::PlayerSnapshot;
+use nimbus_playback::{Chapter, PlayerSnapshot};
 use nimbus_provider_api::{CatalogDef, ProviderManifest};
 use nimbus_stream_resolver::RankedStream;
 use serde::{Deserialize, Serialize};
@@ -242,6 +242,8 @@ pub struct NextVideo {
 pub struct PlayerView {
     pub snapshot: PlayerSnapshot,
     pub now_playing: Option<NowPlayingInfo>,
+    #[serde(default)]
+    pub chapters: Vec<Chapter>,
 }
 
 #[derive(Debug, Clone, Serialize)]

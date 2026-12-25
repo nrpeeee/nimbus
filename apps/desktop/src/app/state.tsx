@@ -241,6 +241,7 @@ function PlayerProvider({ children }: { children: ReactNode }) {
     setView((v) => {
       if (!v) return v
       const s = { ...v.snapshot }
+      let chapters = v.chapters
       switch (ev.type) {
         case 'position':
           s.positionMs = ev.positionMs
@@ -251,10 +252,16 @@ function PlayerProvider({ children }: { children: ReactNode }) {
           if (ev.state === 'idle' || ev.state === 'ended') {
             s.swarmPeers = null
             s.swarmSeenPeers = null
+            s.chapters = []
+            chapters = []
           }
           break
         case 'tracksChanged':
           s.tracks = ev.tracks
+          break
+        case 'chaptersChanged':
+          s.chapters = ev.chapters
+          chapters = ev.chapters
           break
         case 'volumeChanged':
           s.volume = ev.volume
@@ -279,7 +286,7 @@ function PlayerProvider({ children }: { children: ReactNode }) {
           s.error = ev.message
           break
       }
-      return { ...v, snapshot: s }
+      return { ...v, snapshot: s, chapters }
     })
     if (ev.type === 'error') toast('error', ev.message)
     // Session boundaries change now-playing info: re-read it.

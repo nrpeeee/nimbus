@@ -12,6 +12,7 @@ import { BTN_PRIMARY, TAG } from '../../components/glass'
 import { BTN_DANGER_GLASS_SM } from '../settings/rows'
 import { StatePill } from './NowPlayingBar'
 import { UpNext } from './UpNext'
+import { SkipChapterPill } from './SkipChapterPill'
 import { NetMeter } from './NetMeter'
 import { QualityPicker } from './QualityPicker'
 import { CastPicker } from './CastPicker'
@@ -33,7 +34,7 @@ export function PlayerPage() {
   const { active: casting } = useCast()
   const toggle = (p: Exclude<PlayerPanel, null>) => setPanel((cur) => (cur === p ? null : p))
 
-  useHotkeys({ s, fail, page: true, onInfo: () => toggle('info'), onNext: next.hasNext ? next.goNext : undefined })
+  useHotkeys({ s, chapters: view?.chapters ?? s?.chapters, fail, page: true, onInfo: () => toggle('info'), onNext: next.hasNext ? next.goNext : undefined })
 
   if (!view || !np || !s)
     return (
@@ -88,6 +89,15 @@ export function PlayerPage() {
 
       {s.error && <Notice kind="error" title="Playback problem">{s.error}</Notice>}
       <UpNext view={view} suspended={!!panel} className="fixed bottom-28 right-6 z-40" />
+      <SkipChapterPill
+        chapters={view.chapters ?? s.chapters}
+        positionMs={s.positionMs}
+        durationMs={s.durationMs}
+        next={next}
+        fail={fail}
+        suspended={!!panel}
+        className="fixed bottom-28 left-6 z-40"
+      />
 
       <section aria-label="Playback controls" className="relative space-y-3 rounded-xl p-4 nimbus-glass">
         {panel === 'info' && <InfoPanel np={np} s={s} onClose={close} className={panelPos} />}

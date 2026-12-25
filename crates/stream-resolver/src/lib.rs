@@ -291,7 +291,10 @@ re!(RE_51, r"(?i)(?:\b|[a-z])5\.1\b");
 re!(RE_STEREO, r"(?i)\bstereo\b|\b(?:aac|ddp?|e-?ac-?3|ac-?3|dts|flac|opus|l?pcm)[ .]?2\.0\b");
 re!(RE_SIZE, r"(?i)\b(\d{1,4}(?:[.,]\d{1,2})?)\s?(GB|GiB|MB|MiB)\b");
 re!(RE_MULTI, r"(?i)\b(multi|dual[ ._-]?audio)\b");
-re!(RE_UNCACHED, r"(?i)\[\s*(?:rd|ad|pm|tb|dl|ed|oc|pk|st)\s*(?:download|uncached)\s*\]|\[\s*(?:uncached|download(?:\s+to\s+\w+)?)\s*\]|⏳");
+re!(
+    RE_UNCACHED,
+    r"(?i)\[\s*(?:rd|ad|pm|tb|dl|ed|oc|pk|st)\s*(?:download|uncached)\s*\]|\[\s*(?:uncached|download(?:\s+to\s+\w+)?)\s*\]|⏳"
+);
 re!(RE_CACHED, r"(?i)\[\s*(?:rd|ad|pm|tb|dl|ed|oc|pk|st)\s*\+\s*\]|\[\s*(?:cached|instant)\s*\]|\binstant(?:ly)?\s+cached\b|⚡");
 re!(RE_SEEDERS_EMOJI, r"(?:👤|👥|🌱)\s*(\d{1,6}(?:,\d{3})*)");
 re!(RE_SEEDERS_WORD, r"(?i)\b(?:seeders?|seeds)\s*[:=-]?\s*(\d{1,6}(?:,\d{3})*)");
@@ -412,11 +415,7 @@ pub fn parse_quality(s: &StreamDescriptor) -> QualityInfo {
         let bytes = (n * mul) as u64;
         (bytes > 0).then_some(bytes)
     });
-    let raw_text = [s.name.as_deref(), s.description.as_deref(), s.filename.as_deref()]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let raw_text = [s.name.as_deref(), s.description.as_deref(), s.filename.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ");
     let cache_status = if matches!(s.source, StreamSource::Url { .. }) {
         // Check uncached markers before cached ones so an addon's branding `⚡` never masks `[RD download]` / `⏳`.
         if RE_UNCACHED.is_match(&raw_text) {
@@ -588,12 +587,7 @@ fn parse_audio_detail(s: &StreamDescriptor) -> AudioCodecDetail {
 }
 
 /// Score a stream against the connected audio sink's reported capabilities when `audio_format` is `Any`.
-fn sink_audio_score(
-    have: Option<&str>,
-    detail: AudioCodecDetail,
-    caps: AudioChainCapabilities,
-    reasons: &mut Vec<String>,
-) -> i32 {
+fn sink_audio_score(have: Option<&str>, detail: AudioCodecDetail, caps: AudioChainCapabilities, reasons: &mut Vec<String>) -> i32 {
     let caps = caps.clamped();
     let stereo_only = caps.max_channels <= 2 && !caps.supports_hd_bitstream();
     if detail.truehd {
@@ -1170,7 +1164,8 @@ mod tests {
     fn cached_and_healthy_swarms_outrank_weak_and_uncached_sources() {
         let torrent = |id: &str, name: &str, desc: &str| {
             let mut st = s(id, "", name, desc);
-            st.source = StreamSource::Torrent { info_hash: format!("{:0>40}", id.len()), file_idx: Some(id.len() as u32), trackers: vec![] };
+            st.source =
+                StreamSource::Torrent { info_hash: format!("{:0>40}", id.len()), file_idx: Some(id.len() as u32), trackers: vec![] };
             st
         };
         let cached_zero_seeds = s("cached", "https://cdn/c", "[RD+]\n1080p", "Movie.1080p.WEB-DL 👤 0");
@@ -1180,14 +1175,9 @@ mod tests {
         let uncached_http = s("uncached", "https://cdn/u", "[RD download]\n1080p", "Movie.1080p.WEB-DL 👤 50");
         let dead_1080 = torrent("dead1080", "T\n1080p", "Movie.1080p.WEB-DL 👤 0");
 
-        let prefs = RankingPreferences {
-            capabilities: PlayerCapabilities { http: true, torrent: true, youtube: false },
-            ..Default::default()
-        };
-        let r = rank_streams(
-            vec![dead_1080, uncached_http, weak_1080, healthy_720, strong_1080, cached_zero_seeds],
-            &prefs,
-        );
+        let prefs =
+            RankingPreferences { capabilities: PlayerCapabilities { http: true, torrent: true, youtube: false }, ..Default::default() };
+        let r = rank_streams(vec![dead_1080, uncached_http, weak_1080, healthy_720, strong_1080, cached_zero_seeds], &prefs);
         let order: Vec<_> = r.iter().map(|x| x.stream.provider_id.as_str()).collect();
         assert_eq!(order, vec!["cached", "strong1080", "healthy720", "weak1080", "uncached", "dead1080"]);
         assert!(r[0].reasons.iter().any(|x| x.contains("Cached by provider")));
@@ -1225,11 +1215,7 @@ mod tests {
         // An explicit user preference overrides sink-aware ranking.
         let r_override = rank_streams(
             vec![truehd_atmos, stereo],
-            &RankingPreferences {
-                audio_format: AudioFormatPreference::Stereo,
-                audio_capabilities: Some(avr),
-                ..Default::default()
-            },
+            &RankingPreferences { audio_format: AudioFormatPreference::Stereo, audio_capabilities: Some(avr), ..Default::default() },
         );
         assert_eq!(r_override[0].stream.provider_id, "stereo");
     }
@@ -1275,10 +1261,7 @@ mod tests {
         };
         assert!(rank_streams(vec![big.clone()], &fits_budget)[0].playable);
 
-        let tight_budget = RankingPreferences {
-            free_disk_bytes: Some(2 * TORRENT_DISK_RESERVE_BYTES + 512 * 1024 * 1024),
-            ..fits_budget
-        };
+        let tight_budget = RankingPreferences { free_disk_bytes: Some(2 * TORRENT_DISK_RESERVE_BYTES + 512 * 1024 * 1024), ..fits_budget };
         assert!(!rank_streams(vec![big.clone()], &tight_budget)[0].playable);
 
         // Below minimum ring floor + 1 GiB reserve (< 1.5 GiB free) is still rejected in Auto mode.
@@ -1294,12 +1277,10 @@ mod tests {
     #[test]
     fn personal_server_streams_receive_configurable_boost_and_reason() {
         let remote = s("remote", "https://cdn.example/1", "Remote\n1080p", "Movie.1080p.WEB-DL.x264 4.0 GB");
-        let local = s("jellyfin.srv1", "http://192.168.1.50:8096/Videos/1/stream?static=true", "HomeNAS\n1080p", "Direct Play · MKV · 1080p");
+        let local =
+            s("jellyfin.srv1", "http://192.168.1.50:8096/Videos/1/stream?static=true", "HomeNAS\n1080p", "Direct Play · MKV · 1080p");
 
-        let prefs = RankingPreferences {
-            personal_provider_ids: vec!["jellyfin.srv1".into()],
-            ..Default::default()
-        };
+        let prefs = RankingPreferences { personal_provider_ids: vec!["jellyfin.srv1".into()], ..Default::default() };
         assert_eq!(prefs.personal_server_boost, DEFAULT_PERSONAL_SERVER_BOOST);
         let r = rank_streams(vec![remote.clone(), local.clone()], &prefs);
         assert_eq!(r[0].stream.provider_id, "jellyfin.srv1");
@@ -1307,11 +1288,8 @@ mod tests {
         assert_eq!(r[0].score, r[1].score + DEFAULT_PERSONAL_SERVER_BOOST - 3); // remote has WEB +3
 
         // Custom boost (or 0 to disable) is respected.
-        let custom = RankingPreferences {
-            personal_provider_ids: vec!["jellyfin.srv1".into()],
-            personal_server_boost: 0,
-            ..Default::default()
-        };
+        let custom =
+            RankingPreferences { personal_provider_ids: vec!["jellyfin.srv1".into()], personal_server_boost: 0, ..Default::default() };
         let r_disabled = rank_streams(vec![remote, local], &custom);
         assert_eq!(r_disabled[0].stream.provider_id, "remote");
         assert!(r_disabled[1].reasons.iter().all(|x| !x.contains("personal media server")));

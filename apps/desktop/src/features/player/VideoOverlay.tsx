@@ -14,6 +14,7 @@ import { WindowControls, customFrame } from '../../components/WindowControls'
 import { KioskStatusBadge } from '../../components/KioskStatusBadge'
 import { useKiosk } from '../../app/kiosk'
 import { UpNext } from './UpNext'
+import { SkipChapterPill } from './SkipChapterPill'
 import { NetMeter } from './NetMeter'
 import { QualityPicker } from './QualityPicker'
 import { CastPicker } from './CastPicker'
@@ -103,6 +104,7 @@ export function VideoOverlay() {
 
   useHotkeys({
     s,
+    chapters: view?.chapters ?? s?.chapters,
     fail,
     wake,
     volumeKeys: true,
@@ -243,6 +245,15 @@ export function VideoOverlay() {
       {panel === 'episodes' && <EpisodesPanel np={np} onClose={close} fail={fail} controlsProps={controlsProps} className={panelPos} />}
 
       {view && <UpNext view={view} suspended={!!panel} className="absolute bottom-24 right-4 z-30" />}
+      <SkipChapterPill
+        chapters={view?.chapters ?? s.chapters}
+        positionMs={s.positionMs}
+        durationMs={s.durationMs}
+        next={next}
+        fail={fail}
+        suspended={!!panel}
+        className="absolute bottom-24 left-4 z-30"
+      />
 
       <footer
         {...controlsProps}

@@ -771,6 +771,8 @@ pub(crate) mod tests {
             description: None,
             provider_id: "p".into(),
             alternate_ids: vec![],
+            epg_now: None,
+            epg_next: None,
         }
     }
 
@@ -804,6 +806,8 @@ pub(crate) mod tests {
             description: None,
             provider_id: "gone".into(),
             alternate_ids: vec![],
+            epg_now: None,
+            epg_next: None,
         };
         core.pdb(move |s| s.set_favorite(&saved, true)).await.unwrap();
         // No add-on is installed and nothing is cached.

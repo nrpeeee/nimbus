@@ -131,17 +131,10 @@ pub async fn dispatch(core: &std::sync::Arc<AppCore>, cmd: &str, a: &Value) -> R
         "collection_create" => ok(core.collection_create(&arg::<String>(a, "name")?).await?),
         "collection_delete" => ok(core.collection_delete(&arg::<String>(a, "id")?).await?),
         "collection_toggle_item" => ok(core
-            .collection_toggle_item(
-                &arg::<String>(a, "collectionId")?,
-                arg(a, "mediaType")?,
-                &arg::<MediaId>(a, "id")?,
-                arg(a, "summary")?,
-            )
+            .collection_toggle_item(&arg::<String>(a, "collectionId")?, arg(a, "mediaType")?, &arg::<MediaId>(a, "id")?, arg(a, "summary")?)
             .await?),
         "ratings_list" => ok(core.ratings_list().await?),
-        "rating_set" => ok(core
-            .rating_set(arg(a, "mediaType")?, &arg::<MediaId>(a, "id")?, arg(a, "stars")?, arg(a, "summary")?)
-            .await?),
+        "rating_set" => ok(core.rating_set(arg(a, "mediaType")?, &arg::<MediaId>(a, "id")?, arg(a, "stars")?, arg(a, "summary")?).await?),
         "vault_status" => ok(core.vault_status().await?),
         "vault_generate_pairing_key" => ok(core.vault_generate_pairing_key()?),
         "vault_enable" => ok(core.vault_enable(&arg::<String>(a, "passphrase")?).await?),

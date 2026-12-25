@@ -40,6 +40,11 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -52,6 +57,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import dev.nimbus.media.tv.core.Core
 import dev.nimbus.media.tv.core.CoreEvent
+import dev.nimbus.media.tv.core.MediaSummary
 import dev.nimbus.media.tv.core.NowPlayingInfo
 import dev.nimbus.media.tv.core.PlayableRef
 import dev.nimbus.media.tv.player.ExoNativePlayer
@@ -223,7 +229,39 @@ fun PlayerScreen(core: Core, native: TvPlayer, appScope: CoroutineScope) {
         if (mpvPlayer != null && !upNextVisible && error == null && state != "failed" && !panelOpen) runCatching { videoFocus.requestFocus() }
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    fun zapToChannel(ch: MediaSummary) {
+        nextStart.start(
+            ch.id,
+            play = {
+                val streams = core.streams(PlayableRef(ch.mediaType, ch.id)).streams
+                val best = streams.firstOrNull { it.playable } ?: return@start false
+                core.play(best.id, fromStart = true)
+                true
+            },
+            onStarted = {
+                position = 0
+                duration = 0
+                refreshInfo++
+            },
+            onError = { nav.toast(it.userMessage(), true) },
+        )
+    }
+
+    Box(
+        Modifier.fillMaxSize().background(Color.Black).onPreviewKeyEvent { e ->
+            if (e.type != KeyEventType.KeyDown || mpvPlayer != null) return@onPreviewKeyEvent false
+            val curId = np?.takeIf { isLiveMediaType(it.summary.mediaType) }?.summary?.id ?: return@onPreviewKeyEvent false
+            when (e.key) {
+                Key.ChannelUp -> {
+                    LiveChannelList.adjacent(curId, 1)?.let { zapToChannel(it); true } ?: false
+                }
+                Key.ChannelDown -> {
+                    LiveChannelList.adjacent(curId, -1)?.let { zapToChannel(it); true } ?: false
+                }
+                else -> false
+            }
+        },
+    ) {
         if (mpvPlayer == null) {
             val progressColor = c.accent.toArgb()
             AndroidView(
@@ -265,7 +303,7 @@ fun PlayerScreen(core: Core, native: TvPlayer, appScope: CoroutineScope) {
             MpvOverlay(
                 core, mpvPlayer, appScope, state, position, duration,
                 controlsVisible, { controlsVisible = it }, panelOpen, { panelOpen = it }, videoFocus,
-                nowPlaying = np, onSourceSwitched = { refreshInfo++ },
+                nowPlaying = np, onSourceSwitched = { refreshInfo++ }, onZapChannel = ::zapToChannel,
             )
         }
 

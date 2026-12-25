@@ -199,6 +199,8 @@ fn direct_summary(target: &nimbus_domain::PlayableRef, ranked: &RankedStream) ->
         description: None,
         provider_id: DIRECT_NAMESPACE.into(),
         alternate_ids: Vec::new(),
+        epg_now: None,
+        epg_next: None,
     }
 }
 
@@ -522,9 +524,7 @@ impl AppCore {
                     .cloned()
                     .collect();
                 let proxy = self.ensure_stream_proxy().await.map_err(|e| (e, false))?;
-                let session = proxy
-                    .register(resolved.url.clone(), resolved.headers.clone())
-                    .map_err(|e| (link_error(url, e), true))?;
+                let session = proxy.register(resolved.url.clone(), resolved.headers.clone()).map_err(|e| (link_error(url, e), true))?;
                 proxy_guard.set(session.id);
                 // Hand the loopback proxy URL (with no raw upstream headers) to libmpv/ExoPlayer, while keeping
                 // the validated upstream URL and headers for LAN casting.
@@ -914,7 +914,8 @@ impl AppCore {
         {
             snapshot.net_bytes_per_sec = rate.min(i64::MAX as u64) as i64;
         }
-        PlayerView { snapshot, now_playing }
+        let chapters = snapshot.chapters.clone();
+        PlayerView { snapshot, now_playing, chapters }
     }
 
     /// Persist the position where playback paused, stopped or ended: screens reload and it syncs at once. `ended`

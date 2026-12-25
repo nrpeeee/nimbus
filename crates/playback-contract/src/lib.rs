@@ -427,6 +427,168 @@ pub struct PlaybackStats {
     pub decoder_dropped_frames: Option<u64>,
 }
 
+/// Hard cap on container-native chapters exposed to clients.
+pub const MAX_CHAPTERS: usize = 128;
+/// Maximum length of a sanitized chapter title in characters.
+const MAX_CHAPTER_TITLE_CHARS: usize = 120;
+
+/// Deterministic classification of a container chapter, derived solely from its title and duration bounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChapterKind {
+    #[default]
+    Normal,
+    Recap,
+    Intro,
+    Credits,
+    Preview,
+}
+
+/// A container-native chapter entry with sanitized title and deterministic skip classification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Chapter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    #[serde(default)]
+    pub kind: ChapterKind,
+}
+
+/// Strip control characters, trim whitespace, and cap length for untrusted container chapter titles.
+pub fn sanitize_chapter_title(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let clipped: String = cleaned.chars().take(MAX_CHAPTER_TITLE_CHARS).collect();
+    let trimmed = clipped.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn contains_phrase(lower_words: &[&str], phrase: &[&str]) -> bool {
+    if phrase.is_empty() || lower_words.len() < phrase.len() {
+        return false;
+    }
+    lower_words.windows(phrase.len()).any(|w| w == phrase)
+}
+
+/// Deterministically classify a chapter from its sanitized title and duration sanity bounds.
+/// Zero external API calls or heuristics beyond title tokens and timing bounds.
+pub fn classify_chapter(title: Option<&str>, start_ms: i64, end_ms: i64, duration_ms: i64) -> ChapterKind {
+    let Some(title) = title else {
+        return ChapterKind::Normal;
+    };
+    let lower = title.to_ascii_lowercase();
+    let words: Vec<&str> = lower.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    if words.is_empty() {
+        return ChapterKind::Normal;
+    }
+    let has = |phrase: &[&str]| contains_phrase(&words, phrase);
+    let len_ms = end_ms.saturating_sub(start_ms);
+    let has_len = end_ms > start_ms;
+
+    // Recap: early short segment ("Previously on", "Recap", "Last time")
+    let recap_match = has(&["recap"]) || has(&["previously", "on"]) || has(&["previously"]) || has(&["last", "time"]);
+    if recap_match {
+        let len_ok = !has_len || (10_000..=240_000).contains(&len_ms);
+        let pos_ok = duration_ms <= 0 || start_ms <= 600_000.min(duration_ms / 2);
+        if len_ok && pos_ok {
+            return ChapterKind::Recap;
+        }
+    }
+
+    // Intro: opening theme / title sequence bounded to 25s..=180s
+    let intro_match = has(&["intro"])
+        || has(&["opening", "theme"])
+        || has(&["opening", "credits"])
+        || has(&["opening", "title"])
+        || has(&["opening", "titles"])
+        || has(&["opening"])
+        || has(&["op"])
+        || has(&["main", "title"])
+        || has(&["main", "titles"])
+        || has(&["title", "sequence"])
+        || has(&["theme", "song"]);
+    if intro_match {
+        let len_ok = !has_len || (25_000..=180_000).contains(&len_ms);
+        let pos_ok = duration_ms <= 0 || start_ms <= 900_000.min(duration_ms / 2);
+        if len_ok && pos_ok {
+            return ChapterKind::Intro;
+        }
+    }
+
+    // Preview: next-episode preview / sneak peek near the end
+    let preview_match =
+        has(&["preview"]) || has(&["next", "episode"]) || has(&["next", "time"]) || has(&["sneak", "peek"]) || has(&["teaser"]);
+    if preview_match {
+        let len_ok = !has_len || (10_000..=180_000).contains(&len_ms);
+        let pos_ok = duration_ms <= 0 || start_ms >= duration_ms / 2;
+        if len_ok && pos_ok {
+            return ChapterKind::Preview;
+        }
+    }
+
+    // Credits: end credits / outro near the end of media
+    let credits_match = has(&["end", "credits"])
+        || has(&["closing", "credits"])
+        || has(&["ending", "theme"])
+        || has(&["credits"])
+        || has(&["ending"])
+        || has(&["outro"])
+        || has(&["closing"])
+        || has(&["ed"]);
+    if credits_match {
+        let len_ok = !has_len || (10_000..=600_000).contains(&len_ms);
+        let pos_ok = if duration_ms > 0 { start_ms >= duration_ms / 2 && duration_ms.saturating_sub(start_ms) <= 900_000 } else { false };
+        if len_ok && pos_ok {
+            return ChapterKind::Credits;
+        }
+    }
+
+    ChapterKind::Normal
+}
+
+/// Sanitize, sort, fill missing `end_ms` spans, cap at [`MAX_CHAPTERS`], and deterministically classify chapters.
+pub fn normalize_chapters(raw: Vec<Chapter>, duration_ms: i64) -> Vec<Chapter> {
+    let dur = duration_ms.max(0);
+    let mut items: Vec<Chapter> = raw
+        .into_iter()
+        .filter(|c| c.start_ms >= 0)
+        .map(|c| Chapter {
+            title: c.title.as_deref().and_then(sanitize_chapter_title),
+            start_ms: c.start_ms,
+            end_ms: c.end_ms.max(0),
+            kind: ChapterKind::Normal,
+        })
+        .collect();
+    items.sort_by_key(|c| c.start_ms);
+    items.truncate(MAX_CHAPTERS);
+
+    for i in 0..items.len() {
+        let start = items[i].start_ms;
+        let next_start = items.get(i + 1).map(|c| c.start_ms);
+        let end = if items[i].end_ms > start {
+            items[i].end_ms
+        } else if let Some(ns) = next_start {
+            ns.max(start)
+        } else if dur > start {
+            dur
+        } else {
+            start
+        };
+        let end = if dur > 0 { end.min(dur.max(start)) } else { end };
+        items[i].end_ms = end;
+        items[i].kind = classify_chapter(items[i].title.as_deref(), start, end, dur);
+    }
+    items
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlayerSnapshot {
@@ -454,6 +616,9 @@ pub struct PlayerSnapshot {
     /// Total BitTorrent peers discovered for the active torrent; `None` for non-torrent streams.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swarm_seen_peers: Option<u32>,
+    /// Container-native chapters, sanitized and bounded to [`MAX_CHAPTERS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chapters: Vec<Chapter>,
 }
 
 impl Default for PlayerSnapshot {
@@ -474,6 +639,7 @@ impl Default for PlayerSnapshot {
             buffered_ms: 0,
             swarm_peers: None,
             swarm_seen_peers: None,
+            chapters: Vec::new(),
         }
     }
 }
@@ -487,6 +653,8 @@ pub enum PlayerEvent {
     Position { position_ms: i64, duration_ms: i64 },
     #[serde(rename_all = "camelCase")]
     TracksChanged { tracks: Vec<Track> },
+    #[serde(rename_all = "camelCase")]
+    ChaptersChanged { chapters: Vec<Chapter> },
     #[serde(rename_all = "camelCase")]
     VolumeChanged { volume: f64, muted: bool },
     #[serde(rename_all = "camelCase")]
@@ -761,5 +929,51 @@ mod tests {
         assert_eq!(serde_json::to_string(&e).unwrap(), r#"{"type":"position","positionMs":5,"durationMs":10}"#);
         let n = PlayerEvent::NetStats { bytes_per_sec: 1_250_000, buffered_ms: 8_000 };
         assert_eq!(serde_json::to_string(&n).unwrap(), r#"{"type":"netStats","bytesPerSec":1250000,"bufferedMs":8000}"#);
+    }
+
+    #[test]
+    fn chapters_sanitize_cap_and_classify_deterministically() {
+        let raw = vec![
+            Chapter { title: Some("  Previously\non\x07 Show  ".into()), start_ms: 0, end_ms: 0, kind: ChapterKind::Normal },
+            Chapter { title: Some("OP - Theme".into()), start_ms: 30_000, end_ms: 0, kind: ChapterKind::Normal },
+            Chapter { title: Some("Stop and Hope".into()), start_ms: 120_000, end_ms: 0, kind: ChapterKind::Intro },
+            Chapter { title: Some("Act One".into()), start_ms: 200_000, end_ms: 0, kind: ChapterKind::Normal },
+            Chapter { title: Some("End Credits".into()), start_ms: 1_300_000, end_ms: 0, kind: ChapterKind::Normal },
+            Chapter { title: Some("Next Episode Preview".into()), start_ms: 1_400_000, end_ms: 0, kind: ChapterKind::Normal },
+            Chapter { title: Some("Negative Start".into()), start_ms: -5, end_ms: 10_000, kind: ChapterKind::Normal },
+        ];
+        let out = normalize_chapters(raw, 1_450_000);
+        assert_eq!(out.len(), 6, "negative start dropped");
+        assert_eq!(out[0].title.as_deref(), Some("Previously on Show"));
+        assert_eq!(out[0].kind, ChapterKind::Recap);
+        assert_eq!(out[0].end_ms, 30_000);
+        assert_eq!(out[1].kind, ChapterKind::Intro);
+        assert_eq!(out[1].end_ms, 120_000);
+        assert_eq!(out[2].kind, ChapterKind::Normal, "substring 'op' inside 'Stop'/'Hope' must not trigger Intro");
+        assert_eq!(out[3].kind, ChapterKind::Normal);
+        assert_eq!(out[4].kind, ChapterKind::Credits);
+        assert_eq!(out[5].kind, ChapterKind::Preview);
+        assert_eq!(out[5].end_ms, 1_450_000);
+
+        // Intro shorter than 25s or longer than 180s stays Normal.
+        assert_eq!(classify_chapter(Some("Intro"), 0, 20_000, 1_200_000), ChapterKind::Normal);
+        assert_eq!(classify_chapter(Some("Intro"), 0, 200_000, 1_200_000), ChapterKind::Normal);
+        assert_eq!(classify_chapter(Some("Intro"), 0, 90_000, 1_200_000), ChapterKind::Intro);
+
+        // Credits early in media stays Normal.
+        assert_eq!(classify_chapter(Some("Credits"), 10_000, 60_000, 1_200_000), ChapterKind::Normal);
+        // Credits without duration stays Normal.
+        assert_eq!(classify_chapter(Some("Credits"), 1_000_000, 1_120_000, 0), ChapterKind::Normal);
+
+        // Capped to MAX_CHAPTERS.
+        let many: Vec<Chapter> = (0..(MAX_CHAPTERS + 20))
+            .map(|i| Chapter { title: Some(format!("Ch {i}")), start_ms: i as i64 * 10_000, end_ms: 0, kind: ChapterKind::Normal })
+            .collect();
+        assert_eq!(normalize_chapters(many, 5_000_000).len(), MAX_CHAPTERS);
+
+        // Serialization check.
+        let ev = PlayerEvent::ChaptersChanged { chapters: vec![out[1].clone()] };
+        let j = serde_json::to_string(&ev).unwrap();
+        assert!(j.contains(r#""type":"chaptersChanged""#) && j.contains(r#""kind":"intro""#));
     }
 }

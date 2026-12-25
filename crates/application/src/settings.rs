@@ -215,7 +215,7 @@ impl Settings {
             avoid_codecs: Vec::new(), // filled in from what this device has struggled with (see `compat`)
             free_disk_bytes: None,
             torrent_cache_budget_bytes: self.torrent_cache_budget_bytes(),
-            audio_capabilities: None, // filled in from the platform shell's reported audio sink
+            audio_capabilities: None,          // filled in from the platform shell's reported audio sink
             personal_provider_ids: Vec::new(), // filled in from ProviderTrust::Personal / Local
             personal_server_boost: nimbus_stream_resolver::DEFAULT_PERSONAL_SERVER_BOOST,
         }
@@ -223,13 +223,7 @@ impl Settings {
 
     /// Configured torrent cache budget in bytes (`None` = Auto, `Some(0)` = Full file, `Some(b)` = ring budget).
     pub fn torrent_cache_budget_bytes(&self) -> Option<u64> {
-        self.torrent_cache_budget_mb.map(|mb| {
-            if mb == 0 {
-                0
-            } else {
-                mb.clamp(512, 65_536).saturating_mul(1024 * 1024)
-            }
-        })
+        self.torrent_cache_budget_mb.map(|mb| if mb == 0 { 0 } else { mb.clamp(512, 65_536).saturating_mul(1024 * 1024) })
     }
 
     /// Buffering and subtitle look for the player, forced into safe ranges.

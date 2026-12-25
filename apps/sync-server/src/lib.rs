@@ -22,10 +22,10 @@ use nimbus_sync_protocol::{
     AccountInfo, ApiError, ChangesPage, ClientConfig, DEVICE_HEADER, DeviceInfo, ErrorCode, MAX_PAGE, MAX_PUSH_OPS, PROTOCOL,
     PresenceCommandRequest, PushRequest, PushResponse, RegisterDevice, decode_cursor,
 };
-use std::convert::Infallible;
 use serde::Deserialize;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
+use std::convert::Infallible;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -420,12 +420,13 @@ impl futures::Stream for PresenceSseStream {
     }
 }
 
-async fn presence_command(State(s): State<AppState>, d: OnDevice, Json(req): Json<PresenceCommandRequest>) -> ApiResult<Json<serde_json::Value>> {
-    let delivered = s
-        .presence
-        .send_command(d.user, d.device, req.target_device_id, req.command)
-        .await
-        .map_err(|e| ApiFailure::bad(e.to_string()))?;
+async fn presence_command(
+    State(s): State<AppState>,
+    d: OnDevice,
+    Json(req): Json<PresenceCommandRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let delivered =
+        s.presence.send_command(d.user, d.device, req.target_device_id, req.command).await.map_err(|e| ApiFailure::bad(e.to_string()))?;
     if delivered {
         Ok(Json(serde_json::json!({ "delivered": true })))
     } else {

@@ -127,9 +127,7 @@ pub(super) fn event_loop(
                 loaded = true;
                 if let Some(fps) = positive(get_string(&lib, h, "container-fps")) {
                     *requests.content_fps.lock() = Some(fps);
-                    if (source.tuning.match_frame_rate || match_frame_rate.load(Ordering::SeqCst))
-                        && fullscreen.load(Ordering::SeqCst)
-                    {
+                    if (source.tuning.match_frame_rate || match_frame_rate.load(Ordering::SeqCst)) && fullscreen.load(Ordering::SeqCst) {
                         let mut slot = requests.refresh_guard.lock();
                         if slot.is_none() {
                             *slot = display::RefreshRateGuard::enter(embed, fps);
@@ -205,7 +203,25 @@ pub(super) fn event_loop(
                     }
                     OBS_DURATION => {
                         if let Some(d) = double().filter(|v| v.is_finite()) {
-                            update(&mut |s| s.duration_ms = (d.max(0.0) * 1000.0).round() as i64);
+                            let dur = (d.max(0.0) * 1000.0).round() as i64;
+                            let updated_chapters = {
+                                let mut s = snap.lock();
+                                s.duration_ms = dur;
+                                if s.chapters.is_empty() {
+                                    None
+                                } else {
+                                    let reclassified = normalize_chapters(s.chapters.clone(), dur);
+                                    if reclassified != s.chapters {
+                                        s.chapters = reclassified.clone();
+                                        Some(reclassified)
+                                    } else {
+                                        None
+                                    }
+                                }
+                            };
+                            if let Some(chapters) = updated_chapters {
+                                sink(PlayerEvent::ChaptersChanged { chapters });
+                            }
                         }
                     }
                     OBS_PAUSE => {
@@ -288,6 +304,12 @@ pub(super) fn event_loop(
                             update(&mut |s| s.audio_delay_ms = ms);
                             sink(PlayerEvent::AudioDelayChanged { delay_ms: ms });
                         }
+                    }
+                    OBS_CHAPTERS => {
+                        let dur = snap.lock().duration_ms;
+                        let chapters = get_string(&lib, h, "chapter-list").map(|j| parse_chapters(&j, dur)).unwrap_or_default();
+                        update(&mut |s| s.chapters = chapters.clone());
+                        sink(PlayerEvent::ChaptersChanged { chapters });
                     }
                     _ => {}
                 }

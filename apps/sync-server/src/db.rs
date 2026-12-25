@@ -641,10 +641,8 @@ async fn apply(tx: &mut Tx<'_>, user: Uuid, device: Uuid, profile: &str, op: &Op
             .await?;
             let Some(rev) = rev else {
                 seq.back();
-                let rev: i64 = sqlx::query_scalar("SELECT revision FROM extension_vaults WHERE user_id = $1")
-                    .bind(user)
-                    .fetch_one(&mut **tx)
-                    .await?;
+                let rev: i64 =
+                    sqlx::query_scalar("SELECT revision FROM extension_vaults WHERE user_id = $1").bind(user).fetch_one(&mut **tx).await?;
                 return Ok((OpStatus::Superseded, Some(rev)));
             };
             Ok((OpStatus::Applied, Some(rev)))
@@ -673,14 +671,13 @@ async fn apply(tx: &mut Tx<'_>, user: Uuid, device: Uuid, profile: &str, op: &Op
             .await?;
             let Some(rev) = rev else {
                 seq.back();
-                let rev: i64 = sqlx::query_scalar(
-                    "SELECT revision FROM collections WHERE user_id = $1 AND profile_id = $2 AND collection_id = $3",
-                )
-                .bind(user)
-                .bind(profile)
-                .bind(collection_id)
-                .fetch_one(&mut **tx)
-                .await?;
+                let rev: i64 =
+                    sqlx::query_scalar("SELECT revision FROM collections WHERE user_id = $1 AND profile_id = $2 AND collection_id = $3")
+                        .bind(user)
+                        .bind(profile)
+                        .bind(collection_id)
+                        .fetch_one(&mut **tx)
+                        .await?;
                 return Ok((OpStatus::Superseded, Some(rev)));
             };
             Ok((OpStatus::Applied, Some(rev)))
@@ -745,13 +742,12 @@ async fn apply(tx: &mut Tx<'_>, user: Uuid, device: Uuid, profile: &str, op: &Op
             .await?;
             let Some(rev) = rev else {
                 seq.back();
-                let rev: i64 =
-                    sqlx::query_scalar("SELECT revision FROM ratings WHERE user_id = $1 AND profile_id = $2 AND media_id = $3")
-                        .bind(user)
-                        .bind(profile)
-                        .bind(&id)
-                        .fetch_one(&mut **tx)
-                        .await?;
+                let rev: i64 = sqlx::query_scalar("SELECT revision FROM ratings WHERE user_id = $1 AND profile_id = $2 AND media_id = $3")
+                    .bind(user)
+                    .bind(profile)
+                    .bind(&id)
+                    .fetch_one(&mut **tx)
+                    .await?;
                 return Ok((OpStatus::Superseded, Some(rev)));
             };
             Ok((OpStatus::Applied, Some(rev)))
@@ -925,19 +921,28 @@ pub async fn changes(
         all.push((s, Record::Profile { profile_id, name, color, deleted, at, revision }));
     }
     for (s, ciphertext_b64, nonce_b64, salt_b64, kdf_iters, at, revision) in vault_rows {
-        all.push((
-            s,
-            Record::ExtensionVault { ciphertext_b64, nonce_b64, salt_b64, kdf_iters: kdf_iters.max(0) as u32, at, revision },
-        ));
+        all.push((s, Record::ExtensionVault { ciphertext_b64, nonce_b64, salt_b64, kdf_iters: kdf_iters.max(0) as u32, at, revision }));
     }
     for (s, collection_id, name, deleted, at, revision, p) in collection_rows {
         all.push((s, Record::Collection { collection_id, name, deleted, at, revision, profile: record_profile(p) }));
     }
     for (s, collection_id, media, removed, at, revision, p) in collection_item_rows {
-        all.push((s, Record::CollectionItem { collection_id, media: media_from(media)?, removed, at, revision, profile: record_profile(p) }));
+        all.push((
+            s,
+            Record::CollectionItem { collection_id, media: media_from(media)?, removed, at, revision, profile: record_profile(p) },
+        ));
     }
     for (s, media, stars, at, revision, p) in rating_rows {
-        all.push((s, Record::Rating { media: media_from(media)?, stars: stars.map(|v| v.clamp(1, 5) as u8), at, revision, profile: record_profile(p) }));
+        all.push((
+            s,
+            Record::Rating {
+                media: media_from(media)?,
+                stars: stars.map(|v| v.clamp(1, 5) as u8),
+                at,
+                revision,
+                profile: record_profile(p),
+            },
+        ));
     }
     all.sort_by_key(|(s, _)| *s);
     let has_more = all.len() > limit;

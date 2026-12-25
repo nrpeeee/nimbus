@@ -190,8 +190,18 @@ impl BridgePlayer {
         if session.is_some_and(|s| s != *current) {
             return;
         }
-        self.apply(&e);
+        let e = match e {
+            PlayerEvent::ChaptersChanged { chapters } => {
+                let dur = self.snap.lock().duration_ms;
+                PlayerEvent::ChaptersChanged { chapters: nimbus_playback::normalize_chapters(chapters, dur) }
+            }
+            other => other,
+        };
+        let extra = self.apply(&e);
         (self.sink)(*current, e);
+        if let Some(ev) = extra {
+            (self.sink)(*current, ev);
+        }
     }
 
     /// A fresh snapshot in `state` that keeps the user's volume and mute, which belong to the player, not the title.
@@ -199,7 +209,7 @@ impl BridgePlayer {
         PlayerSnapshot { state, volume: s.volume, muted: s.muted, ..Default::default() }
     }
 
-    fn apply(&self, e: &PlayerEvent) {
+    fn apply(&self, e: &PlayerEvent) -> Option<PlayerEvent> {
         let mut s = self.snap.lock();
         match e {
             PlayerEvent::StateChanged { state } => s.state = *state,
@@ -207,10 +217,19 @@ impl BridgePlayer {
                 // Media3 reports an unknown position as a negative number.
                 s.position_ms = (*position_ms).max(0);
                 if *duration_ms > 0 {
+                    let dur_changed = s.duration_ms != *duration_ms;
                     s.duration_ms = *duration_ms;
+                    if dur_changed && !s.chapters.is_empty() {
+                        let reclassified = nimbus_playback::normalize_chapters(s.chapters.clone(), *duration_ms);
+                        if reclassified != s.chapters {
+                            s.chapters = reclassified.clone();
+                            return Some(PlayerEvent::ChaptersChanged { chapters: reclassified });
+                        }
+                    }
                 }
             }
             PlayerEvent::TracksChanged { tracks } => s.tracks = tracks.clone(),
+            PlayerEvent::ChaptersChanged { chapters } => s.chapters = chapters.clone(),
             PlayerEvent::VolumeChanged { volume, muted } => {
                 s.volume = *volume;
                 s.muted = *muted;
@@ -235,6 +254,7 @@ impl BridgePlayer {
                 *self.stats.lock() = None;
             }
         }
+        None
     }
 }
 
@@ -505,8 +525,8 @@ impl NimbusCore {
     /// Report the connected audio sink's decoded/bitstream capabilities (serialized `AudioChainCapabilities`).
     /// Never synced across devices; clears cached stream rankings when changed.
     pub fn set_audio_capabilities(&self, capabilities_json: String) -> Result<(), FfiError> {
-        let caps: nimbus_playback::AudioChainCapabilities = serde_json::from_str(&capabilities_json)
-            .map_err(|e| AppError::invalid(format!("audio capabilities are not JSON: {e}")))?;
+        let caps: nimbus_playback::AudioChainCapabilities =
+            serde_json::from_str(&capabilities_json).map_err(|e| AppError::invalid(format!("audio capabilities are not JSON: {e}")))?;
         self.core.set_audio_capabilities(caps);
         Ok(())
     }
@@ -694,7 +714,12 @@ mod tests {
         }))
         .unwrap();
         bridge.prepare(source).unwrap();
-        let hevc = PlaybackStats { video_codec: Some("hevc".into()), hwdec: Some("mediacodec".into()), dropped_frames: Some(3), ..Default::default() };
+        let hevc = PlaybackStats {
+            video_codec: Some("hevc".into()),
+            hwdec: Some("mediacodec".into()),
+            dropped_frames: Some(3),
+            ..Default::default()
+        };
         bridge.record_stats(Some(7), hevc.clone());
         let got = bridge.stats().unwrap();
         assert_eq!((got.video_codec.as_deref(), got.hwdec.as_deref(), got.dropped_frames), (Some("hevc"), Some("mediacodec"), Some(3)));
@@ -766,15 +791,32 @@ mod tests {
 
         // Kotlin reports events; the core sees them and forwards them back out.
         core.player_event(json!({"type": "stateChanged", "state": "playing"}).to_string());
-        core.player_stats(json!({"videoCodec": "hevc", "hwdec": "mediacodec", "width": 3840, "height": 2160, "droppedFrames": 1}).to_string());
+        core.player_stats(
+            json!({"videoCodec": "hevc", "hwdec": "mediacodec", "width": 3840, "height": 2160, "droppedFrames": 1}).to_string(),
+        );
         core.player_stats("not json".into()); // ignored, no panic
         let stats = core.player.stats().expect("the pushed stats reach the core");
         assert_eq!((stats.video_codec.as_deref(), stats.width, stats.engine.as_deref()), (Some("hevc"), Some(3840), Some("libmpv")));
         core.player_event(json!({"type": "position", "positionMs": 42_000, "durationMs": 90_000}).to_string());
+        core.player_event(
+            json!({
+                "type": "chaptersChanged",
+                "chapters": [
+                    {"title": "Opening", "startMs": 5_000, "endMs": 65_000, "kind": "normal"},
+                    {"title": "End Credits", "startMs": 70_000, "endMs": 0, "kind": "normal"}
+                ]
+            })
+            .to_string(),
+        );
         let view: Value = serde_json::from_str(&core.call("player_state".into(), "{}".into()).unwrap()).unwrap();
         assert_eq!(view["snapshot"]["positionMs"], 42_000);
         assert_eq!(view["snapshot"]["state"], "playing");
+        assert_eq!(view["chapters"].as_array().unwrap().len(), 2);
+        assert_eq!(view["chapters"][0]["kind"], "intro");
+        assert_eq!(view["chapters"][1]["kind"], "credits");
+        assert_eq!(view["chapters"][1]["endMs"], 90_000);
         wait(|| events.0.lock().unwrap().iter().any(|e| e.contains("\"positionMs\":42000")));
+        wait(|| events.0.lock().unwrap().iter().any(|e| e.contains("\"chaptersChanged\"")));
 
         core.call("player_pause".into(), "{}".into()).unwrap();
         core.call("player_audio".into(), json!({"trackId": 2}).to_string()).unwrap();

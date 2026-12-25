@@ -16,8 +16,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
 use nimbus_security::{IpClass, classify_ip};
 use nimbus_sync_protocol::{
-    AccountInfo, ApiError, ChangesPage, ClientConfig, DEVICE_HEADER, DeviceInfo, ErrorCode, PROTOCOL, PresenceCommandRequest,
-    PushRequest, PushResponse, RegisterDevice,
+    AccountInfo, ApiError, ChangesPage, ClientConfig, DEVICE_HEADER, DeviceInfo, ErrorCode, PROTOCOL, PresenceCommandRequest, PushRequest,
+    PushResponse, RegisterDevice,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -590,13 +590,7 @@ impl SyncClient {
     }
 
     /// Deliver an ephemeral Nimbus Connect command via the sync server's in-memory presence hub.
-    pub async fn send_presence_command(
-        &self,
-        info: &ServerInfo,
-        token: &str,
-        device: Uuid,
-        req: &PresenceCommandRequest,
-    ) -> Result<()> {
+    pub async fn send_presence_command(&self, info: &ServerInfo, token: &str, device: Uuid, req: &PresenceCommandRequest) -> Result<()> {
         self.send::<serde_json::Value>(self.api(reqwest::Method::POST, info, "/v1/presence/command", token, device).json(req))
             .await
             .map(|_| ())

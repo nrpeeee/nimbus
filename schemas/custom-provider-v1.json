@@ -71,6 +71,18 @@
         }
       }
     },
+    "programSlot": {
+      "type": "object",
+      "required": ["title"],
+      "additionalProperties": false,
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "startUtc": { "type": "string", "maxLength": 64 },
+        "start_utc": { "type": "string", "maxLength": 64 },
+        "endUtc": { "type": "string", "maxLength": 64 },
+        "end_utc": { "type": "string", "maxLength": 64 }
+      }
+    },
     "summary": {
       "type": "object",
       "required": ["id", "type", "name"],
@@ -83,7 +95,11 @@
         "releaseInfo": { "type": "string", "maxLength": 32 },
         "rating": { "type": "number", "minimum": 0, "maximum": 10 },
         "genres": { "type": "array", "items": { "type": "string" }, "maxItems": 16 },
-        "description": { "type": "string", "maxLength": 10000 }
+        "description": { "type": "string", "maxLength": 10000 },
+        "epgNow": { "$ref": "#/$defs/programSlot" },
+        "epg_now": { "$ref": "#/$defs/programSlot" },
+        "epgNext": { "$ref": "#/$defs/programSlot" },
+        "epg_next": { "$ref": "#/$defs/programSlot" }
       }
     },
     "video": {

@@ -129,12 +129,7 @@ impl Store {
                  ON CONFLICT(id) DO NOTHING",
                 params![cid, name, ts_now],
             )?;
-            Self::enqueue(
-                &tx,
-                "collection",
-                &cid,
-                serde_json::json!({"collectionId": cid, "name": name, "deleted": false, "at": ts_now}),
-            )?;
+            Self::enqueue(&tx, "collection", &cid, serde_json::json!({"collectionId": cid, "name": name, "deleted": false, "at": ts_now}))?;
             for item in col.items {
                 Self::upsert_media_tx(&tx, &item)?;
                 let mid = item.id.to_string();
@@ -166,12 +161,7 @@ impl Store {
                  ON CONFLICT(media_id) DO NOTHING",
                 params![mid, r.stars as i64, ts],
             )?;
-            Self::enqueue(
-                &tx,
-                "rating",
-                &mid,
-                serde_json::json!({"mediaId": mid, "stars": r.stars, "at": ts}),
-            )?;
+            Self::enqueue(&tx, "rating", &mid, serde_json::json!({"mediaId": mid, "stars": r.stars, "at": ts}))?;
         }
 
         if !legacy.skipped.is_empty() {
@@ -196,9 +186,8 @@ impl Store {
     // ───────────────────────────── collections ─────────────────────────────
 
     pub fn collections(&self) -> Result<Vec<CollectionRow>> {
-        let mut st = self.conn.prepare(
-            "SELECT id, name, updated_at FROM collections WHERE deleted_at IS NULL ORDER BY created_at ASC, id ASC",
-        )?;
+        let mut st =
+            self.conn.prepare("SELECT id, name, updated_at FROM collections WHERE deleted_at IS NULL ORDER BY created_at ASC, id ASC")?;
         let cols: Vec<(String, String, String)> =
             st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
         let mut item_st = self.conn.prepare(
@@ -226,8 +215,7 @@ impl Store {
         let prev: Option<String> =
             tx.query_row("SELECT updated_at FROM collections WHERE id = ?1", params![id], |r| r.get(0)).optional()?;
         let ts = stamp_after([&prev]);
-        let rev: i64 =
-            tx.query_row("SELECT COALESCE(MAX(revision), 0) + 1 FROM collections WHERE id = ?1", params![id], |r| r.get(0))?;
+        let rev: i64 = tx.query_row("SELECT COALESCE(MAX(revision), 0) + 1 FROM collections WHERE id = ?1", params![id], |r| r.get(0))?;
         tx.execute(
             "INSERT INTO collections (id, name, created_at, updated_at, revision, deleted_at)
              VALUES (?1, ?2, ?3, ?3, ?4, NULL)
@@ -248,23 +236,17 @@ impl Store {
     pub fn delete_collection(&mut self, id: &str) -> Result<bool> {
         let tx = self.conn.transaction()?;
         let row: Option<(bool, String, String)> = tx
-            .query_row(
-                "SELECT deleted_at IS NULL, name, updated_at FROM collections WHERE id = ?1",
-                params![id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
+            .query_row("SELECT deleted_at IS NULL, name, updated_at FROM collections WHERE id = ?1", params![id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
             .optional()?;
         let Some((alive, name, prev_at)) = row else { return Ok(false) };
         if !alive {
             return Ok(false);
         }
         let ts = stamp_after([&Some(prev_at)]);
-        let rev: i64 =
-            tx.query_row("SELECT COALESCE(MAX(revision), 0) + 1 FROM collections WHERE id = ?1", params![id], |r| r.get(0))?;
-        tx.execute(
-            "UPDATE collections SET deleted_at = ?2, updated_at = ?2, revision = ?3 WHERE id = ?1",
-            params![id, ts, rev],
-        )?;
+        let rev: i64 = tx.query_row("SELECT COALESCE(MAX(revision), 0) + 1 FROM collections WHERE id = ?1", params![id], |r| r.get(0))?;
+        tx.execute("UPDATE collections SET deleted_at = ?2, updated_at = ?2, revision = ?3 WHERE id = ?1", params![id, ts, rev])?;
         Self::enqueue(
             &tx,
             "collection",
@@ -279,9 +261,8 @@ impl Store {
     /// `false` if it was removed.
     pub fn toggle_collection_item(&mut self, collection_id: &str, summary: &MediaSummary) -> Result<bool> {
         let tx = self.conn.transaction()?;
-        let alive: Option<bool> = tx
-            .query_row("SELECT deleted_at IS NULL FROM collections WHERE id = ?1", params![collection_id], |r| r.get(0))
-            .optional()?;
+        let alive: Option<bool> =
+            tx.query_row("SELECT deleted_at IS NULL FROM collections WHERE id = ?1", params![collection_id], |r| r.get(0)).optional()?;
         if alive != Some(true) {
             return Err(super::StoreError::Corrupt(format!("collection '{collection_id}' not found")));
         }
@@ -346,11 +327,9 @@ impl Store {
         Self::upsert_media_tx(&tx, summary)?;
         let mid = summary.id.to_string();
         let existing: Option<(Option<i64>, Option<String>, String)> = tx
-            .query_row(
-                "SELECT stars, deleted_at, updated_at FROM ratings WHERE media_id = ?1",
-                params![mid],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
+            .query_row("SELECT stars, deleted_at, updated_at FROM ratings WHERE media_id = ?1", params![mid], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
             .optional()?;
         let (prev_stars, prev_deleted, prev_at) = match existing {
             Some((s, d, a)) => (s, d, Some(a)),
@@ -373,12 +352,7 @@ impl Store {
                revision = excluded.revision, deleted_at = excluded.deleted_at",
             params![mid, stars.map(i64::from), ts, rev, deleted_at],
         )?;
-        Self::enqueue(
-            &tx,
-            "rating",
-            &mid,
-            serde_json::json!({"mediaId": mid, "stars": stars, "revision": rev, "at": ts}),
-        )?;
+        Self::enqueue(&tx, "rating", &mid, serde_json::json!({"mediaId": mid, "stars": stars, "revision": rev, "at": ts}))?;
         tx.commit()?;
         Ok(())
     }
@@ -415,11 +389,9 @@ impl Store {
         queue_sync: bool,
     ) -> Result<VaultRow> {
         let tx = self.conn.transaction()?;
-        let prev: Option<String> =
-            tx.query_row("SELECT updated_at FROM extension_vault WHERE id = 1", [], |r| r.get(0)).optional()?;
+        let prev: Option<String> = tx.query_row("SELECT updated_at FROM extension_vault WHERE id = 1", [], |r| r.get(0)).optional()?;
         let ts = stamp_after([&prev]);
-        let rev: i64 =
-            tx.query_row("SELECT COALESCE(MAX(revision), 0) + 1 FROM extension_vault WHERE id = 1", [], |r| r.get(0))?;
+        let rev: i64 = tx.query_row("SELECT COALESCE(MAX(revision), 0) + 1 FROM extension_vault WHERE id = 1", [], |r| r.get(0))?;
         tx.execute(
             "INSERT INTO extension_vault (id, ciphertext_b64, nonce_b64, salt_b64, kdf_iters, updated_at, revision)
              VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
@@ -473,6 +445,8 @@ mod tests {
             description: None,
             provider_id: "p".into(),
             alternate_ids: vec![],
+            epg_now: None,
+            epg_next: None,
         }
     }
 

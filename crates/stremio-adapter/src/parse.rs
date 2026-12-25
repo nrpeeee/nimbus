@@ -2,7 +2,7 @@
 
 use nimbus_domain::limits::{self, clean_text};
 use nimbus_domain::{
-    MediaDetails, MediaId, MediaSummary, MediaType, PosterShape, StreamDescriptor, StreamSource, SubtitleDescriptor, Video,
+    MediaDetails, MediaId, MediaSummary, MediaType, PosterShape, ProgramSlot, StreamDescriptor, StreamSource, SubtitleDescriptor, Video,
 };
 use nimbus_provider_api::{
     CatalogDef, ProviderError, ProviderManifest, ProviderProtocol, Resource, ResourceDef, clean_headers, sanitize_http_url,
@@ -234,6 +234,17 @@ fn parse_alternate_ids(v: &Value, primary: &MediaId) -> Vec<MediaId> {
     out
 }
 
+fn parse_program_slot(v: &Value, keys: &[&str]) -> Option<ProgramSlot> {
+    let slot = keys.iter().find_map(|k| v.get(*k)).and_then(Value::as_object)?;
+    let title = clean_text(slot.get("title")?.as_str()?, 200);
+    if title.is_empty() {
+        return None;
+    }
+    let pick =
+        |ks: &[&str]| ks.iter().find_map(|k| slot.get(*k).and_then(Value::as_str)).map(|s| clean_text(s, 64)).filter(|s| !s.is_empty());
+    Some(ProgramSlot { title, start_utc: pick(&["startUtc", "start_utc"]), end_utc: pick(&["endUtc", "end_utc"]) })
+}
+
 fn parse_summary(v: &Value, provider_id: &str) -> Option<MediaSummary> {
     let id = MediaId::from_stremio(str_of(v, "id")?).ok()?;
     let alternate_ids = parse_alternate_ids(v, &id);
@@ -253,6 +264,8 @@ fn parse_summary(v: &Value, provider_id: &str) -> Option<MediaSummary> {
         description: text(v, "description", 600),
         provider_id: provider_id.to_owned(),
         alternate_ids,
+        epg_now: parse_program_slot(v, &["epgNow", "epg_now"]),
+        epg_next: parse_program_slot(v, &["epgNext", "epg_next"]),
     })
 }
 
@@ -683,5 +696,31 @@ mod tests {
         assert_eq!(metas.len(), 1);
         assert_eq!(metas[0].id.to_stremio(), "tmdb:603");
         assert_eq!(metas[0].alternate_ids, vec![MediaId::imdb("tt0133093").unwrap(), MediaId::new("tvdb", "169").unwrap()]);
+    }
+
+    #[test]
+    fn parses_optional_epg_now_and_next_leniently() {
+        let metas = parse_metas(
+            &json!({"metas": [
+                {
+                    "id": "ch1", "type": "tv", "name": "Channel One",
+                    "epgNow": {"title": "Morning Show", "startUtc": "2026-01-01T08:00:00Z", "endUtc": "2026-01-01T09:00:00Z"},
+                    "epg_next": {"title": "Midday News", "start_utc": "2026-01-01T09:00:00Z"}
+                },
+                {
+                    "id": "ch2", "type": "channel", "name": "Channel Two",
+                    "epg_now": {"title": "   "},
+                    "epgNext": 42
+                }
+            ]}),
+            "iptv",
+        )
+        .unwrap();
+        assert_eq!(metas.len(), 2);
+        assert_eq!(metas[0].epg_now.as_ref().map(|p| p.title.as_str()), Some("Morning Show"));
+        assert_eq!(metas[0].epg_now.as_ref().and_then(|p| p.end_utc.as_deref()), Some("2026-01-01T09:00:00Z"));
+        assert_eq!(metas[0].epg_next.as_ref().map(|p| p.title.as_str()), Some("Midday News"));
+        assert_eq!(metas[1].epg_now, None);
+        assert_eq!(metas[1].epg_next, None);
     }
 }

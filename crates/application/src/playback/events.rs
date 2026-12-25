@@ -96,6 +96,11 @@ fn coalesce(batch: Vec<PlayerEvent>) -> Vec<PlayerEvent> {
                     out.remove(run_start + i);
                 }
             }
+            PlayerEvent::ChaptersChanged { .. } => {
+                if let Some(i) = out[run_start..].iter().position(|e| matches!(e, PlayerEvent::ChaptersChanged { .. })) {
+                    out.remove(run_start + i);
+                }
+            }
             _ => {
                 out.push(ev);
                 run_start = out.len();
@@ -194,21 +199,13 @@ async fn handle_event(core: &Arc<AppCore>, session: u64, ev: PlayerEvent) {
     let ev = match ev {
         PlayerEvent::NetStats { bytes_per_sec, buffered_ms } => {
             let is_torrent = core.now_playing.lock().as_ref().is_some_and(|n| n.cast.torrent);
-            if is_torrent
-                && let Some(sw) = core.torrent_backend().and_then(|b| b.swarm_stats())
-            {
-                PlayerEvent::NetStats {
-                    bytes_per_sec: sw.download_bytes_per_sec.min(i64::MAX as u64) as i64,
-                    buffered_ms,
-                }
+            if is_torrent && let Some(sw) = core.torrent_backend().and_then(|b| b.swarm_stats()) {
+                PlayerEvent::NetStats { bytes_per_sec: sw.download_bytes_per_sec.min(i64::MAX as u64) as i64, buffered_ms }
             } else if !is_torrent
                 && let Some(rate) = core.proxy_bytes_per_sec()
                 && (rate > 0 || bytes_per_sec == 0)
             {
-                PlayerEvent::NetStats {
-                    bytes_per_sec: rate.min(i64::MAX as u64) as i64,
-                    buffered_ms,
-                }
+                PlayerEvent::NetStats { bytes_per_sec: rate.min(i64::MAX as u64) as i64, buffered_ms }
             } else {
                 PlayerEvent::NetStats { bytes_per_sec, buffered_ms }
             }

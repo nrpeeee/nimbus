@@ -64,10 +64,9 @@ pub fn normalize_server_url(raw: &str) -> Result<Url, ProviderError> {
 fn auth_header(token: Option<&str>) -> Vec<(String, String)> {
     let version = env!("CARGO_PKG_VERSION");
     let value = match token.filter(|t| !t.trim().is_empty()) {
-        Some(t) => format!(
-            "MediaBrowser Client=\"Nimbus\", Device=\"Nimbus\", DeviceId=\"nimbus\", Version=\"{version}\", Token=\"{}\"",
-            t.trim()
-        ),
+        Some(t) => {
+            format!("MediaBrowser Client=\"Nimbus\", Device=\"Nimbus\", DeviceId=\"nimbus\", Version=\"{version}\", Token=\"{}\"", t.trim())
+        }
         None => format!("MediaBrowser Client=\"Nimbus\", Device=\"Nimbus\", DeviceId=\"nimbus\", Version=\"{version}\""),
     };
     vec![("Authorization".to_owned(), value)]
@@ -255,11 +254,7 @@ impl JellyfinProvider {
         Ok(resp.items)
     }
 
-    async fn resolve_playable_item(
-        &self,
-        target: &PlayableRef,
-        alternate_ids: &[MediaId],
-    ) -> Result<Option<WireBaseItem>, ProviderError> {
+    async fn resolve_playable_item(&self, target: &PlayableRef, alternate_ids: &[MediaId]) -> Result<Option<WireBaseItem>, ProviderError> {
         let all_ids: Vec<MediaId> = std::iter::once(target.id.clone()).chain(alternate_ids.iter().cloned()).collect();
 
         // Direct Jellyfin item IDs take priority (zero extra search round-trips).
@@ -365,11 +360,7 @@ impl MediaProvider for JellyfinProvider {
         self.get_streams_with_ids(target, &[]).await
     }
 
-    async fn get_streams_with_ids(
-        &self,
-        target: &PlayableRef,
-        alternate_ids: &[MediaId],
-    ) -> Result<Vec<StreamDescriptor>, ProviderError> {
+    async fn get_streams_with_ids(&self, target: &PlayableRef, alternate_ids: &[MediaId]) -> Result<Vec<StreamDescriptor>, ProviderError> {
         let Some(item) = self.resolve_playable_item(target, alternate_ids).await? else {
             return Ok(vec![]);
         };
@@ -574,11 +565,7 @@ mod tests {
         assert_eq!(item.id, MediaId::new("jellyfin", "mov-matrix").unwrap());
         assert_eq!(
             item.alternate_ids,
-            vec![
-                MediaId::imdb("tt0133093").unwrap(),
-                MediaId::new("tmdb", "603").unwrap(),
-                MediaId::new("tvdb", "169").unwrap(),
-            ]
+            vec![MediaId::imdb("tt0133093").unwrap(), MediaId::new("tmdb", "603").unwrap(), MediaId::new("tvdb", "169").unwrap(),]
         );
         // Poster URL must never embed the API token.
         assert!(!item.poster.as_deref().unwrap_or("").contains("tok-from-signin"));
@@ -626,7 +613,8 @@ mod tests {
 
         // Verify Authorization: MediaBrowser Token=... header was sent on authenticated calls.
         let seen = requests.lock().unwrap();
-        assert!(seen.iter().any(|r| r.contains("Authorization: MediaBrowser") && r.contains("Token=\"tok-from-signin\"") || r.contains("authorization: MediaBrowser") && r.contains("Token=\"tok-from-signin\"")));
+        assert!(seen.iter().any(|r| r.contains("Authorization: MediaBrowser") && r.contains("Token=\"tok-from-signin\"")
+            || r.contains("authorization: MediaBrowser") && r.contains("Token=\"tok-from-signin\"")));
     }
 
     #[tokio::test]

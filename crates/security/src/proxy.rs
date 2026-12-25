@@ -248,9 +248,7 @@ impl StreamProxy {
 
     /// Rolling byte download rate (bytes/sec) for `session_id` over the recent window.
     pub fn session_bytes_per_sec(&self, session_id: u64) -> u64 {
-        self.shared
-            .session_by_id(session_id)
-            .map_or(0, |s| s.rate.lock().unwrap_or_else(|e| e.into_inner()).bytes_per_sec(Instant::now()))
+        self.shared.session_by_id(session_id).map_or(0, |s| s.rate.lock().unwrap_or_else(|e| e.into_inner()).bytes_per_sec(Instant::now()))
     }
 }
 
@@ -384,11 +382,7 @@ fn is_hls_response(url: &Url, content_type: Option<&str>) -> bool {
 
 /// Rewrite an HLS playlist body so every variant playlist, segment, `#EXT-X-KEY` URI,
 /// `#EXT-X-MAP` URI, and other tag `URI="..."` attribute points to a scoped loopback capability URL.
-pub fn rewrite_hls_playlist(
-    body: &str,
-    base_url: &Url,
-    mut rewrite_uri: impl FnMut(&str, &Url) -> String,
-) -> String {
+pub fn rewrite_hls_playlist(body: &str, base_url: &Url, mut rewrite_uri: impl FnMut(&str, &Url) -> String) -> String {
     let mut out = String::with_capacity(body.len() + 256);
     for raw_line in body.lines() {
         let line = raw_line.trim_end_matches('\r');
@@ -545,23 +539,25 @@ async fn serve(shared: Arc<Shared>, mut sock: TcpStream) -> std::io::Result<()> 
         }
     };
 
-    let (final_url, resp, sent_headers) = match shared
-        .http
-        .open_stream_raw(upstream.url.as_str(), &upstream.headers, req.range.as_deref(), req.if_range.as_deref())
-        .await
-    {
-        Ok(r) => r,
-        Err(SecurityError::DestinationBlocked { .. } | SecurityError::HostBlocked(_) | SecurityError::SchemeNotAllowed(_) | SecurityError::CredentialsInUrl) => {
-            return reply(&mut sock, "403 Forbidden", "").await;
-        }
-        Err(SecurityError::Timeout { .. }) => {
-            return reply(&mut sock, "504 Gateway Timeout", "").await;
-        }
-        Err(e) => {
-            tracing::debug!(error = %e, "stream proxy upstream request failed");
-            return reply(&mut sock, "502 Bad Gateway", "").await;
-        }
-    };
+    let (final_url, resp, sent_headers) =
+        match shared.http.open_stream_raw(upstream.url.as_str(), &upstream.headers, req.range.as_deref(), req.if_range.as_deref()).await {
+            Ok(r) => r,
+            Err(
+                SecurityError::DestinationBlocked { .. }
+                | SecurityError::HostBlocked(_)
+                | SecurityError::SchemeNotAllowed(_)
+                | SecurityError::CredentialsInUrl,
+            ) => {
+                return reply(&mut sock, "403 Forbidden", "").await;
+            }
+            Err(SecurityError::Timeout { .. }) => {
+                return reply(&mut sock, "504 Gateway Timeout", "").await;
+            }
+            Err(e) => {
+                tracing::debug!(error = %e, "stream proxy upstream request failed");
+                return reply(&mut sock, "502 Bad Gateway", "").await;
+            }
+        };
 
     let status = resp.status();
     let content_type = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_owned);
@@ -594,9 +590,7 @@ async fn serve(shared: Arc<Shared>, mut sock: TcpStream) -> std::io::Result<()> 
         }
         let text = String::from_utf8_lossy(&raw);
         let body = if text.trim_start_matches('\u{feff}').trim_start().starts_with("#EXTM3U") {
-            let rewritten = rewrite_hls_playlist(&text, &final_url, |uri, base| {
-                map_child_uri(&shared, &session, base, &sent_headers, uri)
-            });
+            let rewritten = rewrite_hls_playlist(&text, &final_url, |uri, base| map_child_uri(&shared, &session, base, &sent_headers, uri));
             rewritten.into_bytes()
         } else {
             raw
@@ -704,10 +698,9 @@ mod tests {
 
     #[tokio::test]
     async fn enforces_capability_tokens_and_rejects_browser_headers_and_bad_hosts() {
-        let upstream = start_upstream(|_| {
-            "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata".into()
-        })
-        .await;
+        let upstream =
+            start_upstream(|_| "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata".into())
+                .await;
         let proxy = StreamProxy::start(test_client(&[&format!("127.0.0.1:{upstream}")])).await.unwrap();
         let session = proxy.register(Url::parse(&format!("http://127.0.0.1:{upstream}/video.mp4")).unwrap(), vec![]).unwrap();
         let path = Url::parse(&session.url).unwrap().path().to_owned();
@@ -718,19 +711,11 @@ mod tests {
         assert!(head.starts_with("HTTP/1.1 404"), "{head}");
 
         // Origin header -> 403.
-        let (head, _) = raw_get(
-            p,
-            &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nOrigin: http://evil.example\r\n\r\n"),
-        )
-        .await;
+        let (head, _) = raw_get(p, &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nOrigin: http://evil.example\r\n\r\n")).await;
         assert!(head.starts_with("HTTP/1.1 403"), "{head}");
 
         // Sec-Fetch-* header -> 403.
-        let (head, _) = raw_get(
-            p,
-            &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nSec-Fetch-Site: cross-site\r\n\r\n"),
-        )
-        .await;
+        let (head, _) = raw_get(p, &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nSec-Fetch-Site: cross-site\r\n\r\n")).await;
         assert!(head.starts_with("HTTP/1.1 403"), "{head}");
 
         // DNS rebinding Host -> 403.

@@ -298,6 +298,8 @@ mod tests {
             description: None,
             provider_id: provider.into(),
             alternate_ids: vec![],
+            epg_now: None,
+            epg_next: None,
         }
     }
 

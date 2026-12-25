@@ -382,7 +382,8 @@ mod tests {
 
     #[tokio::test]
     async fn vault_round_trips_and_blocks_unapproved_local_hosts() {
-        let mock_addr = nimbus_test_fixtures::spawn("127.0.0.1:0".parse().unwrap(), nimbus_test_fixtures::default_media_path()).await.unwrap();
+        let mock_addr =
+            nimbus_test_fixtures::spawn("127.0.0.1:0".parse().unwrap(), nimbus_test_fixtures::default_media_path()).await.unwrap();
         let local_url = format!("http://{mock_addr}/stremio/manifest.json");
 
         // Device A approves the local host, installs the extension, enables encrypted vault sync.
@@ -414,7 +415,9 @@ mod tests {
             .unwrap();
         let env_clone = envelope.clone();
         core_b
-            .db(move |s| s.put_extension_vault(&env_clone.ciphertext_b64, &env_clone.nonce_b64, &env_clone.salt_b64, env_clone.kdf_iters, false))
+            .db(move |s| {
+                s.put_extension_vault(&env_clone.ciphertext_b64, &env_clone.nonce_b64, &env_clone.salt_b64, env_clone.kdf_iters, false)
+            })
             .await
             .unwrap();
 

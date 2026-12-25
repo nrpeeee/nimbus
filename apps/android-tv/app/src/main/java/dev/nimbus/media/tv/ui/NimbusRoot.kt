@@ -72,6 +72,8 @@ import dev.nimbus.media.tv.ui.screens.DiscoverScreen
 import dev.nimbus.media.tv.ui.screens.HomeEditorScreen
 import dev.nimbus.media.tv.ui.screens.HomeScreen
 import dev.nimbus.media.tv.ui.screens.LibraryScreen
+import dev.nimbus.media.tv.ui.screens.LiveScreen
+import dev.nimbus.media.tv.ui.screens.isLiveMediaType
 import dev.nimbus.media.tv.ui.screens.PlayerScreen
 import dev.nimbus.media.tv.ui.screens.ProfileAvatar
 import dev.nimbus.media.tv.ui.screens.ProfilePicker
@@ -87,6 +89,7 @@ sealed interface Screen {
     enum class Top(val label: String, val icon: ImageVector) : Screen {
         Home("Home", Icons.Filled.Home),
         Search("Search", Icons.Filled.Search),
+        Live("Live", NimbusIcons.LiveTv),
         Library("Library", NimbusIcons.Bookmark),
         Addons("Extensions", NimbusIcons.Puzzle),
         Settings("Settings", Icons.Filled.Settings),
@@ -228,15 +231,22 @@ fun NimbusRoot(
 
     // Who's watching: loaded once, and again whenever a profile is added, changed or switched.
     var profiles by remember { mutableStateOf<ProfilesView?>(null) }
+    var hasLiveCatalogs by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
     var pendingUnlock by remember { mutableStateOf<CoreEvent.ProfileUnlockRequired?>(null) }
     var unlockPin by remember { mutableStateOf("") }
     var unlockError by remember { mutableStateOf<String?>(null) }
+    suspend fun refreshLiveAvailability() {
+        attempt { core.discoverCatalogs().any { isLiveMediaType(it.catalog.mediaType) } }
+            .onSuccess { hasLiveCatalogs = it }
+    }
     LaunchedEffect(core) {
         profiles = attempt { core.profiles() }.getOrNull()
+        refreshLiveAvailability()
         core.events.collect {
             when (it) {
                 CoreEvent.ProfileChanged -> profiles = attempt { core.profiles() }.getOrNull()
+                CoreEvent.ProvidersChanged, CoreEvent.SettingsChanged -> refreshLiveAvailability()
                 is CoreEvent.Notice -> nav.toast(it.message)
                 is CoreEvent.RemoteSearch -> {
                     nav.top(Screen.Top.Search)
@@ -286,17 +296,18 @@ fun NimbusRoot(
             stateHolder.SaveableStateProvider(screenKey) {
             CompositionLocalProvider(LocalScreenKey provides screenKey) {
             when (s) {
-                is Screen.Top -> TopLevel(s, nav, activeProfile, { picking = true }) {
+                is Screen.Top -> TopLevel(s, nav, activeProfile, hasLiveCatalogs, { picking = true }) {
                     when (s) {
                         Screen.Top.Home -> HomeScreen(core)
                         Screen.Top.Search -> SearchScreen(core)
+                        Screen.Top.Live -> LiveScreen(core)
                         Screen.Top.Library -> LibraryScreen(core)
                         Screen.Top.Addons -> AddonsScreen(core)
                         Screen.Top.Settings -> SettingsScreen(core, onSettingsChanged)
                     }
                 }
-                Screen.Discover -> TopLevel(s, nav, activeProfile, { picking = true }) { DiscoverScreen(core) }
-                is Screen.Catalog -> TopLevel(s, nav, activeProfile, { picking = true }) { DiscoverScreen(core, s) }
+                Screen.Discover -> TopLevel(s, nav, activeProfile, hasLiveCatalogs, { picking = true }) { DiscoverScreen(core) }
+                is Screen.Catalog -> TopLevel(s, nav, activeProfile, hasLiveCatalogs, { picking = true }) { DiscoverScreen(core, s) }
                 Screen.HomeEditor -> HomeEditorScreen(core)
                 Screen.AddonBackup -> AddonBackupScreen(core)
                 is Screen.Details -> DetailsScreen(core, s)
@@ -369,7 +380,14 @@ fun NimbusRoot(
 }
 
 @Composable
-private fun TopLevel(current: Screen, nav: Nav, activeProfile: ProfileView?, onSwitchProfile: () -> Unit, content: @Composable () -> Unit) {
+private fun TopLevel(
+    current: Screen,
+    nav: Nav,
+    activeProfile: ProfileView?,
+    hasLiveCatalogs: Boolean,
+    onSwitchProfile: () -> Unit,
+    content: @Composable () -> Unit,
+) {
     val c = Neon.c
     Row(Modifier.fillMaxSize()) {
         // A permanent rail, rather than a modal drawer: on a TV the drawer kept focus on its items and made the
@@ -382,6 +400,7 @@ private fun TopLevel(current: Screen, nav: Nav, activeProfile: ProfileView?, onS
                 BrandMark(30.dp)
             }
             Screen.Top.entries.forEach { t ->
+                if (t == Screen.Top.Live && !hasLiveCatalogs && current != Screen.Top.Live) return@forEach
                 if (t == Screen.Top.Addons) Spacer(Modifier.height(18.dp))
                 if (t == Screen.Top.Library) {
                     RailButton("Discover", current == Screen.Discover || current is Screen.Catalog, { if (current != Screen.Discover) nav.top(Screen.Discover) }) { tint ->

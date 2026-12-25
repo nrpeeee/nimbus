@@ -109,6 +109,21 @@ pub fn parse_tracks(json: &str) -> Vec<Track> {
         .collect()
 }
 
+/// Parse mpv's `chapter-list` JSON into sanitized, bounded, deterministically classified chapters.
+pub fn parse_chapters(json: &str, duration_ms: i64) -> Vec<Chapter> {
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(json) else { return vec![] };
+    let raw: Vec<Chapter> = items
+        .iter()
+        .filter_map(|c| {
+            let secs = c.get("time")?.as_f64().filter(|t| t.is_finite() && *t >= 0.0)?;
+            let start_ms = (secs * 1000.0).round() as i64;
+            let title = c.get("title").and_then(|v| v.as_str()).map(str::to_owned);
+            Some(Chapter { title, start_ms, end_ms: 0, kind: ChapterKind::Normal })
+        })
+        .collect();
+    normalize_chapters(raw, duration_ms)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,5 +185,21 @@ mod tests {
         assert_eq!(t[1].lang.as_deref(), Some("spa"));
         assert!(t[2].external);
         assert!(parse_tracks("not json").is_empty());
+    }
+
+    #[test]
+    fn chapter_parsing() {
+        let c = parse_chapters(
+            r#"[{"title":"Recap","time":0.0},{"title":"Opening","time":35.5},{"title":"Main","time":125.5},{"title":"Credits","time":1200.0},{"time":-1.0},{"bad":true}]"#,
+            1_320_000,
+        );
+        assert_eq!(c.len(), 4);
+        assert_eq!(c[0].kind, ChapterKind::Recap);
+        assert_eq!(c[1].start_ms, 35_500);
+        assert_eq!(c[1].end_ms, 125_500);
+        assert_eq!(c[1].kind, ChapterKind::Intro);
+        assert_eq!(c[3].kind, ChapterKind::Credits);
+        assert_eq!(c[3].end_ms, 1_320_000);
+        assert!(parse_chapters("not json", 0).is_empty());
     }
 }

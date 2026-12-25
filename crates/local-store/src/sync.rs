@@ -364,8 +364,9 @@ impl Store {
                     out.applied += 1;
                 }
                 Record::Collection { collection_id, name, deleted, at, .. } => {
-                    let local: Option<String> =
-                        tx.query_row("SELECT updated_at FROM collections WHERE id = ?1", params![collection_id], |r| r.get(0)).optional()?;
+                    let local: Option<String> = tx
+                        .query_row("SELECT updated_at FROM collections WHERE id = ?1", params![collection_id], |r| r.get(0))
+                        .optional()?;
                     if let Some(l) = local
                         && time(&l)? >= *at
                     {

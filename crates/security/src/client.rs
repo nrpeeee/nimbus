@@ -202,14 +202,7 @@ impl SafeHttpClient {
         let url = policy.check_url(raw)?;
         let map = build_headers(headers)?;
         tracing::debug!(url = %redact_url(url.as_str()), "POST");
-        let resp = self
-            .inner
-            .post(url.clone())
-            .headers(map)
-            .json(body)
-            .send()
-            .await
-            .map_err(|e| map_reqwest(e, &url))?;
+        let resp = self.inner.post(url.clone()).headers(map).json(body).send().await.map_err(|e| map_reqwest(e, &url))?;
         let status = resp.status();
         if !status.is_success() {
             return Err(SecurityError::HttpStatus { status: status.as_u16(), url: redact_url(url.as_str()) });

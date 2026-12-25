@@ -139,6 +139,8 @@ impl SyncMedia {
             description: None,
             provider_id: String::new(),
             alternate_ids: vec![],
+            epg_now: None,
+            epg_next: None,
         }
     }
 }
@@ -221,13 +223,7 @@ pub enum Operation {
     /// Client-side AES-256-GCM encrypted extension vault envelope. The sync server only stores opaque ciphertext
     /// (strictly capped at 64 KB) and cannot read any extension URL or token. Account-wide (ignores `profile`).
     #[serde(rename_all = "camelCase")]
-    ExtensionVault {
-        ciphertext_b64: String,
-        nonce_b64: String,
-        salt_b64: String,
-        kdf_iters: u32,
-        at: DateTime<Utc>,
-    },
+    ExtensionVault { ciphertext_b64: String, nonce_b64: String, salt_b64: String, kdf_iters: u32, at: DateTime<Utc> },
     /// A per-profile user collection (name or deletion tombstone).
     #[serde(rename_all = "camelCase")]
     Collection { collection_id: String, name: String, deleted: bool, at: DateTime<Utc> },
@@ -660,14 +656,7 @@ pub enum Record {
     Profile { profile_id: String, name: String, color: String, deleted: bool, at: DateTime<Utc>, revision: i64 },
     /// The account's opaque client-encrypted extension vault (only to apps that asked for vault).
     #[serde(rename_all = "camelCase")]
-    ExtensionVault {
-        ciphertext_b64: String,
-        nonce_b64: String,
-        salt_b64: String,
-        kdf_iters: u32,
-        at: DateTime<Utc>,
-        revision: i64,
-    },
+    ExtensionVault { ciphertext_b64: String, nonce_b64: String, salt_b64: String, kdf_iters: u32, at: DateTime<Utc>, revision: i64 },
     /// A per-profile collection (only to apps that asked for collections).
     #[serde(rename_all = "camelCase")]
     Collection {
@@ -860,6 +849,8 @@ mod tests {
             description: None,
             provider_id: "p".into(),
             alternate_ids: vec![],
+            epg_now: None,
+            epg_next: None,
         };
         let m = SyncMedia::from_summary(&s, |u| !u.contains("token"));
         assert!(m.name.len() <= MAX_NAME);
@@ -1002,6 +993,8 @@ mod tests {
             description: None,
             provider_id: "p".into(),
             alternate_ids: vec![],
+            epg_now: None,
+            epg_next: None,
         };
         let m = SyncMedia::from_summary(&s, |u| u == "https://img/p.jpg");
         assert_eq!(m.name, "A Film");
@@ -1041,7 +1034,9 @@ mod tests {
         };
         assert!(matches!(too_big.validate(), Err(InvalidOperation::BadVault(_))));
 
-        assert!(Operation::Collection { collection_id: "col_1".into(), name: "Sci-Fi".into(), deleted: false, at: t(0) }.validate().is_ok());
+        assert!(
+            Operation::Collection { collection_id: "col_1".into(), name: "Sci-Fi".into(), deleted: false, at: t(0) }.validate().is_ok()
+        );
         assert!(Operation::Collection { collection_id: "../bad".into(), name: "X".into(), deleted: false, at: t(0) }.validate().is_err());
         assert!(Operation::Collection { collection_id: "col_1".into(), name: "".into(), deleted: false, at: t(0) }.validate().is_err());
         assert!(Operation::Collection { collection_id: "col_1".into(), name: "".into(), deleted: true, at: t(0) }.validate().is_ok());
@@ -1061,7 +1056,8 @@ mod tests {
             revision: 1,
         };
         assert_eq!(vr.profile_id(), None, "vault is account-wide");
-        let cr = Record::Collection { collection_id: "c1".into(), name: "Favs".into(), deleted: false, at: t(0), revision: 1, profile: None };
+        let cr =
+            Record::Collection { collection_id: "c1".into(), name: "Favs".into(), deleted: false, at: t(0), revision: 1, profile: None };
         assert_eq!(cr.profile_id(), Some(DEFAULT_PROFILE));
     }
 }

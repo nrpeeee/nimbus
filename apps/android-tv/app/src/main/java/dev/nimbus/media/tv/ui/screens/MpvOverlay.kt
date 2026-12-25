@@ -24,6 +24,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -45,14 +49,21 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import dev.nimbus.media.tv.core.Chapter
+import dev.nimbus.media.tv.core.ChapterKind
 import dev.nimbus.media.tv.core.Core
+import dev.nimbus.media.tv.core.MediaSummary
 import dev.nimbus.media.tv.core.NowPlayingInfo
 import dev.nimbus.media.tv.core.Track
+import dev.nimbus.media.tv.core.chapterAt
+import dev.nimbus.media.tv.core.nextChapterMs
+import dev.nimbus.media.tv.core.prevChapterMs
 import dev.nimbus.media.tv.player.MpvNativePlayer
 import dev.nimbus.media.tv.player.TvStats
 import dev.nimbus.media.tv.player.importPickedSubtitles
@@ -111,6 +122,8 @@ fun MpvOverlay(
     nowPlaying: NowPlayingInfo? = null,
     /** A different source was started; the screen refreshes what it shows about what is playing. */
     onSourceSwitched: () -> Unit = {},
+    /** Instant channel zapping callback for live TV playback. */
+    onZapChannel: (MediaSummary) -> Unit = {},
 ) {
     val c = Neon.c
     val nav = LocalNav.current
@@ -118,17 +131,31 @@ fun MpvOverlay(
     var touch by remember { mutableIntStateOf(0) }
     var pendingSeek by remember { mutableLongStateOf(-1L) }
     var tracks by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var chapters by remember { mutableStateOf<List<Chapter>>(emptyList()) }
+    var dismissedChapterKey by remember { mutableStateOf<String?>(null) }
+    var skipPillExpiredFor by remember { mutableStateOf<String?>(null) }
+    var channelDrawerOpen by remember { mutableStateOf(false) }
+    val skipFocus = remember { FocusRequester() }
     val subDelay by player.subDelayMs.collectAsStateWithLifecycle()
     val audioDelay by player.audioDelayMs.collectAsStateWithLifecycle()
     var showStats by remember { mutableStateOf(false) }
     var sourcesOpen by remember { mutableStateOf(false) }
     var stats by remember { mutableStateOf<TvStats?>(null) }
     var swarm by remember { mutableStateOf<dev.nimbus.media.tv.core.CoreEvent.SwarmStats?>(null) }
+    val isLive = nowPlaying != null && isLiveMediaType(nowPlaying.summary.mediaType)
+    val liveChannels = if (isLive) LiveChannelList.channels else emptyList()
     LaunchedEffect(core) {
+        attempt { core.playerState().chapters }.onSuccess { if (it.isNotEmpty()) chapters = it }
         core.events.collect { e ->
             when (e) {
+                is dev.nimbus.media.tv.core.CoreEvent.ChaptersChanged -> chapters = e.chapters
                 is dev.nimbus.media.tv.core.CoreEvent.SwarmStats -> swarm = e
-                is dev.nimbus.media.tv.core.CoreEvent.State -> if (e.state == "idle" || e.state == "ended") swarm = null
+                is dev.nimbus.media.tv.core.CoreEvent.State -> if (e.state == "idle" || e.state == "ended") {
+                    swarm = null
+                    chapters = emptyList()
+                    dismissedChapterKey = null
+                    skipPillExpiredFor = null
+                }
                 else -> {}
             }
         }
@@ -188,8 +215,48 @@ fun MpvOverlay(
     LaunchedEffect(panelOpen) {
         if (panelOpen) refreshTracks() else sourcesOpen = false
     }
+    fun seekToMs(targetMs: Long) {
+        val clamped = targetMs.coerceIn(0L, if (duration > 0) duration else Long.MAX_VALUE)
+        pendingSeek = clamped
+        send("player_seek", "positionMs", clamped)
+        poke()
+    }
+    fun jumpChapter(forward: Boolean) {
+        val base = if (pendingSeek >= 0) pendingSeek else position
+        val dest = if (forward) nextChapterMs(chapters, base) else prevChapterMs(chapters, base)
+        if (dest != null) seekToMs(dest)
+    }
+
+    val shownPosition = if (pendingSeek >= 0) pendingSeek else position
+    val activeChapter = chapterAt(chapters, shownPosition)
+    val skipChapter = activeChapter?.takeIf {
+        (it.kind == ChapterKind.Intro || it.kind == ChapterKind.Recap || it.kind == ChapterKind.Credits) &&
+            !panelOpen && !channelDrawerOpen
+    }
+    val skipKey = skipChapter?.let { "${it.kind.wire}:${it.startMs}" }
+    val skipTargetMs = skipChapter?.let { if (it.endMs > it.startMs) it.endMs else duration } ?: 0L
+    val showSkipPill = skipChapter != null &&
+        skipKey != null &&
+        dismissedChapterKey != skipKey &&
+        skipPillExpiredFor != skipKey &&
+        (skipChapter.kind == ChapterKind.Credits || skipTargetMs > shownPosition + 1_000L)
+
+    // Auto-focus the Skip pill and hide it after 8 seconds upon entering the chapter.
+    LaunchedEffect(skipKey, showSkipPill) {
+        if (!showSkipPill) return@LaunchedEffect
+        val key = skipKey ?: return@LaunchedEffect
+        runCatching { skipFocus.requestFocus() }
+        delay(8_000)
+        skipPillExpiredFor = key
+        runCatching { videoFocus.requestFocus() }
+    }
+
     // Back from the source list goes to the audio and subtitle choices; the screen's own handler closes the panel.
     BackHandler(enabled = panelOpen && sourcesOpen) { sourcesOpen = false }
+    BackHandler(enabled = channelDrawerOpen) {
+        channelDrawerOpen = false
+        runCatching { videoFocus.requestFocus() }
+    }
 
     Box(modifier.fillMaxSize()) {
         // Remote keys while the video has focus. A sibling of the panel, not its parent,
@@ -207,8 +274,23 @@ fun MpvOverlay(
                     Key.MediaPause -> { send("player_pause"); poke(); true }
                     Key.DirectionLeft, Key.MediaRewind -> { seekBy(-SEEK_STEP_MS); true }
                     Key.DirectionRight, Key.MediaFastForward -> { seekBy(SEEK_STEP_MS); true }
+                    Key.LeftBracket, Key.MediaPrevious -> { if (chapters.isNotEmpty()) { jumpChapter(false); true } else false }
+                    Key.RightBracket, Key.MediaNext -> { if (chapters.isNotEmpty()) { jumpChapter(true); true } else false }
+                    Key.ChannelUp -> {
+                        val cur = nowPlaying?.summary?.id
+                        val nextCh = cur?.let { LiveChannelList.adjacent(it, 1) }
+                        if (nextCh != null) { onZapChannel(nextCh); true } else false
+                    }
+                    Key.ChannelDown -> {
+                        val cur = nowPlaying?.summary?.id
+                        val prevCh = cur?.let { LiveChannelList.adjacent(it, -1) }
+                        if (prevCh != null) { onZapChannel(prevCh); true } else false
+                    }
                     Key.Info -> { showStats = !showStats; true }
-                    Key.DirectionUp -> { poke(); true }
+                    Key.DirectionUp -> {
+                        if (isLive && liveChannels.size > 1) { channelDrawerOpen = true; true }
+                        else { poke(); true }
+                    }
                     Key.DirectionDown, Key.Menu -> { onPanelOpen(true); true }
                     else -> false
                 }
@@ -228,6 +310,59 @@ fun MpvOverlay(
         }
 
         AnimatedVisibility(
+            showSkipPill,
+            enter = fadeIn(), exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomStart).padding(start = 48.dp, bottom = 108.dp),
+        ) {
+            val ch = skipChapter ?: return@AnimatedVisibility
+            val label = when (ch.kind) {
+                ChapterKind.Intro -> "Skip Intro"
+                ChapterKind.Recap -> "Skip Recap"
+                ChapterKind.Credits -> "Skip Credits"
+                else -> "Skip"
+            }
+            NeonButton(
+                text = label,
+                onClick = {
+                    dismissedChapterKey = skipKey
+                    seekToMs(skipTargetMs)
+                    runCatching { videoFocus.requestFocus() }
+                },
+                modifier = Modifier.focusRequester(skipFocus),
+                icon = Icons.Filled.PlayArrow,
+                primary = true,
+            )
+        }
+
+        AnimatedVisibility(
+            channelDrawerOpen && liveChannels.isNotEmpty(),
+            enter = slideInHorizontally { -it } + fadeIn(),
+            exit = slideOutHorizontally { -it } + fadeOut(),
+            modifier = Modifier.align(Alignment.CenterStart),
+        ) {
+            Column(
+                Modifier.fillMaxHeight().width(320.dp).background(c.surface.copy(alpha = .96f))
+                    .verticalScroll(rememberScrollState()).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Live channels", style = MaterialTheme.typography.titleMedium, color = c.text)
+                liveChannels.forEach { ch ->
+                    val current = ch.id == nowPlaying?.summary?.id
+                    NeonButton(
+                        text = ch.name,
+                        onClick = {
+                            channelDrawerOpen = false
+                            if (!current) onZapChannel(ch)
+                            runCatching { videoFocus.requestFocus() }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        selected = current,
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
             controlsVisible && !panelOpen,
             enter = fadeIn(), exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomStart),
@@ -239,11 +374,20 @@ fun MpvOverlay(
                     .padding(start = 48.dp, end = 48.dp, top = 48.dp, bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                ProgressLine(if (duration > 0) shown.toFloat() / duration else 0f, thickness = 6.dp)
+                ProgressLine(
+                    if (duration > 0) shown.toFloat() / duration else 0f,
+                    thickness = 6.dp,
+                    chapters = chapters,
+                    durationMs = duration,
+                )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(formatTime(shown), style = MaterialTheme.typography.bodyMedium, color = Color.White)
                     Text(
-                        "◀ ▶ seek    OK play / pause    ▼ audio, subtitles & source",
+                        when {
+                            isLive && liveChannels.size > 1 -> "CH+/CH- or ▲ channels    ▼ audio, subtitles & source"
+                            chapters.isNotEmpty() -> "◀ ▶ seek    [ ] chapter    ▼ audio, subtitles & source"
+                            else -> "◀ ▶ seek    OK play / pause    ▼ audio, subtitles & source"
+                        },
                         style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = .7f),
                     )
                     Text(if (duration > 0) formatTime(duration) else "", style = MaterialTheme.typography.bodyMedium, color = Color.White)

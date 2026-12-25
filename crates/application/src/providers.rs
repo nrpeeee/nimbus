@@ -67,11 +67,7 @@ fn protocol_name(p: ProviderProtocol) -> &'static str {
 }
 
 fn trust_for(protocol: ProviderProtocol, manifest_url: &str, policy: &nimbus_security::NetworkPolicy) -> ProviderTrust {
-    if protocol == ProviderProtocol::Jellyfin {
-        ProviderTrust::Personal
-    } else {
-        trust_of(manifest_url, policy)
-    }
+    if protocol == ProviderProtocol::Jellyfin { ProviderTrust::Personal } else { trust_of(manifest_url, policy) }
 }
 
 impl AppCore {
@@ -112,20 +108,13 @@ impl AppCore {
                         }
                     };
                     let meta_key = jellyfin_meta_key(&r.provider_id);
-                    let user_id = self
-                        .store
-                        .lock()
-                        .get_pref::<JellyfinMeta>(&meta_key)
-                        .ok()
-                        .flatten()
-                        .map(|m| m.user_id)
-                        .unwrap_or_default();
+                    let user_id =
+                        self.store.lock().get_pref::<JellyfinMeta>(&meta_key).ok().flatten().map(|m| m.user_id).unwrap_or_default();
                     if user_id.trim().is_empty() {
                         tracing::warn!(provider = %r.provider_id, "missing Jellyfin user id; reconnect required");
                         continue;
                     }
-                    JellyfinProvider::from_cached(self.http.clone(), &r.manifest_url, token, user_id, manifest)
-                        .map(|p| Arc::new(p) as _)
+                    JellyfinProvider::from_cached(self.http.clone(), &r.manifest_url, token, user_id, manifest).map(|p| Arc::new(p) as _)
                 }
             };
             let provider =
@@ -239,20 +228,14 @@ impl AppCore {
         let p = JellyfinProvider::connect(self.http.clone(), auth).await?;
         let id = p.provider_id().to_owned();
         let already_installed = self.providers.read().iter().any(|i| i.provider.provider_id() == id);
-        Ok(ProviderPreview {
-            manifest: p.manifest().clone(),
-            manifest_url: base_url,
-            trust: ProviderTrust::Personal,
-            already_installed,
-        })
+        Ok(ProviderPreview { manifest: p.manifest().clone(), manifest_url: base_url, trust: ProviderTrust::Personal, already_installed })
     }
 
     /// Authenticate against a Jellyfin server, store its API token exclusively in the OS `SecretStore`
     /// (`provider.secret.<provider_id>`), and persist only the clean base URL and library manifest locally.
     pub async fn provider_add_jellyfin(&self, creds: JellyfinCredentials) -> AppResult<ProviderInfo> {
-        let secrets = self
-            .sync_platform_secrets()
-            .ok_or_else(|| AppError::invalid("Secure credential storage isn't available in this build"))?;
+        let secrets =
+            self.sync_platform_secrets().ok_or_else(|| AppError::invalid("Secure credential storage isn't available in this build"))?;
         let auth = self.authenticate_jellyfin(&creds).await?;
         let token = auth.access_token.clone();
         let user_id = auth.user_id.clone();
@@ -319,7 +302,10 @@ impl AppCore {
                     let user_id = auth.user_id.clone();
                     let meta_key = jellyfin_meta_key(provider_id);
                     let _ = self.db(move |st| st.set_pref(&meta_key, &JellyfinMeta { user_id }, false)).await;
-                    JellyfinProvider::connect(self.http.clone(), auth).await.map(|p| (Arc::new(p) as Arc<dyn MediaProvider>, base_url)).map_err(AppError::from)
+                    JellyfinProvider::connect(self.http.clone(), auth)
+                        .await
+                        .map(|p| (Arc::new(p) as Arc<dyn MediaProvider>, base_url))
+                        .map_err(AppError::from)
                 }
                 Err(e) => Err(AppError::from(e)),
             }
@@ -446,7 +432,10 @@ mod tests {
                         let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
                         return;
                     };
-                    let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
                     let _ = socket.write_all(resp.as_bytes()).await;
                 });
             }
@@ -454,13 +443,9 @@ mod tests {
 
         let secrets = Arc::new(crate::MemorySecrets::default());
         let core = crate::profiles::tests::core().await;
-        core.configure_sync(crate::SyncPlatform {
-            device_name: "Test".into(),
-            platform: "test".into(),
-            secrets: secrets.clone(),
-        })
-        .await
-        .unwrap();
+        core.configure_sync(crate::SyncPlatform { device_name: "Test".into(), platform: "test".into(), secrets: secrets.clone() })
+            .await
+            .unwrap();
 
         let url = format!("http://{addr}");
         let secret_token = "super-secret-jellyfin-api-token-99999";
@@ -517,11 +502,7 @@ mod tests {
             .unwrap();
         assert_eq!(view.streams.len(), 1);
         assert_eq!(view.streams[0].stream.provider_id, info.manifest.id);
-        assert!(
-            view.streams[0].reasons.iter().any(|r| r.contains("personal media server (direct play)")),
-            "{:?}",
-            view.streams[0].reasons
-        );
+        assert!(view.streams[0].reasons.iter().any(|r| r.contains("personal media server (direct play)")), "{:?}", view.streams[0].reasons);
 
         // Removing the provider purges the token from SecretStore.
         core.remove_provider(&info.manifest.id).await.unwrap();

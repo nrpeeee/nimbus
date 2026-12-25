@@ -43,7 +43,9 @@ import dev.nimbus.media.tv.ui.Nav
 import dev.nimbus.media.tv.ui.Screen
 import dev.nimbus.media.tv.ui.rememberScreenStack
 import dev.nimbus.media.tv.ui.components.NimbusIcons
+import dev.nimbus.media.tv.ui.screens.PhoneLive
 import dev.nimbus.media.tv.ui.screens.ProfilePicker
+import dev.nimbus.media.tv.ui.screens.isLiveMediaType
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -79,11 +81,18 @@ fun PhoneRoot(
     }
 
     var profiles by remember { mutableStateOf<ProfilesView?>(null) }
+    var hasLiveCatalogs by remember { mutableStateOf(false) }
+    suspend fun refreshLiveAvailability() {
+        attempt { core.discoverCatalogs().any { isLiveMediaType(it.catalog.mediaType) } }
+            .onSuccess { hasLiveCatalogs = it }
+    }
     LaunchedEffect(core) {
         profiles = attempt { core.profiles() }.getOrNull()
+        refreshLiveAvailability()
         core.events.collect {
             when (it) {
                 CoreEvent.ProfileChanged -> profiles = attempt { core.profiles() }.getOrNull()
+                CoreEvent.ProvidersChanged, CoreEvent.SettingsChanged -> refreshLiveAvailability()
                 is CoreEvent.Notice -> nav.toast(it.message)
                 else -> {}
             }
@@ -132,6 +141,7 @@ fun PhoneRoot(
                                     is Screen.Top -> when (s) {
                                         Screen.Top.Home -> PhoneHome(core)
                                         Screen.Top.Search -> PhoneSearch(core)
+                                        Screen.Top.Live -> PhoneLive(core)
                                         Screen.Top.Library -> PhoneLibrary(core)
                                         Screen.Top.Addons -> PhoneAddons(core)
                                         Screen.Top.Settings -> PhoneSettings(core, onSettingsChanged)
@@ -145,7 +155,7 @@ fun PhoneRoot(
                                     Screen.HomeEditor -> {}
                                 }
                             }
-                            if (s is Screen.Top || s == Screen.Discover) BottomBar(s, nav)
+                            if (s is Screen.Top || s == Screen.Discover) BottomBar(s, nav, hasLiveCatalogs)
                         }
                     }
                 }
@@ -169,10 +179,11 @@ internal val PHONE_TABS: List<Pair<Screen, Pair<String, androidx.compose.ui.grap
     }
 
 @Composable
-private fun BottomBar(current: Screen, nav: Nav) {
+private fun BottomBar(current: Screen, nav: Nav, hasLiveCatalogs: Boolean) {
     val c = Neon.c
+    val tabs = PHONE_TABS.filter { (t, _) -> t != Screen.Top.Live || hasLiveCatalogs || current == Screen.Top.Live }
     Row(Modifier.fillMaxWidth().background(c.sidebar).navigationBarsPadding().padding(vertical = 6.dp)) {
-        PHONE_TABS.forEach { (t, look) ->
+        tabs.forEach { (t, look) ->
             val (label, icon) = look
             val on = t == current
             Column(

@@ -54,10 +54,7 @@ impl DeviceIdentity {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let stored = StoredIdentity {
-            cert_der_b64: STANDARD.encode(&id.cert_der),
-            key_pkcs8_der_b64: STANDARD.encode(&id.key_pkcs8_der),
-        };
+        let stored = StoredIdentity { cert_der_b64: STANDARD.encode(&id.cert_der), key_pkcs8_der_b64: STANDARD.encode(&id.key_pkcs8_der) };
         if let Ok(json) = serde_json::to_string(&stored) {
             let _ = write_private_file(path, json.as_bytes());
         }
@@ -194,12 +191,16 @@ fn build_self_signed_ed25519_cert(common_name: &str, key_pair: &Ed25519KeyPair) 
 
 // ───────────────────── Handshake signature verification ─────────────────────
 
-fn verify_ed25519_handshake(message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+fn verify_ed25519_handshake(
+    message: &[u8],
+    cert: &CertificateDer<'_>,
+    dss: &DigitallySignedStruct,
+) -> Result<HandshakeSignatureValid, rustls::Error> {
     if dss.scheme != SignatureScheme::ED25519 {
         return Err(rustls::Error::InvalidCertificate(rustls::CertificateError::BadSignature));
     }
-    let (_, parsed) = parse_x509_certificate(cert.as_ref())
-        .map_err(|_| rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding))?;
+    let (_, parsed) =
+        parse_x509_certificate(cert.as_ref()).map_err(|_| rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding))?;
     let pub_key_bytes = parsed.public_key().subject_public_key.data.as_ref();
     let pk = UnparsedPublicKey::new(&ring::signature::ED25519, pub_key_bytes);
     pk.verify(message, dss.signature())
@@ -357,10 +358,8 @@ pub fn build_client_config(
 ) -> Result<(Arc<ClientConfig>, CapturedFingerprint), String> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let captured = Arc::new(Mutex::new(None));
-    let verifier = Arc::new(PinnedServerVerifier {
-        expected_fp: expected_server_fp.map(|s| s.to_ascii_lowercase()),
-        captured_fp: captured.clone(),
-    });
+    let verifier =
+        Arc::new(PinnedServerVerifier { expected_fp: expected_server_fp.map(|s| s.to_ascii_lowercase()), captured_fp: captured.clone() });
     let cfg = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?
@@ -433,9 +432,8 @@ mod tests {
         let (bad_client_cfg, _) = build_client_config(&wrong_id, Some(wrong_id.fingerprint.clone())).unwrap();
         let bad_connector = TlsConnector::from(bad_client_cfg);
         let sock2 = TcpStream::connect(addr).await.unwrap();
-        let res = bad_connector
-            .connect(ServerName::IpAddress(rustls::pki_types::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST.into())), sock2)
-            .await;
+        let res =
+            bad_connector.connect(ServerName::IpAddress(rustls::pki_types::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST.into())), sock2).await;
         assert!(res.is_err(), "mTLS must reject mismatched server fingerprint");
 
         server_task.await.unwrap();

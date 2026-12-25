@@ -9,10 +9,21 @@ import { BTN_GLASS_SM, BTN_PRIMARY_SM, PAGE_SUB, PAGE_TITLE } from '../../compon
 import { CatalogSelect, GenreChips, LoadMore } from './CatalogControls'
 import { catalogKey, isLiveType, useCatalogBrowser } from './useCatalog'
 
-/** The design's channel card: wide artwork with the live label, then the name, genres, description and two actions. */
+/** Compute elapsed fraction (0..1) from optional ISO UTC start/end timestamps, or null if unavailable/invalid. */
+function epgProgress(startUtc?: string | null, endUtc?: string | null): number | null {
+  if (!startUtc || !endUtc) return null
+  const start = Date.parse(startUtc)
+  const end = Date.parse(endUtc)
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null
+  const now = Date.now()
+  return Math.min(1, Math.max(0, (now - start) / (end - start)))
+}
+
+/** The design's channel card: wide artwork with the live label, then the name, optional EPG now/next, genres, description and two actions. */
 function ChannelCard({ item }: { item: MediaSummary }) {
   const href = titleHref(item.mediaType, item.id, item.providerId)
   const meta = item.genres.join(' · ') || item.releaseInfo
+  const progress = item.epgNow ? epgProgress(item.epgNow.startUtc, item.epgNow.endUtc) : null
   return (
     <article className="flex flex-col overflow-hidden rounded-xl nimbus-glass">
       <div className="relative aspect-video overflow-hidden bg-white/[0.02]">
@@ -26,8 +37,27 @@ function ChannelCard({ item }: { item: MediaSummary }) {
       <div className="flex flex-1 flex-col justify-between gap-3 p-4">
         <div>
           <h2 className="text-sm font-medium text-pearl">{item.name}</h2>
+          {item.epgNow && (
+            <div className="mt-2 space-y-1.5">
+              <p className="truncate text-xs text-pearl">
+                <span className="mr-1.5 font-medium text-live">Now</span>
+                {item.epgNow.title}
+              </p>
+              {progress != null && (
+                <div className="h-1 w-full overflow-hidden rounded-full bg-white/15" aria-hidden="true">
+                  <div className="h-full bg-live" style={{ width: `${Math.round(progress * 100)}%` }} />
+                </div>
+              )}
+              {item.epgNext && (
+                <p className="truncate text-[11px] text-muted">
+                  <span className="mr-1.5 font-medium text-mist">Next</span>
+                  {item.epgNext.title}
+                </p>
+              )}
+            </div>
+          )}
           {meta && <p className="mt-1 text-xs tabular-nums text-muted">{meta}</p>}
-          {item.description && <p className="mt-2 line-clamp-2 text-[13px] text-mist">{item.description}</p>}
+          {item.description && !item.epgNow && <p className="mt-2 line-clamp-2 text-[13px] text-mist">{item.description}</p>}
         </div>
         <div className="flex items-center gap-2">
           <Link to={playHref(href)} data-nav className={`${BTN_PRIMARY_SM} flex-1`} aria-label={`Tune in to ${item.name}`}>

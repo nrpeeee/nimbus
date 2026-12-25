@@ -15,7 +15,8 @@
 
 use nimbus_domain::limits::{self, clean_text};
 use nimbus_domain::{
-    MediaDetails, MediaId, MediaSummary, MediaType, PlayableRef, PosterShape, StreamDescriptor, StreamSource, SubtitleDescriptor, Video,
+    MediaDetails, MediaId, MediaSummary, MediaType, PlayableRef, PosterShape, ProgramSlot, StreamDescriptor, StreamSource,
+    SubtitleDescriptor, Video,
 };
 use nimbus_provider_api::{
     CatalogDef, CatalogPage, CatalogRequest, MediaProvider, ProviderError, ProviderManifest, ProviderProtocol, Resource, ResourceDef,
@@ -100,6 +101,32 @@ struct WireSummary {
     #[serde(default)]
     genres: Vec<String>,
     description: Option<String>,
+    #[serde(default, alias = "epg_now", deserialize_with = "lenient_slot")]
+    epg_now: Option<ProgramSlot>,
+    #[serde(default, alias = "epg_next", deserialize_with = "lenient_slot")]
+    epg_next: Option<ProgramSlot>,
+}
+
+#[derive(Deserialize)]
+struct WireProgramSlot {
+    title: String,
+    #[serde(default, alias = "startUtc")]
+    start_utc: Option<String>,
+    #[serde(default, alias = "endUtc")]
+    end_utc: Option<String>,
+}
+
+/// Leniently parse optional EPG metadata so a malformed program slot never drops a channel summary.
+fn lenient_slot<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<ProgramSlot>, D::Error> {
+    let val = serde_json::Value::deserialize(d)?;
+    let Ok(raw) = WireProgramSlot::deserialize(val) else {
+        return Ok(None);
+    };
+    let title = clean_text(&raw.title, 200);
+    if title.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(ProgramSlot { title, start_utc: opt_text(raw.start_utc, 64), end_utc: opt_text(raw.end_utc, 64) }))
 }
 
 #[derive(Deserialize)]
@@ -279,6 +306,8 @@ fn summary(w: WireSummary, provider_id: &str) -> Option<MediaSummary> {
         description: opt_text(w.description, 600),
         provider_id: provider_id.to_owned(),
         alternate_ids: vec![],
+        epg_now: w.epg_now,
+        epg_next: w.epg_next,
     })
 }
 
@@ -580,7 +609,35 @@ mod tests {
             }
         }
         assert_eq!(checked, 4, "the manifest and three responses");
-        // Live TV.
+        // Live TV with optional EPG now/next.
         assert!(validator.is_valid(&json!({ "items": [{ "id": "tv:one", "type": "tv", "name": "One" }] })));
+        assert!(validator.is_valid(&json!({ "items": [{
+            "id": "tv:two", "type": "tv", "name": "Two",
+            "epgNow": { "title": "Evening News", "startUtc": "2026-01-01T18:00:00Z", "endUtc": "2026-01-01T19:00:00Z" },
+            "epg_next": { "title": "Weather", "start_utc": "2026-01-01T19:00:00Z" }
+        }] })));
+    }
+
+    #[test]
+    fn lenient_epg_parsing_accepts_both_casings_and_skips_bad_slots() {
+        let v = json!({"items": [
+            {
+                "id": "tv:one", "type": "tv", "name": "News 1",
+                "epg_now": {"title": "  Live\x07 News ", "start_utc": "2026-01-01T10:00:00Z", "end_utc": "2026-01-01T11:00:00Z"},
+                "epgNext": {"title": "Documentary", "startUtc": "2026-01-01T11:00:00Z"}
+            },
+            {
+                "id": "tv:two", "type": "tv", "name": "News 2",
+                "epgNow": {"title": "   "},
+                "epg_next": "not-an-object"
+            }
+        ]});
+        let items: Vec<_> = each::<WireSummary>(&v, "items", 10).unwrap().into_iter().filter_map(|w| summary(w, "p")).collect();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].epg_now.as_ref().map(|s| s.title.as_str()), Some("Live News"));
+        assert_eq!(items[0].epg_now.as_ref().and_then(|s| s.start_utc.as_deref()), Some("2026-01-01T10:00:00Z"));
+        assert_eq!(items[0].epg_next.as_ref().map(|s| s.title.as_str()), Some("Documentary"));
+        assert_eq!(items[1].epg_now, None);
+        assert_eq!(items[1].epg_next, None);
     }
 }

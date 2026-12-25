@@ -210,12 +210,8 @@ impl TorrentEngine {
         let deadline = tokio::time::Instant::now() + req.open_timeout.unwrap_or(OPEN_TIMEOUT);
         let magnet = format!("magnet:?xt=urn:btih:{norm_hash}");
         let effective_budget = req.cache_budget_bytes.or(self.default_cache_budget_bytes);
-        let storage_factory = AdaptiveStorageFactory::new(
-            self.cache_dir.clone(),
-            norm_hash.clone(),
-            req.file_idx.map(|i| i as usize),
-            effective_budget,
-        );
+        let storage_factory =
+            AdaptiveStorageFactory::new(self.cache_dir.clone(), norm_hash.clone(), req.file_idx.map(|i| i as usize), effective_budget);
         let opts = AddTorrentOptions {
             overwrite: true,
             only_files: req.file_idx.map(|i| vec![i as usize]),
@@ -567,11 +563,7 @@ async fn refetch_route(route: &RouteInner, failed_handle_id: usize) -> std::io::
         storage_factory: Some(factory.boxed()),
         ..Default::default()
     };
-    let added = route
-        .session
-        .add_torrent(AddTorrent::from_bytes(torrent_bytes), Some(opts))
-        .await
-        .map_err(std::io::Error::other)?;
+    let added = route.session.add_torrent(AddTorrent::from_bytes(torrent_bytes), Some(opts)).await.map_err(std::io::Error::other)?;
     let (new_id, new_handle) = match added {
         AddTorrentResponse::Added(id, h) | AddTorrentResponse::AlreadyManaged(id, h) => (id, h),
         AddTorrentResponse::ListOnly(_) => return Err(std::io::Error::other("refetch returned ListOnly")),
@@ -703,7 +695,11 @@ mod tests {
             open_timeout: None,
             cache_budget_bytes: None,
         };
-        let token = engine.start_stream(&handle, Arc::new(AtomicUsize::new(id)), None, &request, tokio::time::Instant::now() + OPEN_TIMEOUT).await.unwrap().1;
+        let token = engine
+            .start_stream(&handle, Arc::new(AtomicUsize::new(id)), None, &request, tokio::time::Instant::now() + OPEN_TIMEOUT)
+            .await
+            .unwrap()
+            .1;
         *engine.active_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
         token
     }

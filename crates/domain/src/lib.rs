@@ -198,6 +198,17 @@ impl PosterShape {
     }
 }
 
+/// Optional current or upcoming Live TV program slot supplied by a provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgramSlot {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_utc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_utc: Option<String>,
+}
+
 /// What a catalog row or search result shows.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -218,6 +229,12 @@ pub struct MediaSummary {
     /// Other identifiers known to refer to the same title (e.g. an IMDb id alongside a TMDB id).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alternate_ids: Vec<MediaId>,
+    /// Optional currently airing Live TV program info.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epg_now: Option<ProgramSlot>,
+    /// Optional next Live TV program info.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epg_next: Option<ProgramSlot>,
 }
 
 /// Full details for a title.
@@ -262,6 +279,8 @@ impl MediaDetails {
             description: self.description.as_deref().map(|d| limits::clip(d, 600)),
             provider_id: self.provider_id.clone(),
             alternate_ids: self.alternate_ids.clone(),
+            epg_now: None,
+            epg_next: None,
         }
     }
 }

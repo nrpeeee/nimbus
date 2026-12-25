@@ -176,10 +176,7 @@ fn pairing_qr_rows(payload: &str) -> Vec<String> {
     match qrcode::QrCode::with_error_correction_level(payload.as_bytes(), qrcode::EcLevel::M) {
         Ok(code) => {
             let w = code.width();
-            code.to_colors()
-                .chunks(w)
-                .map(|row| row.iter().map(|c| if *c == qrcode::Color::Dark { '1' } else { '0' }).collect())
-                .collect()
+            code.to_colors().chunks(w).map(|row| row.iter().map(|c| if *c == qrcode::Color::Dark { '1' } else { '0' }).collect()).collect()
         }
         Err(_) => vec![],
     }
@@ -253,12 +250,7 @@ impl AppCore {
                 let host = local_lan_ipv4().map(|ip| ip.to_string()).unwrap_or_else(|| "127.0.0.1".into());
                 let port = rt.lan_port.unwrap_or(0);
                 let payload = format!("nimbus-pair://{device_id}/{}/{host}:{port}/{}", p.code, identity.fingerprint);
-                PairingSessionView {
-                    code: p.code.clone(),
-                    qr: pairing_qr_rows(&payload),
-                    expires_at: p.expires_at.to_rfc3339(),
-                    payload,
-                }
+                PairingSessionView { code: p.code.clone(), qr: pairing_qr_rows(&payload), expires_at: p.expires_at.to_rfc3339(), payload }
             });
             (rt.lan_port, pairing, rt.remote_control.clone())
         };
@@ -404,17 +396,12 @@ impl AppCore {
     }
 
     /// Low-level pairing helper targeting an explicit socket address (used by `connect_pair_confirm` and tests).
-    pub(crate) async fn pair_with_addr(
-        &self,
-        addr: SocketAddr,
-        expected_fp: Option<String>,
-        code: String,
-    ) -> AppResult<PairedDeviceView> {
+    pub(crate) async fn pair_with_addr(&self, addr: SocketAddr, expected_fp: Option<String>, code: String) -> AppResult<PairedDeviceView> {
         let identity = self.ensure_connect_identity()?;
         let self_id = self.connect_device_uuid().await?;
         let (self_name, self_platform) = self.connect_platform_info();
-        let (cfg, captured_fp) = build_client_config(&identity, expected_fp)
-            .map_err(|e| AppError::new(ErrorCode::Network, format!("TLS setup failed: {e}")))?;
+        let (cfg, captured_fp) =
+            build_client_config(&identity, expected_fp).map_err(|e| AppError::new(ErrorCode::Network, format!("TLS setup failed: {e}")))?;
         let connector = TlsConnector::from(cfg);
         let server_name = ServerName::IpAddress(PkiIpAddr::from(addr.ip()));
 
@@ -426,9 +413,7 @@ impl AppCore {
                 .map_err(|e| AppError::new(ErrorCode::Blocked, format!("TLS verification failed: {e}")))?;
             write_frame(
                 &mut tls,
-                &LanEnvelope::Pair {
-                    hello: PairHello { device_id: self_id, device_name: self_name, platform: self_platform, code },
-                },
+                &LanEnvelope::Pair { hello: PairHello { device_id: self_id, device_name: self_name, platform: self_platform, code } },
             )
             .await
             .map_err(|e| AppError::new(ErrorCode::Network, e))?;
@@ -773,14 +758,11 @@ impl AppCore {
             .as_deref()
             .and_then(|bg| {
                 playable.iter().find(|s| {
-                    s.stream.binge_group.as_deref() == Some(bg)
-                        && req.provider_hint.as_deref().is_none_or(|ph| s.stream.provider_id == ph)
+                    s.stream.binge_group.as_deref() == Some(bg) && req.provider_hint.as_deref().is_none_or(|ph| s.stream.provider_id == ph)
                 })
             })
             .or_else(|| req.binge_group.as_deref().and_then(|bg| playable.iter().find(|s| s.stream.binge_group.as_deref() == Some(bg))))
-            .or_else(|| {
-                req.provider_hint.as_deref().and_then(|ph| playable.iter().find(|s| s.stream.provider_id == ph))
-            })
+            .or_else(|| req.provider_hint.as_deref().and_then(|ph| playable.iter().find(|s| s.stream.provider_id == ph)))
             .or_else(|| playable.first())
             .ok_or_else(|| AppError::not_found("No playable source was found on this device for that title"))?;
 
@@ -934,9 +916,7 @@ async fn handle_lan_connection(core: Arc<AppCore>, acceptor: TlsAcceptor, sock: 
         .map_err(|_| "handshake timeout".to_owned())?
         .map_err(|e| format!("TLS accept failed: {e}"))?;
     let peer_fp = peer_cert_fingerprint_from_conn(tls.get_ref().1).ok_or_else(|| "missing client certificate".to_owned())?;
-    let envelope: LanEnvelope = tokio::time::timeout(LAN_TIMEOUT, read_frame(&mut tls))
-        .await
-        .map_err(|_| "read timeout".to_owned())??;
+    let envelope: LanEnvelope = tokio::time::timeout(LAN_TIMEOUT, read_frame(&mut tls)).await.map_err(|_| "read timeout".to_owned())??;
 
     let reply = match envelope {
         LanEnvelope::Pair { hello } => handle_lan_pair(&core, hello, &peer_fp).await,
@@ -1171,16 +1151,11 @@ mod tests {
         assert!(phone.pair_with_addr(tv_addr, Some(tv_status.cert_fingerprint.clone()), bad_code).await.is_err());
 
         // Unpaired command is rejected even with valid server cert pin.
-        let unpaired_cmd = phone
-            .send_lan_command(tv_addr, &tv_status.cert_fingerprint, ConnectCommand::RequestStatus)
-            .await;
+        let unpaired_cmd = phone.send_lan_command(tv_addr, &tv_status.cert_fingerprint, ConnectCommand::RequestStatus).await;
         assert!(unpaired_cmd.is_err(), "unpaired peer must be rejected");
 
         // Correct 6-digit code pairs & pins BOTH sides.
-        let paired = phone
-            .pair_with_addr(tv_addr, Some(tv_status.cert_fingerprint.clone()), session.code)
-            .await
-            .unwrap();
+        let paired = phone.pair_with_addr(tv_addr, Some(tv_status.cert_fingerprint.clone()), session.code).await.unwrap();
         assert_eq!(paired.device_id, tv_status.device_id);
         assert_eq!(paired.cert_fingerprint, tv_status.cert_fingerprint);
         assert_eq!(tv.db(|s| s.list_paired_devices()).await.unwrap().len(), 1);
@@ -1207,7 +1182,8 @@ mod tests {
 
     #[tokio::test]
     async fn handoff_enforces_profile_pin_and_resolves_locally() {
-        let mock_addr = nimbus_test_fixtures::spawn("127.0.0.1:0".parse().unwrap(), nimbus_test_fixtures::default_media_path()).await.unwrap();
+        let mock_addr =
+            nimbus_test_fixtures::spawn("127.0.0.1:0".parse().unwrap(), nimbus_test_fixtures::default_media_path()).await.unwrap();
         let tv = crate::profiles::tests::core().await;
         tv.approve_host(&mock_addr.to_string()).await.unwrap();
         tv.install_provider(&format!("http://{mock_addr}/stremio/manifest.json")).await.unwrap();
@@ -1269,10 +1245,7 @@ mod tests {
                     addr: SocketAddr::from(([192, 168, 1, 50], 9999)),
                 },
             );
-            rt.sync_peers.insert(
-                peer_id,
-                PresenceDevice { device_id: peer_id, name: "Living TV".into(), platform: "android-tv".into() },
-            );
+            rt.sync_peers.insert(peer_id, PresenceDevice { device_id: peer_id, name: "Living TV".into(), platform: "android-tv".into() });
         }
         let list = core.connect_devices().await.unwrap();
         assert_eq!(list.len(), 1, "LAN and Sync entries for the same device_id must merge");

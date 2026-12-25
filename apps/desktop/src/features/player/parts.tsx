@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, type HTMLAttributes, type ReactNode } from 'react'
 import { Volume1, Volume2, VolumeX, X } from 'lucide-react'
 import { fmtTime, langName, pct } from '../../services/format'
-import type { PlayerSnapshot, Track } from '../../services/types'
+import type { Chapter, PlayerSnapshot, Track } from '../../services/types'
 import { useFocusTrap } from '../../components/a11y'
 import { seek, setMuted, setVolume, skip } from './controls'
 
@@ -42,8 +42,21 @@ export function SkipTenIcon({ direction }: { direction: 'back' | 'forward' }) {
   )
 }
 
-/** Full-width seek bar: buffered band, progress, thumb and a time tooltip while hovering. */
-export function SeekBar({ s }: { s: PlayerSnapshot }) {
+/** Find the chapter containing `posMs`, if any. */
+export function chapterAt(chapters: Chapter[] | undefined, posMs: number): Chapter | null {
+  if (!chapters || chapters.length === 0) return null
+  for (let i = 0; i < chapters.length; i++) {
+    const ch = chapters[i]
+    if (!ch) continue
+    const nextStart = chapters[i + 1]?.startMs
+    const end = ch.endMs > ch.startMs ? ch.endMs : (nextStart ?? Number.POSITIVE_INFINITY)
+    if (posMs >= ch.startMs && posMs < end) return ch
+  }
+  return null
+}
+
+/** Full-width seek bar: buffered band, chapter tick marks, progress, thumb and a time + chapter tooltip while hovering. */
+export function SeekBar({ s, chapters }: { s: PlayerSnapshot; chapters?: Chapter[] }) {
   const ref = useRef<HTMLDivElement>(null)
   const [drag, setDrag] = useState<number | null>(null)
   const [hover, setHover] = useState<number | null>(null)
@@ -52,9 +65,12 @@ export function SeekBar({ s }: { s: PlayerSnapshot }) {
     return Math.min(1, Math.max(0, (clientX - r.left) / r.width))
   }
   const dur = s.durationMs
+  const list = chapters ?? s.chapters ?? []
   const shown = drag ?? pct(s.positionMs, dur) / 100
   // How far ahead the player has already downloaded, drawn as a lighter band behind the progress.
   const buffered = dur > 0 ? Math.min(1, (s.positionMs + (s.bufferedMs ?? 0)) / dur) : 0
+  const hoveredMs = hover != null && dur > 0 ? hover * dur : null
+  const hoveredChapter = hoveredMs != null ? chapterAt(list, hoveredMs) : null
   return (
     <div
       ref={ref}
@@ -101,17 +117,32 @@ export function SeekBar({ s }: { s: PlayerSnapshot }) {
       <div className="relative h-1 w-full overflow-hidden rounded-full bg-white/20">
         <div className="absolute inset-y-0 left-0 bg-white/25" style={{ width: `${buffered * 100}%` }} />
         <div className="absolute inset-y-0 left-0 bg-accent" style={{ width: `${shown * 100}%` }} />
+        {dur > 0 &&
+          list.map((ch) => {
+            if (ch.startMs <= 0 || ch.startMs >= dur) return null
+            const left = (ch.startMs / dur) * 100
+            const tone = ch.kind === 'intro' || ch.kind === 'recap' ? 'bg-amber-300/90' : ch.kind === 'credits' ? 'bg-white/75' : 'bg-black/75'
+            return (
+              <span
+                key={`${ch.startMs}-${ch.title ?? ''}`}
+                aria-hidden="true"
+                className={`pointer-events-none absolute inset-y-0 w-[2px] -translate-x-1/2 ${tone}`}
+                style={{ left: `${left}%` }}
+              />
+            )
+          })}
       </div>
       <div
         className={`pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-pearl transition-opacity ${drag != null ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'}`}
         style={{ left: `${shown * 100}%` }}
       />
-      {hover != null && (
+      {hover != null && hoveredMs != null && (
         <div
-          className="pointer-events-none absolute bottom-5 -translate-x-1/2 rounded-md bg-canvas/90 px-2 py-0.5 text-[11px] font-medium tabular-nums text-pearl"
-          style={{ left: `${hover * 100}%` }}
+          className="pointer-events-none absolute bottom-5 max-w-[16rem] -translate-x-1/2 truncate rounded-md bg-canvas/90 px-2 py-0.5 text-[11px] font-medium tabular-nums text-pearl"
+          style={{ left: `${Math.min(92, Math.max(8, hover * 100))}%` }}
         >
-          {fmtTime(hover * dur)}
+          {fmtTime(hoveredMs)}
+          {hoveredChapter?.title ? ` · ${hoveredChapter.title}` : ''}
         </div>
       )}
     </div>

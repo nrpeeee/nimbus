@@ -970,7 +970,8 @@ async fn preflight_disk_space_and_live_swarm_stats_are_exposed_to_clients() {
     core.install_provider(&format!("{base}/manifest.json")).await.unwrap();
 
     // Auto mode (default): bounded ring storage keeps the 10 GB torrent playable with 2 GB free.
-    let sv_auto = core.streams(PlayableRef { media_type: MediaType::Movie, id: MediaId::new("nmock", "1").unwrap(), video_id: None }).await.unwrap();
+    let sv_auto =
+        core.streams(PlayableRef { media_type: MediaType::Movie, id: MediaId::new("nmock", "1").unwrap(), video_id: None }).await.unwrap();
     let huge_auto = sv_auto.streams.iter().find(|s| s.stream.name.as_deref().unwrap_or("").contains("Huge")).unwrap();
     assert!(huge_auto.playable, "Auto bounded ring storage keeps 10 GB torrent playable on 2 GB free");
 
@@ -978,7 +979,8 @@ async fn preflight_disk_space_and_live_swarm_stats_are_exposed_to_clients() {
     let mut s = core.settings().await.unwrap();
     s.torrent_cache_budget_mb = Some(0);
     core.set_settings(s).await.unwrap();
-    let sv = core.streams(PlayableRef { media_type: MediaType::Movie, id: MediaId::new("nmock", "1").unwrap(), video_id: None }).await.unwrap();
+    let sv =
+        core.streams(PlayableRef { media_type: MediaType::Movie, id: MediaId::new("nmock", "1").unwrap(), video_id: None }).await.unwrap();
     let huge = sv.streams.iter().find(|s| s.stream.name.as_deref().unwrap_or("").contains("Huge")).unwrap();
     let small = sv.streams.iter().find(|s| s.stream.name.as_deref().unwrap_or("").contains("Small")).unwrap();
     assert!(!huge.playable, "10 GB torrent with 2 GB free must be marked unplayable in Full file mode");
@@ -994,9 +996,8 @@ async fn preflight_disk_space_and_live_swarm_stats_are_exposed_to_clients() {
 
     let swarm_ev = tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
-            if let nimbus_application::AppEvent::Player {
-                event: PlayerEvent::SwarmStats { connected_peers, seen_peers, bytes_per_sec },
-            } = events.recv().await.unwrap()
+            if let nimbus_application::AppEvent::Player { event: PlayerEvent::SwarmStats { connected_peers, seen_peers, bytes_per_sec } } =
+                events.recv().await.unwrap()
             {
                 return (connected_peers, seen_peers, bytes_per_sec);
             }

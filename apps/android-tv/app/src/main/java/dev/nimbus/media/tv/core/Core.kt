@@ -31,6 +31,7 @@ sealed interface CoreEvent {
     data class Position(val positionMs: Long, val durationMs: Long) : CoreEvent
     data class Error(val message: String) : CoreEvent
     data object TracksChanged : CoreEvent
+    data class ChaptersChanged(val chapters: List<Chapter>) : CoreEvent
     data class VolumeChanged(val volume: Double, val muted: Boolean) : CoreEvent
     data class SubtitleDelayChanged(val delayMs: Long) : CoreEvent
     data class AudioDelayChanged(val delayMs: Long) : CoreEvent
@@ -393,6 +394,12 @@ class Core(dataDir: String, player: NativePlayer, secrets: NativeSecrets, device
                         "position" -> CoreEvent.Position(e.long("positionMs"), e.long("durationMs"))
                         "error" -> CoreEvent.Error(e.str("message") ?: "Playback failed")
                         "tracksChanged" -> CoreEvent.TracksChanged
+                        "chaptersChanged" -> {
+                            val list = e["chapters"]?.let {
+                                runCatching { CoreJson.decodeFromString<List<Chapter>>(it.toString()) }.getOrNull()
+                            }.orEmpty()
+                            CoreEvent.ChaptersChanged(list)
+                        }
                         "volumeChanged" -> CoreEvent.VolumeChanged((e["volume"] as? JsonPrimitive)?.doubleOrNull ?: 100.0, (e["muted"] as? JsonPrimitive)?.booleanOrNull ?: false)
                         "subtitleDelayChanged" -> CoreEvent.SubtitleDelayChanged(e.long("delayMs"))
                         "audioDelayChanged" -> CoreEvent.AudioDelayChanged(e.long("delayMs"))

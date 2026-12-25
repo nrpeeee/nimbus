@@ -119,13 +119,7 @@ pub struct WireMediaStream {
 
 /// Build a stable, safe provider ID for a Jellyfin server.
 pub fn provider_id_for_server(server_id: &str) -> String {
-    let cleaned: String = server_id
-        .trim()
-        .to_ascii_lowercase()
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .take(48)
-        .collect();
+    let cleaned: String = server_id.trim().to_ascii_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).take(48).collect();
     if cleaned.is_empty() { "jellyfin.server".to_owned() } else { format!("jellyfin.{cleaned}") }
 }
 
@@ -194,12 +188,7 @@ fn file_basename(path: &str) -> Option<String> {
 
 // ───────────────────────────── manifest / catalog ─────────────────────────────
 
-pub fn build_manifest(
-    server_id: &str,
-    server_name: &str,
-    version: &str,
-    views: &[WireBaseItem],
-) -> ProviderManifest {
+pub fn build_manifest(server_id: &str, server_name: &str, version: &str, views: &[WireBaseItem]) -> ProviderManifest {
     let id = provider_id_for_server(server_id);
     let name = opt_text(Some(server_name), 100).unwrap_or_else(|| "Jellyfin".to_owned());
     let version = opt_text(Some(version), 32).unwrap_or_else(|| "1.0.0".to_owned());
@@ -240,20 +229,12 @@ pub fn build_manifest(
         ResourceDef { resource: Resource::Meta, types: types.clone(), id_prefixes: None },
         ResourceDef {
             resource: Resource::Stream,
-            types: types
-                .iter()
-                .copied()
-                .chain(std::iter::once(MediaType::Episode))
-                .collect::<Vec<_>>(),
+            types: types.iter().copied().chain(std::iter::once(MediaType::Episode)).collect::<Vec<_>>(),
             id_prefixes: None,
         },
         ResourceDef {
             resource: Resource::Subtitles,
-            types: types
-                .iter()
-                .copied()
-                .chain(std::iter::once(MediaType::Episode))
-                .collect::<Vec<_>>(),
+            types: types.iter().copied().chain(std::iter::once(MediaType::Episode)).collect::<Vec<_>>(),
             id_prefixes: None,
         },
     ];
@@ -279,13 +260,7 @@ pub fn parse_summary(base: &Url, provider_id: &str, item: &WireBaseItem) -> Opti
     let media_type = media_type_of_item(item)?;
     let name = opt_text(item.name.as_deref(), limits::MAX_NAME_LEN)?;
     let id = MediaId::new("jellyfin", item.id.trim()).ok()?;
-    let genres = item
-        .genres
-        .iter()
-        .map(|g| clean_text(g, 40))
-        .filter(|g| !g.is_empty())
-        .take(limits::MAX_GENRES)
-        .collect();
+    let genres = item.genres.iter().map(|g| clean_text(g, 40)).filter(|g| !g.is_empty()).take(limits::MAX_GENRES).collect();
     Some(MediaSummary {
         id,
         media_type,
@@ -298,6 +273,8 @@ pub fn parse_summary(base: &Url, provider_id: &str, item: &WireBaseItem) -> Opti
         description: opt_text(item.overview.as_deref(), 600),
         provider_id: provider_id.to_owned(),
         alternate_ids: extract_alternate_ids(&item.provider_ids),
+        epg_now: None,
+        epg_next: None,
     })
 }
 
@@ -471,9 +448,7 @@ pub fn parse_subtitles(
             continue;
         };
         let Some(url) = sanitize_http_url(Some(&url_raw)) else { continue };
-        let lang = opt_text(ms.language.as_deref(), 16)
-            .map(|l| l.to_ascii_lowercase())
-            .unwrap_or_else(|| "und".to_owned());
+        let lang = opt_text(ms.language.as_deref(), 16).map(|l| l.to_ascii_lowercase()).unwrap_or_else(|| "und".to_owned());
         let label = opt_text(ms.display_title.as_deref(), 80).or_else(|| opt_text(ms.title.as_deref(), 80));
         let idx = ms.index.unwrap_or(pos as u32);
         out.push(SubtitleDescriptor {
@@ -541,11 +516,8 @@ pub fn parse_direct_play_streams(
                 desc_parts.push("HDR10".to_owned());
             }
         }
-        let audio_streams: Vec<&WireMediaStream> = source
-            .media_streams
-            .iter()
-            .filter(|s| s.stream_type.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("audio")))
-            .collect();
+        let audio_streams: Vec<&WireMediaStream> =
+            source.media_streams.iter().filter(|s| s.stream_type.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("audio"))).collect();
         if let Some(primary_audio) = audio_streams.first() {
             if let Some(al) = audio_label(primary_audio) {
                 desc_parts.push(al);

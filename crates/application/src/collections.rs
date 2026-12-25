@@ -72,15 +72,14 @@ impl AppCore {
             description: None,
             provider_id: String::new(),
             alternate_ids: vec![],
+            epg_now: None,
+            epg_next: None,
         })
     }
 
     pub async fn collections_list(&self) -> AppResult<Vec<CollectionView>> {
         let rows = self.pdb(|s| s.collections()).await?;
-        Ok(rows
-            .into_iter()
-            .map(|r| CollectionView { id: r.id, name: r.name, items: r.items, updated_at: r.updated_at })
-            .collect())
+        Ok(rows.into_iter().map(|r| CollectionView { id: r.id, name: r.name, items: r.items, updated_at: r.updated_at }).collect())
     }
 
     pub async fn collection_create(&self, name: &str) -> AppResult<CollectionView> {
@@ -126,19 +125,10 @@ impl AppCore {
 
     pub async fn ratings_list(&self) -> AppResult<Vec<RatingView>> {
         let rows = self.pdb(|s| s.ratings()).await?;
-        Ok(rows
-            .into_iter()
-            .map(|r| RatingView { media: r.media, stars: r.stars, updated_at: r.updated_at })
-            .collect())
+        Ok(rows.into_iter().map(|r| RatingView { media: r.media, stars: r.stars, updated_at: r.updated_at }).collect())
     }
 
-    pub async fn rating_set(
-        &self,
-        media_type: MediaType,
-        id: &MediaId,
-        stars: Option<u8>,
-        summary: Option<MediaSummary>,
-    ) -> AppResult<()> {
+    pub async fn rating_set(&self, media_type: MediaType, id: &MediaId, stars: Option<u8>, summary: Option<MediaSummary>) -> AppResult<()> {
         if let Some(st) = stars
             && !(1..=5).contains(&st)
         {
