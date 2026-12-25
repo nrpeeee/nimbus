@@ -28,8 +28,10 @@ use tokio::sync::mpsc;
 
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
 const MAX_SUBTITLES_PER_PLAY: usize = 24;
-/// How long a complete source list is reused.
+/// How long a source list is reused.
 const STREAMS_VIEW_TTL: Duration = Duration::from_secs(60);
+/// Shorter peer-discovery deadline used for torrent opens when untried fallback sources exist.
+const FAST_TORRENT_OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 /// Once the sources are in, how much longer to wait for a slow subtitle add-on before showing them without it.
 const SUBTITLES_GRACE: Duration = Duration::from_millis(1500);
 /// How long a list with a failed add-on (or no sources) is reused: just long enough that a double click
@@ -237,7 +239,7 @@ impl AppCore {
         }
         // A newer choice wins over one still starting (or an automatic switch under way).
         let generation = self.new_play_request();
-        let r = self.play_inner(stream_id, from_start, start_ms, generation).await;
+        let r = self.play_with_startup_fallback(stream_id, from_start, start_ms, generation).await;
         if r.is_err() {
             self.request_came_to_nothing(generation).await;
         }
@@ -270,7 +272,7 @@ impl AppCore {
             same.or_else(|| playable().next()).map(|s| s.id.clone())
         });
         let started = match pick {
-            Ok(Some(id)) => self.play_inner(&id, false, None, generation).await.map(Some),
+            Ok(Some(id)) => self.play_with_startup_fallback(&id, false, None, generation).await.map(Some),
             Ok(None) => Ok(None),
             Err(e) => Err(e),
         };
@@ -342,12 +344,101 @@ impl AppCore {
         let _ = rx.wait_for(|g| *g != generation).await;
     }
 
+    /// Start `stream_id`; if it fails to open for a recoverable source reason (dead torrent swarm, link timeout,
+    /// HTTP 404/5xx, insufficient disk space for that file), automatically try the next-best untried source up to
+    /// `MAX_AUTO_SWITCHES` when `auto_switch_source` is on and the device is online.
+    async fn play_with_startup_fallback(
+        &self,
+        stream_id: &str,
+        from_start: bool,
+        start_override: Option<i64>,
+        generation: u64,
+    ) -> AppResult<PlayerView> {
+        let first_err = match self.play_inner(stream_id, from_start, start_override, generation).await {
+            Ok(view) => return Ok(view),
+            Err((err, false)) => return Err(err),
+            Err((err, true)) => err,
+        };
+        if !self.is_current_request(generation) {
+            return Ok(self.player_view());
+        }
+        let target = {
+            let cache = self.streams.lock();
+            cache.get(stream_id).map(|e| e.target.clone())
+        };
+        let Some(target) = target.filter(|t| t.id.namespace() != DIRECT_NAMESPACE) else {
+            return Err(first_err);
+        };
+        let Ok(settings) = self.settings().await else {
+            return Err(first_err);
+        };
+        if !settings.auto_switch_source || !*self.online.borrow() {
+            return Err(first_err);
+        }
+        self.set_last_source(&target, None).await;
+        if !self.is_current_request(generation) {
+            return Ok(self.player_view());
+        }
+        self.auto_switch.lock().tried.insert(stream_id.to_owned());
+        let allow_torrents = settings.torrent_enabled && self.torrent_backend().is_some();
+        let mut last_err = first_err;
+        loop {
+            let next = {
+                let mut a = self.auto_switch.lock();
+                if a.switches >= AutoSwitch::max_auto_switches() {
+                    None
+                } else {
+                    let found = self.next_alternative(&target, &a.tried, None, &settings.audio_languages, allow_torrents);
+                    if let Some((id, _)) = &found {
+                        a.switches += 1;
+                        a.tried.insert(id.clone());
+                    }
+                    found
+                }
+            };
+            let Some((next_id, label)) = next else {
+                return Err(last_err);
+            };
+            tracing::info!(from = stream_id, to = %label, error = %last_err.message, "startup failed; trying another source");
+            match self.play_inner(&next_id, from_start, start_override, generation).await {
+                Ok(view) => {
+                    if self.is_current_request(generation) {
+                        self.emit(AppEvent::Notice {
+                            message: format!("That source couldn't be opened, so Nimbus switched to another ({label})."),
+                        });
+                    }
+                    return Ok(view);
+                }
+                Err((err, false)) => {
+                    if !self.is_current_request(generation) {
+                        return Ok(self.player_view());
+                    }
+                    return Err(err);
+                }
+                Err((err, true)) => {
+                    if !self.is_current_request(generation) {
+                        return Ok(self.player_view());
+                    }
+                    last_err = err;
+                }
+            }
+        }
+    }
+
     /// `start_override` (ms) replaces the saved resume point, for switching source mid-episode.
     ///
     /// `generation` is which request this is, read when it was decided on (not when it gets here, which can be after a
     /// pause). Anything that calls `play` or `stop` afterwards moves the counter on, and this one then gives way instead
     /// of starting a player over the newer choice.
-    async fn play_inner(&self, stream_id: &str, from_start: bool, start_override: Option<i64>, generation: u64) -> AppResult<PlayerView> {
+    ///
+    /// The `bool` alongside an error indicates whether the failure is source-specific and recoverable via auto-switch.
+    async fn play_inner(
+        &self,
+        stream_id: &str,
+        from_start: bool,
+        start_override: Option<i64>,
+        generation: u64,
+    ) -> Result<PlayerView, (AppError, bool)> {
         // One start-up at a time: two at once would each create a player, and the one replaced last would keep
         // playing with nothing left that can stop it (and each would close the other's torrent).
         let _one_at_a_time = self.play_lock.lock().await;
@@ -356,18 +447,23 @@ impl AppCore {
         }
         let (target, ranked, extra, video_title) = {
             let cache = self.streams.lock();
-            let e = cache.get(stream_id).ok_or_else(|| AppError::not_found("That source is no longer available; reload the sources"))?;
+            let e = cache
+                .get(stream_id)
+                .ok_or_else(|| (AppError::not_found("That source is no longer available; reload the sources"), false))?;
             (e.target.clone(), e.ranked.clone(), e.extra_subtitles.clone(), e.video_title.clone())
         };
         if !ranked.playable {
-            return Err(AppError::new(
-                ErrorCode::Blocked,
-                ranked.unsupported_reason.clone().unwrap_or_else(|| "This source can't be played".into()),
+            return Err((
+                AppError::new(
+                    ErrorCode::Blocked,
+                    ranked.unsupported_reason.clone().unwrap_or_else(|| "This source can't be played".into()),
+                ),
+                false,
             ));
         }
         // One copy of the settings for the whole start-up (the link check, the torrent choices and the player tuning all
         // use it), so a change saved part-way through can't give them different answers.
-        let settings = self.settings().await?;
+        let settings = self.settings().await.map_err(|e| (e, false))?;
         // Whatever was streaming before (a torrent's data) stays until the new source has been handed to the player,
         // so a switch that can't start leaves the old picture playing.
         let (play_url, play_headers) = match &ranked.stream.source {
@@ -382,7 +478,7 @@ impl AppCore {
                     biased;
                     // Don't hold a newer choice up until this link times out.
                     _ = self.superseded(generation) => return Ok(self.player_view()),
-                    r = self.http.resolve_playback(url, &headers, Some(link_timeout)) => r.map_err(|e| link_error(url, e))?,
+                    r = self.http.resolve_playback(url, &headers, Some(link_timeout)) => r.map_err(|e| (link_error(url, e), true))?,
                 };
                 tracing::info!(ms = checked.elapsed().as_millis() as u64, "play: link checked");
                 // Only the headers that may go to where the link ended up: credentials meant for the provider's own
@@ -400,22 +496,27 @@ impl AppCore {
                 self.ensure_torrent().await;
                 let backend = self
                     .torrent_backend()
-                    .ok_or_else(|| AppError::new(ErrorCode::Player, "Torrent streaming isn't available in this build"))?;
+                    .ok_or_else(|| (AppError::new(ErrorCode::Player, "Torrent streaming isn't available in this build"), false))?;
                 if !settings.torrent_enabled {
-                    return Err(AppError::new(ErrorCode::Player, "Torrent streaming is turned off in Settings"));
+                    return Err((AppError::new(ErrorCode::Player, "Torrent streaming is turned off in Settings"), false));
                 }
                 // The engine announces to trackers itself, so they go through the same network policy as add-on URLs.
                 let trackers = self.http.allowed_trackers(trackers).await;
+                let fast_fail = settings.auto_switch_source
+                    && *self.online.borrow()
+                    && target.id.namespace() != DIRECT_NAMESPACE
+                    && self.has_untried_alternative(&target, stream_id, &settings);
                 let mut opening = backend.open(TorrentRequest {
                     info_hash: info_hash.clone(),
                     file_idx: *file_idx,
                     trackers,
                     profile: settings.torrent_profile,
+                    open_timeout: fast_fail.then_some(FAST_TORRENT_OPEN_TIMEOUT),
                 });
                 let opened = tokio::select! {
                     // The open goes first, so that it is under way (and can be called off) before giving up on it.
                     biased;
-                    r = &mut opening => r.map_err(|m| AppError::new(ErrorCode::Player, m))?,
+                    r = &mut opening => r.map_err(|m| (AppError::new(ErrorCode::Player, m), true))?,
                     _ = self.superseded(generation) => {
                         // Not dropped part-way: the engine has a half-added torrent to clean up.
                         backend.cancel_open();
@@ -428,7 +529,7 @@ impl AppCore {
                 // The engine serves this on loopback itself, so the network policy (which is about add-on-supplied URLs) doesn't apply.
                 (opened.url, Vec::new())
             }
-            _ => return Err(AppError::new(ErrorCode::Player, "This source can't be played")),
+            _ => return Err((AppError::new(ErrorCode::Player, "This source can't be played"), false)),
         };
 
         let policy = self.policy.read().map(|p| p.clone()).unwrap_or_default();
@@ -474,7 +575,8 @@ impl AppCore {
             direct_summary(&target, &ranked)
         } else {
             self.summary_for(if target.video_id.is_some() { nimbus_domain::MediaType::Series } else { target.media_type }, &target.id)
-                .await?
+                .await
+                .map_err(|e| (e, false))?
         };
         let key = ProgressKey { media_id: target.id.clone(), video_id: target.video_id.clone().unwrap_or_default() };
         let start_ms = if from_start {
@@ -483,7 +585,7 @@ impl AppCore {
             Some(at)
         } else {
             let k = key.clone();
-            self.pdb(move |s| s.get_progress(&k)).await?.and_then(|p| p.resume_position_ms())
+            self.pdb(move |s| s.get_progress(&k)).await.map_err(|e| (e, false))?.and_then(|p| p.resume_position_ms())
         };
         let title = match &video_title {
             Some(v) => format!("{} — {v}", summary.name),
@@ -527,6 +629,9 @@ impl AppCore {
         let (session, subtitle_languages) = (source.session, source.subtitle_languages.clone());
         let label = stream_label(&ranked);
         let next_video = self.next_video(&target);
+        let watch_trouble = target.id.namespace() != DIRECT_NAMESPACE
+            && matches!(ranked.stream.source, StreamSource::Url { .. } | StreamSource::Torrent { .. });
+        let measure_speed = matches!(ranked.stream.source, StreamSource::Url { .. });
         *self.now_playing.lock() = Some(NowPlaying {
             summary,
             target,
@@ -547,11 +652,7 @@ impl AppCore {
 
         {
             let mut t = self.trouble.lock();
-            *t = Trouble::new(
-                matches!(ranked.stream.source, StreamSource::Url { .. }),
-                ranked.quality.size_bytes,
-                start_deadline(settings.network_timeout_secs),
-            );
+            *t = Trouble::new(watch_trouble, measure_speed, ranked.quality.size_bytes, start_deadline(settings.network_timeout_secs));
         }
         self.forget_subtitle_language();
         self.reset_speed_samples();
@@ -569,21 +670,22 @@ impl AppCore {
             Ok(())
         })
         .await
-        .map_err(|e| AppError::new(ErrorCode::Player, e.to_string()))?;
+        .map_err(|e| (AppError::new(ErrorCode::Player, e.to_string()), false))?;
         tracing::info!(ms = handed_over.elapsed().as_millis() as u64, "play: player started loading");
         if let Err(e) = r {
+            let recoverable = !matches!(e, nimbus_playback::PlayerError::Unavailable(_));
             {
                 let mut np = self.now_playing.lock();
                 *np = None;
             }
             self.close_torrent().await;
-            return Err(e.into());
+            return Err((e.into(), recoverable));
         }
         // Stop, or a newer choice, can also come in while the player is opening (seconds, on a slow server). Stop has
         // then told the player already, perhaps before it had this source, so take it back.
         if !self.is_current_request(generation) {
             tracing::info!("play: a newer request came in while the player was opening this one; stopping it");
-            self.stop_player().await?;
+            self.stop_player().await.map_err(|e| (e, false))?;
             return Ok(self.player_view());
         }
         self.load_subtitles(session, subtitles_later, &subtitle_languages);
@@ -741,18 +843,32 @@ impl AppCore {
     }
 
     pub fn player_view(&self) -> PlayerView {
-        let now_playing = self.now_playing.lock().as_ref().map(|n| NowPlayingInfo {
-            summary: n.summary.clone(),
-            binge_group: n.binge_group.clone(),
-            next_video: n.next_video.clone(),
-            video_id: n.target.video_id.clone(),
-            video_title: n.video_title.clone(),
-            stream_id: n.stream_id.clone(),
-            stream_label: n.stream_label.clone(),
-            provider_name: n.provider_name.clone(),
-            up_next: UP_NEXT,
-        });
-        PlayerView { snapshot: self.player.snapshot(), now_playing }
+        let (now_playing, is_torrent) = match self.now_playing.lock().as_ref() {
+            Some(n) => (
+                Some(NowPlayingInfo {
+                    summary: n.summary.clone(),
+                    binge_group: n.binge_group.clone(),
+                    next_video: n.next_video.clone(),
+                    video_id: n.target.video_id.clone(),
+                    video_title: n.video_title.clone(),
+                    stream_id: n.stream_id.clone(),
+                    stream_label: n.stream_label.clone(),
+                    provider_name: n.provider_name.clone(),
+                    up_next: UP_NEXT,
+                }),
+                n.cast.torrent,
+            ),
+            None => (None, false),
+        };
+        let mut snapshot = self.player.snapshot();
+        if is_torrent
+            && let Some(sw) = self.torrent_backend().and_then(|b| b.swarm_stats())
+        {
+            snapshot.swarm_peers = Some(sw.connected_peers);
+            snapshot.swarm_seen_peers = Some(sw.seen_peers);
+            snapshot.net_bytes_per_sec = sw.download_bytes_per_sec.min(i64::MAX as u64) as i64;
+        }
+        PlayerView { snapshot, now_playing }
     }
 
     /// Persist the position where playback paused, stopped or ended: screens reload and it syncs at once. `ended`

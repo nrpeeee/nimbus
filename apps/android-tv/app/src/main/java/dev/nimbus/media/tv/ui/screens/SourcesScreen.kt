@@ -145,7 +145,12 @@ private fun SourceList(view: StreamsView, starting: String?, onPick: (RankedStre
                 },
                 trailingContent = {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (q.cacheStatus == "cached") Pill("Instant", c.ok)
+                        else if (q.cacheStatus == "uncached") Pill("Uncached", c.warn)
                         if (r.stream.source.kind == "torrent") Pill("Torrent", c.warn)
+                        if (q.seeders != null && (r.stream.source.kind == "torrent" || q.cacheStatus != "cached")) {
+                            Pill("${q.seeders} seeders", if (r.stream.source.kind == "torrent" && q.seeders < 3) c.warn else c.muted)
+                        }
                         if (r.stream.expires) Pill("Expiring link", c.muted)
                         if (q.dolbyVision) Pill("DV") else if (q.hdr) Pill("HDR")
                         formatSize(q.sizeBytes)?.let { Pill(it, c.muted) }

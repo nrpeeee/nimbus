@@ -4,7 +4,7 @@ import { AlertTriangle, Captions, ChevronDown, Clock, Copy, Info, Play, ShieldX 
 import { fmtSize, fmtTime, langName, resolutionLabel } from '../../services/format'
 import type { AppError, PlaybackProgress, RankedStream, StreamsView } from '../../services/types'
 import { ErrorNotice, Spinner } from '../../components/ui'
-import { SEGMENT, SEGMENTS, SEGMENT_IDLE, SEGMENT_ON, TAG, TAG_ACCENT, TAG_DANGER, TAG_WARN } from '../../components/glass'
+import { SEGMENT, SEGMENTS, SEGMENT_IDLE, SEGMENT_ON, TAG, TAG_ACCENT, TAG_DANGER, TAG_OK, TAG_WARN } from '../../components/glass'
 
 const SOURCE_KIND: Record<string, string> = { web: 'WEB', bluRay: 'BluRay', remux: 'Remux', cam: 'CAM' }
 const KIND_LABEL: Record<string, string> = { url: 'HTTP', torrent: 'Torrent', youTube: 'YouTube', external: 'External' }
@@ -24,8 +24,28 @@ function StreamRow({ r, best, busy, onPlay }: { r: RankedStream; best: boolean; 
   const tags = (
     <>
       {best && <span className={TAG_ACCENT}>Best match</span>}
+      {q.cacheStatus === 'cached' && (
+        <span className={TAG_OK} title="Cached by the provider for instant HTTP playback">Instant</span>
+      )}
+      {q.cacheStatus === 'uncached' && (
+        <span className={TAG_WARN} title="Not cached yet; opening triggers a remote download first">Uncached</span>
+      )}
       {r.stream.source.kind === 'torrent' && (
         <span className={TAG_WARN} title="Downloaded peer to peer; other peers can see your IP address">Torrent</span>
+      )}
+      {q.seeders != null && (r.stream.source.kind === 'torrent' || q.cacheStatus !== 'cached') && (
+        <span
+          className={
+            r.stream.source.kind === 'torrent' && q.seeders === 0
+              ? TAG_DANGER
+              : r.stream.source.kind === 'torrent' && q.seeders < 5
+                ? TAG_WARN
+                : TAG
+          }
+          title="Reported seeders"
+        >
+          {q.seeders} {q.seeders === 1 ? 'seeder' : 'seeders'}
+        </span>
       )}
       {q.dolbyVision && <span className={TAG}>Dolby Vision</span>}
       {q.hdr && !q.dolbyVision && <span className={TAG}>HDR</span>}

@@ -368,6 +368,12 @@ pub struct PlayerSnapshot {
     /// Media buffered ahead of the playhead, in milliseconds.
     #[serde(default)]
     pub buffered_ms: i64,
+    /// Connected BitTorrent peers when playing a torrent; `None` for non-torrent streams.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_peers: Option<u32>,
+    /// Total BitTorrent peers discovered for the active torrent; `None` for non-torrent streams.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_seen_peers: Option<u32>,
 }
 
 impl Default for PlayerSnapshot {
@@ -386,6 +392,8 @@ impl Default for PlayerSnapshot {
             error: None,
             net_bytes_per_sec: 0,
             buffered_ms: 0,
+            swarm_peers: None,
+            swarm_seen_peers: None,
         }
     }
 }
@@ -408,6 +416,9 @@ pub enum PlayerEvent {
     /// Download speed and read-ahead buffer, about once a second while playing.
     #[serde(rename_all = "camelCase")]
     NetStats { bytes_per_sec: i64, buffered_ms: i64 },
+    /// Live BitTorrent swarm peer count and download speed, about once a second while a torrent plays.
+    #[serde(rename_all = "camelCase")]
+    SwarmStats { connected_peers: u32, seen_peers: u32, bytes_per_sec: i64 },
     #[serde(rename_all = "camelCase")]
     Error { message: String },
     /// The user closed the player window.

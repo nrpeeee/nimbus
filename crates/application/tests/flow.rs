@@ -819,3 +819,172 @@ async fn a_checkpoint_while_playing_does_not_make_every_screen_reload() {
     fake.emit(PlayerEvent::StateChanged { state: PlaybackState::Paused });
     assert!(matches!(next_save().await, AppEvent::LibraryChanged));
 }
+
+#[derive(Default)]
+struct ScriptedTorrents {
+    fail_open: std::sync::atomic::AtomicBool,
+    free_bytes: std::sync::Mutex<Option<u64>>,
+    swarm: std::sync::Mutex<Option<nimbus_application::SwarmStats>>,
+    last_open_timeout: std::sync::Mutex<Option<std::time::Duration>>,
+    closed_count: std::sync::atomic::AtomicUsize,
+}
+
+impl nimbus_application::TorrentBackend for ScriptedTorrents {
+    fn open<'a>(
+        &'a self,
+        request: nimbus_application::TorrentRequest,
+    ) -> futures::future::BoxFuture<'a, Result<nimbus_application::TorrentStream, String>> {
+        *self.last_open_timeout.lock().unwrap() = request.open_timeout;
+        if self.fail_open.load(std::sync::atomic::Ordering::SeqCst) {
+            Box::pin(async { Err("Couldn't find any peers for this torrent".to_owned()) })
+        } else {
+            Box::pin(async { Ok(nimbus_application::TorrentStream { url: "http://127.0.0.1:9/t/x/video.mkv".into(), title: None }) })
+        }
+    }
+    fn free_disk_bytes(&self) -> Option<u64> {
+        *self.free_bytes.lock().unwrap()
+    }
+    fn swarm_stats(&self) -> Option<nimbus_application::SwarmStats> {
+        *self.swarm.lock().unwrap()
+    }
+    fn close<'a>(&'a self) -> futures::future::BoxFuture<'a, ()> {
+        self.closed_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async {})
+    }
+}
+
+#[tokio::test]
+async fn startup_falls_back_from_a_dead_torrent_to_an_http_source_with_a_short_timeout() {
+    let addr = mock().await;
+    let (core, fake) = core_with_fake().await;
+    let backend = std::sync::Arc::new(ScriptedTorrents::default());
+    backend.fail_open.store(true, std::sync::atomic::Ordering::SeqCst);
+    core.set_torrent_backend(backend.clone());
+    core.approve_host(&addr.to_string()).await.unwrap();
+    core.install_provider(&format!("http://{addr}/stremio/manifest.json")).await.unwrap();
+
+    let id = MediaId::new("nmock", "1").unwrap();
+    let sv = core.streams(PlayableRef { media_type: MediaType::Movie, id, video_id: None }).await.unwrap();
+    let torrent = sv.streams.iter().find(|s| is_torrent(s)).unwrap();
+    assert!(torrent.playable);
+
+    let mut events = core.subscribe();
+    let view = core.play(&torrent.id, false).await.unwrap();
+    assert_eq!(backend.last_open_timeout.lock().unwrap().map(|d| d.as_secs()), Some(15));
+    assert_ne!(view.now_playing.unwrap().stream_id, torrent.id, "fell back to a working HTTP source");
+    assert!(!fake.prepared.lock().unwrap()[0].url.starts_with("http://127.0.0.1:9/"));
+    let noticed = tokio::time::timeout(SOON, async {
+        loop {
+            if let nimbus_application::AppEvent::Notice { message } = events.recv().await.unwrap() {
+                return message;
+            }
+        }
+    })
+    .await
+    .expect("notice emitted");
+    assert!(noticed.contains("switched to another"), "{noticed}");
+}
+
+#[tokio::test]
+async fn mid_playback_torrent_failure_switches_to_another_source_and_closes_when_auto_switch_is_off() {
+    let addr = mock().await;
+    let (core, fake) = core_with_fake().await;
+    let backend = std::sync::Arc::new(ScriptedTorrents::default());
+    core.set_torrent_backend(backend.clone());
+    core.approve_host(&addr.to_string()).await.unwrap();
+    core.install_provider(&format!("http://{addr}/stremio/manifest.json")).await.unwrap();
+
+    let id = MediaId::new("nmock", "1").unwrap();
+    let sv = core.streams(PlayableRef { media_type: MediaType::Movie, id, video_id: None }).await.unwrap();
+    let torrent = sv.streams.iter().find(|s| is_torrent(s)).unwrap();
+    core.play(&torrent.id, false).await.unwrap();
+    // Pretend it played, then failed twice: the first retries the same torrent, the second switches to HTTP.
+    fake.emit(PlayerEvent::StateChanged { state: PlaybackState::Playing });
+    fake.emit(PlayerEvent::Position { position_ms: 40_000, duration_ms: 90_000 });
+    fake.emit(PlayerEvent::StateChanged { state: PlaybackState::Failed });
+    eventually_within(5, || async { fake.prepared.lock().unwrap().len() == 2 }).await;
+    assert_eq!(fake.prepared.lock().unwrap()[1].start_ms, Some(38_000));
+
+    fake.emit(PlayerEvent::StateChanged { state: PlaybackState::Failed });
+    eventually_within(5, || async { fake.prepared.lock().unwrap().len() == 3 }).await;
+    assert_ne!(core.player_view().now_playing.unwrap().stream_id, torrent.id);
+    assert_eq!(fake.prepared.lock().unwrap()[2].start_ms, Some(36_000));
+
+    // With auto_switch_source disabled, a failed torrent is still cleaned up via close().
+    let mut settings = core.settings().await.unwrap();
+    settings.auto_switch_source = false;
+    core.set_settings(settings).await.unwrap();
+    core.play(&torrent.id, false).await.unwrap();
+    let before_close = backend.closed_count.load(std::sync::atomic::Ordering::SeqCst);
+    fake.emit(PlayerEvent::StateChanged { state: PlaybackState::Failed });
+    eventually_within(5, || async { backend.closed_count.load(std::sync::atomic::Ordering::SeqCst) > before_close }).await;
+}
+
+#[tokio::test]
+async fn preflight_disk_space_and_live_swarm_stats_are_exposed_to_clients() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]);
+                let path = head.split(' ').nth(1).unwrap_or_default();
+                let body = if path.starts_with("/manifest.json") {
+                    r#"{"id":"disktest","name":"DiskTest","version":"1.0.0","resources":["meta","stream"],"types":["movie"],"idPrefixes":["nmock"],"catalogs":[]}"#.to_owned()
+                } else if path.starts_with("/meta/") {
+                    r#"{"meta":{"id":"nmock:1","type":"movie","name":"Film"}}"#.to_owned()
+                } else {
+                    r#"{"streams":[
+                        {"infoHash":"1111111111111111111111111111111111111111","name":"Huge\n1080p","description":"Film.1080p 10.0 GB 👤 80"},
+                        {"infoHash":"2222222222222222222222222222222222222222","name":"Small\n1080p","description":"Film.1080p 0.5 GB 👤 50"}
+                    ]}"#.to_owned()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let (core, _) = core_with_fake().await;
+    let backend = std::sync::Arc::new(ScriptedTorrents::default());
+    *backend.free_bytes.lock().unwrap() = Some(2u64 << 30);
+    *backend.swarm.lock().unwrap() =
+        Some(nimbus_application::SwarmStats { connected_peers: 18, seen_peers: 64, download_bytes_per_sec: 4_500_000 });
+    core.set_torrent_backend(backend);
+    core.approve_host(base.trim_start_matches("http://")).await.unwrap();
+    core.install_provider(&format!("{base}/manifest.json")).await.unwrap();
+
+    let sv = core.streams(PlayableRef { media_type: MediaType::Movie, id: MediaId::new("nmock", "1").unwrap(), video_id: None }).await.unwrap();
+    let huge = sv.streams.iter().find(|s| s.stream.name.as_deref().unwrap_or("").contains("Huge")).unwrap();
+    let small = sv.streams.iter().find(|s| s.stream.name.as_deref().unwrap_or("").contains("Small")).unwrap();
+    assert!(!huge.playable, "10 GB torrent with 2 GB free must be marked unplayable");
+    assert!(huge.unsupported_reason.as_deref().unwrap_or("").contains("10.0 GB"));
+    assert!(small.playable);
+
+    let mut events = core.subscribe();
+    core.play(&small.id, false).await.unwrap();
+    let pv = core.player_view();
+    assert_eq!(pv.snapshot.swarm_peers, Some(18));
+    assert_eq!(pv.snapshot.swarm_seen_peers, Some(64));
+    assert_eq!(pv.snapshot.net_bytes_per_sec, 4_500_000);
+
+    let swarm_ev = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            if let nimbus_application::AppEvent::Player {
+                event: PlayerEvent::SwarmStats { connected_peers, seen_peers, bytes_per_sec },
+            } = events.recv().await.unwrap()
+            {
+                return (connected_peers, seen_peers, bytes_per_sec);
+            }
+        }
+    })
+    .await
+    .expect("swarmStats emitted on tick");
+    assert_eq!(swarm_ev, (18, 64, 4_500_000));
+}

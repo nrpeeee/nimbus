@@ -25,6 +25,18 @@ pub(crate) fn spawn_event_pump(core: Arc<AppCore>, mut rx: mpsc::UnboundedReceiv
                         core.recover(reason);
                     }
                     core.compat_tick().await;
+                    let is_torrent = core.now_playing.lock().as_ref().is_some_and(|n| n.cast.torrent);
+                    if is_torrent
+                        && let Some(sw) = core.torrent_backend().and_then(|b| b.swarm_stats())
+                    {
+                        core.emit(AppEvent::Player {
+                            event: PlayerEvent::SwarmStats {
+                                connected_peers: sw.connected_peers,
+                                seen_peers: sw.seen_peers,
+                                bytes_per_sec: sw.download_bytes_per_sec.min(i64::MAX as u64) as i64,
+                            },
+                        });
+                    }
                     continue;
                 }
             };
@@ -66,6 +78,11 @@ fn coalesce(batch: Vec<PlayerEvent>) -> Vec<PlayerEvent> {
                     out.remove(run_start + i);
                 }
             }
+            PlayerEvent::SwarmStats { .. } => {
+                if let Some(i) = out[run_start..].iter().position(|e| matches!(e, PlayerEvent::SwarmStats { .. })) {
+                    out.remove(run_start + i);
+                }
+            }
             PlayerEvent::TracksChanged { .. } => {
                 if let Some(i) = out[run_start..].iter().position(|e| matches!(e, PlayerEvent::TracksChanged { .. })) {
                     out.remove(run_start + i);
@@ -104,7 +121,9 @@ async fn handle_event(core: &Arc<AppCore>, session: u64, ev: PlayerEvent) {
             }
         }
         PlayerEvent::NetStats { bytes_per_sec, buffered_ms } => {
-            if let Some(median) = core.note_speed(*bytes_per_sec, *buffered_ms) {
+            if core.measures_speed()
+                && let Some(median) = core.note_speed(*bytes_per_sec, *buffered_ms)
+            {
                 core.save_speed(median).await;
             }
         }
@@ -163,6 +182,22 @@ async fn handle_event(core: &Arc<AppCore>, session: u64, ev: PlayerEvent) {
         _ => {}
     }
     let failed = matches!(&ev, PlayerEvent::StateChanged { state: PlaybackState::Failed });
+    let ev = match ev {
+        PlayerEvent::NetStats { bytes_per_sec, buffered_ms } => {
+            let is_torrent = core.now_playing.lock().as_ref().is_some_and(|n| n.cast.torrent);
+            if is_torrent
+                && let Some(sw) = core.torrent_backend().and_then(|b| b.swarm_stats())
+            {
+                PlayerEvent::NetStats {
+                    bytes_per_sec: sw.download_bytes_per_sec.min(i64::MAX as u64) as i64,
+                    buffered_ms,
+                }
+            } else {
+                PlayerEvent::NetStats { bytes_per_sec, buffered_ms }
+            }
+        }
+        other => other,
+    };
     core.emit(AppEvent::Player { event: ev });
     if let Some(reason) = trouble {
         core.recover(reason);

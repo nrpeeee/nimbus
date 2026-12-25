@@ -5,6 +5,7 @@
 
 use crate::TorrentProfile;
 use futures::future::BoxFuture;
+use std::time::Duration;
 
 #[derive(Debug, Clone)]
 pub struct TorrentRequest {
@@ -14,6 +15,8 @@ pub struct TorrentRequest {
     pub file_idx: Option<u32>,
     pub trackers: Vec<String>,
     pub profile: TorrentProfile,
+    /// Optional peer-discovery/initialization deadline override (used for faster failover when alternatives exist).
+    pub open_timeout: Option<Duration>,
 }
 
 #[derive(Debug, Clone)]
@@ -21,6 +24,17 @@ pub struct TorrentStream {
     /// A loopback HTTP address the player can open and seek in.
     pub url: String,
     pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmStats {
+    /// Connected live peers in the active swarm.
+    pub connected_peers: u32,
+    /// Total peers discovered for the active torrent.
+    pub seen_peers: u32,
+    /// Live BitTorrent swarm download rate in bytes per second.
+    pub download_bytes_per_sec: u64,
 }
 
 /// Starts the engine when it is first needed. The shell supplies one instead of starting an engine at launch,
@@ -34,6 +48,14 @@ pub trait TorrentBackend: Send + Sync {
     /// Give up on an `open` still under way (its future then returns an error soon after, having cleaned up its own
     /// torrent). What is playing is left alone. Cancel this way rather than by dropping the future.
     fn cancel_open(&self) {}
+    /// Free bytes in the torrent cache directory, if known. Queries the filesystem; call via `spawn_blocking`.
+    fn free_disk_bytes(&self) -> Option<u64> {
+        None
+    }
+    /// Live swarm statistics for the currently playing torrent, if any. Non-blocking.
+    fn swarm_stats(&self) -> Option<SwarmStats> {
+        None
+    }
     /// The player has switched to the stream the last `open` returned: clean up the one it replaced.
     fn finish_switch<'a>(&'a self) -> BoxFuture<'a, ()> {
         Box::pin(async {})

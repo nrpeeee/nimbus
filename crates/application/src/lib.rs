@@ -38,7 +38,7 @@ pub use error::{AppError, AppResult, ErrorCode};
 pub use profiles::{ProfileView, ProfilesView};
 pub use settings::{NetworkSettings, Settings, Theme, TorrentProfile};
 pub use sync::{LoginView, MemorySecrets, SecretStore, SyncPhase, SyncPlatform, SyncStatusView};
-pub use torrent::{TorrentBackend, TorrentFactory, TorrentRequest, TorrentStream};
+pub use torrent::{SwarmStats, TorrentBackend, TorrentFactory, TorrentRequest, TorrentStream};
 pub use updates::{UpdateInfo, is_newer};
 pub use video::{Choice, VideoChoices};
 pub use views::*;

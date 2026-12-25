@@ -35,6 +35,7 @@ sealed interface CoreEvent {
     data class SubtitleDelayChanged(val delayMs: Long) : CoreEvent
     data class AudioDelayChanged(val delayMs: Long) : CoreEvent
     data class NetStats(val bytesPerSec: Long, val bufferedMs: Long) : CoreEvent
+    data class SwarmStats(val connectedPeers: Int, val seenPeers: Int, val bytesPerSec: Long) : CoreEvent
     /** The player was closed. */
     data object Closed : CoreEvent
     data object LibraryChanged : CoreEvent
@@ -288,6 +289,7 @@ class Core(dataDir: String, player: NativePlayer, secrets: NativeSecrets, device
                         "subtitleDelayChanged" -> CoreEvent.SubtitleDelayChanged(e.long("delayMs"))
                         "audioDelayChanged" -> CoreEvent.AudioDelayChanged(e.long("delayMs"))
                         "netStats" -> CoreEvent.NetStats(e.long("bytesPerSec"), e.long("bufferedMs"))
+                        "swarmStats" -> CoreEvent.SwarmStats(e.long("connectedPeers").toInt(), e.long("seenPeers").toInt(), e.long("bytesPerSec"))
                         "closed" -> CoreEvent.Closed
                         else -> null
                     }

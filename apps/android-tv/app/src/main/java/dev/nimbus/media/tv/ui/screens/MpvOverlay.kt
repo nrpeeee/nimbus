@@ -116,6 +116,16 @@ fun MpvOverlay(
     val audioDelay by player.audioDelayMs.collectAsStateWithLifecycle()
     var showStats by remember { mutableStateOf(false) }
     var stats by remember { mutableStateOf<TvStats?>(null) }
+    var swarm by remember { mutableStateOf<dev.nimbus.media.tv.core.CoreEvent.SwarmStats?>(null) }
+    LaunchedEffect(core) {
+        core.events.collect { e ->
+            when (e) {
+                is dev.nimbus.media.tv.core.CoreEvent.SwarmStats -> swarm = e
+                is dev.nimbus.media.tv.core.CoreEvent.State -> if (e.state == "idle" || e.state == "ended") swarm = null
+                else -> {}
+            }
+        }
+    }
     // Poll mpv once a second, but only while the overlay is open.
     LaunchedEffect(showStats) {
         while (showStats) {
@@ -200,7 +210,7 @@ fun MpvOverlay(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text("Playback stats", style = MaterialTheme.typography.titleSmall, color = Color.White)
-                statLines(stats).forEach { (k, v) ->
+                statLines(stats, swarm).forEach { (k, v) ->
                     Text("$k  $v", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = Color.White)
                 }
             }
@@ -296,18 +306,22 @@ fun MpvOverlay(
 }
 
 /** The labeled rows of the stats overlay; what mpv hasn't reported yet shows as a dash. */
-private fun statLines(s: TvStats?): List<Pair<String, String>> {
+private fun statLines(s: TvStats?, swarm: dev.nimbus.media.tv.core.CoreEvent.SwarmStats? = null): List<Pair<String, String>> {
     fun v(x: Any?) = x?.toString() ?: "–"
     if (s == null) return listOf("" to "Waiting for the player…")
-    return listOf(
+    val lines = mutableListOf(
         "Decoder    " to (s.decoder?.let { if (it == "mediacodec" || it == "mediacodec-copy") "$it (hardware)" else it } ?: "software"),
         "Video      " to listOfNotNull(s.codec, s.size, s.fps?.let { "%.1f fps".format(java.util.Locale.ROOT, it) }).joinToString(" · ").ifEmpty { "–" },
         "Color      " to v(s.hdr),
         "Bitrate    " to "video ${v(s.videoKbps?.let { "$it kbit/s" })} · audio ${v(s.audioKbps?.let { "$it kbit/s" })}",
         "Dropped    " to "output ${v(s.dropped)} · decoder ${v(s.decoderDropped)}",
         "Buffered   " to v(s.bufferedSecs?.let { "%.0f s".format(java.util.Locale.ROOT, it) }),
-        "Network    " to v(s.speedKbps?.let { "$it kB/s" }),
+        "Network    " to v((swarm?.let { it.bytesPerSec / 1000L } ?: s.speedKbps)?.let { "$it kB/s" }),
     )
+    if (swarm != null) {
+        lines += "Swarm      " to "${swarm.connectedPeers} peers (${swarm.seenPeers} seen)"
+    }
+    return lines
 }
 
 private fun label(t: Track): String {

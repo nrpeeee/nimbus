@@ -248,6 +248,10 @@ function PlayerProvider({ children }: { children: ReactNode }) {
           break
         case 'stateChanged':
           s.state = ev.state
+          if (ev.state === 'idle' || ev.state === 'ended') {
+            s.swarmPeers = null
+            s.swarmSeenPeers = null
+          }
           break
         case 'tracksChanged':
           s.tracks = ev.tracks
@@ -265,6 +269,11 @@ function PlayerProvider({ children }: { children: ReactNode }) {
         case 'netStats':
           s.netBytesPerSec = ev.bytesPerSec
           s.bufferedMs = ev.bufferedMs
+          break
+        case 'swarmStats':
+          s.swarmPeers = ev.connectedPeers
+          s.swarmSeenPeers = ev.seenPeers
+          s.netBytesPerSec = ev.bytesPerSec
           break
         case 'error':
           s.error = ev.message

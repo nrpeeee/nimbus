@@ -148,6 +148,8 @@ data class QualityInfo(
     val sizeBytes: Long? = null,
     val languages: List<String> = emptyList(),
     val multiAudio: Boolean = false,
+    val seeders: Int? = null,
+    val cacheStatus: String? = null,
 )
 
 @Serializable
@@ -239,6 +241,8 @@ data class PlayerSnapshot(
     val audioDelayMs: Long = 0,
     val netBytesPerSec: Long = 0,
     val bufferedMs: Long = 0,
+    val swarmPeers: Int? = null,
+    val swarmSeenPeers: Int? = null,
 )
 
 @Serializable

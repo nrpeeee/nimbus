@@ -427,7 +427,13 @@ fun PhoneSources(core: Core, screen: Screen.Sources, appScope: CoroutineScope) {
                         val q = r.quality
                         val name = (r.stream.name ?: r.stream.providerName).split('\n').map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" · ")
                         val tags = listOfNotNull(
+                            when (q.cacheStatus) {
+                                "cached" -> "Instant"
+                                "uncached" -> "Uncached"
+                                else -> null
+                            },
                             if (r.stream.source.kind == "torrent") "Torrent" else null,
+                            q.seeders?.takeIf { r.stream.source.kind == "torrent" || q.cacheStatus != "cached" }?.let { "$it seeders" },
                             q.resolution, if (q.dolbyVision) "Dolby Vision" else if (q.hdr) "HDR" else null, q.codec,
                             formatSize(q.sizeBytes ?: r.stream.sizeBytes), r.stream.providerName,
                         )

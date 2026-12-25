@@ -46,6 +46,18 @@ pub enum SourceKind {
     Remux,
 }
 
+/// Space kept free on the device when streaming a torrent (matches `nimbus-torrent`'s 1 GiB reserve).
+pub const TORRENT_DISK_RESERVE_BYTES: u64 = 1 << 30;
+
+/// Whether an HTTP stream is already cached by a provider/debrid service for instant playback,
+/// or is a placeholder that triggers a remote download first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CacheStatus {
+    Cached,
+    Uncached,
+}
+
 /// What can be inferred from a stream's labels.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,6 +71,8 @@ pub struct QualityInfo {
     pub size_bytes: Option<u64>,
     pub languages: Vec<String>,
     pub multi_audio: bool,
+    pub seeders: Option<u32>,
+    pub cache_status: Option<CacheStatus>,
 }
 
 /// A video codec the user would rather get when sources offer a choice.
@@ -157,6 +171,10 @@ pub struct RankingPreferences {
     /// Codecs that have struggled on this device: sources using them rank lower, with the reason shown.
     #[serde(default)]
     pub avoid_codecs: Vec<CodecTrouble>,
+    /// Free bytes in the device's torrent cache directory. Torrent sources whose known size plus
+    /// [`TORRENT_DISK_RESERVE_BYTES`] exceeds this are marked unplayable up front.
+    #[serde(default)]
+    pub free_disk_bytes: Option<u64>,
 }
 
 /// Average bitrate in Mbit/s of a file of `size_bytes` that plays for `runtime_minutes`.
@@ -178,6 +196,7 @@ impl Default for RankingPreferences {
             audio_format: AudioFormatPreference::Any,
             max_bitrate_mbps: None,
             avoid_codecs: Vec::new(),
+            free_disk_bytes: None,
         }
     }
 }
@@ -226,6 +245,17 @@ re!(RE_51, r"(?i)(?:\b|[a-z])5\.1\b");
 re!(RE_STEREO, r"(?i)\bstereo\b|\b(?:aac|ddp?|e-?ac-?3|ac-?3|dts|flac|opus|l?pcm)[ .]?2\.0\b");
 re!(RE_SIZE, r"(?i)\b(\d{1,4}(?:[.,]\d{1,2})?)\s?(GB|GiB|MB|MiB)\b");
 re!(RE_MULTI, r"(?i)\b(multi|dual[ ._-]?audio)\b");
+re!(RE_UNCACHED, r"(?i)\[\s*(?:rd|ad|pm|tb|dl|ed|oc|pk|st)\s*(?:download|uncached)\s*\]|\[\s*(?:uncached|download(?:\s+to\s+\w+)?)\s*\]|⏳");
+re!(RE_CACHED, r"(?i)\[\s*(?:rd|ad|pm|tb|dl|ed|oc|pk|st)\s*\+\s*\]|\[\s*(?:cached|instant)\s*\]|\binstant(?:ly)?\s+cached\b|⚡");
+re!(RE_SEEDERS_EMOJI, r"(?:👤|👥|🌱)\s*(\d{1,6}(?:,\d{3})*)");
+re!(RE_SEEDERS_WORD, r"(?i)\b(?:seeders?|seeds)\s*[:=-]?\s*(\d{1,6}(?:,\d{3})*)");
+re!(RE_SEEDERS_COMPACT, r"(?i)(?:\[\s*|\b)s\s*:\s*(\d{1,6}(?:,\d{3})*)\s*(?:[/|·,-]?\s*(?:l|p|leech(?:ers?)?)\s*:\s*\d+|\])");
+
+fn parse_seeders(text: &str) -> Option<u32> {
+    [&*RE_SEEDERS_EMOJI, &*RE_SEEDERS_WORD, &*RE_SEEDERS_COMPACT]
+        .into_iter()
+        .find_map(|re| re.captures(text).and_then(|c| c[1].replace(',', "").parse::<u32>().ok()))
+}
 
 /// Language words and flags → ISO 639-1.
 const LANGUAGES: &[(&str, &[&str])] = &[
@@ -336,6 +366,24 @@ pub fn parse_quality(s: &StreamDescriptor) -> QualityInfo {
         let bytes = (n * mul) as u64;
         (bytes > 0).then_some(bytes)
     });
+    let raw_text = [s.name.as_deref(), s.description.as_deref(), s.filename.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let cache_status = if matches!(s.source, StreamSource::Url { .. }) {
+        // Check uncached markers before cached ones so an addon's branding `⚡` never masks `[RD download]` / `⏳`.
+        if RE_UNCACHED.is_match(&raw_text) {
+            Some(CacheStatus::Uncached)
+        } else if RE_CACHED.is_match(&raw_text) {
+            Some(CacheStatus::Cached)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let seeders = parse_seeders(&raw_text);
     QualityInfo {
         resolution,
         hdr: RE_HDR.is_match(&text),
@@ -346,6 +394,8 @@ pub fn parse_quality(s: &StreamDescriptor) -> QualityInfo {
         size_bytes,
         languages: detect_languages(&text),
         multi_audio: RE_MULTI.is_match(&text),
+        seeders,
+        cache_status,
     }
 }
 
@@ -474,9 +524,61 @@ pub fn rank_streams(streams: Vec<StreamDescriptor>, prefs: &RankingPreferences) 
             continue; // same source from the same provider listed twice
         }
         let quality = parse_quality(&s);
-        let unsupported = unsupported_reason(&s, &prefs.capabilities);
+        let mut unsupported = unsupported_reason(&s, &prefs.capabilities);
+        if unsupported.is_none()
+            && matches!(s.source, StreamSource::Torrent { .. })
+            && let (Some(size), Some(free)) = (quality.size_bytes, prefs.free_disk_bytes)
+            && size.saturating_add(TORRENT_DISK_RESERVE_BYTES) > free
+        {
+            let gib = |b: u64| b as f64 / TORRENT_DISK_RESERVE_BYTES as f64;
+            unsupported = Some(format!(
+                "There isn't enough free space for this torrent: it needs {:.1} GB, and {:.1} GB is free (Nimbus leaves 1.0 GB unused)",
+                gib(size),
+                gib(free),
+            ));
+        }
         let mut reasons = Vec::new();
         let mut score = resolution_score(quality.resolution, prefs.resolution, &mut reasons);
+
+        match quality.cache_status {
+            Some(CacheStatus::Cached) => {
+                score += 22;
+                reasons.push("Cached by provider for instant playback".into());
+            }
+            Some(CacheStatus::Uncached) => {
+                score -= 45;
+                reasons.push("Not cached yet (triggers a remote download first)".into());
+            }
+            None => {}
+        }
+        if matches!(s.source, StreamSource::Torrent { .. }) {
+            match quality.seeders {
+                Some(0) => {
+                    score -= 50;
+                    reasons.push("No seeders reported (likely dead swarm)".into());
+                }
+                Some(n @ 1..=2) => {
+                    score -= 30;
+                    reasons.push(format!("Very few seeders ({n}): likely to stall"));
+                }
+                Some(n @ 3..=9) => {
+                    score -= 12;
+                    reasons.push(format!("Low seeder count ({n})"));
+                }
+                Some(n @ 10..=49) => {
+                    score += 6;
+                    reasons.push(format!("Healthy swarm ({n} seeders)"));
+                }
+                Some(n) => {
+                    score += 14;
+                    reasons.push(format!("Strong swarm ({n} seeders)"));
+                }
+                None => {}
+            }
+        } else if quality.cache_status == Some(CacheStatus::Uncached) && quality.seeders == Some(0) {
+            score -= 20;
+            reasons.push("No seeders reported for remote download".into());
+        }
 
         match quality.source {
             Some(SourceKind::Cam) => {
@@ -857,5 +959,95 @@ mod tests {
         let prefs = RankingPreferences { resolution: Some(Resolution::FullHd), ..Default::default() };
         let r = rank_streams(vec![s("a", "https://a/1", "A", "480p")], &prefs);
         assert!(r[0].reasons.iter().any(|x| x.contains("well below")), "{:?}", r[0].reasons);
+    }
+
+    #[test]
+    fn parses_seeder_counts_without_matching_episode_numbers_or_sizes() {
+        for (name, desc, expected) in [
+            ("Torrentio\n1080p", "Movie.1080p.WEB-DL 👤 142 💾 4.2 GB", Some(142)),
+            ("Addon\n1080p", "Movie.1080p 👥 1,250", Some(1250)),
+            ("Addon\n1080p", "Movie.1080p 🌱 7", Some(7)),
+            ("Addon\n1080p", "Movie.1080p Seeds: 85 / Peers: 12", Some(85)),
+            ("Addon\n1080p", "Movie.1080p Seeder=19", Some(19)),
+            ("Addon\n1080p", "Movie.1080p [S:45 L:3]", Some(45)),
+            ("Addon\n1080p", "Movie.1080p S: 0 / L: 2", Some(0)),
+            ("Addon\n1080p", "Show.S01E02.1080p.WEB-DL 💾 5.1 GB", None),
+            ("Addon\n1080p", "Show S1:E1 1080p", None),
+            ("Addon\n1080p", "Movie.1080p 5.1 GB", None),
+        ] {
+            let mut st = s("p", "https://a/1", name, desc);
+            st.source = StreamSource::Torrent { info_hash: "a".repeat(40), file_idx: None, trackers: vec![] };
+            assert_eq!(parse_quality(&st).seeders, expected, "{name} | {desc}");
+        }
+    }
+
+    #[test]
+    fn parses_debrid_cache_markers_and_uncached_wins_over_branding_bolt() {
+        for (name, desc, expected) in [
+            ("[RD+] Torrentio\n1080p", "Movie.1080p.WEB-DL 👤 0", Some(CacheStatus::Cached)),
+            ("[TB+] Comet\n1080p", "Movie.1080p.WEB-DL", Some(CacheStatus::Cached)),
+            ("⚡ Instant\n1080p", "Movie.1080p.WEB-DL", Some(CacheStatus::Cached)),
+            ("[RD download]\n1080p", "Movie.1080p.WEB-DL 👤 5", Some(CacheStatus::Uncached)),
+            ("⚡ AIOStreams [RD download]\n1080p", "Movie.1080p.WEB-DL", Some(CacheStatus::Uncached)),
+            ("⏳ Addon\n1080p", "Movie.1080p.WEB-DL", Some(CacheStatus::Uncached)),
+            ("Addon\n1080p", "Movie.1080p.WEB-DL", None),
+        ] {
+            assert_eq!(parse_quality(&s("p", "https://a/1", name, desc)).cache_status, expected, "{name} | {desc}");
+        }
+        // Torrent sources never receive a debrid HTTP cache status.
+        let mut t = s("p", "", "[RD+] 1080p", "⚡ Movie.1080p 👤 20");
+        t.source = StreamSource::Torrent { info_hash: "a".repeat(40), file_idx: None, trackers: vec![] };
+        assert_eq!(parse_quality(&t).cache_status, None);
+    }
+
+    #[test]
+    fn cached_and_healthy_swarms_outrank_weak_and_uncached_sources() {
+        let torrent = |id: &str, name: &str, desc: &str| {
+            let mut st = s(id, "", name, desc);
+            st.source = StreamSource::Torrent { info_hash: format!("{:0>40}", id.len()), file_idx: Some(id.len() as u32), trackers: vec![] };
+            st
+        };
+        let cached_zero_seeds = s("cached", "https://cdn/c", "[RD+]\n1080p", "Movie.1080p.WEB-DL 👤 0");
+        let strong_1080 = torrent("strong1080", "T\n1080p", "Movie.1080p.WEB-DL 👤 150");
+        let healthy_720 = torrent("healthy720", "T\n720p", "Movie.720p.WEB-DL 👤 120");
+        let weak_1080 = torrent("weak1080", "T\n1080p", "Movie.1080p.WEB-DL 👤 2");
+        let uncached_http = s("uncached", "https://cdn/u", "[RD download]\n1080p", "Movie.1080p.WEB-DL 👤 50");
+        let dead_1080 = torrent("dead1080", "T\n1080p", "Movie.1080p.WEB-DL 👤 0");
+
+        let prefs = RankingPreferences {
+            capabilities: PlayerCapabilities { http: true, torrent: true, youtube: false },
+            ..Default::default()
+        };
+        let r = rank_streams(
+            vec![dead_1080, uncached_http, weak_1080, healthy_720, strong_1080, cached_zero_seeds],
+            &prefs,
+        );
+        let order: Vec<_> = r.iter().map(|x| x.stream.provider_id.as_str()).collect();
+        assert_eq!(order, vec!["cached", "strong1080", "healthy720", "weak1080", "uncached", "dead1080"]);
+        assert!(r[0].reasons.iter().any(|x| x.contains("Cached by provider")));
+        assert!(r[0].reasons.iter().all(|x| !x.contains("seeders")), "cached HTTP stream must not be penalised for 0 seeders");
+        assert!(r[1].reasons.iter().any(|x| x.contains("Strong swarm")));
+        assert!(r[4].reasons.iter().any(|x| x.contains("Not cached yet")));
+        assert!(r[5].reasons.iter().any(|x| x.contains("No seeders")));
+    }
+
+    #[test]
+    fn oversized_torrents_are_marked_unplayable_when_free_disk_space_is_known() {
+        let mut big = s("big", "", "1080p", "Movie.1080p.WEB-DL 12.0 GB 👤 80");
+        big.source = StreamSource::Torrent { info_hash: "a".repeat(40), file_idx: None, trackers: vec![] };
+        let mut small = s("small", "", "1080p", "Movie.1080p.WEB-DL 2.0 GB 👤 40");
+        small.source = StreamSource::Torrent { info_hash: "b".repeat(40), file_idx: None, trackers: vec![] };
+        let prefs = RankingPreferences {
+            capabilities: PlayerCapabilities { http: true, torrent: true, youtube: false },
+            free_disk_bytes: Some(4 * TORRENT_DISK_RESERVE_BYTES),
+            ..Default::default()
+        };
+        let r = rank_streams(vec![big, small], &prefs);
+        assert_eq!(r[0].stream.provider_id, "small");
+        assert!(r[0].playable);
+        assert_eq!(r[1].stream.provider_id, "big");
+        assert!(!r[1].playable);
+        let reason = r[1].unsupported_reason.as_deref().unwrap();
+        assert!(reason.contains("12.0 GB") && reason.contains("4.0 GB"), "{reason}");
     }
 }

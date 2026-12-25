@@ -77,6 +77,13 @@ class CoreLayerTest {
             Core.decodeEvent("""{"kind":"player","event":{"type":"position","positionMs":12000,"durationMs":90000}}"""),
         )
         assertEquals(
+            CoreEvent.SwarmStats(18, 64, 4_500_000L),
+            Core.decodeEvent("""{"kind":"player","event":{"type":"swarmStats","connectedPeers":18,"seenPeers":64,"bytesPerSec":4500000}}"""),
+        )
+        val q = CoreJson.decodeFromString<QualityInfo>("""{"resolution":"1080p","seeders":142,"cacheStatus":"cached"}""")
+        assertEquals(142, q.seeders)
+        assertEquals("cached", q.cacheStatus)
+        assertEquals(
             CoreEvent.Notice("Switched to software decoding"),
             Core.decodeEvent("""{"kind":"notice","message":"Switched to software decoding"}"""),
         )

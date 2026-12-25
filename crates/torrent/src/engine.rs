@@ -4,7 +4,7 @@ use futures::future::BoxFuture;
 use librqbit::api::TorrentIdOrHash;
 use librqbit::limits::LimitsConfig;
 use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, ManagedTorrent, Session, SessionOptions};
-use nimbus_application::{TorrentBackend, TorrentRequest, TorrentStream};
+use nimbus_application::{SwarmStats, TorrentBackend, TorrentRequest, TorrentStream};
 use std::collections::{HashMap, HashSet};
 use std::io::SeekFrom;
 use std::num::NonZeroU32;
@@ -76,6 +76,8 @@ pub struct TorrentEngine {
     generation: watch::Sender<u64>,
     /// The torrent being played.
     current: tokio::sync::Mutex<Option<Active>>,
+    /// Handle of the currently playing torrent, readable without blocking on async locks for live swarm telemetry.
+    active_handle: Mutex<Option<Arc<ManagedTorrent>>>,
     /// Torrents replaced by a newer `open` whose player has not switched over yet. They keep serving until
     /// `finish_switch` (or the next `open`/`close`), so switching quality doesn't cut the picture while the new
     /// torrent is still looking for peers.
@@ -130,6 +132,7 @@ impl TorrentEngine {
             server_task,
             generation: watch::Sender::new(0),
             current: tokio::sync::Mutex::new(None),
+            active_handle: Mutex::new(None),
             retired: tokio::sync::Mutex::new(Vec::new()),
         }))
     }
@@ -166,12 +169,18 @@ impl TorrentEngine {
         // Opening the same torrent again (a retry, another episode from a season pack) starts it afresh, as it always has.
         let same_old = {
             let mut cur = self.current.lock().await;
-            if cur.as_ref().is_some_and(|a| a.hash == norm_hash) { cur.take() } else { None }
+            if cur.as_ref().is_some_and(|a| a.hash == norm_hash) {
+                *self.active_handle.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                cur.take()
+            } else {
+                None
+            }
         };
         if let Some(a) = same_old {
             self.remove_route(&a.token);
             self.delete_torrent(a.id).await;
         }
+        let deadline = tokio::time::Instant::now() + req.open_timeout.unwrap_or(OPEN_TIMEOUT);
         let magnet = format!("magnet:?xt=urn:btih:{norm_hash}");
         let opts = AddTorrentOptions {
             overwrite: true,
@@ -191,7 +200,7 @@ impl TorrentEngine {
         let added = tokio::select! {
             biased;
             stale = self.superseded(ticket) => return stale,
-            r = tokio::time::timeout(OPEN_TIMEOUT, self.session.add_torrent(AddTorrent::from_url(magnet), Some(opts))) => r
+            r = tokio::time::timeout_at(deadline, self.session.add_torrent(AddTorrent::from_url(magnet), Some(opts))) => r
                 .map_err(|_| "Couldn't find any peers for this torrent".to_owned())?
                 .map_err(|e| format!("Couldn't open the torrent: {e}"))?,
         };
@@ -205,7 +214,7 @@ impl TorrentEngine {
         let started = tokio::select! {
             biased;
             stale = self.superseded(ticket) => stale,
-            r = self.start_stream(&handle, &req) => r,
+            r = self.start_stream(&handle, &req, deadline) => r,
         };
         match started {
             Ok((stream, token)) => {
@@ -220,6 +229,7 @@ impl TorrentEngine {
                     return Err(SUPERSEDED.into());
                 }
                 let old = cur.replace(Active { id, hash: norm_hash, token });
+                *self.active_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle.clone());
                 drop(cur);
                 if let Some(old) = old {
                     if old.id == id {
@@ -241,8 +251,13 @@ impl TorrentEngine {
     }
 
     /// Wait for the torrent to be ready and publish the file to play. Returns the address and its route key.
-    async fn start_stream(&self, handle: &Arc<ManagedTorrent>, req: &TorrentRequest) -> Result<(TorrentStream, String), String> {
-        tokio::time::timeout(OPEN_TIMEOUT, handle.wait_until_initialized())
+    async fn start_stream(
+        &self,
+        handle: &Arc<ManagedTorrent>,
+        req: &TorrentRequest,
+        deadline: tokio::time::Instant,
+    ) -> Result<(TorrentStream, String), String> {
+        tokio::time::timeout_at(deadline, handle.wait_until_initialized())
             .await
             .map_err(|_| "The torrent took too long to start".to_owned())?
             .map_err(|e| format!("Couldn't start the torrent: {e}"))?;
@@ -307,6 +322,7 @@ impl TorrentEngine {
         if let Ok(mut routes) = self.shared.routes.lock() {
             routes.clear();
         }
+        *self.active_handle.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let current = self.current.lock().await.take();
         let retired = std::mem::take(&mut *self.retired.lock().await);
         for id in current.into_iter().chain(retired).map(|a| a.id) {
@@ -322,6 +338,22 @@ impl TorrentBackend for TorrentEngine {
 
     fn cancel_open(&self) {
         self.next_ticket();
+    }
+
+    fn free_disk_bytes(&self) -> Option<u64> {
+        disk::free_space(&self.cache_dir)
+    }
+
+    fn swarm_stats(&self) -> Option<SwarmStats> {
+        let handle = self.active_handle.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        let live = handle.stats().live?;
+        let download_bytes_per_sec =
+            if live.download_speed.mbps.is_finite() && live.download_speed.mbps > 0.0 { live.download_speed.as_bytes() } else { 0 };
+        Some(SwarmStats {
+            connected_peers: live.snapshot.peer_stats.live,
+            seen_peers: live.snapshot.peer_stats.seen,
+            download_bytes_per_sec,
+        })
     }
 
     fn finish_switch<'a>(&'a self) -> BoxFuture<'a, ()> {
@@ -489,6 +521,7 @@ mod tests {
             file_idx: None,
             trackers: vec![url],
             profile: TorrentProfile::default(),
+            open_timeout: None,
         };
         (tracker, request)
     }
@@ -525,8 +558,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let added = engine.session.add_torrent(AddTorrent::from_bytes(made.as_bytes().unwrap()), None).await.unwrap();
         let AddTorrentResponse::Added(_, handle) = added else { panic!("not added") };
-        let request = TorrentRequest { info_hash: String::new(), file_idx: None, trackers: vec![], profile: TorrentProfile::default() };
-        engine.start_stream(&handle, &request).await.unwrap().1
+        let request = TorrentRequest {
+            info_hash: String::new(),
+            file_idx: None,
+            trackers: vec![],
+            profile: TorrentProfile::default(),
+            open_timeout: None,
+        };
+        let token = engine.start_stream(&handle, &request, tokio::time::Instant::now() + OPEN_TIMEOUT).await.unwrap().1;
+        *engine.active_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+        token
     }
 
     /// Ask for the file; returns the connection once the answer's status line is in.
@@ -574,5 +615,38 @@ mod tests {
         let mut rest = [0u8; 16];
         let n = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut rest)).await.expect("ends at once");
         assert!(matches!(n, Ok(0) | Err(_)));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_open_with_a_short_timeout_gives_up_promptly_when_there_are_no_peers() {
+        let engine = engine("short-timeout").await;
+        let (_tracker, mut request) = no_peers().await;
+        request.open_timeout = Some(Duration::from_millis(300));
+        let started = Instant::now();
+        let err = engine.open(request).await.unwrap_err();
+        assert_eq!(err, "Couldn't find any peers for this torrent");
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reports_free_disk_space_and_clears_swarm_stats_on_close() {
+        let engine = engine("swarm-stats").await;
+        assert!(engine.free_disk_bytes().is_some_and(|b| b > 0));
+        assert!(engine.swarm_stats().is_none());
+        let _token = stuck_file(&engine, 7).await;
+        // Wait briefly for librqbit to transition the managed torrent into its live state.
+        let mut seen_stats = None;
+        for _ in 0..40 {
+            if let Some(st) = engine.swarm_stats() {
+                seen_stats = Some(st);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        if let Some(st) = seen_stats {
+            assert_eq!(st.download_bytes_per_sec, 0);
+        }
+        engine.close().await;
+        assert!(engine.swarm_stats().is_none());
     }
 }

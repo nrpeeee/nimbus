@@ -9,6 +9,9 @@ import type { PlayerSnapshot } from '../../services/types'
 import { castService } from '../../services/cast'
 import { castNow, type CastActive } from './cast'
 import { changeVolume, isActive, skip, stateLabel, togglePause } from './controls'
+import { choicesFor } from './QualityPicker'
+import { statRows } from './panels'
+import type { RankedStream } from '../../services/types'
 
 const snap = (s: Record<string, unknown>) => s as unknown as PlayerSnapshot
 
@@ -78,5 +81,35 @@ describe('togglePause', () => {
     expect(api.resume).toHaveBeenCalledTimes(1)
     togglePause(snap({ state: 'playing' }))
     expect(api.pause).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('swarm and cache metadata', () => {
+  it('shows Instant and seeder counts in QualityPicker details', () => {
+    const cached: RankedStream = {
+      id: 'c1',
+      playable: true,
+      score: 100,
+      reasons: [],
+      stream: { providerId: 'p', providerName: 'Torrentio', source: { kind: 'url', url: 'https://x' }, headers: [], expires: false, subtitles: [] },
+      quality: { resolution: '1080p', hdr: false, dolbyVision: false, languages: [], multiAudio: false, cacheStatus: 'cached', seeders: 0 },
+    }
+    const torrent: RankedStream = {
+      id: 't1',
+      playable: true,
+      score: 80,
+      reasons: [],
+      stream: { providerId: 'p', providerName: 'Torrentio', source: { kind: 'torrent', infoHash: 'a'.repeat(40) }, headers: [], expires: false, subtitles: [] },
+      quality: { resolution: '2160p', hdr: true, dolbyVision: false, languages: [], multiAudio: false, seeders: 142 },
+    }
+    const choices = choicesFor([cached, torrent], 'c1')
+    expect(choices.find((c) => c.key === '1080p')?.detail).toContain('Instant')
+    expect(choices.find((c) => c.key === '1080p')?.detail).not.toContain('seeders')
+    expect(choices.find((c) => c.key === '2160p')?.detail).toContain('142 seeders')
+  })
+
+  it('includes active swarm peer counts in playback statRows', () => {
+    const rows = statRows({}, snap({ state: 'playing', netBytesPerSec: 2_500_000, bufferedMs: 5_000, swarmPeers: 14, swarmSeenPeers: 60 }))
+    expect(rows.find(([k]) => k === 'Swarm')?.[1]).toBe('14 connected (60 seen)')
   })
 })

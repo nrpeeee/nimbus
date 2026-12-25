@@ -23,10 +23,12 @@ const STUCK_SECS: u32 = 4;
 const FAILED: &str = "couldn't be played";
 const NETWORK_LOST: &str = "lost its connection";
 
-/// Watches the current playback. Only plain web sources are watched; seeking and the first seconds of
-/// playback are expected to buffer, so they don't count.
+/// Watches the current playback. Both plain web and torrent sources are watched; seeking and the first seconds of
+/// playback are expected to buffer, so they don't count. Speed learning only runs when `measure_speed` is true (plain
+/// web sources), so loopback torrent reads don't skew the learned internet speed.
 pub(crate) struct Trouble {
     active: bool,
+    measure_speed: bool,
     began: Instant,
     /// How long after `began` the source may take to start playing.
     deadline: Duration,
@@ -49,11 +51,12 @@ pub(crate) fn start_deadline(network_timeout_secs: u32) -> Duration {
 
 impl Trouble {
     pub(crate) fn idle() -> Self {
-        Self::new(false, None, MIN_START_DEADLINE)
+        Self::new(false, false, None, MIN_START_DEADLINE)
     }
-    pub(super) fn new(active: bool, size_bytes: Option<u64>, deadline: Duration) -> Self {
+    pub(super) fn new(active: bool, measure_speed: bool, size_bytes: Option<u64>, deadline: Duration) -> Self {
         Self {
             active,
+            measure_speed,
             began: Instant::now(),
             deadline,
             reached_playing: false,
@@ -81,10 +84,16 @@ struct Playing {
 /// Automatic switches since the user last chose a source themselves.
 #[derive(Default)]
 pub(crate) struct AutoSwitch {
-    switches: u8,
-    tried: HashSet<String>,
+    pub(super) switches: u8,
+    pub(super) tried: HashSet<String>,
     /// Sources already given a second chance after the connection dropped mid-way.
-    retried: HashSet<String>,
+    pub(super) retried: HashSet<String>,
+}
+
+impl AutoSwitch {
+    pub(super) const fn max_auto_switches() -> u8 {
+        MAX_AUTO_SWITCHES
+    }
 }
 
 #[derive(Default)]
@@ -221,13 +230,20 @@ impl AppCore {
         let _ = self.db(move |s| s.set_pref(SPEED_KEY, &ConnectionSpeed { mbps }, false)).await;
     }
 
-    /// The best other plain web source for the same title, not tried yet. After stalls it prefers a smaller file.
-    fn next_alternative(
+    /// Whether download-speed learning should record samples for the active playback (plain web sources only).
+    pub(super) fn measures_speed(&self) -> bool {
+        self.trouble.lock().measure_speed
+    }
+
+    /// The best other playable source for the same title (web, or torrent when `allow_torrents` is true), not tried yet.
+    /// After stalls it prefers a smaller file.
+    pub(super) fn next_alternative(
         &self,
         target: &PlayableRef,
         tried: &HashSet<String>,
         smaller_than: Option<u64>,
         audio_languages: &[String],
+        allow_torrents: bool,
     ) -> Option<(String, String)> {
         let cache = self.streams.lock();
         let mut alts: Vec<&StreamCacheEntry> = cache
@@ -235,7 +251,8 @@ impl AppCore {
             .filter(|e| {
                 e.target == *target
                     && e.ranked.playable
-                    && matches!(e.ranked.stream.source, StreamSource::Url { .. })
+                    && (matches!(e.ranked.stream.source, StreamSource::Url { .. })
+                        || (allow_torrents && matches!(e.ranked.stream.source, StreamSource::Torrent { .. })))
                     && !tried.contains(&e.ranked.id)
                     // not a release labeled for another language, with none of yours
                     && !(!e.ranked.quality.languages.is_empty()
@@ -250,6 +267,20 @@ impl AppCore {
             None => alts.first(),
         };
         pick.map(|e| (e.ranked.id.clone(), stream_label(&e.ranked)))
+    }
+
+    /// Whether there is at least one untried alternative source we could still fall back to for `target`.
+    pub(super) fn has_untried_alternative(&self, target: &PlayableRef, current_id: &str, settings: &crate::Settings) -> bool {
+        let (switches, mut tried) = {
+            let a = self.auto_switch.lock();
+            (a.switches, a.tried.clone())
+        };
+        if switches >= MAX_AUTO_SWITCHES {
+            return false;
+        }
+        tried.insert(current_id.to_owned());
+        let allow_torrents = settings.torrent_enabled && self.torrent_backend().is_some();
+        self.next_alternative(target, &tried, None, &settings.audio_languages, allow_torrents).is_some()
     }
 
     /// The connection dropped after playback had been going: try the same source once more, after a short pause,
@@ -285,7 +316,7 @@ impl AppCore {
                 self.emit(AppEvent::Notice { message: "The connection dropped, so Nimbus reconnected and carried on.".into() });
                 true
             }
-            Err(e) => {
+            Err((e, _)) => {
                 tracing::info!(error = %e.message, "retry didn't start; switching instead");
                 false
             }
@@ -293,7 +324,7 @@ impl AppCore {
     }
 
     /// Remember (or, with `None`, forget) which source works for a title.
-    async fn set_last_source(&self, target: &PlayableRef, id: Option<String>) {
+    pub(super) async fn set_last_source(&self, target: &PlayableRef, id: Option<String>) {
         let key = last_source_key(target);
         let id = id.unwrap_or_default();
         // Every resume reaches "playing" again, and this is asked every time; only a change is worth a write.
@@ -352,8 +383,15 @@ impl AppCore {
             }
             // A drop part-way through gets one quiet retry; everything else (or a second failure) moves on.
             let retry = was_offline || reason == FAILED || reason == NETWORK_LOST;
-            if !(retry && core.retry_same_source(&current, was_offline).await) {
-                core.switch_source_from(reason, current).await;
+            let mut replaced = retry && core.retry_same_source(&current, was_offline).await;
+            if !replaced {
+                replaced = core.switch_source_from(reason, current.clone()).await;
+            }
+            if !replaced
+                && core.is_current_request(current.generation)
+                && (reason == FAILED || core.player.snapshot().state == PlaybackState::Failed)
+            {
+                core.close_torrent().await;
             }
         });
     }
@@ -416,17 +454,19 @@ impl AppCore {
 
     /// Move to the next-best source, keeping the position, and tell the user.
     /// A candidate that won't even start doesn't end it: the next one is tried, up to `MAX_AUTO_SWITCHES`.
-    async fn switch_source_from(&self, reason: &'static str, current: Playing) {
-        let Ok(settings) = self.settings().await else { return };
+    /// Returns whether a replacement source started (or this request was superseded).
+    async fn switch_source_from(&self, reason: &'static str, current: Playing) -> bool {
+        let Ok(settings) = self.settings().await else { return false };
         if !settings.auto_switch_source {
-            return;
+            return false;
         }
         let Playing { stream_id: current_id, target, position_ms, generation } = current;
         self.set_last_source(&target, None).await; // this one let us down; don't prefer it next time
         if !self.is_current_request(generation) {
-            return; // stopped or replaced meanwhile: the trouble is no longer anyone's
+            return true; // stopped or replaced meanwhile: the trouble is no longer anyone's
         }
         let size = self.trouble.lock().size_bytes;
+        let allow_torrents = settings.torrent_enabled && self.torrent_backend().is_some();
         self.auto_switch.lock().tried.insert(current_id);
 
         let mut last_err: Option<AppError> = None;
@@ -441,6 +481,7 @@ impl AppCore {
                         &a.tried,
                         (reason == "kept stalling").then_some(size).flatten(),
                         &settings.audio_languages,
+                        allow_torrents,
                     );
                     if let Some((id, _)) = &found {
                         a.switches += 1;
@@ -455,21 +496,25 @@ impl AppCore {
                     None => format!("This source {reason}, and there's no other one to switch to."),
                 };
                 self.emit(AppEvent::Notice { message });
-                return;
+                return false;
             };
             tracing::info!(reason, to = %label, "switching to another source");
             // A couple of seconds back, so nothing is missed around the switch.
             match self.play_inner(&next_id, false, Some((position_ms - 2_000).max(0)), generation).await {
-                Ok(_) if !self.is_current_request(generation) => return, // gave way to a newer request
+                Ok(_) if !self.is_current_request(generation) => return true, // gave way to a newer request
                 Ok(_) => {
                     self.emit(AppEvent::Notice { message: format!("That source {reason}, so Nimbus switched to another ({label}).") });
-                    return;
+                    return true;
                 }
-                Err(e) => {
+                Err((e, recoverable)) => {
                     if !self.is_current_request(generation) {
-                        return; // stopped or replaced meanwhile: don't start anything else
+                        return true; // stopped or replaced meanwhile: don't start anything else
                     }
                     tracing::info!(error = %e.message, to = %label, "alternative source failed to start; checking the next");
+                    if !recoverable {
+                        self.emit(AppEvent::Notice { message: format!("That source {reason}, and switching failed: {}", e.message) });
+                        return false;
+                    }
                     last_err = Some(e);
                 }
             }

@@ -202,6 +202,7 @@ impl Settings {
             audio_format: self.audio_format,
             max_bitrate_mbps: self.max_bitrate_mbps.map(f64::from),
             avoid_codecs: Vec::new(), // filled in from what this device has struggled with (see `compat`)
+            free_disk_bytes: None,
         }
     }
 

@@ -19,7 +19,13 @@ interface Choice {
 }
 
 function detail(r: RankedStream): string {
-  return [r.stream.providerName, fmtSize(r.quality.sizeBytes), r.quality.dolbyVision ? 'Dolby Vision' : r.quality.hdr ? 'HDR' : null]
+  return [
+    r.stream.providerName,
+    r.quality.cacheStatus === 'cached' ? 'Instant' : null,
+    r.stream.source.kind === 'torrent' && r.quality.seeders != null ? `${r.quality.seeders} seeders` : null,
+    fmtSize(r.quality.sizeBytes),
+    r.quality.dolbyVision ? 'Dolby Vision' : r.quality.hdr ? 'HDR' : null,
+  ]
     .filter(Boolean)
     .join(' · ')
 }

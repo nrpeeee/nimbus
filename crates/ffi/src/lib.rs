@@ -182,6 +182,11 @@ impl BridgePlayer {
                 s.net_bytes_per_sec = *bytes_per_sec;
                 s.buffered_ms = *buffered_ms;
             }
+            PlayerEvent::SwarmStats { connected_peers, seen_peers, bytes_per_sec } => {
+                s.swarm_peers = Some(*connected_peers);
+                s.swarm_seen_peers = Some(*seen_peers);
+                s.net_bytes_per_sec = *bytes_per_sec;
+            }
             PlayerEvent::Error { message } => {
                 s.error = Some(message.clone());
                 s.state = PlaybackState::Failed;

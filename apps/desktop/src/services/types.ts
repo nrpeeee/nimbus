@@ -218,6 +218,8 @@ export interface StreamDescriptor {
   subtitles: SubtitleDescriptor[]
 }
 
+export type CacheStatus = 'cached' | 'uncached'
+
 export interface QualityInfo {
   resolution?: Resolution | null
   hdr: boolean
@@ -228,6 +230,8 @@ export interface QualityInfo {
   sizeBytes?: number | null
   languages: string[]
   multiAudio: boolean
+  seeders?: number | null
+  cacheStatus?: CacheStatus | null
 }
 
 export interface RankedStream {
@@ -282,6 +286,10 @@ export interface PlayerSnapshot {
   netBytesPerSec?: number
   /** Media buffered ahead of the playhead, milliseconds. */
   bufferedMs?: number
+  /** Connected BitTorrent peers when playing a torrent; null/absent for non-torrent streams. */
+  swarmPeers?: number | null
+  /** Total BitTorrent peers discovered for the active torrent. */
+  swarmSeenPeers?: number | null
 }
 
 export interface NextVideo {
@@ -322,6 +330,7 @@ export type PlayerEvent =
   | { type: 'subtitleDelayChanged'; delayMs: number }
   | { type: 'audioDelayChanged'; delayMs: number }
   | { type: 'netStats'; bytesPerSec: number; bufferedMs: number }
+  | { type: 'swarmStats'; connectedPeers: number; seenPeers: number; bytesPerSec: number }
   | { type: 'error'; message: string }
   | { type: 'closed' }
 

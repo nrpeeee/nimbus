@@ -7,7 +7,7 @@ const RESERVE: u64 = 1 << 30;
 
 /// Bytes this user can still write where `dir` is. `None` when the system won't say.
 #[cfg(windows)]
-fn free_space(dir: &Path) -> Option<u64> {
+pub(crate) fn free_space(dir: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     let path: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
     let mut free = 0u64;
@@ -19,7 +19,7 @@ fn free_space(dir: &Path) -> Option<u64> {
 }
 
 #[cfg(unix)]
-fn free_space(dir: &Path) -> Option<u64> {
+pub(crate) fn free_space(dir: &Path) -> Option<u64> {
     let s = rustix::fs::statvfs(dir).ok()?;
     s.f_bavail.checked_mul(s.f_frsize)
 }

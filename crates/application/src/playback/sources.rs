@@ -128,7 +128,11 @@ impl AppCore {
         if settings.torrent_enabled && all.iter().any(|s| matches!(s.source, StreamSource::Torrent { .. })) {
             self.ensure_torrent().await; // first use only; later lookups find it running
         }
-        ranking.capabilities.torrent = self.torrent_backend().is_some() && settings.torrent_enabled;
+        let torrent_backend = self.torrent_backend().filter(|_| settings.torrent_enabled);
+        ranking.capabilities.torrent = torrent_backend.is_some();
+        if let Some(b) = torrent_backend {
+            ranking.free_disk_bytes = tokio::task::spawn_blocking(move || b.free_disk_bytes()).await.ok().flatten();
+        }
         ranking.connection_mbps =
             self.db(|s| s.get_pref::<ConnectionSpeed>(SPEED_KEY)).await.ok().flatten().map(|v| v.mbps).filter(|m| *m >= 0.5);
         ranking.runtime_minutes = self.details.lock().get(&target.id).and_then(|m| m.runtime.as_deref().and_then(runtime_minutes));
