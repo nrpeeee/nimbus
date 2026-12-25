@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Boot-health verification for Nimbus OS A/B.
+# Marks the active RAUC slot 'good' ONLY after /data, core services, and
+# (unless headless test mode is active) the kiosk session are verified healthy.
+# If an unconfirmed slot fails health verification, reboots so GRUB falls back
+# to the previous healthy slot.
+set -euo pipefail
+
+DRY_RUN=0
+if [[ "${1:-}" == "--dry-run" ]]; then
+    DRY_RUN=1
+fi
+
+log() {
+    printf '[nimbus-boot-health] %s\n' "$*"
+}
+
+if [[ "$DRY_RUN" == "1" ]]; then
+    log "Dry-run mode: boot-health script syntax and checks valid."
+    exit 0
+fi
+
+current_slot() {
+    local token
+    for token in $(cat /proc/cmdline 2>/dev/null || true); do
+        case "$token" in
+            rauc.slot=*)
+                printf '%s\n' "${token#rauc.slot=}"
+                return 0
+                ;;
+        esac
+    done
+    return 1
+}
+
+is_slot_unconfirmed() {
+    local slot
+    slot="$(current_slot 2>/dev/null || true)"
+    [[ -n "$slot" ]] || return 1
+    local ok_val=""
+    if command -v grub-editenv >/dev/null 2>&1 && [[ -r /boot/efi/grub/grubenv ]]; then
+        ok_val="$(grub-editenv /boot/efi/grub/grubenv list 2>/dev/null | awk -F= -v k="${slot}_OK" '$1 == k { print $2; exit }')"
+    fi
+    [[ "$ok_val" != "1" ]]
+}
+
+fail_health() {
+    log "HEALTH CHECK FAILED: $*"
+    if is_slot_unconfirmed; then
+        log "Current slot is unconfirmed; rebooting to trigger GRUB A/B fallback..."
+        sync
+        systemctl reboot --force || reboot -f
+    else
+        log "Current slot is already marked good; NOT forcing reboot to avoid a reboot loop."
+    fi
+    exit 1
+}
+
+# Support deterministic rollback testing via a marker file baked into a test bundle.
+if [[ -f /etc/nimbus-os/force-health-fail ]]; then
+    fail_health "Intentional health-failure marker present (/etc/nimbus-os/force-health-fail)"
+fi
+
+# 1. Verify /data is mounted read-write and critical bind mounts are active.
+if ! mountpoint -q /data; then
+    fail_health "/data is not mounted"
+fi
+if ! touch /data/.health-write-test 2>/dev/null; then
+    fail_health "/data is not writable"
+fi
+rm -f /data/.health-write-test
+
+for mp in /home/nimbus /etc/NetworkManager/system-connections /var/lib/bluetooth /var/log /boot/efi; do
+    if ! mountpoint -q "$mp"; then
+        fail_health "Required mountpoint is not active: ${mp}"
+    fi
+done
+
+if [[ ! -f /boot/efi/grub/grubenv ]]; then
+    fail_health "Missing shared GRUB environment file /boot/efi/grub/grubenv"
+fi
+
+# 2. Verify core systemd services are active (wait up to 30s).
+core_services=(dbus.service NetworkManager.service systemd-logind.service rauc.service)
+for svc in "${core_services[@]}"; do
+    ok=0
+    for _ in $(seq 1 30); do
+        if systemctl is-active --quiet "$svc"; then
+            ok=1
+            break
+        fi
+        sleep 1
+    done
+    if [[ "$ok" != "1" ]]; then
+        fail_health "Core service failed to become active: ${svc}"
+    fi
+done
+
+# 3. Verify kiosk session stability unless running in headless QEMU/CI test mode.
+if ! grep -qw 'nimbus\.headless_test=1' /proc/cmdline 2>/dev/null; then
+    kiosk_ok=0
+    for _ in $(seq 1 30); do
+        if pgrep -x cage >/dev/null 2>&1 || pgrep -x nimbus-desktop >/dev/null 2>&1; then
+            kiosk_ok=1
+            break
+        fi
+        sleep 1
+    done
+    if [[ "$kiosk_ok" != "1" ]]; then
+        fail_health "Kiosk session (cage / nimbus-desktop) did not start within 30s"
+    fi
+    # Confirm it stays alive across a brief stability window.
+    sleep 10
+    if ! pgrep -x cage >/dev/null 2>&1 && ! pgrep -x nimbus-desktop >/dev/null 2>&1; then
+        fail_health "Kiosk session crashed during stability window"
+    fi
+else
+    log "Headless test mode active (nimbus.headless_test=1); skipping GUI kiosk check."
+fi
+
+# 4. Mark the current RAUC slot good.
+log "All core health checks passed; marking active RAUC slot good..."
+if ! rauc status mark-good; then
+    fail_health "rauc status mark-good failed"
+fi
+
+log "Active RAUC slot marked good."

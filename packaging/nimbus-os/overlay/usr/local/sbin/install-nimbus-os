@@ -1,60 +1,44 @@
 #!/usr/bin/env bash
-# Interactive, beginner-friendly internal SSD/HDD installer for Nimbus OS.
-# Lists internal target disks, confirms explicitly before wiping, installs
-# Nimbus OS cleanly with GRUB (UEFI + Legacy BIOS), and reboots into Nimbus OS.
+# Interactive internal SSD/HDD installer for Nimbus OS A/B (Debian 13 + RAUC + GRUB).
+# Writes a Nimbus OS A/B raw disk image onto the selected internal drive and expands
+# the GPT backup header + /data partition cleanly.
 set -euo pipefail
 
 DRY_RUN=0
 LIST_ONLY=0
 TARGET_DISK=""
+IMAGE_PATH=""
 
 usage() {
     cat <<'EOF'
-Usage: sudo install-nimbus-os [--list-disks] [--dry-run] [--disk /dev/sdX] [--help]
+Usage: sudo install-nimbus-os [--list-disks] [--dry-run] [--disk /dev/sdX] [--image /path/to/Nimbus-OS.img] [--help]
 
-Interactive installer that copies Nimbus OS from the Live USB onto a laptop's
-internal SSD or HDD and sets up automatic boot into Nimbus fullscreen.
+Interactive installer that flashes a Nimbus OS Debian 13 A/B image (GPT: BIOS boot,
+shared UEFI/BIOS ESP, rootfs_a, rootfs_b, and persistent /data) onto an internal drive.
 
 Options:
   --list-disks      Print candidate internal disks and exit.
   --dry-run         Validate target selection and print steps without touching disks.
   --disk <device>   Pre-select a target disk (still prompts for confirmation unless --dry-run).
+  --image <path>    Path to Nimbus-OS-*-amd64.img (auto-detected if omitted).
   -h, --help        Show this help message.
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --list-disks)
-            LIST_ONLY=1
-            shift
-            ;;
-        --dry-run)
-            DRY_RUN=1
-            shift
-            ;;
-        --disk)
-            TARGET_DISK="${2:-}"
-            shift 2
-            ;;
-        -h|--help)
-            usage
-            exit 0
-            ;;
-        *)
-            echo "Unknown option: $1" >&2
-            usage >&2
-            exit 1
-            ;;
+        --list-disks) LIST_ONLY=1; shift ;;
+        --dry-run) DRY_RUN=1; shift ;;
+        --disk) TARGET_DISK="${2:-}"; shift 2 ;;
+        --image) IMAGE_PATH="${2:-}"; shift 2 ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
     esac
 done
 
-# Detect the disk backing the Live USB so we never offer to wipe it.
-live_source_disk() {
+current_root_disk() {
     local src=""
-    if mountpoint -q /run/live/medium 2>/dev/null; then
-        src="$(findmnt -no SOURCE /run/live/medium 2>/dev/null || true)"
-    fi
+    src="$(findmnt -no SOURCE / 2>/dev/null || true)"
     if [[ -n "$src" ]]; then
         local pkname
         pkname="$(lsblk -no PKNAME "$src" 2>/dev/null | head -n 1 || true)"
@@ -66,24 +50,22 @@ live_source_disk() {
     fi
 }
 
-# List candidate target disks (excluding loop, ram, zram, sr/cdrom, and the live USB disk).
 discover_disks() {
-    local live_disk
-    live_disk="$(live_source_disk)"
+    local boot_disk
+    boot_disk="$(current_root_disk)"
     lsblk -dn -p -o NAME,SIZE,TRAN,RM,MODEL,TYPE 2>/dev/null | while IFS= read -r line; do
         local dev type
         dev="$(awk '{print $1}' <<< "$line")"
         type="$(awk '{print $NF}' <<< "$line")"
         [[ "$type" == "disk" ]] || continue
         [[ "$dev" == /dev/loop* || "$dev" == /dev/ram* || "$dev" == /dev/zram* || "$dev" == /dev/sr* ]] && continue
-        if [[ -n "$live_disk" && "$dev" == "$live_disk" ]]; then
+        if [[ -n "$boot_disk" && "$dev" == "$boot_disk" ]]; then
             continue
         fi
         printf '%s\n' "$line"
     done
 }
 
-# Return partition device path for a disk (handles /dev/sda -> /dev/sda1 and /dev/nvme0n1 -> /dev/nvme0n1p1).
 part_path() {
     local disk="$1"
     local num="$2"
@@ -104,34 +86,19 @@ if [[ "$DRY_RUN" != "1" && "${EUID:-$(id -u)}" -ne 0 ]]; then
     exit 1
 fi
 
-clear || true
-cat <<'EOF'
-====================================================================
-                     Nimbus OS Disk Installer
-====================================================================
-
-This installer copies Nimbus OS to your laptop's internal drive so
-you can remove the USB stick and boot straight into Nimbus.
-
-WARNING: Installing to a drive will ERASE EVERYTHING on that drive.
-
-EOF
-
 mapfile -t DISKS < <(discover_disks)
 if (( ${#DISKS[@]} == 0 )); then
-    echo "No internal disks were found (other than the Live USB)." >&2
+    echo "No candidate internal disks were found (other than the current boot disk)." >&2
     exit 1
 fi
 
 if [[ -z "$TARGET_DISK" ]]; then
     echo "Available target drives:"
-    echo ""
     idx=1
     for entry in "${DISKS[@]}"; do
         printf '  [%d] %s\n' "$idx" "$entry"
         idx=$((idx + 1))
     done
-    echo ""
     read -r -p "Enter the number of the drive to install Nimbus OS onto (or 'q' to cancel): " choice
     if [[ "$choice" == "q" || "$choice" == "Q" || -z "$choice" ]]; then
         echo "Installation cancelled. Nothing was modified."
@@ -144,168 +111,47 @@ if [[ -z "$TARGET_DISK" ]]; then
     TARGET_DISK="$(awk '{print $1}' <<< "${DISKS[$((choice - 1))]}")"
 fi
 
-if [[ ! -b "$TARGET_DISK" && "$DRY_RUN" != "1" ]]; then
-    echo "Selected target is not a block device: ${TARGET_DISK}" >&2
+boot_disk="$(current_root_disk)"
+if [[ -n "$boot_disk" && "$TARGET_DISK" == "$boot_disk" ]]; then
+    echo "Refusing to overwrite the active boot disk (${TARGET_DISK})." >&2
     exit 1
 fi
-
-live_disk="$(live_source_disk)"
-if [[ -n "$live_disk" && "$TARGET_DISK" == "$live_disk" ]]; then
-    echo "Refusing to overwrite the active Live USB drive (${TARGET_DISK})." >&2
-    exit 1
-fi
-
-disk_info="$(lsblk -dn -o NAME,SIZE,MODEL,TRAN "$TARGET_DISK" 2>/dev/null || echo "$TARGET_DISK")"
-echo ""
-echo "Selected drive: ${TARGET_DISK} (${disk_info})"
-echo "ALL EXISTING DATA ON ${TARGET_DISK} WILL BE PERMANENTLY ERASED."
-echo ""
 
 if [[ "$DRY_RUN" == "1" ]]; then
-    echo "[dry-run] Would partition ${TARGET_DISK} (GPT: BIOS boot 2 MiB, EFI 512 MiB FAT32, root ext4)."
-    echo "[dry-run] Would copy Nimbus OS root filesystem to ${TARGET_DISK}."
-    echo "[dry-run] Would install GRUB (UEFI and/or BIOS), configure /etc/fstab, and enable nimbus-os-update.timer."
+    echo "[dry-run] Would write Nimbus OS A/B image (${IMAGE_PATH:-auto}) to ${TARGET_DISK}."
+    echo "[dry-run] Would relocate backup GPT header (sgdisk -e) and expand partition 5 (/data)."
     exit 0
 fi
 
-read -r -p "Type YES in capital letters to erase ${TARGET_DISK} and install Nimbus OS: " confirm
+[[ -b "$TARGET_DISK" ]] || { echo "Selected target is not a block device: ${TARGET_DISK}" >&2; exit 1; }
+[[ -n "$IMAGE_PATH" && -f "$IMAGE_PATH" ]] || { echo "Specify a valid A/B disk image with --image <path>." >&2; exit 1; }
+
+echo "Selected drive: ${TARGET_DISK}"
+echo "ALL EXISTING DATA ON ${TARGET_DISK} WILL BE PERMANENTLY ERASED."
+read -r -p "Type YES in capital letters to erase ${TARGET_DISK} and install Nimbus OS A/B: " confirm
 if [[ "$confirm" != "YES" ]]; then
     echo "Installation cancelled. Nothing was modified."
     exit 0
 fi
 
-TARGET_MNT="/mnt/nimbus-target"
-cleanup() {
-    set +e
-    for sub in sys proc dev/pts dev boot/efi ""; do
-        local mp="${TARGET_MNT}${sub:+/$sub}"
-        if mountpoint -q "$mp" 2>/dev/null; then
-            umount -lf "$mp" 2>/dev/null || true
-        fi
-    done
-}
-trap cleanup EXIT
-
-echo ""
-echo "[1/5] Partitioning ${TARGET_DISK} (GPT with BIOS boot + EFI + ext4 root)..."
-# Unmount any auto-mounted partitions on the target drive.
 while IFS= read -r part; do
     if [[ -n "$part" ]]; then
         umount -lf "$part" 2>/dev/null || true
     fi
 done < <(lsblk -ln -p -o NAME "$TARGET_DISK" | tail -n +2)
 
-wipefs -a "$TARGET_DISK"
-parted -s "$TARGET_DISK" mklabel gpt
-parted -s "$TARGET_DISK" mkpart biosboot 1MiB 3MiB
-parted -s "$TARGET_DISK" set 1 bios_grub on
-parted -s "$TARGET_DISK" mkpart ESP fat32 3MiB 515MiB
-parted -s "$TARGET_DISK" set 2 esp on
-parted -s "$TARGET_DISK" mkpart primary ext4 515MiB 100%
+echo "[1/3] Writing Nimbus OS A/B image to ${TARGET_DISK}..."
+dd if="$IMAGE_PATH" of="$TARGET_DISK" bs=4M conv=fsync status=progress
+
+echo "[2/3] Repairing backup GPT header and expanding /data partition..."
+sgdisk -e "$TARGET_DISK"
+parted -s "$TARGET_DISK" resizepart 5 100%
 partprobe "$TARGET_DISK" || true
 udevadm settle || sleep 2
 
-EFI_PART="$(part_path "$TARGET_DISK" 2)"
-ROOT_PART="$(part_path "$TARGET_DISK" 3)"
+DATA_PART="$(part_path "$TARGET_DISK" 5)"
+e2fsck -pf "$DATA_PART" >/dev/null 2>&1 || true
+resize2fs "$DATA_PART"
 
-mkfs.vfat -F 32 -n NIMBUS_EFI "$EFI_PART"
-mkfs.ext4 -F -L NIMBUS_OS "$ROOT_PART"
-
-mkdir -p "$TARGET_MNT"
-mount "$ROOT_PART" "$TARGET_MNT"
-mkdir -p "${TARGET_MNT}/boot/efi"
-mount "$EFI_PART" "${TARGET_MNT}/boot/efi"
-
-echo "[2/5] Copying Nimbus OS system files (this takes 2-5 minutes)..."
-if [[ -f /run/live/medium/live/filesystem.squashfs ]]; then
-    unsquashfs -f -d "$TARGET_MNT" /run/live/medium/live/filesystem.squashfs
-else
-    rsync -aHAX --numeric-ids \
-        --exclude='/dev/*' \
-        --exclude='/proc/*' \
-        --exclude='/sys/*' \
-        --exclude='/tmp/*' \
-        --exclude='/run/*' \
-        --exclude='/mnt/*' \
-        --exclude='/media/*' \
-        --exclude='/lost+found' \
-        / "$TARGET_MNT/"
-fi
-
-echo "[3/5] Configuring installed system, /etc/fstab, and hardware settings..."
-mkdir -p "${TARGET_MNT}"/{dev,proc,sys,tmp,run,mnt,media}
-chmod 1777 "${TARGET_MNT}/tmp"
-
-ROOT_UUID="$(blkid -s UUID -o value "$ROOT_PART")"
-EFI_UUID="$(blkid -s UUID -o value "$EFI_PART")"
-
-cat > "${TARGET_MNT}/etc/fstab" <<EOF
-# /etc/fstab: Nimbus OS installed filesystem table
-UUID=${ROOT_UUID}  /          ext4  errors=remount-ro  0  1
-UUID=${EFI_UUID}   /boot/efi  vfat  umask=0077         0  2
-EOF
-
-echo "nimbus-os" > "${TARGET_MNT}/etc/hostname"
-cat > "${TARGET_MNT}/etc/hosts" <<'EOF'
-127.0.0.1 localhost
-127.0.1.1 nimbus-os
-::1       localhost ip6-localhost ip6-loopback
-EOF
-
-# Remove live-only sudoers entry for the installer once installed to disk.
-rm -f "${TARGET_MNT}/etc/sudoers.d/nimbus-live-installer"
-
-# Configure fast boot with GRUB (keep loglevel=3 without quiet splash so errors stay visible).
-mkdir -p "${TARGET_MNT}/etc/default/grub.d"
-cat > "${TARGET_MNT}/etc/default/grub.d/50-nimbus-os.cfg" <<'EOF'
-GRUB_DEFAULT=0
-GRUB_TIMEOUT=1
-GRUB_TIMEOUT_STYLE=hidden
-GRUB_DISTRIBUTOR="Nimbus OS"
-GRUB_CMDLINE_LINUX_DEFAULT="loglevel=3 rd.systemd.show_status=auto"
-EOF
-
-echo "[4/5] Installing bootloader (GRUB)..."
-mount --bind /dev "${TARGET_MNT}/dev"
-mount --bind /dev/pts "${TARGET_MNT}/dev/pts"
-mount --bind /proc "${TARGET_MNT}/proc"
-mount --bind /sys "${TARGET_MNT}/sys"
-
-# Remove live-boot packages if present inside the target so initramfs boots cleanly from ext4.
-chroot "$TARGET_MNT" /bin/bash -c '
-    export DEBIAN_FRONTEND=noninteractive
-    apt-get purge -y live-boot live-boot-initramfs-tools live-config live-config-systemd 2>/dev/null || true
-    apt-get autoremove -y 2>/dev/null || true
-    update-initramfs -u -k all
-'
-
-# Install UEFI GRUB when running on UEFI (or when grub-efi-amd64-bin is available), and BIOS GRUB as well.
-if [[ -d /sys/firmware/efi ]]; then
-    chroot "$TARGET_MNT" grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=NimbusOS --recheck --removable
-else
-    chroot "$TARGET_MNT" grub-install --target=i386-pc --recheck "$TARGET_DISK"
-    # Also install removable UEFI fallback if grub-efi-amd64-bin is present.
-    if [[ -d "${TARGET_MNT}/usr/lib/grub/x86_64-efi" ]]; then
-        chroot "$TARGET_MNT" grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=NimbusOS --no-nvram --removable || true
-    fi
-fi
-
-chroot "$TARGET_MNT" update-grub
-chroot "$TARGET_MNT" systemctl enable NetworkManager bluetooth seatd zramswap nimbus-os-update.timer 2>/dev/null || true
-
-echo "[5/5] Finishing up..."
+echo "[3/3] Done! Remove installation media and reboot."
 sync
-
-cat <<'EOF'
-
-====================================================================
-                 Nimbus OS Installation Complete!
-====================================================================
-
-You can now remove the USB flash drive and restart the laptop.
-It will boot straight into Nimbus fullscreen.
-
-EOF
-
-read -r -p "Press Enter to reboot now (or Ctrl+C to stay in the shell)..." _
-systemctl reboot

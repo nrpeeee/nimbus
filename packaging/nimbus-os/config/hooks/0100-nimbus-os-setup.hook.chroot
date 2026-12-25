@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# live-build chroot hook: configures the Nimbus OS appliance image inside Debian 12 (bookworm).
+# Rootfs chroot setup hook for Nimbus OS Debian 13 (trixie) read-only A/B image.
 set -euo pipefail
 
 export DEBIAN_FRONTEND=noninteractive
@@ -8,6 +8,7 @@ echo "[nimbus-os hook] Creating dedicated 'nimbus' kiosk user..."
 if ! id -u nimbus >/dev/null 2>&1; then
     useradd -m -s /bin/bash -c "Nimbus Kiosk" nimbus
 fi
+
 # Set default password (nimbus/nimbus) for Ctrl+Alt+F2 recovery login and
 # allow passwordless autologin ONLY on tty1 via PAM so tty2+ still require a password.
 echo "nimbus:nimbus" | chpasswd
@@ -27,16 +28,9 @@ for grp in video audio render input netdev bluetooth plugdev seat _seatd; do
     fi
 done
 
-# Copy kiosk auto-launch .bash_profile into /home/nimbus.
 if [[ -f /etc/skel/.bash_profile ]]; then
     install -m 0644 -o nimbus -g nimbus /etc/skel/.bash_profile /home/nimbus/.bash_profile
 fi
-
-# Allow running the live-USB internal disk installer from TTY1/TTY2 without prompting for a password.
-cat > /etc/sudoers.d/nimbus-live-installer <<'EOF'
-nimbus ALL=(root) NOPASSWD: /usr/local/sbin/install-nimbus-os
-EOF
-chmod 0440 /etc/sudoers.d/nimbus-live-installer
 
 echo "[nimbus-os hook] Installing Nimbus Desktop .deb package..."
 shopt -s nullglob
@@ -45,10 +39,10 @@ if (( ${#debs[@]} == 0 )); then
     echo "ERROR: No Nimbus .deb package found in /tmp/nimbus-debs/" >&2
     exit 1
 fi
-if ! dpkg -i "${debs[0]}"; then
-    apt-get update
-    apt-get install -y -f --no-install-recommends
-fi
+# apt installs the local .deb with its dependencies, and fails the build if it cannot
+# satisfy them (dpkg -i followed by "apt-get -f" may instead remove the package).
+apt-get update
+apt-get install -y --no-install-recommends "${debs[0]}"
 rm -rf /tmp/nimbus-debs
 
 # Ensure /usr/bin/nimbus always points to /usr/bin/nimbus-desktop so `cage -s -- /usr/bin/nimbus` works.
@@ -56,28 +50,74 @@ if [[ -x /usr/bin/nimbus-desktop ]]; then
     ln -sfn /usr/bin/nimbus-desktop /usr/bin/nimbus
 fi
 
+echo "[nimbus-os hook] Creating stable /boot/vmlinuz and /boot/initrd.img symlinks..."
+vmlinuz_file="$(find /boot -maxdepth 1 -type f -name 'vmlinuz-*' | sort -V | tail -n 1)"
+initrd_file="$(find /boot -maxdepth 1 -type f -name 'initrd.img-*' | sort -V | tail -n 1)"
+if [[ -n "$vmlinuz_file" ]]; then
+    ln -sfn "$(basename "$vmlinuz_file")" /boot/vmlinuz
+fi
+if [[ -n "$initrd_file" ]]; then
+    ln -sfn "$(basename "$initrd_file")" /boot/initrd.img
+fi
+
 echo "[nimbus-os hook] Configuring dark Plymouth boot splash..."
 if command -v plymouth-set-default-theme >/dev/null 2>&1 && [[ -f /usr/share/plymouth/themes/nimbus-os/nimbus-os.plymouth ]]; then
     plymouth-set-default-theme -R nimbus-os || plymouth-set-default-theme nimbus-os
 fi
 
-echo "[nimbus-os hook] Configuring unattended Debian security upgrades..."
-cat > /etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
-APT::Periodic::Update-Package-Lists "1";
-APT::Periodic::Unattended-Upgrade "1";
-APT::Periodic::AutocleanInterval "7";
+echo "[nimbus-os hook] Configuring hostname and read-only A/B mountpoints..."
+echo "nimbus-os" > /etc/hostname
+cat > /etc/hosts <<'EOF'
+127.0.0.1 localhost
+127.0.1.1 nimbus-os
+::1       localhost ip6-localhost ip6-loopback
 EOF
 
-echo "[nimbus-os hook] Enabling system services and daily updater timer..."
+# Ensure mountpoint directories exist inside the read-only rootfs before /data bind mounts run.
+mkdir -p \
+    /data \
+    /boot/efi \
+    /home/nimbus \
+    /etc/NetworkManager/system-connections \
+    /var/lib/NetworkManager \
+    /var/lib/bluetooth \
+    /var/lib/systemd \
+    /var/lib/alsa \
+    /var/log \
+    /var/cache \
+    /var/tmp \
+    /tmp
+chmod 1777 /tmp /var/tmp
+chown nimbus:nimbus /home/nimbus
+
+# Keep an empty /etc/machine-id mountpoint so /data/etc/machine-id can be bind-mounted
+# persistently across A/B slot switches.
+rm -f /etc/machine-id
+: > /etc/machine-id
+chmod 0444 /etc/machine-id
+
+# Remove any apt periodic upgrade config; signed RAUC bundles are the sole update path.
+rm -f /etc/apt/apt.conf.d/20auto-upgrades
+
+echo "[nimbus-os hook] Enabling system services and A/B health/update units..."
+systemctl enable nimbus-data-init.service || true
+systemctl enable nimbus-boot-health.service || true
+systemctl enable rauc.service || true
+systemctl enable nimbus-rauc-update.timer || true
 systemctl enable NetworkManager.service || true
 systemctl enable bluetooth.service || true
 systemctl enable seatd.service || true
 systemctl enable zramswap.service || true
-systemctl enable nimbus-os-update.timer || true
 systemctl disable lightdm.service gdm.service gdm3.service sddm.service 2>/dev/null || true
+systemctl disable apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
 
 # Ensure scripts are executable.
-chmod 0755 /usr/local/bin/nimbus-kiosk-session /usr/local/sbin/install-nimbus-os /usr/local/sbin/nimbus-os-update /lib/live/config/9990-nimbus-autologin
+chmod 0755 \
+    /usr/local/bin/nimbus-kiosk-session \
+    /usr/local/sbin/install-nimbus-os \
+    /usr/local/sbin/nimbus-data-init \
+    /usr/local/sbin/nimbus-boot-health \
+    /usr/local/sbin/nimbus-rauc-update
 
 echo "[nimbus-os hook] Cleaning apt caches..."
 apt-get clean

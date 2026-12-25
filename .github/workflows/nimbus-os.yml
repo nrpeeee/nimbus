@@ -2,7 +2,7 @@ name: nimbus-os
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/nimbus-os-trixie-ab]
   pull_request:
 
 jobs:
@@ -20,13 +20,16 @@ jobs:
       - name: Lint Nimbus OS shell scripts with shellcheck
         run: |
           scripts=(
-            packaging/nimbus-os/build-iso.sh
+            packaging/nimbus-os/build-image.sh
+            packaging/nimbus-os/test-qemu.sh
+            packaging/nimbus-os/rauc/gen-dev-certs.sh
             packaging/nimbus-os/config/hooks/0100-nimbus-os-setup.hook.chroot
             packaging/nimbus-os/overlay/etc/skel/.bash_profile
-            packaging/nimbus-os/overlay/lib/live/config/9990-nimbus-autologin
             packaging/nimbus-os/overlay/usr/local/bin/nimbus-kiosk-session
             packaging/nimbus-os/overlay/usr/local/sbin/install-nimbus-os
-            packaging/nimbus-os/overlay/usr/local/sbin/nimbus-os-update
+            packaging/nimbus-os/overlay/usr/local/sbin/nimbus-data-init
+            packaging/nimbus-os/overlay/usr/local/sbin/nimbus-boot-health
+            packaging/nimbus-os/overlay/usr/local/sbin/nimbus-rauc-update
           )
           for script in "${scripts[@]}"; do
             echo "Checking ${script}"
@@ -34,25 +37,52 @@ jobs:
             shellcheck -s bash "$script"
           done
 
-      - name: Dry-run ISO builder and config validation
+      - name: Dry-run Debian 13 A/B builder, QEMU harness, and scripts
         run: |
-          bash packaging/nimbus-os/build-iso.sh --dry-run
-          bash packaging/nimbus-os/overlay/usr/local/sbin/nimbus-os-update --dry-run
+          bash packaging/nimbus-os/build-image.sh --dry-run
+          bash packaging/nimbus-os/build-image.sh --dry-run --slot-size-gib 6
+          bash packaging/nimbus-os/test-qemu.sh --dry-run --mode both
+          bash packaging/nimbus-os/overlay/usr/local/sbin/nimbus-boot-health --dry-run
+          bash packaging/nimbus-os/overlay/usr/local/sbin/nimbus-rauc-update --dry-run
           bash packaging/nimbus-os/overlay/usr/local/sbin/install-nimbus-os --help >/dev/null
 
-      - name: Validate systemd unit and timer files
+      - name: Validate RAUC, GRUB, systemd units, and release signing key
         run: |
           for unit in \
-            packaging/nimbus-os/overlay/etc/systemd/system/nimbus-os-update.service \
-            packaging/nimbus-os/overlay/etc/systemd/system/nimbus-os-update.timer; do
+            packaging/nimbus-os/overlay/etc/systemd/system/nimbus-data-init.service \
+            packaging/nimbus-os/overlay/etc/systemd/system/nimbus-boot-health.service \
+            packaging/nimbus-os/overlay/etc/systemd/system/nimbus-rauc-update.service \
+            packaging/nimbus-os/overlay/etc/systemd/system/nimbus-rauc-update.timer; do
             echo "Validating ${unit}"
             grep -q '^\[Unit\]' "$unit"
             grep -q '^Description=' "$unit"
           done
-          grep -q '^ExecStart=/usr/local/sbin/nimbus-os-update' packaging/nimbus-os/overlay/etc/systemd/system/nimbus-os-update.service
-          grep -q '^OnCalendar=' packaging/nimbus-os/overlay/etc/systemd/system/nimbus-os-update.timer
-          grep -q '^ExecStart=-/sbin/agetty --autologin nimbus' packaging/nimbus-os/overlay/etc/systemd/system/getty@tty1.service.d/zz-nimbus-autologin.conf
-          grep -q '^HandleLidSwitch=suspend' packaging/nimbus-os/overlay/etc/systemd/logind.conf.d/50-nimbus-os.conf
+
+          # Verify /data init ordering before dbus, journal flush, and NetworkManager.
+          grep -q 'Before=.*systemd-journal-flush\.service.*dbus\.service.*NetworkManager\.service' \
+            packaging/nimbus-os/overlay/etc/systemd/system/nimbus-data-init.service
+
+          # Verify RAUC + GRUB shared grubenv contract.
+          grep -qx 'bootloader=grub' packaging/nimbus-os/overlay/etc/rauc/system.conf
+          grep -qx 'grubenv=/boot/efi/grub/grubenv' packaging/nimbus-os/overlay/etc/rauc/system.conf
+          grep -q 'search --no-floppy --label --set=esp NIMBUS_EFI' packaging/nimbus-os/grub/grub.cfg
+          grep -q 'load_env -f "\$prefix/grubenv"' packaging/nimbus-os/grub/grub.cfg
+          grep -q 'save_env -f "\$prefix/grubenv"' packaging/nimbus-os/grub/grub.cfg
+          grep -q 'configfile "\$prefix/grub.cfg"' packaging/nimbus-os/grub/efi-stub-grub.cfg
+
+          # Verify kiosk autologin, power policy, and cache pinning under /data.
+          grep -q '^ExecStart=-/sbin/agetty --autologin nimbus' \
+            packaging/nimbus-os/overlay/etc/systemd/system/getty@tty1.service.d/zz-nimbus-autologin.conf
+          grep -q '^HandleLidSwitch=suspend' \
+            packaging/nimbus-os/overlay/etc/systemd/logind.conf.d/50-nimbus-os.conf
+          grep -q '^export XDG_CACHE_HOME="/data/home/nimbus/\.cache"' \
+            packaging/nimbus-os/overlay/usr/local/bin/nimbus-kiosk-session
+
+          # Verify obsolete apt/dpkg self-updater files are gone.
+          test ! -e packaging/nimbus-os/overlay/usr/local/sbin/nimbus-os-update
+          test ! -e packaging/nimbus-os/overlay/etc/systemd/system/nimbus-os-update.service
+          test ! -e packaging/nimbus-os/overlay/etc/systemd/system/nimbus-os-update.timer
+
           # Verify Nimbus OS release signing key matches apps/desktop/src-tauri/tauri.conf.json.
           expected_pub="$(jq -r '.plugins.updater.pubkey' apps/desktop/src-tauri/tauri.conf.json | base64 -d)"
           actual_pub="$(cat packaging/nimbus-os/overlay/etc/nimbus-os/release-signing.pub)"

@@ -63,12 +63,16 @@ pub fn run() {
         // SAFETY: as above. GTK reads this when it starts.
         unsafe { std::env::set_var("GDK_GL", mode) };
     }
-    tauri::Builder::default()
-        .register_asynchronous_uri_scheme_protocol(artwork::SCHEME, artwork::handle)
+    let mut builder = tauri::Builder::default().register_asynchronous_uri_scheme_protocol(artwork::SCHEME, artwork::handle);
+    // In Nimbus OS appliance mode (NIMBUS_KIOSK=1), updates are delivered exclusively via
+    // signed RAUC A/B OS bundles rather than the in-app Tauri updater.
+    if !kiosk::is_env_enabled() {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    builder
         // Remember size, position and maximized state between runs. Restoring
         // happens when the window is created; fit_to_work_area below still
         // shrinks it if the saved size no longer fits (e.g. a smaller monitor).
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(
             tauri_plugin_window_state::Builder::default()

@@ -1,0 +1,12 @@
+[Unit]
+Description=Nimbus OS signed RAUC A/B image updater
+Documentation=https://github.com/nrpeeee/nimbus/blob/main/docs/NIMBUS-OS.md
+After=network-online.target rauc.service nimbus-boot-health.service
+Wants=network-online.target rauc.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nimbus-rauc-update
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=20min

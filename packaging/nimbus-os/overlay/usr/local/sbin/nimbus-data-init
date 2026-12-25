@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Early-boot persistent /data initializer and bind-mounter for Nimbus OS A/B.
+# Runs after /data is mounted and before local-fs.target, systemd-journal-flush,
+# dbus, NetworkManager, bluetooth, seatd, rauc, and getty@tty1.
+set -euo pipefail
+
+DATA_ROOT="/data"
+
+if ! mountpoint -q "$DATA_ROOT"; then
+    echo "ERROR: ${DATA_ROOT} is not mounted; cannot initialize persistent state." >&2
+    exit 1
+fi
+
+# Create persistent directory hierarchy under /data.
+mkdir -p \
+    "${DATA_ROOT}/home/nimbus/.cache/mesa_shader_cache" \
+    "${DATA_ROOT}/home/nimbus/.config" \
+    "${DATA_ROOT}/home/nimbus/.local/share/dev.nimbus.media" \
+    "${DATA_ROOT}/home/nimbus/.local/share/nimbus" \
+    "${DATA_ROOT}/home/nimbus/.local/state" \
+    "${DATA_ROOT}/etc/NetworkManager/system-connections" \
+    "${DATA_ROOT}/var/lib/NetworkManager" \
+    "${DATA_ROOT}/var/lib/bluetooth" \
+    "${DATA_ROOT}/var/lib/systemd" \
+    "${DATA_ROOT}/var/lib/alsa" \
+    "${DATA_ROOT}/var/log/journal" \
+    "${DATA_ROOT}/rauc"
+
+chmod 0700 "${DATA_ROOT}/etc/NetworkManager/system-connections" "${DATA_ROOT}/var/lib/bluetooth"
+chmod 0755 "${DATA_ROOT}/rauc"
+
+# Seed /data/home/nimbus/.bash_profile on first boot if absent.
+if [[ -f /etc/skel/.bash_profile && ! -f "${DATA_ROOT}/home/nimbus/.bash_profile" ]]; then
+    install -m 0644 /etc/skel/.bash_profile "${DATA_ROOT}/home/nimbus/.bash_profile"
+fi
+
+# Ensure nimbus user owns its persistent home directory.
+if id -u nimbus >/dev/null 2>&1; then
+    chown -R nimbus:nimbus "${DATA_ROOT}/home/nimbus"
+fi
+
+# Generate a persistent machine-id under /data on first boot so systemd-journald,
+# NetworkManager, and Bluetooth keep a stable identity across A/B slot switches.
+if [[ ! -s "${DATA_ROOT}/etc/machine-id" ]]; then
+    if [[ -r /proc/sys/kernel/random/uuid ]]; then
+        tr -d '-' < /proc/sys/kernel/random/uuid > "${DATA_ROOT}/etc/machine-id"
+    else
+        systemd-machine-id-setup --root="$DATA_ROOT" 2>/dev/null || true
+    fi
+    chmod 0444 "${DATA_ROOT}/etc/machine-id"
+fi
+
+bind_mount() {
+    local src="$1"
+    local dst="$2"
+    if [[ ! -e "$dst" ]]; then
+        return 0
+    fi
+    if ! mountpoint -q "$dst"; then
+        mount --bind "$src" "$dst"
+    fi
+}
+
+bind_mount "${DATA_ROOT}/home/nimbus" "/home/nimbus"
+bind_mount "${DATA_ROOT}/etc/NetworkManager/system-connections" "/etc/NetworkManager/system-connections"
+bind_mount "${DATA_ROOT}/etc/machine-id" "/etc/machine-id"
+bind_mount "${DATA_ROOT}/var/lib/NetworkManager" "/var/lib/NetworkManager"
+bind_mount "${DATA_ROOT}/var/lib/bluetooth" "/var/lib/bluetooth"
+bind_mount "${DATA_ROOT}/var/lib/systemd" "/var/lib/systemd"
+bind_mount "${DATA_ROOT}/var/lib/alsa" "/var/lib/alsa"
+bind_mount "${DATA_ROOT}/var/log" "/var/log"

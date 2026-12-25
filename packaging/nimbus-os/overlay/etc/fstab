@@ -1,0 +1,7 @@
+# /etc/fstab: Nimbus OS slot-independent A/B filesystem table.
+# The active root slot (rootfs_a or rootfs_b) is mounted read-only via kernel cmdline.
+PARTLABEL=NIMBUS_EFI   /boot/efi   vfat   umask=0077,utf8,x-systemd.device-timeout=15s  0  2
+PARTLABEL=NIMBUS_DATA  /data       ext4   rw,noatime,x-systemd.growfs,x-systemd.device-timeout=15s  0  2
+tmpfs                  /tmp        tmpfs  mode=1777,nosuid,nodev                        0  0
+tmpfs                  /var/tmp    tmpfs  mode=1777,nosuid,nodev                        0  0
+tmpfs                  /var/cache  tmpfs  mode=0755,nosuid,nodev                        0  0

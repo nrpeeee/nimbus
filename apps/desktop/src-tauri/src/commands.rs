@@ -114,10 +114,13 @@ fn detect_install() -> InstallInfo {
 }
 
 /// The AppImage runtime sets `APPIMAGE`; Flatpak sets `FLATPAK_ID` and puts a marker file in the sandbox.
-/// Tauri's updater can only replace an AppImage. Everything else is updated by its package manager.
+/// Tauri's updater can only replace an AppImage. In Nimbus OS kiosk mode (`NIMBUS_KIOSK=1`), updates
+/// come solely from signed RAUC A/B system images, never in-app self-updates.
 #[cfg(target_os = "linux")]
 fn detect_install() -> InstallInfo {
-    if std::env::var_os("APPIMAGE").is_some() {
+    if crate::kiosk::is_env_enabled() {
+        InstallInfo { kind: "package", can_self_update: false }
+    } else if std::env::var_os("APPIMAGE").is_some() {
         InstallInfo { kind: "appimage", can_self_update: true }
     } else if std::env::var_os("FLATPAK_ID").is_some() || std::path::Path::new("/.flatpak-info").exists() {
         InstallInfo { kind: "flatpak", can_self_update: false }
