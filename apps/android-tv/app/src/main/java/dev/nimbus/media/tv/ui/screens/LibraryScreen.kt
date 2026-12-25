@@ -26,9 +26,11 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import dev.nimbus.media.tv.core.CollectionView
 import dev.nimbus.media.tv.core.Core
 import dev.nimbus.media.tv.core.CoreEvent
 import dev.nimbus.media.tv.core.MediaSummary
+import dev.nimbus.media.tv.core.RatingView
 import dev.nimbus.media.tv.ui.LocalNav
 import dev.nimbus.media.tv.ui.components.ButtonRow
 import dev.nimbus.media.tv.ui.components.LoadingBox
@@ -46,6 +48,8 @@ fun LibraryScreen(core: Core) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val lib = rememberLoad(core, "library", setOf(CoreEvent.LibraryChanged)) { core.library() }
+    val cols = rememberLoad(core, "collections", setOf(CoreEvent.LibraryChanged)) { core.collectionsList() }
+    val ratings = rememberLoad(core, "ratings", setOf(CoreEvent.LibraryChanged)) { core.ratingsList() }
     var tab by rememberSaveable { mutableStateOf("continue") }
     var text by rememberSaveable { mutableStateOf("") }
     var kind by rememberSaveable { mutableStateOf("all") }
@@ -74,10 +78,14 @@ fun LibraryScreen(core: Core) {
                 kind = "all"
                 status = "all"
             }
+            val collectionList: List<CollectionView> = (cols.state as? Load.Ok<List<CollectionView>>)?.value.orEmpty()
+            val ratingList: List<RatingView> = (ratings.state as? Load.Ok<List<RatingView>>)?.value.orEmpty()
             val tabs = listOf(
                 "continue" to "Continue (${v.continueWatching.size})",
                 "favorites" to "Saved (${v.favorites.size})",
                 "history" to "History (${v.history.size})",
+                "collections" to "Collections (${collectionList.size})",
+                "ratings" to "Ratings (${ratingList.size})",
             )
 
             LazyColumn(
@@ -132,7 +140,39 @@ fun LibraryScreen(core: Core) {
                 }
                 item("content") {
                     when {
-                        v.favorites.isEmpty() && v.continueWatching.isEmpty() && v.history.isEmpty() ->
+                        tab == "collections" -> {
+                            val filteredCols = collectionList.mapNotNull { col ->
+                                val matched = col.items.filter { matches(it) }
+                                if (matched.isEmpty() && filtered) null else col.copy(items = matched)
+                            }
+                            if (filteredCols.isEmpty()) {
+                                MessageBox("No collections yet", if (filtered) "Nothing matches these filters." else "Collections you create sync across your devices.")
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                                    filteredCols.forEach { col ->
+                                        if (col.items.isNotEmpty()) {
+                                            MediaRow("${col.name} (${col.items.size})", col.items, { nav.open(detailsOf(it)) })
+                                        } else {
+                                            Text("${col.name} (empty)", Modifier.padding(horizontal = 48.dp), color = c.muted, style = MaterialTheme.typography.titleMedium)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        tab == "ratings" -> {
+                            val filteredRatings = ratingList.filter { matches(it.media) }
+                            if (filteredRatings.isEmpty()) {
+                                MessageBox("No ratings yet", if (filtered) "Nothing matches these filters." else "Titles you rate show up here.")
+                            } else {
+                                val grouped = filteredRatings.groupBy { it.stars }.toSortedMap(compareByDescending { it })
+                                Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                                    grouped.forEach { (stars, entries) ->
+                                        MediaRow("★".repeat(stars) + " (${entries.size})", entries.map { it.media }, { nav.open(detailsOf(it)) })
+                                    }
+                                }
+                            }
+                        }
+                        v.favorites.isEmpty() && v.continueWatching.isEmpty() && v.history.isEmpty() && collectionList.isEmpty() && ratingList.isEmpty() ->
                             MessageBox("Your library is empty", "Titles you add and anything you watch show up here.")
                         tab == "continue" && cont.isEmpty() ->
                             MessageBox("Nothing here", if (filtered) "Nothing matches these filters." else "Start something and it will appear here.")

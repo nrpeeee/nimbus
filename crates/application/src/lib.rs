@@ -8,6 +8,7 @@ mod addon_backup;
 mod artwork;
 mod cache;
 mod catalog;
+mod collections;
 pub mod commands;
 mod compat;
 pub mod diagnostics;
@@ -28,11 +29,13 @@ mod subtitles;
 mod sync;
 mod torrent;
 mod updates;
+mod vault;
 pub mod video;
 pub mod views;
 
 pub use addon_backup::{BackupEntry, parse as parse_addons_backup};
 pub use artwork::Artwork;
+pub use collections::{CollectionView, RatingView};
 pub use compat::CompatEntry;
 pub use error::{AppError, AppResult, ErrorCode};
 pub use profiles::{ProfileView, ProfilesView};
@@ -40,6 +43,7 @@ pub use settings::{NetworkSettings, Settings, Theme, TorrentProfile};
 pub use sync::{LoginView, MemorySecrets, SecretStore, SyncPhase, SyncPlatform, SyncStatusView};
 pub use torrent::{SwarmStats, TorrentBackend, TorrentFactory, TorrentRequest, TorrentStream};
 pub use updates::{UpdateInfo, is_newer};
+pub use vault::VaultStatusView;
 pub use video::{Choice, VideoChoices};
 pub use views::*;
 
@@ -168,6 +172,7 @@ pub struct AppCore {
     pub(crate) sync_wake: tokio::sync::Notify,
     pub(crate) sync_token_lock: tokio::sync::Mutex<()>,
     pub(crate) sync_cycle_lock: tokio::sync::Mutex<()>,
+    pub(crate) vault: Mutex<vault::VaultRuntime>,
     /// Discord Rich Presence (Settings → Playback); does nothing until the shell installs a client.
     pub(crate) presence: presence::Presence,
 }
@@ -248,6 +253,7 @@ impl AppCore {
             sync_wake: tokio::sync::Notify::new(),
             sync_token_lock: tokio::sync::Mutex::new(()),
             sync_cycle_lock: tokio::sync::Mutex::new(()),
+            vault: Mutex::new(Default::default()),
             presence: presence::Presence::default(),
         });
         core.reload_providers()?;

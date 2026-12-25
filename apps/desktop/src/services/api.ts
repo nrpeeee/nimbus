@@ -155,9 +155,23 @@ export const api = {
   /** `startMs` replaces the saved resume point (switching source mid-title). */
   play: (streamId: string, fromStart: boolean, startMs?: number) => call<T.PlayerView>('play', { streamId, fromStart, startMs: startMs ?? null }),
   /** Plays a pasted stream address or magnet link that no add-on supplied. */
-  userListsGet: () => call<unknown | null>('user_lists_get'),
-  userListsSet: (lists: unknown) => call<void>('user_lists_set', { lists }),
   playDirect: (source: string) => call<T.PlayerView>('play_direct', { source }),
+  /** First-class per-profile collections and 1..=5 star ratings (synced). */
+  collectionsList: () => call<T.CollectionView[]>('collections_list'),
+  collectionCreate: (name: string) => call<T.CollectionView>('collection_create', { name }),
+  collectionDelete: (id: string) => call<boolean>('collection_delete', { id }),
+  collectionToggleItem: (collectionId: string, mediaType: T.MediaType, id: string, summary?: T.MediaSummary | null) =>
+    call<boolean>('collection_toggle_item', { collectionId, mediaType, id, summary: summary ?? null }),
+  ratingsList: () => call<T.RatingView[]>('ratings_list'),
+  ratingSet: (mediaType: T.MediaType, id: string, stars: number | null, summary?: T.MediaSummary | null) =>
+    call<void>('rating_set', { mediaType, id, stars, summary: summary ?? null }),
+  /** Zero-knowledge client-encrypted extension vault. */
+  vaultStatus: () => call<T.VaultStatusView>('vault_status'),
+  vaultGeneratePairingKey: () => call<string>('vault_generate_pairing_key'),
+  vaultEnable: (passphrase: string) => call<T.VaultStatusView>('vault_enable', { passphrase }),
+  vaultUnlock: (passphrase: string) => call<T.VaultStatusView>('vault_unlock', { passphrase }),
+  vaultDisable: () => call<T.VaultStatusView>('vault_disable'),
+  vaultSyncNow: () => call<T.VaultStatusView>('vault_sync_now'),
   /** `null` plays the episode after the current one. */
   playEpisode: (videoId: string | null) => call<T.EpisodeStart>('player_play_episode', { videoId }),
   prefetchNextEpisode: () => call<void>('player_prefetch_next'),

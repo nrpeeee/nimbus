@@ -277,6 +277,39 @@ class Core(dataDir: String, player: NativePlayer, secrets: NativeSecrets, device
     suspend fun syncRevokeDevice(id: String) { raw("sync_revoke_device", buildJsonObject { put("id", id) }) }
     suspend fun syncDeleteCloudData(): SyncStatus = call("sync_delete_cloud_data")
 
+    // ── collections & ratings (synced per profile) ──
+    suspend fun collectionsList(): List<CollectionView> = call("collections_list")
+    suspend fun collectionCreate(name: String): CollectionView =
+        call("collection_create", buildJsonObject { put("name", name) })
+    suspend fun collectionDelete(id: String): Boolean =
+        call("collection_delete", buildJsonObject { put("id", id) })
+    suspend fun collectionToggleItem(collectionId: String, mediaType: String, id: String, summary: MediaSummary? = null): Boolean =
+        call("collection_toggle_item", buildJsonObject {
+            put("collectionId", collectionId)
+            put("mediaType", mediaType)
+            put("id", id)
+            put("summary", summary?.let { CoreJson.encodeToJsonElement(it) } ?: JsonNull)
+        })
+    suspend fun ratingsList(): List<RatingView> = call("ratings_list")
+    suspend fun ratingSet(mediaType: String, id: String, stars: Int?, summary: MediaSummary? = null) {
+        raw("rating_set", buildJsonObject {
+            put("mediaType", mediaType)
+            put("id", id)
+            put("stars", stars?.let { JsonPrimitive(it) } ?: JsonNull)
+            put("summary", summary?.let { CoreJson.encodeToJsonElement(it) } ?: JsonNull)
+        })
+    }
+
+    // ── encrypted extension vault ──
+    suspend fun vaultStatus(): VaultStatusView = call("vault_status")
+    suspend fun vaultGeneratePairingKey(): String = call("vault_generate_pairing_key")
+    suspend fun vaultEnable(passphrase: String): VaultStatusView =
+        call("vault_enable", buildJsonObject { put("passphrase", passphrase) })
+    suspend fun vaultUnlock(passphrase: String): VaultStatusView =
+        call("vault_unlock", buildJsonObject { put("passphrase", passphrase) })
+    suspend fun vaultDisable(): VaultStatusView = call("vault_disable")
+    suspend fun vaultSyncNow(): VaultStatusView = call("vault_sync_now")
+
     private fun decodeError(json: String): AppException = try {
         val o = CoreJson.parseToJsonElement(json).jsonObject
         AppException(

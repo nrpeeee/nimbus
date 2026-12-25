@@ -249,13 +249,17 @@ fun PhoneSearch(core: Core) {
 fun PhoneLibrary(core: Core) {
     val nav = LocalNav.current
     val d = rememberLoad(core, "library", setOf(CoreEvent.LibraryChanged)) { core.library() }
+    val cols = rememberLoad(core, "collections", setOf(CoreEvent.LibraryChanged)) { core.collectionsList() }
+    val ratings = rememberLoad(core, "ratings", setOf(CoreEvent.LibraryChanged)) { core.ratingsList() }
+    val collectionList = (cols.state as? Load.Ok)?.value.orEmpty()
+    val ratingList = (ratings.state as? Load.Ok)?.value.orEmpty()
     when (val s = d.state) {
         Load.Loading -> LoadingBox(Modifier.fillMaxSize())
         is Load.Err -> MessageBox("Couldn't load your library", s.message) { PButton("Try again", d.reload, primary = true) }
         is Load.Ok -> {
             val v = s.value
-            if (v.favorites.isEmpty() && v.continueWatching.isEmpty() && v.history.isEmpty()) {
-                MessageBox("Your library is empty", "Favorites and anything you watch show up here.")
+            if (v.favorites.isEmpty() && v.continueWatching.isEmpty() && v.history.isEmpty() && collectionList.isEmpty() && ratingList.isEmpty()) {
+                MessageBox("Your library is empty", "Favorites, collections, ratings and anything you watch show up here.")
             } else {
                 LazyColumn(contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
                     item { PTitle("Library") }
@@ -266,6 +270,12 @@ fun PhoneLibrary(core: Core) {
                         }
                     }
                     item { PRow("History", v.history.map { it.summary }, { nav.openItem(it) }) }
+                    collectionList.filter { it.items.isNotEmpty() }.forEach { col ->
+                        item("col-${col.id}") { PRow(col.name, col.items, { nav.openItem(it) }) }
+                    }
+                    if (ratingList.isNotEmpty()) {
+                        item("ratings") { PRow("Rated", ratingList.map { it.media }, { nav.openItem(it) }) }
+                    }
                 }
             }
         }

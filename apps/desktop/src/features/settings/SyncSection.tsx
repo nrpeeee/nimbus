@@ -2,11 +2,11 @@
 // see this account's devices, sign out or delete the cloud copy.
 import { useEffect, useState } from 'react'
 import { api, inTauri, isAppError } from '../../services/api'
-import type { LoginView, SyncDevice, SyncStatus } from '../../services/types'
+import type { LoginView, SyncDevice, SyncStatus, VaultStatusView } from '../../services/types'
 import { useAppEvents, useAsync, useToast } from '../../app/state'
-import { AlertTriangle, Check, ExternalLink, RefreshCw, Trash2 } from 'lucide-react'
+import { AlertTriangle, Check, Copy, ExternalLink, KeyRound, Lock, RefreshCw, ShieldCheck, Trash2, Unlock } from 'lucide-react'
 import { ErrorNotice, Spinner } from '../../components/ui'
-import { TextField } from '../../components/controls'
+import { Switch, TextField } from '../../components/controls'
 import { BTN_GHOST_SM, BTN_GLASS_SM, BTN_PRIMARY_SM } from '../../components/glass'
 import { BTN_DANGER_GLASS_SM, BTN_DANGER_SM, Group, Row, TAG_ACCENT } from './rows'
 import { fmtClock, fmtDate } from '../../services/format'
@@ -134,6 +134,189 @@ function Devices({ signedIn }: { signedIn: boolean }) {
   )
 }
 
+function ExtensionVaultSection() {
+  const toast = useToast()
+  const vs = useAsync(() => api.vaultStatus(), [])
+  useAppEvents((e) => e.kind === 'syncChanged' && vs.reload())
+  const [passphrase, setPassphrase] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [showSetup, setShowSetup] = useState(false)
+
+  const v: VaultStatusView | null = vs.data
+  if (!v) return null
+
+  const runVault = async (f: () => Promise<VaultStatusView>, okText?: string) => {
+    setBusy(true)
+    try {
+      const next = await f()
+      vs.setData(next)
+      setPassphrase('')
+      setShowSetup(false)
+      if (okText) toast('ok', okText)
+    } catch (e) {
+      toast('error', isAppError(e) ? e.message : 'Vault action failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const generateKey = async () => {
+    try {
+      const key = await api.vaultGeneratePairingKey()
+      setPassphrase(key)
+      setShowSetup(true)
+      toast('ok', 'Generated a 6-word pairing key. Copy and save it before enabling.')
+    } catch (e) {
+      toast('error', isAppError(e) ? e.message : 'Could not generate pairing key')
+    }
+  }
+
+  const copyKey = async () => {
+    if (!passphrase.trim()) return
+    try {
+      await navigator.clipboard.writeText(passphrase.trim())
+      toast('ok', 'Pairing key copied')
+    } catch {
+      toast('error', 'Could not copy to clipboard')
+    }
+  }
+
+  const approveLocalHost = async (host: string) => {
+    setBusy(true)
+    try {
+      await api.approveHost(host)
+      const next = await api.vaultSyncNow()
+      vs.setData(next)
+      toast('ok', `Approved ${host}`)
+    } catch (e) {
+      toast('error', isAppError(e) ? e.message : `Could not approve ${host}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <Row
+        top
+        label="Encrypted extension sync"
+        help="Client-side AES-256-GCM encrypted vault (PBKDF2 210,000 SHA-256 rounds). Your sync server only stores opaque ciphertext; your key stays in the OS credential store."
+      >
+        <div className="w-full space-y-3 sm:w-96">
+          <div className="flex items-center justify-between gap-3">
+            <span className="flex items-center gap-2 text-xs text-mist">
+              {v.enabled && v.unlocked ? (
+                <>
+                  <Lock className="h-3.5 w-3.5 text-ok" aria-hidden="true" /> Enabled &amp; unlocked
+                </>
+              ) : v.hasRemote && !v.unlocked ? (
+                <>
+                  <KeyRound className="h-3.5 w-3.5 text-warn" aria-hidden="true" /> Vault found — unlock to restore
+                </>
+              ) : (
+                'Off on this device'
+              )}
+            </span>
+            <Switch
+              checked={v.enabled && v.unlocked}
+              disabled={busy}
+              label="Encrypted extension sync"
+              onChange={(checked) => {
+                if (!checked) {
+                  void runVault(() => api.vaultDisable(), 'Encrypted extension sync turned off')
+                } else {
+                  setShowSetup(true)
+                }
+              }}
+            />
+          </div>
+
+          {v.enabled && v.unlocked && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className={BTN_GLASS_SM}
+                disabled={busy}
+                onClick={() => runVault(() => api.vaultSyncNow(), 'Extension vault encrypted and queued')}
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Update vault
+              </button>
+              <button
+                type="button"
+                className={BTN_GHOST_SM}
+                disabled={busy}
+                onClick={() => runVault(() => api.vaultDisable(), 'Vault key cleared from this device')}
+              >
+                Lock &amp; disable
+              </button>
+            </div>
+          )}
+
+          {(showSetup || (v.hasRemote && !v.unlocked)) && (
+            <form
+              className="space-y-2 rounded-lg border border-white/[0.08] bg-white/[0.03] p-3"
+              onSubmit={(e) => {
+                e.preventDefault()
+                if (!passphrase.trim()) return
+                const action = v.hasRemote && !v.unlocked ? () => api.vaultUnlock(passphrase) : () => api.vaultEnable(passphrase)
+                void runVault(action, v.hasRemote ? 'Vault unlocked and extensions restored' : 'Encrypted extension vault enabled')
+              }}
+            >
+              <TextField
+                value={passphrase}
+                onChange={(e) => setPassphrase(e.target.value)}
+                placeholder={v.hasRemote && !v.unlocked ? 'Enter passphrase or 6-word pairing key' : 'Vault passphrase or pairing key'}
+                aria-label="Vault passphrase or pairing key"
+                spellCheck={false}
+                className="w-full font-mono text-xs"
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="submit" className={BTN_PRIMARY_SM} disabled={busy || !passphrase.trim()}>
+                  {v.hasRemote && !v.unlocked ? <Unlock className="h-3.5 w-3.5" aria-hidden="true" /> : <Lock className="h-3.5 w-3.5" aria-hidden="true" />}
+                  {v.hasRemote && !v.unlocked ? 'Unlock vault' : 'Enable vault'}
+                </button>
+                {!(v.hasRemote && !v.unlocked) && (
+                  <button type="button" className={BTN_GLASS_SM} disabled={busy} onClick={generateKey}>
+                    <KeyRound className="h-3.5 w-3.5" aria-hidden="true" /> Generate 6-word key
+                  </button>
+                )}
+                {passphrase.trim() && (
+                  <button type="button" className={BTN_GHOST_SM} onClick={copyKey}>
+                    <Copy className="h-3.5 w-3.5" aria-hidden="true" /> Copy
+                  </button>
+                )}
+                {showSetup && (
+                  <button type="button" className={BTN_GHOST_SM} onClick={() => setShowSetup(false)}>
+                    Cancel
+                  </button>
+                )}
+              </div>
+            </form>
+          )}
+
+          {v.pendingLocalHosts.length > 0 && (
+            <div className="space-y-2 rounded-lg border border-warn/30 bg-warn/10 p-3 text-xs text-mist">
+              <p className="font-medium text-warn">Local network extensions need approval on this device</p>
+              <ul className="space-y-1.5">
+                {v.pendingLocalHosts.map((host) => (
+                  <li key={host} className="flex items-center justify-between gap-2">
+                    <span className="truncate font-mono text-pearl">{host}</span>
+                    <button type="button" className={BTN_GLASS_SM} disabled={busy} onClick={() => approveLocalHost(host)}>
+                      <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" /> Allow
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {v.lastError && <ErrorLine text={v.lastError} />}
+        </div>
+      </Row>
+    </>
+  )
+}
+
 export function SyncSection() {
   const toast = useToast()
   const st = useAsync(() => api.syncStatus(), [])
@@ -235,6 +418,7 @@ export function SyncSection() {
             <button type="button" className={BTN_GHOST_SM} disabled={busy} onClick={() => run(() => api.syncSignOut(), 'Signed out of sync')}>Sign out</button>
           </Row>
           <Devices signedIn={s.signedIn} />
+          <ExtensionVaultSection />
           <Row label="Delete cloud data" help="Removes everything stored on the sync server for this account and signs every device out. Each device keeps its own library.">
             {armDelete ? (
               <>

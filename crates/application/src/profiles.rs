@@ -25,8 +25,6 @@ use std::time::{Duration, Instant};
 
 pub const DEFAULT_ID: &str = "default";
 const KEY: &str = "profiles";
-const USER_LISTS_KEY: &str = "ui.lists";
-const MAX_USER_LISTS_BYTES: usize = 2 * 1024 * 1024;
 const DIR: &str = "profiles";
 pub const MAX_PROFILES: usize = 8;
 const PALETTE: &[&str] = &["#F59E0B", "#FB7185", "#34D399", "#60A5FA", "#FDBA74", "#2DD4BF", "#F472B6", "#A3E635"];
@@ -546,22 +544,6 @@ impl AppCore {
         }
     }
 
-    /// The profile's own star ratings, collections and skipped titles, as the page keeps them. They live in the
-    /// profile's own database, so a profile with a PIN keeps them behind it, and they don't sync.
-    pub async fn user_lists_get(&self) -> AppResult<Option<serde_json::Value>> {
-        self.pdb(|s| s.get_pref::<serde_json::Value>(USER_LISTS_KEY)).await
-    }
-
-    pub async fn user_lists_set(&self, lists: serde_json::Value) -> AppResult<()> {
-        if !lists.is_object() {
-            return Err(AppError::invalid("lists must be an object"));
-        }
-        if lists.to_string().len() > MAX_USER_LISTS_BYTES {
-            return Err(AppError::invalid("those lists are too large to save"));
-        }
-        self.pdb(move |s| s.set_pref(USER_LISTS_KEY, &lists, false)).await
-    }
-
     /// Switch to a profile (asking for its PIN if it has one). Whatever is playing is stopped and its progress saved first.
     pub async fn select_profile(&self, id: &str, pin: Option<String>) -> AppResult<ProfilesView> {
         let blob = self.blob().await?;
@@ -854,21 +836,27 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn ratings_and_collections_belong_to_the_profile_and_stay_off_the_sync_queue() {
+    async fn ratings_and_collections_belong_to_the_profile_and_queue_for_sync() {
         let core = core().await;
-        assert!(core.user_lists_get().await.unwrap().is_none());
+        assert!(core.collections_list().await.unwrap().is_empty());
+        assert!(core.ratings_list().await.unwrap().is_empty());
         let outbox_before = core.status().await.unwrap().outbox_pending;
-        let mine = serde_json::json!({"ratings": {"movie/tt1": {"stars": 4}}, "collections": [], "skipped": {}});
-        core.user_lists_set(mine.clone()).await.unwrap();
-        assert_eq!(core.user_lists_get().await.unwrap(), Some(mine));
-        assert_eq!(core.status().await.unwrap().outbox_pending, outbox_before, "not synced");
+
+        let col = core.collection_create("Favorites Plus").await.unwrap();
+        let m = summary("tt1");
+        assert!(core.collection_toggle_item(&col.id, MediaType::Movie, &m.id, Some(m.clone())).await.unwrap());
+        core.rating_set(MediaType::Movie, &m.id, Some(4), Some(m.clone())).await.unwrap();
+
+        assert_eq!(core.collections_list().await.unwrap()[0].items.len(), 1);
+        assert_eq!(core.ratings_list().await.unwrap()[0].stars, 4);
+        assert!(core.status().await.unwrap().outbox_pending > outbox_before, "queued for sync");
 
         let kid = core.create_profile("Kid", None, None).await.unwrap();
         core.select_profile(&kid.id, None).await.unwrap();
-        assert!(core.user_lists_get().await.unwrap().is_none(), "another profile doesn't see them");
-        assert!(core.user_lists_set(serde_json::json!([1])).await.is_err(), "must be an object");
-        let big = serde_json::json!({"x": "a".repeat(MAX_USER_LISTS_BYTES)});
-        assert!(core.user_lists_set(big).await.is_err(), "size is capped");
+        assert!(core.collections_list().await.unwrap().is_empty(), "another profile doesn't see them");
+        assert!(core.ratings_list().await.unwrap().is_empty(), "another profile doesn't see ratings");
+        assert!(core.collection_create("   ").await.is_err(), "name must not be empty");
+        assert!(core.rating_set(MediaType::Movie, &m.id.clone(), Some(6), Some(m)).await.is_err(), "stars must be 1..=5");
     }
 
     #[tokio::test]

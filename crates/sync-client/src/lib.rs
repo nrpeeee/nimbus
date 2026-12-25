@@ -543,9 +543,30 @@ impl SyncClient {
     /// Changes after `cursor`. With `profiles`, every profile's records and the profile list (only ask a server that
     /// lists `FEATURE_PROFILES`); without, the main profile's records only.
     pub async fn changes(&self, info: &ServerInfo, token: &str, device: Uuid, cursor: &str, profiles: bool) -> Result<ChangesPage> {
+        self.changes_with_features(info, token, device, cursor, profiles, false, false).await
+    }
+
+    /// Changes after `cursor`, opting into optional record kinds the server advertised in `ClientConfig.features`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn changes_with_features(
+        &self,
+        info: &ServerInfo,
+        token: &str,
+        device: Uuid,
+        cursor: &str,
+        profiles: bool,
+        vault: bool,
+        collections: bool,
+    ) -> Result<ChangesPage> {
         let mut rb = self.api(reqwest::Method::GET, info, "/v1/sync/changes", token, device).query(&[("cursor", cursor)]);
         if profiles {
             rb = rb.query(&[("profiles", "1")]);
+        }
+        if vault {
+            rb = rb.query(&[("vault", "1")]);
+        }
+        if collections {
+            rb = rb.query(&[("collections", "1")]);
         }
         self.send(rb).await
     }

@@ -468,6 +468,31 @@ data class SyncDevice(
     val current: Boolean = false,
 )
 
+@Serializable
+data class CollectionView(
+    val id: String,
+    val name: String,
+    val items: List<MediaSummary> = emptyList(),
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class RatingView(
+    val media: MediaSummary,
+    val stars: Int,
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class VaultStatusView(
+    val enabled: Boolean = false,
+    val unlocked: Boolean = false,
+    val hasRemote: Boolean = false,
+    val pendingLocalHosts: List<String> = emptyList(),
+    val lastUpdatedAt: String? = null,
+    val lastError: String? = null,
+)
+
 /** `MediaSource` as the core hands it to the native player. */
 @Serializable
 data class HttpHeader(val name: String, val value: String)

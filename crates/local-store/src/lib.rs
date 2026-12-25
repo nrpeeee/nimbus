@@ -16,9 +16,12 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../../migrations/local/0002_sync.sql"),
     include_str!("../../../migrations/local/0003_indexes.sql"),
     include_str!("../../../migrations/local/0004_constraints_and_indexes.sql"),
+    include_str!("../../../migrations/local/0005_vault_and_collections.sql"),
 ];
 
+mod collections;
 mod sync;
+pub use collections::{CollectionRow, RatingRow, SKIPPED_FEATURED_KEY, VaultRow};
 pub use sync::{ApplyOutcome, SyncSnapshot};
 
 #[derive(Debug, thiserror::Error)]
@@ -132,6 +135,7 @@ impl Store {
         let mut s = Self { conn };
         s.migrate()?;
         s.ensure_device()?;
+        s.migrate_legacy_user_lists()?;
         Ok(s)
     }
 
@@ -648,7 +652,7 @@ mod tests {
         let path = dir.join("t.db");
         let dev = {
             let s = Store::open(&path).unwrap();
-            assert_eq!(s.schema_version().unwrap(), 4);
+            assert_eq!(s.schema_version().unwrap(), 5);
             s.device_id().unwrap()
         };
         let index: i64 = Connection::open(&path)

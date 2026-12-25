@@ -16,6 +16,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 pub struct ApplyOutcome {
     pub library_changed: bool,
     pub settings_changed: bool,
+    pub vault_changed: bool,
     pub applied: usize,
 }
 
@@ -146,6 +147,41 @@ impl Store {
                 .optional()?
                 .unwrap_or_else(|| "1970-01-01T00:00:00+00:00".into());
             Self::enqueue(&tx, "preference", &key, serde_json::json!({"key": key, "value": value, "at": at}))?;
+            n += 1;
+        }
+        let cols: Vec<(String, String, Option<String>, String)> = {
+            let mut st = tx.prepare("SELECT id, name, deleted_at, updated_at FROM collections")?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?
+        };
+        for (id, name, deleted, at) in cols {
+            Self::enqueue(
+                &tx,
+                "collection",
+                &id,
+                serde_json::json!({"collectionId": id, "name": name, "deleted": deleted.is_some(), "at": at}),
+            )?;
+            n += 1;
+        }
+        let citems: Vec<(String, String, Option<String>, String)> = {
+            let mut st = tx.prepare("SELECT collection_id, media_id, deleted_at, updated_at FROM collection_items")?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?
+        };
+        for (cid, mid, deleted, at) in citems {
+            Self::enqueue(
+                &tx,
+                "collection_item",
+                &format!("{cid}|{mid}"),
+                serde_json::json!({"collectionId": cid, "mediaId": mid, "removed": deleted.is_some(), "at": at}),
+            )?;
+            n += 1;
+        }
+        let ratings: Vec<(String, Option<i64>, Option<String>, String)> = {
+            let mut st = tx.prepare("SELECT media_id, stars, deleted_at, updated_at FROM ratings")?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?
+        };
+        for (mid, stars, deleted, at) in ratings {
+            let s = if deleted.is_some() { None } else { stars.map(|v| v.clamp(1, 5) as u8) };
+            Self::enqueue(&tx, "rating", &mid, serde_json::json!({"mediaId": mid, "stars": s, "at": at}))?;
             n += 1;
         }
         tx.commit()?;
@@ -308,6 +344,104 @@ impl Store {
                 }
                 // The profile list lives in the app's profile blob, not in a library: the app applies it.
                 Record::Profile { .. } => {}
+                Record::ExtensionVault { ciphertext_b64, nonce_b64, salt_b64, kdf_iters, at, .. } => {
+                    let local: Option<String> =
+                        tx.query_row("SELECT updated_at FROM extension_vault WHERE id = 1", [], |r| r.get(0)).optional()?;
+                    if let Some(l) = local
+                        && time(&l)? >= *at
+                    {
+                        continue;
+                    }
+                    tx.execute(
+                        "INSERT INTO extension_vault (id, ciphertext_b64, nonce_b64, salt_b64, kdf_iters, updated_at, revision)
+                         VALUES (1, ?1, ?2, ?3, ?4, ?5, 1)
+                         ON CONFLICT(id) DO UPDATE SET ciphertext_b64 = excluded.ciphertext_b64, nonce_b64 = excluded.nonce_b64,
+                           salt_b64 = excluded.salt_b64, kdf_iters = excluded.kdf_iters, updated_at = excluded.updated_at,
+                           revision = extension_vault.revision + 1",
+                        params![ciphertext_b64, nonce_b64, salt_b64, *kdf_iters as i64, at.to_rfc3339()],
+                    )?;
+                    out.vault_changed = true;
+                    out.applied += 1;
+                }
+                Record::Collection { collection_id, name, deleted, at, .. } => {
+                    let local: Option<String> =
+                        tx.query_row("SELECT updated_at FROM collections WHERE id = ?1", params![collection_id], |r| r.get(0)).optional()?;
+                    if let Some(l) = local
+                        && time(&l)? >= *at
+                    {
+                        continue;
+                    }
+                    let ts = at.to_rfc3339();
+                    let deleted_at = deleted.then(|| ts.clone());
+                    let stored_name = if name.trim().is_empty() { "Untitled" } else { name.trim() };
+                    tx.execute(
+                        "INSERT INTO collections (id, name, created_at, updated_at, revision, deleted_at)
+                         VALUES (?1, ?2, ?3, ?3, 1, ?4)
+                         ON CONFLICT(id) DO UPDATE SET name = CASE WHEN excluded.deleted_at IS NOT NULL THEN collections.name ELSE excluded.name END,
+                           updated_at = excluded.updated_at, revision = collections.revision + 1, deleted_at = excluded.deleted_at",
+                        params![collection_id, stored_name, ts, deleted_at],
+                    )?;
+                    out.library_changed = true;
+                    out.applied += 1;
+                }
+                Record::CollectionItem { collection_id, media, removed, at, .. } => {
+                    let id = media.id.to_string();
+                    let local: Option<String> = tx
+                        .query_row(
+                            "SELECT updated_at FROM collection_items WHERE collection_id = ?1 AND media_id = ?2",
+                            params![collection_id, id],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if let Some(l) = local
+                        && time(&l)? >= *at
+                    {
+                        continue;
+                    }
+                    Self::ensure_media_tx(&tx, &media.to_summary())?;
+                    let ts = at.to_rfc3339();
+                    // Ensure parent collection row exists even if the item record arrived before the collection record.
+                    tx.execute(
+                        "INSERT INTO collections (id, name, created_at, updated_at, revision, deleted_at)
+                         VALUES (?1, 'Untitled', '1970-01-01T00:00:00+00:00', '1970-01-01T00:00:00+00:00', 0, NULL)
+                         ON CONFLICT(id) DO NOTHING",
+                        params![collection_id],
+                    )?;
+                    let deleted_at = removed.then(|| ts.clone());
+                    tx.execute(
+                        "INSERT INTO collection_items (collection_id, media_id, added_at, updated_at, revision, deleted_at)
+                         VALUES (?1, ?2, ?3, ?3, 1, ?4)
+                         ON CONFLICT(collection_id, media_id) DO UPDATE SET updated_at = excluded.updated_at,
+                           revision = collection_items.revision + 1, deleted_at = excluded.deleted_at,
+                           added_at = CASE WHEN collection_items.deleted_at IS NOT NULL AND excluded.deleted_at IS NULL THEN excluded.added_at ELSE collection_items.added_at END",
+                        params![collection_id, id, ts, deleted_at],
+                    )?;
+                    out.library_changed = true;
+                    out.applied += 1;
+                }
+                Record::Rating { media, stars, at, .. } => {
+                    let id = media.id.to_string();
+                    let local: Option<String> =
+                        tx.query_row("SELECT updated_at FROM ratings WHERE media_id = ?1", params![id], |r| r.get(0)).optional()?;
+                    if let Some(l) = local
+                        && time(&l)? >= *at
+                    {
+                        continue;
+                    }
+                    Self::ensure_media_tx(&tx, &media.to_summary())?;
+                    let ts = at.to_rfc3339();
+                    let clamped = stars.map(|s| s.clamp(1, 5) as i64);
+                    let deleted_at = clamped.is_none().then(|| ts.clone());
+                    tx.execute(
+                        "INSERT INTO ratings (media_id, stars, updated_at, revision, deleted_at)
+                         VALUES (?1, ?2, ?3, 1, ?4)
+                         ON CONFLICT(media_id) DO UPDATE SET stars = excluded.stars, updated_at = excluded.updated_at,
+                           revision = ratings.revision + 1, deleted_at = excluded.deleted_at",
+                        params![id, clamped, ts, deleted_at],
+                    )?;
+                    out.library_changed = true;
+                    out.applied += 1;
+                }
                 Record::Preference { key, value, at, .. } => {
                     let Some(field) = key.strip_prefix(&format!("{settings_key}.")) else { continue };
                     if field.is_empty() || field.contains('.') {
@@ -444,7 +578,7 @@ mod tests {
                 "settings",
             )
             .unwrap();
-        assert_eq!(out, ApplyOutcome { library_changed: true, settings_changed: true, applied: 4 });
+        assert_eq!(out, ApplyOutcome { library_changed: true, settings_changed: true, vault_changed: false, applied: 4 });
         assert!(!s.is_favorite(&summary.id).unwrap());
         assert_eq!(s.favorites().unwrap()[0].name, "Remote nmock:5");
         let cw = s.continue_watching(10).unwrap();

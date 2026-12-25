@@ -60,7 +60,7 @@ fn upgrades_a_version_1_database_without_losing_anything() {
     let path = temp_db("upgrade");
     make_v1(&path);
     let s = Store::open(&path).unwrap();
-    assert_eq!(s.schema_version().unwrap(), 4, "an old database is brought up to the current schema");
+    assert_eq!(s.schema_version().unwrap(), 5, "an old database is brought up to the current schema");
     assert_eq!(s.device_id().unwrap(), "b8a7e0d0-0000-4000-8000-000000000001", "device identity survives");
     let id: MediaId = "nmock:1".parse().unwrap();
     assert!(s.is_favorite(&id).unwrap());
@@ -80,7 +80,7 @@ fn upgrades_a_version_1_database_without_losing_anything() {
     assert!(hidden_at.is_some());
     // Opening again is a no-op.
     drop(c);
-    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 4);
+    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 5);
     std::fs::remove_dir_all(path.parent().unwrap()).ok();
 }
 

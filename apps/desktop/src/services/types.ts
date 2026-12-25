@@ -558,6 +558,28 @@ export interface SyncDevice {
   current: boolean
 }
 
+export interface CollectionView {
+  id: string
+  name: string
+  items: MediaSummary[]
+  updatedAt: string
+}
+
+export interface RatingView {
+  media: MediaSummary
+  stars: number
+  updatedAt: string
+}
+
+export interface VaultStatusView {
+  enabled: boolean
+  unlocked: boolean
+  hasRemote: boolean
+  pendingLocalHosts: string[]
+  lastUpdatedAt?: string | null
+  lastError?: string | null
+}
+
 export interface CrashReport {
   file: string
   createdAt: string

@@ -33,13 +33,61 @@ pub const DEFAULT_PROFILE: &str = "default";
 /// [`ClientConfig::features`] entry of a server that keeps every profile separately (operations may carry `profile`,
 /// and `?profiles=1` on the changes endpoints returns extra profiles' records and the profile list).
 pub const FEATURE_PROFILES: &str = "profiles";
+/// [`ClientConfig::features`] entry of a server that accepts and serves [`Operation::ExtensionVault`].
+pub const FEATURE_VAULT: &str = "vault";
+/// [`ClientConfig::features`] entry of a server that accepts and serves collections, collection items, and ratings.
+pub const FEATURE_COLLECTIONS: &str = "collections";
 /// Most profiles one account can hold on the server (apps allow 8 per device; this leaves room for a few devices
 /// that each created their own before syncing).
 pub const MAX_ACCOUNT_PROFILES: i64 = 32;
 
+/// Strict cap on encrypted extension vault ciphertext size (64 KB, including GCM tag).
+pub const MAX_VAULT_CIPHERTEXT_BYTES: usize = 64 * 1024;
+/// Base64 length upper bound for `MAX_VAULT_CIPHERTEXT_BYTES` (`ceil(65536 / 3) * 4`).
+pub const MAX_VAULT_B64_LEN: usize = 87_384;
+/// Minimum allowed PBKDF2-HMAC-SHA256 iterations for vault envelopes.
+pub const MIN_VAULT_KDF_ITERS: u32 = 100_000;
+/// Maximum allowed PBKDF2-HMAC-SHA256 iterations for vault envelopes.
+pub const MAX_VAULT_KDF_ITERS: u32 = 1_000_000;
+/// Expected AES-GCM nonce length (96 bits).
+pub const VAULT_NONCE_BYTES: usize = 12;
+/// Expected PBKDF2 salt length (128 bits).
+pub const VAULT_SALT_BYTES: usize = 16;
+/// Minimum AES-GCM ciphertext length (16-byte authentication tag).
+pub const MIN_VAULT_CIPHERTEXT_BYTES: usize = 16;
+/// Maximum collection name length in Unicode scalar values.
+pub const MAX_COLLECTION_NAME: usize = 80;
+/// Maximum collection id length in bytes.
+pub const MAX_COLLECTION_ID: usize = 64;
+
 /// A profile id: `default`, or the random lowercase hex ids the apps create (letters, digits, `-` and `_`).
 pub fn valid_profile_id(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+/// A collection id: 1..=64 ASCII alphanumeric characters, `-` or `_`.
+pub fn valid_collection_id(id: &str) -> bool {
+    (1..=MAX_COLLECTION_ID).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Compute the decoded byte length of a strict standard-base64 string without allocating.
+fn b64_decoded_len(raw: &str) -> Option<usize> {
+    if raw.is_empty() || !raw.len().is_multiple_of(4) {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    let pad = if bytes.ends_with(b"==") {
+        2
+    } else if bytes.ends_with(b"=") {
+        1
+    } else {
+        0
+    };
+    let data = &bytes[..bytes.len() - pad];
+    if !data.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'+' || *b == b'/') {
+        return None;
+    }
+    Some((bytes.len() / 4) * 3 - pad)
 }
 
 // ───────────────────────────── media ─────────────────────────────
@@ -167,6 +215,25 @@ pub enum Operation {
     /// Only sent to servers that list [`FEATURE_PROFILES`].
     #[serde(rename_all = "camelCase")]
     Profile { profile_id: String, name: String, color: String, deleted: bool, at: DateTime<Utc> },
+    /// Client-side AES-256-GCM encrypted extension vault envelope. The sync server only stores opaque ciphertext
+    /// (strictly capped at 64 KB) and cannot read any extension URL or token. Account-wide (ignores `profile`).
+    #[serde(rename_all = "camelCase")]
+    ExtensionVault {
+        ciphertext_b64: String,
+        nonce_b64: String,
+        salt_b64: String,
+        kdf_iters: u32,
+        at: DateTime<Utc>,
+    },
+    /// A per-profile user collection (name or deletion tombstone).
+    #[serde(rename_all = "camelCase")]
+    Collection { collection_id: String, name: String, deleted: bool, at: DateTime<Utc> },
+    /// Membership of one title in a per-profile collection (`removed = true` is a tombstone).
+    #[serde(rename_all = "camelCase")]
+    CollectionItem { collection_id: String, media: SyncMedia, removed: bool, at: DateTime<Utc> },
+    /// A per-profile 1..=5 star rating, or `None` to clear (tombstone).
+    #[serde(rename_all = "camelCase")]
+    Rating { media: SyncMedia, stars: Option<u8>, at: DateTime<Utc> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -183,6 +250,10 @@ pub enum InvalidOperation {
     BadPoster,
     #[error("profile id {0:?} is not valid")]
     BadProfile(String),
+    #[error("collection id {0:?} is not valid")]
+    BadCollection(String),
+    #[error("vault envelope is invalid: {0}")]
+    BadVault(&'static str),
 }
 
 impl Operation {
@@ -192,7 +263,11 @@ impl Operation {
             | Self::Progress { at, .. }
             | Self::HideProgress { at, .. }
             | Self::Preference { at, .. }
-            | Self::Profile { at, .. } => *at,
+            | Self::Profile { at, .. }
+            | Self::ExtensionVault { at, .. }
+            | Self::Collection { at, .. }
+            | Self::CollectionItem { at, .. }
+            | Self::Rating { at, .. } => *at,
         }
     }
 
@@ -202,7 +277,11 @@ impl Operation {
             | Self::Progress { at, .. }
             | Self::HideProgress { at, .. }
             | Self::Preference { at, .. }
-            | Self::Profile { at, .. } => at,
+            | Self::Profile { at, .. }
+            | Self::ExtensionVault { at, .. }
+            | Self::Collection { at, .. }
+            | Self::CollectionItem { at, .. }
+            | Self::Rating { at, .. } => at,
         }
     }
 
@@ -291,6 +370,54 @@ impl Operation {
                     return Err(InvalidOperation::TooLong("value"));
                 }
                 Ok(())
+            }
+            Self::ExtensionVault { ciphertext_b64, nonce_b64, salt_b64, kdf_iters, .. } => {
+                if !(MIN_VAULT_KDF_ITERS..=MAX_VAULT_KDF_ITERS).contains(kdf_iters) {
+                    return Err(InvalidOperation::BadVault("kdfIters out of range"));
+                }
+                if ciphertext_b64.len() > MAX_VAULT_B64_LEN {
+                    return Err(InvalidOperation::BadVault("ciphertext exceeds 64 KB limit"));
+                }
+                let Some(ct_len) = b64_decoded_len(ciphertext_b64) else {
+                    return Err(InvalidOperation::BadVault("invalid ciphertext base64"));
+                };
+                if !(MIN_VAULT_CIPHERTEXT_BYTES..=MAX_VAULT_CIPHERTEXT_BYTES).contains(&ct_len) {
+                    return Err(InvalidOperation::BadVault("ciphertext decoded length out of range"));
+                }
+                if b64_decoded_len(nonce_b64) != Some(VAULT_NONCE_BYTES) {
+                    return Err(InvalidOperation::BadVault("nonce must be 12 bytes"));
+                }
+                if b64_decoded_len(salt_b64) != Some(VAULT_SALT_BYTES) {
+                    return Err(InvalidOperation::BadVault("salt must be 16 bytes"));
+                }
+                Ok(())
+            }
+            Self::Collection { collection_id, name, deleted, .. } => {
+                if !valid_collection_id(collection_id) {
+                    return Err(InvalidOperation::BadCollection(collection_id.clone()));
+                }
+                let n = name.trim();
+                if n.chars().count() > MAX_COLLECTION_NAME || n.chars().any(char::is_control) {
+                    return Err(InvalidOperation::TooLong("name"));
+                }
+                if !deleted && n.is_empty() {
+                    return Err(InvalidOperation::EmptyName);
+                }
+                Ok(())
+            }
+            Self::CollectionItem { collection_id, media: m, .. } => {
+                if !valid_collection_id(collection_id) {
+                    return Err(InvalidOperation::BadCollection(collection_id.clone()));
+                }
+                media(m)
+            }
+            Self::Rating { media: m, stars, .. } => {
+                if let Some(s) = stars
+                    && !(1..=5).contains(s)
+                {
+                    return Err(InvalidOperation::OutOfRange("stars"));
+                }
+                media(m)
             }
         }
     }
@@ -528,16 +655,61 @@ pub enum Record {
     /// A profile in the account's list (only to apps that asked for profiles).
     #[serde(rename_all = "camelCase")]
     Profile { profile_id: String, name: String, color: String, deleted: bool, at: DateTime<Utc>, revision: i64 },
+    /// The account's opaque client-encrypted extension vault (only to apps that asked for vault).
+    #[serde(rename_all = "camelCase")]
+    ExtensionVault {
+        ciphertext_b64: String,
+        nonce_b64: String,
+        salt_b64: String,
+        kdf_iters: u32,
+        at: DateTime<Utc>,
+        revision: i64,
+    },
+    /// A per-profile collection (only to apps that asked for collections).
+    #[serde(rename_all = "camelCase")]
+    Collection {
+        collection_id: String,
+        name: String,
+        deleted: bool,
+        at: DateTime<Utc>,
+        revision: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+    },
+    /// A title inside a per-profile collection (only to apps that asked for collections).
+    #[serde(rename_all = "camelCase")]
+    CollectionItem {
+        collection_id: String,
+        media: SyncMedia,
+        removed: bool,
+        at: DateTime<Utc>,
+        revision: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+    },
+    /// A per-profile 1..=5 star rating or cleared tombstone (only to apps that asked for collections).
+    #[serde(rename_all = "camelCase")]
+    Rating {
+        media: SyncMedia,
+        stars: Option<u8>,
+        at: DateTime<Utc>,
+        revision: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+    },
 }
 
 impl Record {
-    /// Which profile a data record belongs to ([`DEFAULT_PROFILE`] when unset); `None` for the profile list itself.
+    /// Which profile a data record belongs to ([`DEFAULT_PROFILE`] when unset); `None` for account-wide records.
     pub fn profile_id(&self) -> Option<&str> {
         match self {
-            Self::Favorite { profile, .. } | Self::Progress { profile, .. } | Self::Preference { profile, .. } => {
-                Some(profile.as_deref().unwrap_or(DEFAULT_PROFILE))
-            }
-            Self::Profile { .. } => None,
+            Self::Favorite { profile, .. }
+            | Self::Progress { profile, .. }
+            | Self::Preference { profile, .. }
+            | Self::Collection { profile, .. }
+            | Self::CollectionItem { profile, .. }
+            | Self::Rating { profile, .. } => Some(profile.as_deref().unwrap_or(DEFAULT_PROFILE)),
+            Self::Profile { .. } | Self::ExtensionVault { .. } => None,
         }
     }
 }
@@ -834,5 +1006,59 @@ mod tests {
         assert_eq!(m.release_info, None, "a blank release info is no release info");
         s.release_info = Some(" 1994 ".into());
         assert_eq!(SyncMedia::from_summary(&s, |_| false).release_info.as_deref(), Some("1994"));
+    }
+
+    #[test]
+    fn vault_and_collection_operations_validate_strictly() {
+        // 16 bytes -> 24 base64 chars; 12 bytes -> 16 base64 chars.
+        let b64_16 = "AAAAAAAAAAAAAAAAAAAAAA==".to_owned();
+        let b64_12 = "AAAAAAAAAAAAAAAA".to_owned();
+        let ok_vault = Operation::ExtensionVault {
+            ciphertext_b64: b64_16.clone(),
+            nonce_b64: b64_12.clone(),
+            salt_b64: b64_16.clone(),
+            kdf_iters: 210_000,
+            at: t(0),
+        };
+        assert_eq!(ok_vault.validate(), Ok(()));
+        let bad_iters = Operation::ExtensionVault {
+            ciphertext_b64: b64_16.clone(),
+            nonce_b64: b64_12.clone(),
+            salt_b64: b64_16.clone(),
+            kdf_iters: 1_000,
+            at: t(0),
+        };
+        assert!(matches!(bad_iters.validate(), Err(InvalidOperation::BadVault(_))));
+        let too_big = Operation::ExtensionVault {
+            ciphertext_b64: "A".repeat(MAX_VAULT_B64_LEN + 4),
+            nonce_b64: b64_12.clone(),
+            salt_b64: b64_16,
+            kdf_iters: 210_000,
+            at: t(0),
+        };
+        assert!(matches!(too_big.validate(), Err(InvalidOperation::BadVault(_))));
+
+        assert!(Operation::Collection { collection_id: "col_1".into(), name: "Sci-Fi".into(), deleted: false, at: t(0) }.validate().is_ok());
+        assert!(Operation::Collection { collection_id: "../bad".into(), name: "X".into(), deleted: false, at: t(0) }.validate().is_err());
+        assert!(Operation::Collection { collection_id: "col_1".into(), name: "".into(), deleted: false, at: t(0) }.validate().is_err());
+        assert!(Operation::Collection { collection_id: "col_1".into(), name: "".into(), deleted: true, at: t(0) }.validate().is_ok());
+
+        assert!(Operation::CollectionItem { collection_id: "col_1".into(), media: media(), removed: false, at: t(0) }.validate().is_ok());
+        assert!(Operation::Rating { media: media(), stars: Some(5), at: t(0) }.validate().is_ok());
+        assert!(Operation::Rating { media: media(), stars: None, at: t(0) }.validate().is_ok());
+        assert_eq!(Operation::Rating { media: media(), stars: Some(6), at: t(0) }.validate(), Err(InvalidOperation::OutOfRange("stars")));
+        assert_eq!(Operation::Rating { media: media(), stars: Some(0), at: t(0) }.validate(), Err(InvalidOperation::OutOfRange("stars")));
+
+        let vr = Record::ExtensionVault {
+            ciphertext_b64: "AAAAAAAAAAAAAAAAAAAAAA==".into(),
+            nonce_b64: b64_12,
+            salt_b64: "AAAAAAAAAAAAAAAAAAAAAA==".into(),
+            kdf_iters: 210_000,
+            at: t(0),
+            revision: 1,
+        };
+        assert_eq!(vr.profile_id(), None, "vault is account-wide");
+        let cr = Record::Collection { collection_id: "c1".into(), name: "Favs".into(), deleted: false, at: t(0), revision: 1, profile: None };
+        assert_eq!(cr.profile_id(), Some(DEFAULT_PROFILE));
     }
 }

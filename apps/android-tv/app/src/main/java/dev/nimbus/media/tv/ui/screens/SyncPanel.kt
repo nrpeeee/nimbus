@@ -43,6 +43,7 @@ import dev.nimbus.media.tv.core.CoreEvent
 import dev.nimbus.media.tv.core.LoginView
 import dev.nimbus.media.tv.core.SyncDevice
 import dev.nimbus.media.tv.core.SyncStatus
+import dev.nimbus.media.tv.core.VaultStatusView
 import dev.nimbus.media.tv.ui.LocalNav
 import dev.nimbus.media.tv.ui.components.ButtonRow
 import dev.nimbus.media.tv.ui.components.NeonButton
@@ -193,6 +194,7 @@ fun SyncPanel(core: Core, compact: Boolean = false) {
                 }
             }
             Devices(core, compact)
+            ExtensionVaultPanel(core, compact)
             val deleteHelp = "Delete cloud data removes your synced library from the server and signs every device out. Each device keeps its own library."
             if (compact) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -331,5 +333,124 @@ private fun Devices(core: Core, compact: Boolean) {
             }
         }
       }
+    }
+}
+
+@Composable
+private fun ExtensionVaultPanel(core: Core, compact: Boolean) {
+    val nav = LocalNav.current
+    val c = Neon.c
+    val scope = rememberCoroutineScope()
+    val vault = rememberLoad(core, "vault-status", setOf(CoreEvent.SyncChanged)) { core.vaultStatus() }
+    val v = (vault.state as? Load.Ok<VaultStatusView>)?.value ?: return
+    var passphrase by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+
+    fun runVault(ok: String? = null, block: suspend () -> VaultStatusView) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                attempt { block() }
+                    .onSuccess {
+                        passphrase = ""
+                        ok?.let { nav.toast(it) }
+                    }
+                    .onFailure { nav.toast(it.userMessage(), true) }
+            } finally {
+                busy = false
+                vault.reload()
+            }
+        }
+    }
+
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.surface).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Encrypted extension vault", style = MaterialTheme.typography.titleMedium, color = c.text, modifier = Modifier.weight(1f))
+            when {
+                v.enabled && v.unlocked -> Pill("Unlocked", c.ok)
+                v.hasRemote && !v.unlocked -> Pill("Locked", c.warn)
+                else -> Pill("Off")
+            }
+        }
+        Text(
+            "Enter your Vault Passphrase or 6-word pairing key to decrypt and pull your synced extensions. " +
+                "The derived key stays in Android Keystore and never leaves this device.",
+            color = c.muted,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        if (v.enabled && v.unlocked) {
+            if (compact) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PButton("Sync vault now", { runVault("Extension vault updated") { core.vaultSyncNow() } }, Modifier.fillMaxWidth(), enabled = !busy)
+                    PButton("Lock & disable", { runVault("Vault key cleared from this device") { core.vaultDisable() } }, Modifier.fillMaxWidth(), enabled = !busy)
+                }
+            } else {
+                ButtonRow {
+                    NeonButton("Sync vault now", { runVault("Extension vault updated") { core.vaultSyncNow() } }, enabled = !busy)
+                    NeonButton("Lock & disable", { runVault("Vault key cleared from this device") { core.vaultDisable() } }, enabled = !busy)
+                }
+            }
+        } else {
+            val unlockOrEnable: () -> Unit = {
+                if (passphrase.isNotBlank()) {
+                    val label = if (v.hasRemote) "Vault unlocked and extensions restored" else "Encrypted extension vault enabled"
+                    runVault(label) {
+                        if (v.hasRemote) core.vaultUnlock(passphrase.trim()) else core.vaultEnable(passphrase.trim())
+                    }
+                }
+            }
+            val genKey: () -> Unit = {
+                if (!busy) {
+                    scope.launch {
+                        attempt { core.vaultGeneratePairingKey() }
+                            .onSuccess { passphrase = it }
+                            .onFailure { nav.toast(it.userMessage(), true) }
+                    }
+                }
+            }
+            TvTextField(
+                passphrase,
+                { passphrase = it },
+                if (v.hasRemote) "Passphrase or 6-word pairing key" else "Create passphrase or pairing key",
+                Modifier.fillMaxWidth(),
+                imeAction = ImeAction.Done,
+                onSubmit = unlockOrEnable,
+            )
+            if (compact) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PButton(if (v.hasRemote) "Unlock vault" else "Enable vault", unlockOrEnable, Modifier.fillMaxWidth(), primary = true, enabled = !busy && passphrase.isNotBlank())
+                    if (!v.hasRemote) PButton("Generate 6-word key", genKey, Modifier.fillMaxWidth(), enabled = !busy)
+                }
+            } else {
+                ButtonRow {
+                    NeonButton(if (v.hasRemote) "Unlock vault" else "Enable vault", unlockOrEnable, primary = true, enabled = !busy && passphrase.isNotBlank())
+                    if (!v.hasRemote) NeonButton("Generate 6-word key", genKey, enabled = !busy)
+                }
+            }
+        }
+        if (v.pendingLocalHosts.isNotEmpty()) {
+            Text(
+                "Local network extensions require explicit approval on this device:",
+                color = c.warn,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            v.pendingLocalHosts.forEach { host ->
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(host, color = c.text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    val approve: () -> Unit = {
+                        runVault("Approved $host") {
+                            core.approveHost(host)
+                            core.vaultSyncNow()
+                        }
+                    }
+                    if (compact) PButton("Allow", approve, enabled = !busy) else NeonButton("Allow", approve, enabled = !busy)
+                }
+            }
+        }
+        v.lastError?.let { Text(it, color = c.danger, style = MaterialTheme.typography.bodySmall) }
     }
 }

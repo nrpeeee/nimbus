@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ratings-list"
+description = "Enables the ratings_list command without any pre-configured scope."
+commands.allow = ["ratings_list"]
+
+[[permission]]
+identifier = "deny-ratings-list"
+description = "Denies the ratings_list command without any pre-configured scope."
+commands.deny = ["ratings_list"]

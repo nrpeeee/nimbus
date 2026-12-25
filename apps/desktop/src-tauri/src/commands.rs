@@ -457,15 +457,78 @@ pub async fn search_history_remove(core: Core<'_>, query: Option<String>) -> R<V
     core.search_history_remove(query).await
 }
 
-/// The active profile's ratings and collections (kept in its own database, behind its PIN).
+/// First-class per-profile collections and star ratings (synced with LWW + tombstones).
 #[tauri::command]
-pub async fn user_lists_get(core: Core<'_>) -> R<Option<serde_json::Value>> {
-    core.user_lists_get().await
+pub async fn collections_list(core: Core<'_>) -> R<Vec<CollectionView>> {
+    core.collections_list().await
 }
 
 #[tauri::command]
-pub async fn user_lists_set(core: Core<'_>, lists: serde_json::Value) -> R<()> {
-    core.user_lists_set(lists).await
+pub async fn collection_create(core: Core<'_>, name: String) -> R<CollectionView> {
+    core.collection_create(&name).await
+}
+
+#[tauri::command]
+pub async fn collection_delete(core: Core<'_>, id: String) -> R<bool> {
+    core.collection_delete(&id).await
+}
+
+#[tauri::command]
+pub async fn collection_toggle_item(
+    core: Core<'_>,
+    collection_id: String,
+    media_type: MediaType,
+    id: MediaId,
+    summary: Option<nimbus_domain::MediaSummary>,
+) -> R<bool> {
+    core.collection_toggle_item(&collection_id, media_type, &id, summary).await
+}
+
+#[tauri::command]
+pub async fn ratings_list(core: Core<'_>) -> R<Vec<RatingView>> {
+    core.ratings_list().await
+}
+
+#[tauri::command]
+pub async fn rating_set(
+    core: Core<'_>,
+    media_type: MediaType,
+    id: MediaId,
+    stars: Option<u8>,
+    summary: Option<nimbus_domain::MediaSummary>,
+) -> R<()> {
+    core.rating_set(media_type, &id, stars, summary).await
+}
+
+/// Zero-knowledge client-encrypted extension vault commands.
+#[tauri::command]
+pub async fn vault_status(core: Core<'_>) -> R<VaultStatusView> {
+    core.vault_status().await
+}
+
+#[tauri::command]
+pub fn vault_generate_pairing_key(core: Core<'_>) -> R<String> {
+    core.vault_generate_pairing_key()
+}
+
+#[tauri::command]
+pub async fn vault_enable(core: Core<'_>, passphrase: String) -> R<VaultStatusView> {
+    core.vault_enable(&passphrase).await
+}
+
+#[tauri::command]
+pub async fn vault_unlock(core: Core<'_>, passphrase: String) -> R<VaultStatusView> {
+    core.vault_unlock(&passphrase).await
+}
+
+#[tauri::command]
+pub async fn vault_disable(core: Core<'_>) -> R<VaultStatusView> {
+    core.vault_disable().await
+}
+
+#[tauri::command]
+pub async fn vault_sync_now(core: Core<'_>) -> R<VaultStatusView> {
+    core.vault_sync_now().await
 }
 
 #[tauri::command]

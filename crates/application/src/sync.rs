@@ -15,7 +15,8 @@ use chrono::{DateTime, Utc};
 use nimbus_local_store::{OutboxEntry, Store};
 use nimbus_sync_client::{ServerInfo, SyncClient, SyncError, TokenSet, qr_rows};
 use nimbus_sync_protocol::{
-    DeviceInfo, FEATURE_PROFILES, OpStatus, Operation, PushOp, PushRequest, Record, RegisterDevice, SyncMedia, clean_title,
+    DeviceInfo, FEATURE_COLLECTIONS, FEATURE_PROFILES, FEATURE_VAULT, OpStatus, Operation, PushOp, PushRequest, Record, RegisterDevice,
+    SyncMedia, clean_title,
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -250,6 +251,11 @@ impl AppCore {
     /// Note a local change: sync it soon.
     pub(crate) fn sync_poke(&self) {
         self.sync_wake.notify_one();
+    }
+
+    /// Access the platform's secret store (used by the encrypted extension vault).
+    pub(crate) fn sync_platform_secrets(&self) -> Option<Arc<dyn SecretStore>> {
+        self.rt().platform.as_ref().map(|p| p.secrets.clone())
     }
 
     pub async fn sync_status(&self) -> AppResult<SyncStatusView> {
@@ -725,10 +731,18 @@ impl AppCore {
         if moved { Err(AppError::new(ErrorCode::Provider, "not signed in to sync")) } else { Ok(()) }
     }
 
-    /// Whether the server keeps profiles apart.
-    async fn profiles_supported(&self) -> AppResult<bool> {
+    /// Which optional capabilities the server supports (`profiles`, `vault`, `collections`).
+    async fn server_features(&self) -> AppResult<(bool, bool, bool)> {
         self.refresh_server_info().await?;
-        Ok(self.sync_prefs().await?.info.is_some_and(|i| i.config.supports(FEATURE_PROFILES)))
+        let info = self.sync_prefs().await?.info;
+        Ok(match info {
+            Some(i) => (
+                i.config.supports(FEATURE_PROFILES),
+                i.config.supports(FEATURE_VAULT),
+                i.config.supports(FEATURE_COLLECTIONS),
+            ),
+            None => (false, false, false),
+        })
     }
 
     /// The first time this device syncs profiles (after signing in, or after the server gained the feature): queue
@@ -757,13 +771,20 @@ impl AppCore {
     }
 
     /// Push one database's queued changes, tagged with `profile` (`None`: the main profile).
-    async fn push_store(&self, store: Arc<Mutex<Store>>, profile: Option<String>, profiles_ok: bool) -> Result<(), SyncFailure> {
+    async fn push_store(
+        &self,
+        store: Arc<Mutex<Store>>,
+        profile: Option<String>,
+        profiles_ok: bool,
+        vault_ok: bool,
+        collections_ok: bool,
+    ) -> Result<(), SyncFailure> {
         loop {
             let p = profile.clone();
             let (ops, answered_locally, sent_ids) = Self::run_on(store.clone(), move |s| {
                 s.compact_outbox()?;
                 let entries = s.pending_outbox(BATCH)?;
-                Ok(build_ops(s, &entries, p.as_deref(), profiles_ok))
+                Ok(build_ops(s, &entries, p.as_deref(), profiles_ok, vault_ok, collections_ok))
             })
             .await?;
             if !answered_locally.is_empty() {
@@ -794,24 +815,28 @@ impl AppCore {
     }
 
     async fn sync_cycle_inner(&self) -> Result<(), SyncFailure> {
-        let profiles_ok = self.profiles_supported().await?;
+        let (profiles_ok, vault_ok, collections_ok) = self.server_features().await?;
         if profiles_ok {
             self.start_profile_sync().await?;
         }
         // Push: the main database first, so a new profile's record reaches the server before its library does; then
         // each extra profile's. Against a server without profiles, their changes simply wait in their queues.
-        self.push_store(self.store.clone(), None, profiles_ok).await?;
+        self.push_store(self.store.clone(), None, profiles_ok, vault_ok, collections_ok).await?;
         if profiles_ok {
             for id in self.extra_profile_ids_blocking().await {
                 let store = self.store_for_profile_blocking(&id).await.map_err(SyncFailure::App)?;
-                self.push_store(store, Some(id), profiles_ok).await?;
+                self.push_store(store, Some(id), profiles_ok, vault_ok, collections_ok).await?;
             }
         }
         let mut library = false;
-        let pulled = self.pull(profiles_ok, &mut library).await;
+        let mut vault_changed = false;
+        let pulled = self.pull(profiles_ok, vault_ok, collections_ok, &mut library, &mut vault_changed).await;
         // Whatever was applied before a failure is there to be seen.
         if library {
             self.emit(AppEvent::LibraryChanged);
+        }
+        if vault_changed {
+            self.on_remote_vault_changed().await;
         }
         pulled?;
         self.db(|s| s.mark_sync_success()).await?;
@@ -819,7 +844,14 @@ impl AppCore {
     }
 
     /// Read and apply what changed on the account since the last time. Sets `library` if anything in the library did.
-    async fn pull(&self, profiles_ok: bool, library: &mut bool) -> Result<(), SyncFailure> {
+    async fn pull(
+        &self,
+        profiles_ok: bool,
+        vault_ok: bool,
+        collections_ok: bool,
+        library: &mut bool,
+        vault_changed: &mut bool,
+    ) -> Result<(), SyncFailure> {
         let mut cursor = self.db(|s| s.sync_snapshot()).await?.cursor.unwrap_or_default();
         let mut skipped: HashSet<String> = self.db(|s| s.get_pref(SKIPPED_PROFILES_KEY)).await?.unwrap_or_default();
         let mut started_over = false;
@@ -828,7 +860,7 @@ impl AppCore {
             let page = self
                 .api(|cl, i, t, d| {
                     let c = c.clone();
-                    async move { cl.changes(&i, &t, d, &c, profiles_ok).await }
+                    async move { cl.changes_with_features(&i, &t, d, &c, profiles_ok, vault_ok, collections_ok).await }
                 })
                 .await?;
             let next = page.cursor.clone();
@@ -867,6 +899,7 @@ impl AppCore {
                     continue;
                 };
                 let out = Self::run_on(store, move |s| s.apply_sync_records(&records, SETTINGS_KEY)).await?;
+                *vault_changed |= out.vault_changed;
                 if id == active {
                     *library |= out.library_changed;
                     // At once, not after the last page: should a later one fail, a save must not start from settings
@@ -997,7 +1030,14 @@ impl From<AppError> for SyncFailure {
 /// can't be sent (dropped), and the ids of entries the operations came from.
 /// `profile` tags data operations with an extra profile's id. Profile-list entries are only turned into operations for
 /// a server that keeps profiles apart (`profiles_ok`); otherwise they are left queued, neither sent nor dropped.
-fn build_ops(s: &Store, entries: &[OutboxEntry], profile: Option<&str>, profiles_ok: bool) -> (Vec<PushOp>, Vec<String>, Vec<String>) {
+fn build_ops(
+    s: &Store,
+    entries: &[OutboxEntry],
+    profile: Option<&str>,
+    profiles_ok: bool,
+    vault_ok: bool,
+    collections_ok: bool,
+) -> (Vec<PushOp>, Vec<String>, Vec<String>) {
     let mut ops = vec![];
     let mut drop = vec![];
     let mut sent = vec![];
@@ -1102,12 +1142,75 @@ fn build_ops(s: &Store, entries: &[OutboxEntry], profile: Option<&str>, profiles
                     });
                 }
             }
+            "extension_vault" if !vault_ok => continue,
+            "extension_vault" => {
+                let text = |k: &str| p.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+                let kdf_iters = p.get("kdfIters").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                let ct = text("ciphertextB64");
+                if !ct.is_empty() {
+                    produced.push(PushOp {
+                        operation_id: op_id,
+                        op: Operation::ExtensionVault {
+                            ciphertext_b64: ct,
+                            nonce_b64: text("nonceB64"),
+                            salt_b64: text("saltB64"),
+                            kdf_iters,
+                            at,
+                        },
+                        profile: None,
+                    });
+                }
+            }
+            "collection" | "collection_item" | "rating" if !collections_ok => continue,
+            "collection" => {
+                let text = |k: &str| p.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+                let collection_id = text("collectionId");
+                if !collection_id.is_empty() {
+                    produced.push(PushOp {
+                        operation_id: op_id,
+                        op: Operation::Collection {
+                            collection_id,
+                            name: text("name"),
+                            deleted: p.get("deleted").and_then(|v| v.as_bool()).unwrap_or(false),
+                            at,
+                        },
+                        profile: None,
+                    });
+                }
+            }
+            "collection_item" => {
+                let collection_id = p.get("collectionId").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+                if !collection_id.is_empty()
+                    && let Some(m) = media("mediaId")
+                {
+                    produced.push(PushOp {
+                        operation_id: op_id,
+                        op: Operation::CollectionItem {
+                            collection_id,
+                            media: m,
+                            removed: p.get("removed").and_then(|v| v.as_bool()).unwrap_or(false),
+                            at,
+                        },
+                        profile: None,
+                    });
+                }
+            }
+            "rating" => {
+                if let Some(m) = media("mediaId") {
+                    let stars = p.get("stars").and_then(|v| v.as_u64()).map(|n| n as u8);
+                    produced.push(PushOp {
+                        operation_id: op_id,
+                        op: Operation::Rating { media: m, stars, at },
+                        profile: None,
+                    });
+                }
+            }
             _ => {}
         }
         // Data operations from an extra profile's database carry its id.
         if let Some(id) = profile {
             for op in &mut produced {
-                if !matches!(op.op, Operation::Profile { .. }) {
+                if !matches!(op.op, Operation::Profile { .. } | Operation::ExtensionVault { .. }) {
                     op.profile = Some(id.to_owned());
                 }
             }
@@ -1153,7 +1256,7 @@ mod tests {
             release_info: None,
         };
         s.save_progress(&show.to_summary(), "e1", Some(&format!("One\n{}", "long ".repeat(100))), 5_000, 10_000).unwrap();
-        let (ops, dropped, _) = build_ops(&s, &s.pending_outbox(10).unwrap(), None, true);
+        let (ops, dropped, _) = build_ops(&s, &s.pending_outbox(10).unwrap(), None, true, true, true);
         assert!(dropped.is_empty());
         ops[0].validate().unwrap();
         let Operation::Progress { video_title: Some(title), position_ms: 5_000, .. } = &ops[0].op else { panic!("{ops:?}") };

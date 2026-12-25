@@ -373,7 +373,10 @@ fn is_data_error(e: &DbError) -> bool {
 
 /// A poster URL that might carry a secret is dropped rather than stored.
 fn strip_poster(op: &mut Operation, ok: &impl Fn(&str) -> bool) {
-    if let Operation::Favorite { media, .. } | Operation::Progress { media, .. } = op
+    if let Operation::Favorite { media, .. }
+    | Operation::Progress { media, .. }
+    | Operation::CollectionItem { media, .. }
+    | Operation::Rating { media, .. } = op
         && media.poster.as_deref().is_some_and(|p| !ok(p))
     {
         media.poster = None;
@@ -593,7 +596,9 @@ async fn apply(tx: &mut Tx<'_>, user: Uuid, device: Uuid, profile: &str, op: &Op
             if *deleted {
                 // The profile's library goes with it. Other devices learn of the removal from the tombstone above and
                 // drop their own copy; they don't need a record per deleted row.
-                for table in ["favorites", "playback_progress", "progress_hides", "user_preferences"] {
+                for table in
+                    ["favorites", "playback_progress", "progress_hides", "user_preferences", "collections", "collection_items", "ratings"]
+                {
                     // Table names are constants above, never user input.
                     sqlx::query(&format!("DELETE FROM {table} WHERE user_id = $1 AND profile_id = $2"))
                         .bind(user)
@@ -602,6 +607,143 @@ async fn apply(tx: &mut Tx<'_>, user: Uuid, device: Uuid, profile: &str, op: &Op
                         .await?;
                 }
             }
+            Ok((OpStatus::Applied, Some(rev)))
+        }
+        Operation::ExtensionVault { ciphertext_b64, nonce_b64, salt_b64, kdf_iters, at } => {
+            let rev: Option<i64> = sqlx::query_scalar(
+                "INSERT INTO extension_vaults (user_id, ciphertext_b64, nonce_b64, salt_b64, kdf_iters, at, device_id, revision, seq)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8)
+                 ON CONFLICT (user_id) DO UPDATE SET ciphertext_b64 = EXCLUDED.ciphertext_b64, nonce_b64 = EXCLUDED.nonce_b64,
+                   salt_b64 = EXCLUDED.salt_b64, kdf_iters = EXCLUDED.kdf_iters, at = EXCLUDED.at, device_id = EXCLUDED.device_id,
+                   revision = extension_vaults.revision + 1, seq = EXCLUDED.seq, updated_at = now()
+                 WHERE (extension_vaults.at, extension_vaults.device_id) < (EXCLUDED.at, EXCLUDED.device_id)
+                 RETURNING revision",
+            )
+            .bind(user)
+            .bind(ciphertext_b64)
+            .bind(nonce_b64)
+            .bind(salt_b64)
+            .bind(*kdf_iters as i32)
+            .bind(at)
+            .bind(device)
+            .bind(seq.next())
+            .fetch_optional(&mut **tx)
+            .await?;
+            let Some(rev) = rev else {
+                seq.back();
+                let rev: i64 = sqlx::query_scalar("SELECT revision FROM extension_vaults WHERE user_id = $1")
+                    .bind(user)
+                    .fetch_one(&mut **tx)
+                    .await?;
+                return Ok((OpStatus::Superseded, Some(rev)));
+            };
+            Ok((OpStatus::Applied, Some(rev)))
+        }
+        Operation::Collection { collection_id, name, deleted, at } => {
+            let clean_name = if *deleted { "" } else { name.trim() };
+            let rev: Option<i64> = sqlx::query_scalar(
+                "INSERT INTO collections (user_id, profile_id, collection_id, name, deleted, at, device_id, revision, seq)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8)
+                 ON CONFLICT (user_id, profile_id, collection_id) DO UPDATE SET
+                   name = CASE WHEN EXCLUDED.deleted THEN collections.name ELSE EXCLUDED.name END,
+                   deleted = EXCLUDED.deleted, at = EXCLUDED.at, device_id = EXCLUDED.device_id,
+                   revision = collections.revision + 1, seq = EXCLUDED.seq, updated_at = now()
+                 WHERE (collections.at, collections.device_id) < (EXCLUDED.at, EXCLUDED.device_id)
+                 RETURNING revision",
+            )
+            .bind(user)
+            .bind(profile)
+            .bind(collection_id)
+            .bind(clean_name)
+            .bind(deleted)
+            .bind(at)
+            .bind(device)
+            .bind(seq.next())
+            .fetch_optional(&mut **tx)
+            .await?;
+            let Some(rev) = rev else {
+                seq.back();
+                let rev: i64 = sqlx::query_scalar(
+                    "SELECT revision FROM collections WHERE user_id = $1 AND profile_id = $2 AND collection_id = $3",
+                )
+                .bind(user)
+                .bind(profile)
+                .bind(collection_id)
+                .fetch_one(&mut **tx)
+                .await?;
+                return Ok((OpStatus::Superseded, Some(rev)));
+            };
+            Ok((OpStatus::Applied, Some(rev)))
+        }
+        Operation::CollectionItem { collection_id, media, removed, at } => {
+            let id = media.id.to_string();
+            let rev: Option<i64> = sqlx::query_scalar(
+                "INSERT INTO collection_items (user_id, profile_id, collection_id, media_id, media, removed, at, device_id, revision, seq)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9)
+                 ON CONFLICT (user_id, profile_id, collection_id, media_id) DO UPDATE SET
+                   media = EXCLUDED.media, removed = EXCLUDED.removed, at = EXCLUDED.at, device_id = EXCLUDED.device_id,
+                   revision = collection_items.revision + 1, seq = EXCLUDED.seq, updated_at = now()
+                 WHERE (collection_items.at, collection_items.device_id) < (EXCLUDED.at, EXCLUDED.device_id)
+                 RETURNING revision",
+            )
+            .bind(user)
+            .bind(profile)
+            .bind(collection_id)
+            .bind(&id)
+            .bind(media_json(media))
+            .bind(removed)
+            .bind(at)
+            .bind(device)
+            .bind(seq.next())
+            .fetch_optional(&mut **tx)
+            .await?;
+            let Some(rev) = rev else {
+                seq.back();
+                let rev: i64 = sqlx::query_scalar(
+                    "SELECT revision FROM collection_items WHERE user_id = $1 AND profile_id = $2 AND collection_id = $3 AND media_id = $4",
+                )
+                .bind(user)
+                .bind(profile)
+                .bind(collection_id)
+                .bind(&id)
+                .fetch_one(&mut **tx)
+                .await?;
+                return Ok((OpStatus::Superseded, Some(rev)));
+            };
+            Ok((OpStatus::Applied, Some(rev)))
+        }
+        Operation::Rating { media, stars, at } => {
+            let id = media.id.to_string();
+            let rev: Option<i64> = sqlx::query_scalar(
+                "INSERT INTO ratings (user_id, profile_id, media_id, media, stars, at, device_id, revision, seq)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8)
+                 ON CONFLICT (user_id, profile_id, media_id) DO UPDATE SET
+                   media = EXCLUDED.media, stars = EXCLUDED.stars, at = EXCLUDED.at, device_id = EXCLUDED.device_id,
+                   revision = ratings.revision + 1, seq = EXCLUDED.seq, updated_at = now()
+                 WHERE (ratings.at, ratings.device_id) < (EXCLUDED.at, EXCLUDED.device_id)
+                 RETURNING revision",
+            )
+            .bind(user)
+            .bind(profile)
+            .bind(&id)
+            .bind(media_json(media))
+            .bind(stars.map(i16::from))
+            .bind(at)
+            .bind(device)
+            .bind(seq.next())
+            .fetch_optional(&mut **tx)
+            .await?;
+            let Some(rev) = rev else {
+                seq.back();
+                let rev: i64 =
+                    sqlx::query_scalar("SELECT revision FROM ratings WHERE user_id = $1 AND profile_id = $2 AND media_id = $3")
+                        .bind(user)
+                        .bind(profile)
+                        .bind(&id)
+                        .fetch_one(&mut **tx)
+                        .await?;
+                return Ok((OpStatus::Superseded, Some(rev)));
+            };
             Ok((OpStatus::Applied, Some(rev)))
         }
     }
@@ -613,6 +755,10 @@ type FavRow = (i64, serde_json::Value, bool, DateTime<Utc>, i64, String);
 type ProgRow = (i64, serde_json::Value, String, Option<String>, i64, i64, bool, DateTime<Utc>, Option<DateTime<Utc>>, i64, String);
 type PrefRow = (i64, String, serde_json::Value, DateTime<Utc>, i64, String);
 type ProfileRow = (i64, String, String, String, bool, DateTime<Utc>, i64);
+type VaultRow = (i64, String, String, String, i32, DateTime<Utc>, i64);
+type CollectionDbRow = (i64, String, String, bool, DateTime<Utc>, i64, String);
+type CollectionItemDbRow = (i64, String, serde_json::Value, bool, DateTime<Utc>, i64, String);
+type RatingDbRow = (i64, serde_json::Value, Option<i16>, DateTime<Utc>, i64, String);
 
 /// `profile_id` as records carry it: unset for the main profile, so its records look exactly as they always did.
 fn record_profile(p: String) -> Option<String> {
@@ -624,7 +770,17 @@ fn record_profile(p: String) -> Option<String> {
 ///
 /// With `profiles` false (an app that doesn't know about profiles) only the main profile's records are returned and
 /// never the profile list; the cursor still moves past everything, so such an app never sees another profile's data.
-pub async fn changes(pool: &PgPool, user: Uuid, device: Uuid, cursor: i64, limit: usize, profiles: bool) -> Result<ChangesPage> {
+#[allow(clippy::too_many_arguments)]
+pub async fn changes(
+    pool: &PgPool,
+    user: Uuid,
+    device: Uuid,
+    cursor: i64,
+    limit: usize,
+    profiles: bool,
+    vault: bool,
+    collections: bool,
+) -> Result<ChangesPage> {
     let lim = limit as i64 + 1;
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY").execute(&mut *tx).await?;
@@ -671,9 +827,67 @@ pub async fn changes(pool: &PgPool, user: Uuid, device: Uuid, cursor: i64, limit
     } else {
         Vec::new()
     };
+    let vault_rows: Vec<VaultRow> = if vault {
+        sqlx::query_as(
+            "SELECT seq, ciphertext_b64, nonce_b64, salt_b64, kdf_iters, at, revision
+             FROM extension_vaults WHERE user_id = $1 AND seq > $2 ORDER BY seq LIMIT $3",
+        )
+        .bind(user)
+        .bind(cursor)
+        .bind(lim)
+        .fetch_all(&mut *tx)
+        .await?
+    } else {
+        Vec::new()
+    };
+    let (collection_rows, collection_item_rows, rating_rows): (Vec<CollectionDbRow>, Vec<CollectionItemDbRow>, Vec<RatingDbRow>) =
+        if collections {
+            let cs = sqlx::query_as(
+                "SELECT seq, collection_id, name, deleted, at, revision, profile_id FROM collections
+                 WHERE user_id = $1 AND seq > $2 AND ($4 OR profile_id = 'default') ORDER BY seq LIMIT $3",
+            )
+            .bind(user)
+            .bind(cursor)
+            .bind(lim)
+            .bind(profiles)
+            .fetch_all(&mut *tx)
+            .await?;
+            let cis = sqlx::query_as(
+                "SELECT seq, collection_id, media, removed, at, revision, profile_id FROM collection_items
+                 WHERE user_id = $1 AND seq > $2 AND ($4 OR profile_id = 'default') ORDER BY seq LIMIT $3",
+            )
+            .bind(user)
+            .bind(cursor)
+            .bind(lim)
+            .bind(profiles)
+            .fetch_all(&mut *tx)
+            .await?;
+            let rs = sqlx::query_as(
+                "SELECT seq, media, stars, at, revision, profile_id FROM ratings
+                 WHERE user_id = $1 AND seq > $2 AND ($4 OR profile_id = 'default') ORDER BY seq LIMIT $3",
+            )
+            .bind(user)
+            .bind(cursor)
+            .bind(lim)
+            .bind(profiles)
+            .fetch_all(&mut *tx)
+            .await?;
+            (cs, cis, rs)
+        } else {
+            (Vec::new(), Vec::new(), Vec::new())
+        };
     tx.commit().await?;
 
-    let mut all: Vec<(i64, Record)> = Vec::with_capacity(favs.len() + progs.len() + prefs.len() + profile_rows.len());
+    let mut all: Vec<(i64, Record)> = Vec::with_capacity(
+        favs.len()
+            + progs.len()
+            + prefs.len()
+            + profile_rows.len()
+            + vault_rows.len()
+            + collection_rows.len()
+            + collection_item_rows.len()
+            + rating_rows.len(),
+    );
     for (s, media, favorite, at, revision, p) in favs {
         all.push((s, Record::Favorite { media: media_from(media)?, favorite, at, revision, profile: record_profile(p) }));
     }
@@ -699,6 +913,21 @@ pub async fn changes(pool: &PgPool, user: Uuid, device: Uuid, cursor: i64, limit
     }
     for (s, profile_id, name, color, deleted, at, revision) in profile_rows {
         all.push((s, Record::Profile { profile_id, name, color, deleted, at, revision }));
+    }
+    for (s, ciphertext_b64, nonce_b64, salt_b64, kdf_iters, at, revision) in vault_rows {
+        all.push((
+            s,
+            Record::ExtensionVault { ciphertext_b64, nonce_b64, salt_b64, kdf_iters: kdf_iters.max(0) as u32, at, revision },
+        ));
+    }
+    for (s, collection_id, name, deleted, at, revision, p) in collection_rows {
+        all.push((s, Record::Collection { collection_id, name, deleted, at, revision, profile: record_profile(p) }));
+    }
+    for (s, collection_id, media, removed, at, revision, p) in collection_item_rows {
+        all.push((s, Record::CollectionItem { collection_id, media: media_from(media)?, removed, at, revision, profile: record_profile(p) }));
+    }
+    for (s, media, stars, at, revision, p) in rating_rows {
+        all.push((s, Record::Rating { media: media_from(media)?, stars: stars.map(|v| v.clamp(1, 5) as u8), at, revision, profile: record_profile(p) }));
     }
     all.sort_by_key(|(s, _)| *s);
     let has_more = all.len() > limit;
@@ -738,9 +967,20 @@ pub async fn delete_account_data(pool: &PgPool, user: Uuid) -> Result<i64> {
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE").bind(user).execute(&mut *tx).await?;
     let mut n = 0i64;
-    for table in
-        ["favorites", "playback_progress", "progress_hides", "user_preferences", "profiles", "sync_operations", "device_cursors", "devices"]
-    {
+    for table in [
+        "favorites",
+        "playback_progress",
+        "progress_hides",
+        "user_preferences",
+        "profiles",
+        "extension_vaults",
+        "collections",
+        "collection_items",
+        "ratings",
+        "sync_operations",
+        "device_cursors",
+        "devices",
+    ] {
         // Table names are constants above, never user input.
         n += sqlx::query(&format!("DELETE FROM {table} WHERE user_id = $1")).bind(user).execute(&mut *tx).await?.rows_affected() as i64;
     }

@@ -137,7 +137,11 @@ impl AppState {
                 client_id: config.client_id.clone(),
                 scopes: config.scopes.clone(),
                 audience: config.token_audience.clone(),
-                features: vec![nimbus_sync_protocol::FEATURE_PROFILES.into()],
+                features: vec![
+                    nimbus_sync_protocol::FEATURE_PROFILES.into(),
+                    nimbus_sync_protocol::FEATURE_VAULT.into(),
+                    nimbus_sync_protocol::FEATURE_COLLECTIONS.into(),
+                ],
             }),
             users: Arc::default(),
         })
@@ -370,13 +374,21 @@ struct PageQuery {
     /// `?profiles=1`: the app keeps profiles apart, so send every profile's records and the profile list.
     #[serde(default)]
     profiles: Option<String>,
+    /// `?vault=1`: include the account's opaque client-encrypted extension vault.
+    #[serde(default)]
+    vault: Option<String>,
+    /// `?collections=1`: include per-profile collections, collection items, and star ratings.
+    #[serde(default)]
+    collections: Option<String>,
 }
 
 async fn page(s: &AppState, d: &OnDevice, q: PageQuery) -> ApiResult<Json<ChangesPage>> {
     let cursor = decode_cursor(q.cursor.as_deref().unwrap_or("")).ok_or_else(|| ApiFailure::bad("bad cursor"))?;
     let limit = q.limit.unwrap_or(MAX_PAGE).clamp(1, MAX_PAGE);
     let profiles = matches!(q.profiles.as_deref(), Some("1" | "true"));
-    Ok(Json(db::changes(&s.db, d.user, d.device, cursor, limit, profiles).await?))
+    let vault = matches!(q.vault.as_deref(), Some("1" | "true"));
+    let collections = matches!(q.collections.as_deref(), Some("1" | "true"));
+    Ok(Json(db::changes(&s.db, d.user, d.device, cursor, limit, profiles, vault, collections).await?))
 }
 
 /// Everything, from the beginning (paged like `changes`).

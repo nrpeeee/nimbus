@@ -1,14 +1,22 @@
 import { useSyncExternalStore } from 'react'
 import { api } from './api'
-import type { MediaSummary } from './types'
+import type { CollectionView, MediaSummary, RatingView } from './types'
 
 /**
- * Things the core doesn't store yet, kept per profile in the core (in the profile's own database, behind its PIN): your own star ratings, named collections,
- * featured titles you skipped on Home. Everything the core does store (saved titles,
- * progress, history) still comes from the API; this only adds to it.
+ * Per-profile star ratings and named collections backed by the Rust core's
+ * typed SQLite tables (`collections`, `collection_items`, `ratings`) with
+ * tombstones and LWW sync. Featured-banner dismissals remain device-local.
  */
-export interface RatedTitle { stars: number; at: number; summary: MediaSummary }
-export interface Collection { id: string; name: string; items: MediaSummary[] }
+export interface RatedTitle {
+  stars: number
+  at: number
+  summary: MediaSummary
+}
+export interface Collection {
+  id: string
+  name: string
+  items: MediaSummary[]
+}
 export interface UserLists {
   ratings: Record<string, RatedTitle>
   collections: Collection[]
@@ -24,33 +32,25 @@ export const titleKey = (t: Pick<MediaSummary, 'mediaType' | 'id'>) => `${t.medi
 let profile = 'default'
 let state: UserLists = EMPTY
 const listeners = new Set<() => void>()
-/** Moves on with every profile change, so a slow load or save for the profile left behind is dropped. */
+/** Moves on with every profile change, so a slow load for a profile left behind is dropped. */
 let epoch = 0
 
-/** Where these lived before the core kept them (this browser only, readable without the profile's PIN). */
-const legacyKey = (p: string) => `nimbus.lists.${p}`
+const skippedKey = (p: string) => `nimbus.skipped.${p}`
 
-function parse(raw: unknown): UserLists {
-  const v = (raw && typeof raw === 'object' ? raw : {}) as Partial<UserLists>
-  return {
-    ratings: v.ratings ?? {},
-    collections: Array.isArray(v.collections) ? v.collections : [],
-    skipped: v.skipped ?? {},
-  }
-}
-
-function readLegacy(p: string): UserLists | null {
+function readSkipped(p: string): Record<string, number> {
   try {
-    const raw = localStorage.getItem(legacyKey(p))
-    return raw ? parse(JSON.parse(raw)) : null
+    const raw = localStorage.getItem(skippedKey(p))
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, number>) : {}
   } catch {
-    return null
+    return {}
   }
 }
 
-function dropLegacy(p: string) {
+function writeSkipped(p: string, skipped: Record<string, number>) {
   try {
-    localStorage.removeItem(legacyKey(p))
+    localStorage.setItem(skippedKey(p), JSON.stringify(skipped))
   } catch {
     /* storage unavailable */
   }
@@ -60,38 +60,41 @@ function notify() {
   listeners.forEach((l) => l())
 }
 
-/** Saved at once through the core, into the active profile's own database (so its PIN protects them). A change is a
- * click, not a stream, so there is nothing to batch, and nothing waits around to land in the wrong profile after a switch. */
-function save() {
-  api.userListsSet(state).catch((e) => console.warn('lists not saved', e))
+function mapRatings(rows: RatingView[]): Record<string, RatedTitle> {
+  const out: Record<string, RatedTitle> = {}
+  for (const r of rows) {
+    const at = Date.parse(r.updatedAt)
+    out[titleKey(r.media)] = {
+      stars: r.stars,
+      at: Number.isFinite(at) ? at : Date.now(),
+      summary: r.media,
+    }
+  }
+  return out
 }
 
-function commit(next: UserLists) {
-  state = next
-  notify()
-  save()
+function mapCollections(rows: CollectionView[]): Collection[] {
+  return rows.map((c) => ({ id: c.id, name: c.name, items: c.items }))
 }
 
 async function loadFor(p: string, mine: number) {
   try {
-    const stored = await api.userListsGet()
+    const [cols, ratings] = await Promise.all([api.collectionsList(), api.ratingsList()])
     if (mine !== epoch) return
-    if (stored) {
-      state = parse(stored)
-      dropLegacy(p)
-    } else {
-      // First run since they moved to the core: bring over what this browser kept, then forget that copy.
-      const old = readLegacy(p)
-      if (old) {
-        state = old
-        await api.userListsSet(old)
-        dropLegacy(p)
-      }
+    state = {
+      collections: mapCollections(cols),
+      ratings: mapRatings(ratings),
+      skipped: readSkipped(p),
     }
-    if (mine === epoch) notify()
+    notify()
   } catch (e) {
     console.warn('lists not loaded', e)
   }
+}
+
+/** Reload the active profile's collections and ratings from the core. */
+export function refreshUserLists() {
+  void loadFor(profile, epoch)
 }
 
 /** Called when the active profile is known or changes. */
@@ -100,7 +103,7 @@ export function setListsProfile(id: string | null | undefined) {
   if (p === profile && epoch > 0) return
   profile = p
   epoch += 1
-  state = EMPTY
+  state = { ratings: {}, collections: [], skipped: readSkipped(p) }
   notify()
   void loadFor(p, epoch)
 }
@@ -121,11 +124,19 @@ export function rateTitle(m: MediaSummary, stars: number | null) {
   const ratings = { ...state.ratings }
   if (stars === null) delete ratings[titleKey(m)]
   else ratings[titleKey(m)] = { stars, at: Date.now(), summary: slim(m) }
-  commit({ ...state, ratings })
+  state = { ...state, ratings }
+  notify()
+  void api.ratingSet(m.mediaType, m.id, stars, slim(m)).catch((e) => {
+    console.warn('rating not saved', e)
+    refreshUserLists()
+  })
 }
 
 export function skipFeatured(m: MediaSummary) {
-  commit({ ...state, skipped: { ...state.skipped, [titleKey(m)]: Date.now() } })
+  const skipped = { ...state.skipped, [titleKey(m)]: Date.now() }
+  state = { ...state, skipped }
+  writeSkipped(profile, skipped)
+  notify()
 }
 
 export function isSkipped(lists: UserLists, m: Pick<MediaSummary, 'mediaType' | 'id'>) {
@@ -133,22 +144,39 @@ export function isSkipped(lists: UserLists, m: Pick<MediaSummary, 'mediaType' | 
   return at !== undefined && Date.now() - at < SKIP_FOR_MS
 }
 
-export function createCollection(name: string): string {
-  const id = `c${Date.now().toString(36)}`
-  commit({ ...state, collections: [...state.collections, { id, name: name.trim() || 'Untitled', items: [] }] })
-  return id
+export async function createCollection(name: string): Promise<string> {
+  const created = await api.collectionCreate(name.trim() || 'Untitled')
+  state = { ...state, collections: [...state.collections, { id: created.id, name: created.name, items: created.items }] }
+  notify()
+  return created.id
 }
 
 export function deleteCollection(id: string) {
-  commit({ ...state, collections: state.collections.filter((c) => c.id !== id) })
+  state = { ...state, collections: state.collections.filter((c) => c.id !== id) }
+  notify()
+  void api.collectionDelete(id).catch((e) => {
+    console.warn('collection not deleted', e)
+    refreshUserLists()
+  })
 }
 
 export function toggleInCollection(id: string, m: MediaSummary) {
   const k = titleKey(m)
-  commit({
+  const s = slim(m)
+  state = {
     ...state,
     collections: state.collections.map((c) =>
-      c.id !== id ? c : { ...c, items: c.items.some((x) => titleKey(x) === k) ? c.items.filter((x) => titleKey(x) !== k) : [slim(m), ...c.items] },
+      c.id !== id
+        ? c
+        : {
+            ...c,
+            items: c.items.some((x) => titleKey(x) === k) ? c.items.filter((x) => titleKey(x) !== k) : [s, ...c.items],
+          },
     ),
+  }
+  notify()
+  void api.collectionToggleItem(id, m.mediaType, m.id, s).catch((e) => {
+    console.warn('collection item not toggled', e)
+    refreshUserLists()
   })
 }

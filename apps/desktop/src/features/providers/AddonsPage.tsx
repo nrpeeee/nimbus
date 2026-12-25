@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { useSearchParams } from 'react-router-dom'
-import { AlertTriangle, ArrowDown, ArrowUp, Clock, Code2, Copy, House, Lock, LockOpen, Plus, RefreshCw, Search, ShieldCheck, Trash2 } from 'lucide-react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { AlertTriangle, ArrowDown, ArrowUp, Clock, Code2, Copy, House, KeyRound, Lock, LockOpen, Plus, RefreshCw, Search, ShieldCheck, Trash2, Unlock } from 'lucide-react'
 import { MaskedUrl } from '../../components/Masked'
 import { api, isAppError } from '../../services/api'
 import { artUrl } from '../../services/artwork'
-import type { AppError, BackupEntry, ProviderHealth, ProviderInfo, ProviderManifest, ProviderPreview, ProviderTrust } from '../../services/types'
+import type { AppError, BackupEntry, ProviderHealth, ProviderInfo, ProviderManifest, ProviderPreview, ProviderTrust, VaultStatusView } from '../../services/types'
 import { useAppEvents, useAsync, useToast } from '../../app/state'
 import { useKiosk } from '../../app/kiosk'
 import { ErrorNotice, Notice, Spinner } from '../../components/ui'
@@ -442,6 +442,137 @@ function BackupCard({ providers, onRestored }: { providers: ProviderInfo[]; onRe
   )
 }
 
+/** Compact status/setup panel for the zero-knowledge encrypted extension vault. */
+function VaultPanel({ onChanged }: { onChanged: () => void }) {
+  const toast = useToast()
+  const vs = useAsync(() => api.vaultStatus(), [])
+  useAppEvents((e) => e.kind === 'syncChanged' && vs.reload())
+  const [passphrase, setPassphrase] = useState('')
+  const [busy, setBusy] = useState(false)
+  const v: VaultStatusView | null = vs.data
+  if (!v) return null
+
+  const submit = async () => {
+    if (!passphrase.trim()) return
+    setBusy(true)
+    try {
+      const next = v.hasRemote && !v.unlocked ? await api.vaultUnlock(passphrase) : await api.vaultEnable(passphrase)
+      vs.setData(next)
+      setPassphrase('')
+      onChanged()
+      toast('ok', v.hasRemote && !v.unlocked ? 'Vault unlocked' : 'Encrypted extension sync enabled')
+    } catch (e) {
+      toast('error', isAppError(e) ? e.message : 'Vault action failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Panel
+      title="Encrypted extension sync"
+      action={
+        <Link to="/settings#sync" className="text-xs font-medium text-accent-soft hover:underline nimbus-focus rounded">
+          Settings
+        </Link>
+      }
+    >
+      <p className="text-xs leading-relaxed text-muted">
+        Sync your extensions across devices with zero-knowledge AES-256-GCM encryption. Local network addresses still require approval on each device.
+      </p>
+      {v.enabled && v.unlocked ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className={TAG_OK}>
+            <Lock className="h-3 w-3" aria-hidden="true" /> Synced &amp; unlocked
+          </span>
+          <button
+            type="button"
+            className={BTN_GLASS_SM}
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true)
+              try {
+                vs.setData(await api.vaultSyncNow())
+                toast('ok', 'Vault updated')
+              } catch (e) {
+                toast('error', isAppError(e) ? e.message : 'Could not update vault')
+              } finally {
+                setBusy(false)
+              }
+            }}
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Push vault
+          </button>
+        </div>
+      ) : (
+        <form className="space-y-2" onSubmit={(e) => (e.preventDefault(), void submit())}>
+          <TextField
+            value={passphrase}
+            onChange={(e) => setPassphrase(e.target.value)}
+            placeholder={v.hasRemote ? 'Enter passphrase or 6-word key to unlock' : 'Create passphrase or generate 6-word key'}
+            aria-label="Vault passphrase"
+            spellCheck={false}
+            className="w-full font-mono text-xs"
+          />
+          <div className="flex flex-wrap gap-2">
+            <button type="submit" className={BTN_PRIMARY_SM} disabled={busy || !passphrase.trim()}>
+              {v.hasRemote ? <Unlock className="h-3.5 w-3.5" aria-hidden="true" /> : <Lock className="h-3.5 w-3.5" aria-hidden="true" />}
+              {v.hasRemote ? 'Unlock' : 'Enable'}
+            </button>
+            {!v.hasRemote && (
+              <button
+                type="button"
+                className={BTN_GLASS_SM}
+                disabled={busy}
+                onClick={async () => {
+                  try {
+                    setPassphrase(await api.vaultGeneratePairingKey())
+                  } catch (e) {
+                    toast('error', isAppError(e) ? e.message : 'Failed to generate key')
+                  }
+                }}
+              >
+                <KeyRound className="h-3.5 w-3.5" aria-hidden="true" /> 6-word key
+              </button>
+            )}
+          </div>
+        </form>
+      )}
+      {v.pendingLocalHosts.length > 0 && (
+        <div className="space-y-1.5 rounded-lg border border-warn/30 bg-warn/10 p-2.5 text-xs">
+          <p className="font-medium text-warn">Unapproved local extensions from vault</p>
+          {v.pendingLocalHosts.map((host) => (
+            <div key={host} className="flex items-center justify-between gap-2">
+              <span className="truncate font-mono text-pearl">{host}</span>
+              <button
+                type="button"
+                className={BTN_GLASS_SM}
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true)
+                  try {
+                    await api.approveHost(host)
+                    vs.setData(await api.vaultSyncNow())
+                    onChanged()
+                    toast('ok', `Approved ${host}`)
+                  } catch (e) {
+                    toast('error', isAppError(e) ? e.message : `Could not approve ${host}`)
+                  } finally {
+                    setBusy(false)
+                  }
+                }}
+              >
+                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" /> Allow
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      {v.lastError && <p className="text-xs text-danger">{v.lastError}</p>}
+    </Panel>
+  )
+}
+
 function Recommended({ onInstalled }: { onInstalled: () => void }) {
   const toast = useToast()
   const [busy, setBusy] = useState(false)
@@ -549,6 +680,7 @@ export function AddonsPage() {
         <div className="space-y-3 lg:sticky lg:top-0 lg:col-span-5">
           <Installer onInstalled={list.reload} />
           {!hasCinemeta && list.data && <Recommended onInstalled={list.reload} />}
+          <VaultPanel onChanged={list.reload} />
           <BackupCard providers={providers} onRestored={list.reload} />
         </div>
       </div>

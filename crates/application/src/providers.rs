@@ -166,6 +166,7 @@ impl AppCore {
         self.db(move |s| s.upsert_provider(&id, proto, &mu, &json)).await?;
         self.reload_providers()?;
         self.emit(AppEvent::ProvidersChanged);
+        self.push_vault_if_enabled().await;
         let enabled = self.list_providers().iter().find(|i| i.manifest.id == m.id).map(|i| i.enabled).unwrap_or(default_enabled);
         let health = self.requests.health(&m.id);
         let trust = self.trust(&manifest_url);
@@ -203,6 +204,7 @@ impl AppCore {
         self.requests.clear_provider(provider_id);
         self.reload_providers()?;
         self.emit(AppEvent::ProvidersChanged);
+        self.push_vault_if_enabled().await;
         Ok(())
     }
 
@@ -213,6 +215,7 @@ impl AppCore {
         }
         self.reload_providers()?;
         self.emit(AppEvent::ProvidersChanged);
+        self.push_vault_if_enabled().await;
         Ok(())
     }
 
@@ -221,6 +224,7 @@ impl AppCore {
         self.db(move |s| s.move_provider(&id, up)).await?;
         self.reload_providers()?;
         self.emit(AppEvent::ProvidersChanged);
+        self.push_vault_if_enabled().await;
         Ok(())
     }
 }
