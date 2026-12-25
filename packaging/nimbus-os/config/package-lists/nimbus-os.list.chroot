@@ -71,9 +71,10 @@ ca-certificates
 curl
 jq
 
-# Automatic security updates
+# Automatic security updates and release signature verification
 unattended-upgrades
 apt-listchanges
+minisign
 
 # Internal SSD/HDD installer & bootloader tools (UEFI + Legacy BIOS)
 parted

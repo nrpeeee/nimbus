@@ -53,3 +53,7 @@ jobs:
           grep -q '^OnCalendar=' packaging/nimbus-os/overlay/etc/systemd/system/nimbus-os-update.timer
           grep -q '^ExecStart=-/sbin/agetty --autologin nimbus' packaging/nimbus-os/overlay/etc/systemd/system/getty@tty1.service.d/zz-nimbus-autologin.conf
           grep -q '^HandleLidSwitch=suspend' packaging/nimbus-os/overlay/etc/systemd/logind.conf.d/50-nimbus-os.conf
+          # Verify Nimbus OS release signing key matches apps/desktop/src-tauri/tauri.conf.json.
+          expected_pub="$(jq -r '.plugins.updater.pubkey' apps/desktop/src-tauri/tauri.conf.json | base64 -d)"
+          actual_pub="$(cat packaging/nimbus-os/overlay/etc/nimbus-os/release-signing.pub)"
+          test "$expected_pub" = "$actual_pub"

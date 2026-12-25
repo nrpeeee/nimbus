@@ -2,6 +2,16 @@
 
 Notable changes per release. Dates are when the tag was created. Versions follow [Semantic Versioning](https://semver.org/); while Nimbus is 0.x, any release may change behavior.
 
+## 0.4.6 (Dec 24, 2026)
+
+### Fixed
+- **In-app updater (`latest.json`):** fixed Tauri release publishing (`uploadUpdaterJson`, `uploadUpdaterSignatures`, `updaterJsonPreferNsis`) and added CI verification so `latest.json` always contains signed `windows-x86_64` and `linux-x86_64` updater entries.
+- **Nimbus OS boot & autologin:** fixed PAM `Authentication failure` on Debian 12 TTY1 autologin while keeping password authentication on TTY2+ (`nimbus` / `nimbus`), prevented `live-config` from overriding `getty@tty1` (`zz-nimbus-autologin.conf`, `live-config.username=nimbus live-config.noroot`, and `/lib/live/config/9990-nimbus-autologin`), restricted `.bash_profile` kiosk auto-launch to `/dev/tty1`, and added `WEBKIT_DISABLE_COMPOSITING_MODE=1` when falling back to software rendering (`WLR_RENDERER=pixman`) on QEMU and legacy GPUs. Verified live boot and internal disk installation in QEMU.
+- **Nimbus OS ISO builder (`build-iso.sh`):** download release `.deb` before resolving ISO version/GRUB labels, guard root `EXIT` cleanup against active bind mounts (`findmnt` + `--one-file-system`), and clear stale `.deb` / `.iso` artifacts when reusing `--work-dir`.
+
+### Security
+- **Signed Nimbus OS updates:** release CI now signs the Linux x64 `.deb` with the project's minisign key (`.deb.sig`), and `nimbus-os-update` requires and verifies the minisign signature against `/etc/nimbus-os/release-signing.pub` before running `dpkg -i`.
+
 ## 0.4.5 (Dec 24, 2026)
 
 ### Added

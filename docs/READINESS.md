@@ -8,7 +8,7 @@ Last updated Dec 24, 2026.
 |---|---|
 | Windows desktop | The most complete. Playback, diagnostics, recovery, database upgrades and in-app video have all been tried on a real PC. |
 | Linux desktop | Works. A tester used it in December 2026 and reports it works like the Windows app. It also installs, plays and uses hardware decoding on Ubuntu under WSL2. Most distribution and graphics card combinations are untried. |
-| Nimbus OS (kiosk `.iso`) | Built and validated in CI (`shellcheck`, dry-run ISO config validation, Rust CLI/sysfs parser tests, and frontend System panel tests). Untried on real laptop hardware yet. |
+| Nimbus OS (kiosk `.iso`) | Live boot, TTY1 autologin, `cage` software fallback, and internal disk installation + post-install boot verified in QEMU, alongside CI validation (`shellcheck`, dry-run ISO config validation, minisign pubkey check, Rust CLI/sysfs parser tests, and frontend System panel tests). Untried on real laptop hardware yet. |
 | macOS desktop (Apple Silicon) | Experimental. Unsigned `aarch64-apple-darwin` `.dmg` with bundled `libmpv.2.dylib` builds, passes `otool -L` standalone verification, and smoke-tests in CI on `macos-15`. Untried on a real Mac. |
 | ARM64 desktop | Experimental. Windows and Linux ARM64 packages build in CI, and nobody has run them. |
 | Android TV | Runs on the emulator and on two real TVs (a Fire TV and a TCL). No automated tests run on a device. |
