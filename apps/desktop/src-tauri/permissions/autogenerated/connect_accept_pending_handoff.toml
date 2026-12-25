@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-connect-accept-pending-handoff"
+description = "Enables the connect_accept_pending_handoff command without any pre-configured scope."
+commands.allow = ["connect_accept_pending_handoff"]
+
+[[permission]]
+identifier = "deny-connect-accept-pending-handoff"
+description = "Denies the connect_accept_pending_handoff command without any pre-configured scope."
+commands.deny = ["connect_accept_pending_handoff"]

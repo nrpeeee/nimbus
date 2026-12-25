@@ -16,8 +16,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
 use nimbus_security::{IpClass, classify_ip};
 use nimbus_sync_protocol::{
-    AccountInfo, ApiError, ChangesPage, ClientConfig, DEVICE_HEADER, DeviceInfo, ErrorCode, PROTOCOL, PushRequest, PushResponse,
-    RegisterDevice,
+    AccountInfo, ApiError, ChangesPage, ClientConfig, DEVICE_HEADER, DeviceInfo, ErrorCode, PROTOCOL, PresenceCommandRequest,
+    PushRequest, PushResponse, RegisterDevice,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -588,6 +588,59 @@ impl SyncClient {
     pub async fn delete_account_data(&self, info: &ServerInfo, token: &str, device: Uuid) -> Result<()> {
         self.send::<serde_json::Value>(self.api(reqwest::Method::DELETE, info, "/v1/account/data", token, device)).await.map(|_| ())
     }
+
+    /// Deliver an ephemeral Nimbus Connect command via the sync server's in-memory presence hub.
+    pub async fn send_presence_command(
+        &self,
+        info: &ServerInfo,
+        token: &str,
+        device: Uuid,
+        req: &PresenceCommandRequest,
+    ) -> Result<()> {
+        self.send::<serde_json::Value>(self.api(reqwest::Method::POST, info, "/v1/presence/command", token, device).json(req))
+            .await
+            .map(|_| ())
+    }
+
+    /// Open the long-lived SSE presence stream (`GET /v1/presence/stream`). Uses a client without a read timeout.
+    pub async fn open_presence_stream(&self, info: &ServerInfo, token: &str, device: Uuid) -> Result<reqwest::Response> {
+        let sse_http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(concat!("Nimbus/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|e| SyncError::Config(e.to_string()))?;
+        let res = sse_http
+            .get(format!("{}/v1/presence/stream", info.base))
+            .bearer_auth(token)
+            .header(DEVICE_HEADER, device.to_string())
+            .header(reqwest::header::ACCEPT, "text/event-stream")
+            .send()
+            .await
+            .map_err(Self::net)?;
+        let status = res.status();
+        if status.is_success() {
+            return Ok(res);
+        }
+        let bytes = read_body_limited(res, MAX_RESPONSE_BYTES).await.map_err(Self::body_err)?;
+        let err: Option<ApiError> = serde_json::from_slice(&bytes).ok();
+        Err(match err.map(|e| (e.error, e.message)) {
+            Some((ErrorCode::Unauthorized, _)) => SyncError::Unauthorized,
+            Some((ErrorCode::DeviceRevoked, _)) => SyncError::DeviceRevoked,
+            Some((ErrorCode::SessionRevoked, _)) => SyncError::SessionRevoked,
+            Some((ErrorCode::DeviceNotRegistered, _)) => SyncError::DeviceNotRegistered,
+            Some((_, m)) => SyncError::Server(m),
+            None if status == reqwest::StatusCode::UNAUTHORIZED => SyncError::Unauthorized,
+            None => SyncError::Server(format!("http {status}")),
+        })
+    }
+}
+
+/// Extract a JSON payload from an SSE `data:` line (returns `None` for comments/empty/other lines).
+pub fn parse_sse_data(line: &str) -> Option<&str> {
+    let line = line.trim_end_matches('\r');
+    let rest = line.strip_prefix("data:")?;
+    Some(rest.strip_prefix(' ').unwrap_or(rest))
 }
 
 fn host_of(u: &str) -> String {

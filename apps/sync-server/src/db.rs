@@ -65,6 +65,16 @@ pub enum DeviceState {
 }
 
 /// Check a device and record that it was seen.
+/// Fetch a device's registered display name and platform (single primary-key read on SSE connect).
+pub async fn device_identity(pool: &PgPool, user: Uuid, device: Uuid) -> Result<Option<(String, String)>> {
+    sqlx::query_as("SELECT name, platform FROM devices WHERE user_id = $1 AND id = $2 AND revoked_at IS NULL")
+        .bind(user)
+        .bind(device)
+        .fetch_optional(pool)
+        .await
+        .map_err(Into::into)
+}
+
 /// How often a device's "last seen" time is written. A device polls every minute; writing a row per request would mean
 /// a database write for every read the server answers.
 const LAST_SEEN_EVERY_SECS: i64 = 300;

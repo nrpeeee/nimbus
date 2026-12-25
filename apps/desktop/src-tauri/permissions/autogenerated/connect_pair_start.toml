@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-connect-pair-start"
+description = "Enables the connect_pair_start command without any pre-configured scope."
+commands.allow = ["connect_pair_start"]
+
+[[permission]]
+identifier = "deny-connect-pair-start"
+description = "Denies the connect_pair_start command without any pre-configured scope."
+commands.deny = ["connect_pair_start"]

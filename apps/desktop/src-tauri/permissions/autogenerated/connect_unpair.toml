@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-connect-unpair"
+description = "Enables the connect_unpair command without any pre-configured scope."
+commands.allow = ["connect_unpair"]
+
+[[permission]]
+identifier = "deny-connect-unpair"
+description = "Denies the connect_unpair command without any pre-configured scope."
+commands.deny = ["connect_unpair"]

@@ -229,12 +229,30 @@ fun NimbusRoot(
     // Who's watching: loaded once, and again whenever a profile is added, changed or switched.
     var profiles by remember { mutableStateOf<ProfilesView?>(null) }
     var picking by remember { mutableStateOf(false) }
+    var pendingUnlock by remember { mutableStateOf<CoreEvent.ProfileUnlockRequired?>(null) }
+    var unlockPin by remember { mutableStateOf("") }
+    var unlockError by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(core) {
         profiles = attempt { core.profiles() }.getOrNull()
         core.events.collect {
             when (it) {
                 CoreEvent.ProfileChanged -> profiles = attempt { core.profiles() }.getOrNull()
                 is CoreEvent.Notice -> nav.toast(it.message)
+                is CoreEvent.RemoteSearch -> {
+                    nav.top(Screen.Top.Search)
+                    nav.toast("Remote search: ${it.query}")
+                }
+                is CoreEvent.ProfileUnlockRequired -> {
+                    pendingUnlock = it
+                    unlockPin = ""
+                    unlockError = null
+                }
+                is CoreEvent.State -> {
+                    if (it.state == "buffering" && nav.current !is Screen.Player) {
+                        val active = attempt { core.playerState().nowPlaying }.getOrNull()
+                        if (active != null) nav.open(Screen.Player)
+                    }
+                }
                 else -> {}
             }
         }
@@ -286,6 +304,53 @@ fun NimbusRoot(
                 Screen.Player -> PlayerScreen(core, player, scope)
             }
             }
+            }
+            pendingUnlock?.let { req ->
+                val c = Neon.c
+                val targetName = pv?.profiles?.firstOrNull { p -> p.id == req.profileId }?.name ?: "Locked profile"
+                Box(
+                    Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        Modifier.width(420.dp).clip(RoundedCornerShape(18.dp)).background(c.surface).border(1.dp, c.border, RoundedCornerShape(18.dp)).padding(28.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Text("Unlock $targetName", style = MaterialTheme.typography.headlineSmall, color = c.text)
+                        Text(
+                            "${req.fromDeviceName} sent a video to this PIN-locked profile. Enter the PIN to play it.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = c.muted,
+                        )
+                        dev.nimbus.media.tv.ui.components.TvTextField(
+                            value = unlockPin,
+                            onValueChange = { unlockPin = it.filter(Char::isDigit).take(8) },
+                            placeholder = "PIN",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        unlockError?.let { Text(it, color = c.danger, style = MaterialTheme.typography.bodySmall) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            dev.nimbus.media.tv.ui.components.NeonButton("Unlock & Play", {
+                                scope.launch {
+                                    attempt { core.connectAcceptPendingHandoff(unlockPin) }
+                                        .onSuccess {
+                                            pendingUnlock = null
+                                            unlockPin = ""
+                                            unlockError = null
+                                            nav.open(Screen.Player)
+                                        }
+                                        .onFailure { unlockError = it.message ?: "Wrong PIN" }
+                                }
+                            }, primary = true)
+                            dev.nimbus.media.tv.ui.components.NeonButton("Cancel", {
+                                scope.launch { attempt { core.connectDismissPendingHandoff() } }
+                                pendingUnlock = null
+                                unlockPin = ""
+                                unlockError = null
+                            })
+                        }
+                    }
+                }
             }
             AnimatedVisibility(
                 visible = toast != null,

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-connect-clear-remote"
+description = "Enables the connect_clear_remote command without any pre-configured scope."
+commands.allow = ["connect_clear_remote"]
+
+[[permission]]
+identifier = "deny-connect-clear-remote"
+description = "Denies the connect_clear_remote command without any pre-configured scope."
+commands.deny = ["connect_clear_remote"]

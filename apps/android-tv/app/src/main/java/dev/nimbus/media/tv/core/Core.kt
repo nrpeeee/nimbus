@@ -44,6 +44,10 @@ sealed interface CoreEvent {
     data object SettingsChanged : CoreEvent
     data object ProfileChanged : CoreEvent
     data object SyncChanged : CoreEvent
+    data object ConnectChanged : CoreEvent
+    data class RemoteStatus(val status: RemotePlaybackStatus) : CoreEvent
+    data class RemoteSearch(val query: String) : CoreEvent
+    data class ProfileUnlockRequired(val profileId: String, val fromDeviceName: String) : CoreEvent
     /** Something the core did on its own that the user should hear about (playback recovery, compatibility notes). */
     data class Notice(val message: String) : CoreEvent
 }
@@ -310,6 +314,39 @@ class Core(dataDir: String, player: NativePlayer, secrets: NativeSecrets, device
     suspend fun vaultDisable(): VaultStatusView = call("vault_disable")
     suspend fun vaultSyncNow(): VaultStatusView = call("vault_sync_now")
 
+    // ── Nimbus Connect ──
+    suspend fun connectStatus(): ConnectStatusView = call("connect_status")
+    suspend fun connectSetEnabled(enabled: Boolean): ConnectStatusView =
+        call("connect_set_enabled", buildJsonObject { put("enabled", enabled) })
+    suspend fun connectDevices(): List<ConnectTarget> = call("connect_devices")
+    suspend fun connectPairStart(): PairingSessionView = call("connect_pair_start")
+    suspend fun connectPairConfirm(deviceId: String, code: String): PairedDeviceView =
+        call("connect_pair_confirm", buildJsonObject {
+            put("deviceId", deviceId)
+            put("code", code)
+        })
+    suspend fun connectUnpair(deviceId: String) {
+        raw("connect_unpair", buildJsonObject { put("deviceId", deviceId) })
+    }
+    suspend fun connectHandoff(deviceId: String, request: HandoffRequest): RemotePlaybackStatus =
+        call("connect_handoff", buildJsonObject {
+            put("deviceId", deviceId)
+            put("request", CoreJson.encodeToJsonElement(request))
+        })
+    suspend fun connectSendAction(deviceId: String, action: JsonObject): RemotePlaybackStatus =
+        call("connect_send_action", buildJsonObject {
+            put("deviceId", deviceId)
+            put("action", action)
+        })
+    suspend fun connectAcceptPendingHandoff(pin: String): RemotePlaybackStatus =
+        call("connect_accept_pending_handoff", buildJsonObject { put("pin", pin) })
+    suspend fun connectDismissPendingHandoff() {
+        raw("connect_dismiss_pending_handoff")
+    }
+    suspend fun connectClearRemote() {
+        raw("connect_clear_remote")
+    }
+
     private fun decodeError(json: String): AppException = try {
         val o = CoreJson.parseToJsonElement(json).jsonObject
         AppException(
@@ -331,6 +368,14 @@ class Core(dataDir: String, player: NativePlayer, secrets: NativeSecrets, device
                 "settingsChanged" -> CoreEvent.SettingsChanged
                 "profileChanged" -> CoreEvent.ProfileChanged
                 "syncChanged" -> CoreEvent.SyncChanged
+                "connectChanged" -> CoreEvent.ConnectChanged
+                "remoteStatus" -> o["status"]?.let {
+                    runCatching { CoreJson.decodeFromString<RemotePlaybackStatus>(it.toString()) }.getOrNull()?.let { s -> CoreEvent.RemoteStatus(s) }
+                }
+                "remoteSearch" -> o.str("query")?.takeIf { it.isNotBlank() }?.let { CoreEvent.RemoteSearch(it) }
+                "profileUnlockRequired" -> o.str("profileId")?.let { pid ->
+                    CoreEvent.ProfileUnlockRequired(pid, o.str("fromDeviceName") ?: "Another device")
+                }
                 "notice" -> o.str("message")?.takeIf { it.isNotBlank() }?.let { CoreEvent.Notice(it) }
                 "player" -> {
                     val e = o["event"] as? JsonObject ?: return null

@@ -87,6 +87,55 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 @Composable
+private fun PhoneConnectCard(core: Core) {
+    val nav = LocalNav.current
+    val scope = rememberCoroutineScope()
+    val loaded = rememberLoad(core, "phone-connect", setOf(CoreEvent.ConnectChanged)) { core.connectStatus() }
+    val status = (loaded.state as? Load.Ok)?.value ?: return
+    var activeRemote by remember { mutableStateOf<dev.nimbus.media.tv.core.RemotePlaybackStatus?>(null) }
+
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Neon.c.surface).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text("Cross-device handoff & remote", color = Neon.c.text, style = MaterialTheme.typography.titleSmall)
+                Text(if (status.enabled) "Active on LAN & sync presence" else "Off (opt-in)", color = Neon.c.muted, style = MaterialTheme.typography.bodySmall)
+            }
+            PButton(if (status.enabled) "Turn off" else "Turn on", {
+                scope.launch {
+                    attempt { core.connectSetEnabled(!status.enabled) }
+                        .onSuccess { loaded.reload() }
+                        .onFailure { nav.toast(it.userMessage(), true) }
+                }
+            }, primary = !status.enabled)
+        }
+        status.remoteControl?.let { rc ->
+            PButton("Open remote (${rc.deviceName})", { activeRemote = rc }, Modifier.fillMaxWidth(), primary = true)
+        }
+        if (status.pairedDevices.isNotEmpty()) {
+            status.pairedDevices.forEach { d ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(d.deviceName, color = Neon.c.text2, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    PButton("Remote", {
+                        activeRemote = dev.nimbus.media.tv.core.RemotePlaybackStatus(deviceId = d.deviceId, deviceName = d.deviceName)
+                    })
+                }
+            }
+        }
+    }
+    activeRemote?.let { rs ->
+        CompanionRemoteSheet(
+            core = core,
+            initialStatus = rs,
+            onDismiss = { activeRemote = null },
+            onError = { nav.toast(it, true) },
+        )
+    }
+}
+
+@Composable
 fun PhoneHome(core: Core) {
     val nav = LocalNav.current
     val d = rememberLoad(core, "home", setOf(CoreEvent.LibraryChanged, CoreEvent.HomeChanged, CoreEvent.ProvidersChanged, CoreEvent.SettingsChanged)) { core.home() }
@@ -675,6 +724,7 @@ fun PhoneSettings(core: Core, onChanged: (Settings) -> Unit) {
         item { Box(Modifier.padding(horizontal = 8.dp)) { ProfilesPanel(core, compact = true) } }
         item { Text("Sync", style = MaterialTheme.typography.titleLarge, color = c.text, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
         item { Box(Modifier.padding(horizontal = 8.dp)) { SyncPanel(core, compact = true) } }
+        item { Box(Modifier.padding(horizontal = 8.dp)) { PhoneConnectCard(core) } }
         item { Text("Diagnostics", style = MaterialTheme.typography.titleLarge, color = c.text, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
         item {
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

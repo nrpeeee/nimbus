@@ -292,4 +292,18 @@ export const api = {
       newPin: params.newPin ?? null,
       currentPin: params.currentPin ?? null,
     }),
+
+  // Nimbus Connect (zero-trust handoff & companion remote)
+  connectStatus: () => call<T.ConnectStatusView>('connect_status'),
+  connectSetEnabled: (enabled: boolean) => call<T.ConnectStatusView>('connect_set_enabled', { enabled }),
+  connectDevices: () => call<T.ConnectTarget[]>('connect_devices'),
+  connectPairStart: () => call<T.PairingSessionView>('connect_pair_start'),
+  connectPairConfirm: (deviceId: string, code: string) => call<T.PairedDeviceView>('connect_pair_confirm', { deviceId, code }),
+  connectUnpair: (deviceId: string) => call<void>('connect_unpair', { deviceId }),
+  connectHandoff: (deviceId: string, request: T.HandoffRequest) => call<T.RemotePlaybackStatus>('connect_handoff', { deviceId, request }),
+  connectSendAction: (deviceId: string, action: Record<string, unknown>) =>
+    call<T.RemotePlaybackStatus>('connect_send_action', { deviceId, action }),
+  connectAcceptPendingHandoff: (pin: string) => call<T.RemotePlaybackStatus>('connect_accept_pending_handoff', { pin }),
+  connectDismissPendingHandoff: () => call<void>('connect_dismiss_pending_handoff'),
+  connectClearRemote: () => call<void>('connect_clear_remote'),
 }

@@ -137,6 +137,17 @@
     "allow-kiosk-lock-status",
     "allow-kiosk-lock-verify",
     "allow-kiosk-lock-relock",
-    "allow-kiosk-lock-configure"
+    "allow-kiosk-lock-configure",
+    "allow-connect-status",
+    "allow-connect-set-enabled",
+    "allow-connect-devices",
+    "allow-connect-pair-start",
+    "allow-connect-pair-confirm",
+    "allow-connect-unpair",
+    "allow-connect-handoff",
+    "allow-connect-send-action",
+    "allow-connect-accept-pending-handoff",
+    "allow-connect-dismiss-pending-handoff",
+    "allow-connect-clear-remote"
   ]
 }

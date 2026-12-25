@@ -8,18 +8,21 @@
 
 pub mod auth;
 mod db;
+pub mod presence;
 
 use auth::{AuthError, OidcSettings, OidcVerifier, Principal, bearer};
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use nimbus_sync_protocol::{
-    AccountInfo, ApiError, ChangesPage, ClientConfig, DEVICE_HEADER, DeviceInfo, ErrorCode, MAX_PAGE, MAX_PUSH_OPS, PROTOCOL, PushRequest,
-    PushResponse, RegisterDevice, decode_cursor,
+    AccountInfo, ApiError, ChangesPage, ClientConfig, DEVICE_HEADER, DeviceInfo, ErrorCode, MAX_PAGE, MAX_PUSH_OPS, PROTOCOL,
+    PresenceCommandRequest, PushRequest, PushResponse, RegisterDevice, decode_cursor,
 };
+use std::convert::Infallible;
 use serde::Deserialize;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
@@ -72,6 +75,7 @@ pub struct AppState {
     verifier: Arc<OidcVerifier>,
     client_config: Arc<ClientConfig>,
     users: Arc<UserCache>,
+    presence: Arc<presence::PresenceHub>,
 }
 
 /// Which account a token's (issuer, subject) belongs to, remembered for a minute so that an ordinary request doesn't
@@ -141,9 +145,11 @@ impl AppState {
                     nimbus_sync_protocol::FEATURE_PROFILES.into(),
                     nimbus_sync_protocol::FEATURE_VAULT.into(),
                     nimbus_sync_protocol::FEATURE_COLLECTIONS.into(),
+                    nimbus_sync_protocol::FEATURE_CONNECT.into(),
                 ],
             }),
             users: Arc::default(),
+            presence: Arc::default(),
         })
     }
 }
@@ -155,7 +161,7 @@ pub async fn connect(database_url: &str) -> anyhow::Result<PgPool> {
 }
 
 pub fn router(state: AppState) -> Router {
-    Router::new()
+    let rest = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/client-config", get(client_config))
         .route("/v1/devices/register", post(register))
@@ -163,6 +169,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/devices/{id}", delete(revoke))
         .route("/v1/sync/snapshot", get(snapshot))
         .route("/v1/sync/changes", get(changes).post(push))
+        .route("/v1/presence/command", post(presence_command))
         .route("/v1/account", get(account))
         .route("/v1/account/data", delete(delete_data))
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
@@ -171,8 +178,10 @@ pub fn router(state: AppState) -> Router {
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             axum::http::StatusCode::REQUEST_TIMEOUT,
             std::time::Duration::from_secs(30),
-        ))
-        .with_state(state)
+        ));
+    // Long-lived SSE stream stays outside the 30s request timeout.
+    let sse = Router::new().route("/v1/presence/stream", get(presence_stream));
+    rest.merge(sse).with_state(state)
 }
 
 /// Delete idempotency records older than 30 days and expired ended sessions, now and then daily.
@@ -359,9 +368,68 @@ async fn list_devices(State(s): State<AppState>, d: OnDevice) -> ApiResult<Json<
 
 async fn revoke(State(s): State<AppState>, d: OnDevice, Path(id): Path<Uuid>) -> ApiResult<StatusCode> {
     if db::revoke_device(&s.db, d.user, id, d.device).await? {
+        s.presence.disconnect_device(d.user, id).await;
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiFailure(StatusCode::NOT_FOUND, ErrorCode::NotFound, "no such device".into()))
+    }
+}
+
+async fn presence_stream(State(s): State<AppState>, d: OnDevice) -> ApiResult<impl IntoResponse> {
+    let (name, platform) = db::device_identity(&s.db, d.user, d.device)
+        .await?
+        .ok_or_else(|| ApiFailure(StatusCode::FORBIDDEN, ErrorCode::DeviceRevoked, "this device was signed out".into()))?;
+    let (conn_id, rx) = s
+        .presence
+        .connect(d.user, d.device, name, platform)
+        .await
+        .ok_or_else(|| ApiFailure(StatusCode::TOO_MANY_REQUESTS, ErrorCode::BadRequest, "too many connected devices".into()))?;
+    let hub = s.presence.clone();
+    let user = d.user;
+    let device = d.device;
+    let stream = PresenceSseStream { rx, hub, user, device, conn_id };
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(20)).text("ping")))
+}
+
+struct PresenceSseStream {
+    rx: tokio::sync::mpsc::Receiver<nimbus_sync_protocol::PresenceEvent>,
+    hub: Arc<presence::PresenceHub>,
+    user: Uuid,
+    device: Uuid,
+    conn_id: u64,
+}
+
+impl Drop for PresenceSseStream {
+    fn drop(&mut self) {
+        let (hub, user, device, conn_id) = (self.hub.clone(), self.user, self.device, self.conn_id);
+        tokio::spawn(async move {
+            hub.disconnect(user, device, conn_id).await;
+        });
+    }
+}
+
+impl futures::Stream for PresenceSseStream {
+    type Item = Result<SseEvent, Infallible>;
+    fn poll_next(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<Self::Item>> {
+        self.rx.poll_recv(cx).map(|opt| {
+            opt.map(|ev| {
+                let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{\"kind\":\"ping\"}".into());
+                Ok(SseEvent::default().data(data))
+            })
+        })
+    }
+}
+
+async fn presence_command(State(s): State<AppState>, d: OnDevice, Json(req): Json<PresenceCommandRequest>) -> ApiResult<Json<serde_json::Value>> {
+    let delivered = s
+        .presence
+        .send_command(d.user, d.device, req.target_device_id, req.command)
+        .await
+        .map_err(|e| ApiFailure::bad(e.to_string()))?;
+    if delivered {
+        Ok(Json(serde_json::json!({ "delivered": true })))
+    } else {
+        Err(ApiFailure(StatusCode::NOT_FOUND, ErrorCode::NotFound, "target device is offline".into()))
     }
 }
 

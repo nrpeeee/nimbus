@@ -4043,10 +4043,13 @@ version = "0.4.6"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
+ "bytes",
  "chrono",
  "discord-rich-presence",
  "futures",
  "getrandom 0.2.17",
+ "if-addrs",
+ "mdns-sd",
  "nimbus-custom-provider",
  "nimbus-domain",
  "nimbus-local-store",
@@ -4060,17 +4063,22 @@ dependencies = [
  "nimbus-sync-server",
  "nimbus-test-fixtures",
  "parking_lot 0.12.5",
+ "qrcode",
  "regex",
  "reqwest 0.12.28",
+ "ring",
  "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "url",
  "uuid 1.29.3",
+ "x509-parser 0.16.0",
 ]
 
 [[package]]
@@ -4232,8 +4240,11 @@ dependencies = [
 name = "nimbus-security"
 version = "0.4.6"
 dependencies = [
+ "base64 0.22.1",
  "futures",
+ "getrandom 0.2.17",
  "reqwest 0.12.28",
+ "ring",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

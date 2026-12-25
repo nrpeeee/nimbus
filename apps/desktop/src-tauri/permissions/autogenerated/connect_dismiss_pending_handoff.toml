@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-connect-dismiss-pending-handoff"
+description = "Enables the connect_dismiss_pending_handoff command without any pre-configured scope."
+commands.allow = ["connect_dismiss_pending_handoff"]
+
+[[permission]]
+identifier = "deny-connect-dismiss-pending-handoff"
+description = "Denies the connect_dismiss_pending_handoff command without any pre-configured scope."
+commands.deny = ["connect_dismiss_pending_handoff"]

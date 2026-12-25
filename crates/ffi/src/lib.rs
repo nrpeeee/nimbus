@@ -421,6 +421,7 @@ impl NimbusCore {
             platform: "android-tv".into(),
             secrets: Arc::new(SecretsBridge(secrets)),
         }))?;
+        rt.block_on(core.init_connect());
 
         // Forward core events to Kotlin from a thread of their own, in order: the callback is foreign code that may
         // take its time, and it must not hold up one of the two async workers.
@@ -511,6 +512,7 @@ impl NimbusCore {
     /// Save progress and release the player; call from `onStop`/`onDestroy`.
     pub fn shutdown(&self) {
         self.core.sync_cancel_sign_in();
+        self.core.connect_shutdown();
         let _ = self.rt.block_on(self.core.stop());
     }
 }

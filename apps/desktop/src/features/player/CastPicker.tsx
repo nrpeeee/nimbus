@@ -1,14 +1,17 @@
-// The player's cast menu: Chromecasts found on the network, and, while casting, controls for the TV.
+// The player's cast menu: Nimbus Connect screens (zero-URL handoff) alongside Chromecasts on the network.
 import { useEffect, useState, type HTMLAttributes } from 'react'
 import { castService, type CastDevice } from '../../services/cast'
-import type { NowPlayingInfo } from '../../services/types'
+import { api } from '../../services/api'
+import type { ConnectTarget, NowPlayingInfo } from '../../services/types'
 import { fmtTime } from '../../services/format'
-import { useBusyToast } from '../../app/state'
+import { useBusyToast, usePlayer } from '../../app/state'
 import { Spinner } from '../../components/ui'
-import { Pause, Play } from 'lucide-react'
-import { BTN_GHOST_SM, BTN_GLASS_SM } from '../../components/glass'
+import { MonitorSmartphone, Pause, Play } from 'lucide-react'
+import { BTN_GHOST_SM, BTN_GLASS_SM, BTN_PRIMARY_SM } from '../../components/glass'
+import { TextField } from '../../components/controls'
 import { Option, Panel, PBTN, SkipTenIcon } from './parts'
 import { castErrorMessage, castPosition, castTo, startDiscovery, stopCasting, stopDiscovery, useCast } from './cast'
+import { attachConnectEvents, handoffToNimbus, refreshConnectDevices, useConnect } from './connect'
 
 export function CastPicker({ np, positionMs, onClose, fail, controlsProps, className }: {
   np: NowPlayingInfo
@@ -19,13 +22,19 @@ export function CastPicker({ np, positionMs, onClose, fail, controlsProps, class
   className?: string
 }) {
   const { devices, active } = useCast()
+  const { devices: nimbusDevices } = useConnect()
+  const { view } = usePlayer()
   const [busy, setBusy] = useState<string | null>(null)
+  const [pairingId, setPairingId] = useState<string | null>(null)
+  const [pairCode, setPairCode] = useState('')
   useBusyToast(!!busy, "Connecting… TVs can't play every format, so some videos won't start.")
   const [searching, setSearching] = useState(true)
 
-  // Look for devices while the menu is open (not needed once one is chosen).
+  // Look for Chromecasts and Nimbus Connect peers while the menu is open.
   useEffect(() => {
     let live = true
+    attachConnectEvents()
+    void refreshConnectDevices()
     startDiscovery()
       .catch((e) => live && fail({ message: castErrorMessage(e) }))
       .finally(() => live && setSearching(false))
@@ -35,7 +44,7 @@ export function CastPicker({ np, positionMs, onClose, fail, controlsProps, class
     }
   }, [fail])
 
-  const pick = async (d: CastDevice) => {
+  const pickCast = async (d: CastDevice) => {
     if (busy) return
     setBusy(d.id)
     try {
@@ -46,23 +55,120 @@ export function CastPicker({ np, positionMs, onClose, fail, controlsProps, class
     setBusy(null)
   }
 
+  const pickNimbus = async (d: ConnectTarget) => {
+    if (busy) return
+    if (!d.paired && d.lanReachable && !d.syncOnline) {
+      setPairingId(d.deviceId)
+      setPairCode('')
+      return
+    }
+    setBusy(d.deviceId)
+    try {
+      const snap = view?.snapshot ?? {
+        state: 'playing',
+        positionMs,
+        durationMs: 0,
+        tracks: [],
+        volume: 100,
+        muted: false,
+        subtitleDelayMs: 0,
+        audioDelayMs: 0,
+        netBytesPerSec: 0,
+        bufferedMs: 0,
+      }
+      await handoffToNimbus(d, np, snap)
+      onClose()
+    } catch (e) {
+      fail(e)
+    }
+    setBusy(null)
+  }
+
+  const confirmPair = async (deviceId: string) => {
+    const code = pairCode.trim()
+    if (code.length !== 6) {
+      fail({ message: 'Enter the 6-digit pairing code shown on the TV.' })
+      return
+    }
+    setBusy(deviceId)
+    try {
+      await api.connectPairConfirm(deviceId, code)
+      setPairingId(null)
+      setPairCode('')
+      await refreshConnectDevices()
+    } catch (e) {
+      fail(e)
+    }
+    setBusy(null)
+  }
+
   if (active) return <Controls active={active} fail={fail} controlsProps={controlsProps} onClose={onClose} className={className} />
 
+  const empty = devices.length === 0 && nimbusDevices.length === 0
+
   return (
-    <Panel title="Cast to" label="Cast to a device" onClose={onClose} className={className} {...controlsProps}>
-      {devices.length === 0 && (
+    <Panel title="Cast & Connect" label="Cast or hand off to a device" onClose={onClose} className={className} {...controlsProps}>
+      {empty && (
         <p className="flex items-center gap-2 text-xs leading-relaxed text-muted">
-          {searching ? <><Spinner small /> Looking for devices…</> : 'No Chromecast found yet. Your computer and the TV need to be on the same network.'}
+          {searching ? <><Spinner small /> Looking for devices…</> : 'No Nimbus screens or Chromecasts found yet. Make sure both devices are on the same network.'}
         </p>
       )}
-      <div className="space-y-1.5">
-        {devices.map((d) => (
-          <Option key={d.id} onClick={() => pick(d)} disabled={!!busy && busy !== d.id} aside={busy === d.id ? <Spinner small /> : undefined}>
-            <span className="block text-xs font-medium text-pearl">{d.friendlyName}</span>
-            <span className="block truncate text-[11px] text-muted">{d.modelName}</span>
-          </Option>
-        ))}
-      </div>
+      {nimbusDevices.length > 0 && (
+        <div className="space-y-1.5">
+          <p className="text-[11px] font-medium text-muted">Nimbus screens</p>
+          {nimbusDevices.map((d) => {
+            const sub = [
+              d.platform,
+              d.lanReachable ? 'LAN' : null,
+              d.syncOnline ? 'Sync' : null,
+              d.paired ? 'Paired' : 'Pair required',
+            ].filter(Boolean).join(' · ')
+            return (
+              <div key={d.deviceId} className="space-y-1.5">
+                <Option
+                  onClick={() => void pickNimbus(d)}
+                  disabled={!!busy && busy !== d.deviceId}
+                  aside={busy === d.deviceId ? <Spinner small /> : <MonitorSmartphone className="h-3.5 w-3.5 text-accent" aria-hidden="true" />}
+                >
+                  <span className="block text-xs font-medium text-pearl">{d.deviceName}</span>
+                  <span className="block truncate text-[11px] text-muted">{sub}</span>
+                </Option>
+                {pairingId === d.deviceId && (
+                  <form
+                    className="flex items-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.04] p-2"
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      void confirmPair(d.deviceId)
+                    }}
+                  >
+                    <TextField
+                      value={pairCode}
+                      onChange={(e) => setPairCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="6-digit code"
+                      aria-label="6-digit pairing code"
+                      className="h-8 flex-1 text-center font-mono tracking-widest"
+                    />
+                    <button type="submit" className={BTN_PRIMARY_SM} disabled={busy === d.deviceId || pairCode.length !== 6}>
+                      Pair
+                    </button>
+                  </form>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
+      {devices.length > 0 && (
+        <div className="space-y-1.5">
+          {nimbusDevices.length > 0 && <p className="pt-1 text-[11px] font-medium text-muted">Chromecast</p>}
+          {devices.map((d) => (
+            <Option key={d.id} onClick={() => void pickCast(d)} disabled={!!busy && busy !== d.id} aside={busy === d.id ? <Spinner small /> : undefined}>
+              <span className="block text-xs font-medium text-pearl">{d.friendlyName}</span>
+              <span className="block truncate text-[11px] text-muted">{d.modelName}</span>
+            </Option>
+          ))}
+        </div>
+      )}
     </Panel>
   )
 }

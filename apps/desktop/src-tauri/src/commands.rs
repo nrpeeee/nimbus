@@ -840,3 +840,60 @@ pub async fn kiosk_lock_configure(
 ) -> R<crate::kiosk::KioskLockView> {
     lock.configure(&core, &mode, profile_id, new_pin, current_pin).await
 }
+
+// ───────────────────── Nimbus Connect ─────────────────────
+
+#[tauri::command]
+pub async fn connect_status(core: Core<'_>) -> R<ConnectStatusView> {
+    core.connect_status().await
+}
+
+#[tauri::command]
+pub async fn connect_set_enabled(core: Core<'_>, enabled: bool) -> R<ConnectStatusView> {
+    core.inner().connect_set_enabled(enabled).await
+}
+
+#[tauri::command]
+pub async fn connect_devices(core: Core<'_>) -> R<Vec<ConnectTarget>> {
+    core.connect_devices().await
+}
+
+#[tauri::command]
+pub async fn connect_pair_start(core: Core<'_>) -> R<PairingSessionView> {
+    core.connect_pair_start().await
+}
+
+#[tauri::command]
+pub async fn connect_pair_confirm(core: Core<'_>, device_id: uuid::Uuid, code: String) -> R<PairedDeviceView> {
+    core.inner().connect_pair_confirm(device_id, code).await
+}
+
+#[tauri::command]
+pub async fn connect_unpair(core: Core<'_>, device_id: uuid::Uuid) -> R<()> {
+    core.connect_unpair(device_id).await
+}
+
+#[tauri::command]
+pub async fn connect_handoff(core: Core<'_>, device_id: uuid::Uuid, request: HandoffRequest) -> R<RemotePlaybackStatus> {
+    core.connect_handoff(device_id, request).await
+}
+
+#[tauri::command]
+pub async fn connect_send_action(core: Core<'_>, device_id: uuid::Uuid, action: RemoteAction) -> R<RemotePlaybackStatus> {
+    core.connect_send_action(device_id, action).await
+}
+
+#[tauri::command]
+pub async fn connect_accept_pending_handoff(core: Core<'_>, pin: String) -> R<RemotePlaybackStatus> {
+    core.connect_accept_pending_handoff(pin).await
+}
+
+#[tauri::command]
+pub fn connect_dismiss_pending_handoff(core: Core<'_>) {
+    core.connect_dismiss_pending_handoff();
+}
+
+#[tauri::command]
+pub fn connect_clear_remote(core: Core<'_>) {
+    core.connect_clear_remote();
+}

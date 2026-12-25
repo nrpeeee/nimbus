@@ -36,6 +36,14 @@ url.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 sha2.workspace = true
+bytes.workspace = true
+mdns-sd.workspace = true
+if-addrs.workspace = true
+tokio-rustls.workspace = true
+rustls.workspace = true
+ring.workspace = true
+x509-parser.workspace = true
+qrcode.workspace = true
 discord-rich-presence = { workspace = true, optional = true }
 
 [dev-dependencies]

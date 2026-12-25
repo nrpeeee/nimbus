@@ -258,6 +258,27 @@ impl AppCore {
         self.rt().platform.as_ref().map(|p| p.secrets.clone())
     }
 
+    /// Reuse the sync client, token refresh, and device id for Nimbus Connect presence.
+    pub(crate) fn connect_sync_client(&self) -> SyncClient {
+        self.rt().client.clone()
+    }
+
+    pub(crate) async fn connect_sync_auth(&self) -> AppResult<(ServerInfo, String, Uuid)> {
+        self.authed().await
+    }
+
+    pub(crate) async fn connect_sync_auth_refresh(&self) -> AppResult<(ServerInfo, String, Uuid)> {
+        self.authed_inner(true).await
+    }
+
+    pub(crate) fn connect_platform_info(&self) -> (String, String) {
+        let rt = self.rt();
+        match &rt.platform {
+            Some(p) => (p.device_name.clone(), p.platform.clone()),
+            None => ("Nimbus".into(), std::env::consts::OS.into()),
+        }
+    }
+
     pub async fn sync_status(&self) -> AppResult<SyncStatusView> {
         let prefs = self.sync_prefs().await?;
         let (snap, mut pending) = self.db(|s| Ok((s.sync_snapshot()?, s.outbox_len()?))).await?;

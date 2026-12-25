@@ -493,6 +493,75 @@ data class VaultStatusView(
     val lastError: String? = null,
 )
 
+// ── Nimbus Connect ──
+
+@Serializable
+data class ConnectTarget(
+    val deviceId: String,
+    val deviceName: String,
+    val platform: String = "unknown",
+    val paired: Boolean = false,
+    val lanReachable: Boolean = false,
+    val syncOnline: Boolean = false,
+    val certFingerprint: String? = null,
+    val lanAddr: String? = null,
+)
+
+@Serializable
+data class HandoffRequest(
+    val profileId: String,
+    val target: PlayableRef,
+    val providerHint: String? = null,
+    val bingeGroup: String? = null,
+    val positionMs: Long = 0,
+    val audioLang: String? = null,
+    val subtitleLang: String? = null,
+    val subDelayMs: Long? = null,
+)
+
+@Serializable
+data class RemotePlaybackStatus(
+    val deviceId: String,
+    val deviceName: String,
+    val state: String = "idle",
+    val title: String? = null,
+    val positionMs: Long = 0,
+    val durationMs: Long = 0,
+    val volume: Double = 100.0,
+    val muted: Boolean = false,
+)
+
+@Serializable
+data class PairedDeviceView(
+    val deviceId: String,
+    val deviceName: String,
+    val platform: String = "unknown",
+    val certFingerprint: String = "",
+    val pairedAt: String = "",
+    val lastSeenAt: String = "",
+)
+
+@Serializable
+data class PairingSessionView(
+    val code: String,
+    val qr: List<String> = emptyList(),
+    val expiresAt: String = "",
+    val payload: String = "",
+)
+
+@Serializable
+data class ConnectStatusView(
+    val enabled: Boolean = false,
+    val deviceId: String = "",
+    val deviceName: String = "",
+    val platform: String = "",
+    val certFingerprint: String = "",
+    val lanPort: Int? = null,
+    val pairing: PairingSessionView? = null,
+    val pairedDevices: List<PairedDeviceView> = emptyList(),
+    val remoteControl: RemotePlaybackStatus? = null,
+)
+
 /** `MediaSource` as the core hands it to the native player. */
 @Serializable
 data class HttpHeader(val name: String, val value: String)

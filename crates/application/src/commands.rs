@@ -152,6 +152,26 @@ pub async fn dispatch(core: &std::sync::Arc<AppCore>, cmd: &str, a: &Value) -> R
         "sync_devices" => ok(core.sync_devices().await?),
         "sync_revoke_device" => ok(core.sync_revoke_device(arg(a, "id")?).await?),
         "sync_delete_cloud_data" => ok(core.sync_delete_cloud_data().await?),
+        "connect_status" => ok(core.connect_status().await?),
+        "connect_set_enabled" => ok(core.connect_set_enabled(arg(a, "enabled")?).await?),
+        "connect_devices" => ok(core.connect_devices().await?),
+        "connect_pair_start" => ok(core.connect_pair_start().await?),
+        "connect_pair_confirm" => ok(core.connect_pair_confirm(arg(a, "deviceId")?, arg(a, "code")?).await?),
+        "connect_unpair" => {
+            core.connect_unpair(arg(a, "deviceId")?).await?;
+            ok(())
+        }
+        "connect_handoff" => ok(core.connect_handoff(arg(a, "deviceId")?, arg(a, "request")?).await?),
+        "connect_send_action" => ok(core.connect_send_action(arg(a, "deviceId")?, arg(a, "action")?).await?),
+        "connect_accept_pending_handoff" => ok(core.connect_accept_pending_handoff(arg(a, "pin")?).await?),
+        "connect_dismiss_pending_handoff" => {
+            core.connect_dismiss_pending_handoff();
+            ok(())
+        }
+        "connect_clear_remote" => {
+            core.connect_clear_remote();
+            ok(())
+        }
         _ => Err(AppError::new(ErrorCode::NotFound, format!("unknown command '{cmd}'"))),
     }
 }

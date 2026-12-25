@@ -122,6 +122,8 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
     var touch by remember { mutableLongStateOf(0L) }
     var panel by remember { mutableStateOf(false) }
     var sources by remember { mutableStateOf(false) }
+    var watchOnTv by remember { mutableStateOf(false) }
+    var remoteStatus by remember { mutableStateOf<dev.nimbus.media.tv.core.RemotePlaybackStatus?>(null) }
     var tracks by remember { mutableStateOf<List<Track>>(emptyList()) }
     var dragging by remember { mutableStateOf<Float?>(null) }
     val subtitlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -345,6 +347,7 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
                             if (sub.isNotBlank()) Text(sub, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = .75f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         PButton("Source", { sources = true; touch++ })
+                        if (np != null) PButton("Watch on TV", { watchOnTv = true; touch++ })
                         PButton("Audio & subtitles", { panel = true; touch++ })
                     }
                     Row(
@@ -387,6 +390,31 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
                         PButton("Cancel", { dismissedFor = currentVideo })
                     }
                 }
+            }
+            if (watchOnTv && np != null) {
+                val activeNp = np!!
+                val subDelay = mpv?.subDelayMs?.value ?: 0L
+                WatchOnTvDialog(
+                    core = core,
+                    np = activeNp,
+                    positionMs = position,
+                    tracks = tracks,
+                    subDelayMs = subDelay,
+                    onDismiss = { watchOnTv = false },
+                    onHandedOff = { status ->
+                        watchOnTv = false
+                        remoteStatus = status
+                    },
+                    onError = { nav.toast(it, true) },
+                )
+            }
+            remoteStatus?.let { rs ->
+                CompanionRemoteSheet(
+                    core = core,
+                    initialStatus = rs,
+                    onDismiss = { remoteStatus = null },
+                    onError = { nav.toast(it, true) },
+                )
             }
             if (panel && !inPip) {
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .4f)).clickable { panel = false })

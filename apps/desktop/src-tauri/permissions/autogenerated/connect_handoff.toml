@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-connect-handoff"
+description = "Enables the connect_handoff command without any pre-configured scope."
+commands.allow = ["connect_handoff"]
+
+[[permission]]
+identifier = "deny-connect-handoff"
+description = "Denies the connect_handoff command without any pre-configured scope."
+commands.deny = ["connect_handoff"]

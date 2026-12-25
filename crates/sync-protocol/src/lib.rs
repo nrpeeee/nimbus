@@ -16,6 +16,9 @@ use uuid::Uuid;
 
 pub const PROTOCOL: &str = "nimbus-sync/1";
 
+pub mod connect;
+pub use connect::*;
+
 /// Most operations accepted in one push.
 pub const MAX_PUSH_OPS: usize = 500;
 /// Most records returned by one changes page.

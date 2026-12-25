@@ -185,6 +185,7 @@ pub fn run() {
                 if let Err(e) = core.configure_sync(platform).await {
                     tracing::warn!("sync unavailable: {}", e.message);
                 }
+                core.init_connect().await;
 
                 // Discord Rich Presence (Settings → Playback). The client connects in the background and keeps retrying,
                 // so Discord can be started before or after Nimbus.
@@ -262,6 +263,7 @@ pub fn run() {
                 let core = window.state::<Arc<AppCore>>().inner().clone();
                 let window = window.clone();
                 tauri::async_runtime::spawn(async move {
+                    core.connect_shutdown();
                     if tokio::time::timeout(CLOSE_TIMEOUT, core.stop()).await.is_err() {
                         tracing::warn!("stopping playback took longer than {CLOSE_TIMEOUT:?}; closing anyway");
                     }
@@ -406,6 +408,17 @@ pub fn run() {
             commands::kiosk_lock_verify,
             commands::kiosk_lock_relock,
             commands::kiosk_lock_configure,
+            commands::connect_status,
+            commands::connect_set_enabled,
+            commands::connect_devices,
+            commands::connect_pair_start,
+            commands::connect_pair_confirm,
+            commands::connect_unpair,
+            commands::connect_handoff,
+            commands::connect_send_action,
+            commands::connect_accept_pending_handoff,
+            commands::connect_dismiss_pending_handoff,
+            commands::connect_clear_remote,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Nimbus");

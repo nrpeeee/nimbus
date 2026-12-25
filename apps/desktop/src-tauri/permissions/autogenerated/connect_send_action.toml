@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-connect-send-action"
+description = "Enables the connect_send_action command without any pre-configured scope."
+commands.allow = ["connect_send_action"]
+
+[[permission]]
+identifier = "deny-connect-send-action"
+description = "Denies the connect_send_action command without any pre-configured scope."
+commands.deny = ["connect_send_action"]

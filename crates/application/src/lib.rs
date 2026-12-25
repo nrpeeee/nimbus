@@ -11,6 +11,7 @@ mod catalog;
 mod collections;
 pub mod commands;
 mod compat;
+pub mod connect;
 pub mod diagnostics;
 #[cfg(feature = "discord")]
 pub mod discord;
@@ -37,7 +38,9 @@ pub use addon_backup::{BackupEntry, parse as parse_addons_backup};
 pub use artwork::Artwork;
 pub use collections::{CollectionView, RatingView};
 pub use compat::CompatEntry;
+pub use connect::{ConnectStatusView, PairedDeviceView, PairingSessionView};
 pub use error::{AppError, AppResult, ErrorCode};
+pub use nimbus_sync_protocol::{ConnectTarget, HandoffRequest, RemoteAction, RemotePlaybackStatus, TrackKindArg};
 pub use profiles::{ProfileView, ProfilesView};
 pub use settings::{NetworkSettings, Settings, Theme, TorrentProfile};
 pub use sync::{LoginView, MemorySecrets, SecretStore, SyncPhase, SyncPlatform, SyncStatusView};
@@ -82,6 +85,23 @@ pub enum AppEvent {
     ProfileChanged,
     /// Sync status changed: sign-in progress, a cycle started or finished.
     SyncChanged,
+    /// Nimbus Connect device list, pairing state, or remote-control target changed.
+    ConnectChanged,
+    /// Live playback status reported by a remote Nimbus screen being controlled.
+    RemoteStatus {
+        status: RemotePlaybackStatus,
+    },
+    /// Companion remote sent a text search query to display on this screen.
+    RemoteSearch {
+        query: String,
+    },
+    /// An incoming handoff targeted a PIN-locked profile; UI should prompt for the PIN.
+    #[serde(rename_all = "camelCase")]
+    ProfileUnlockRequired {
+        profile_id: String,
+        from_device_name: String,
+        request: HandoffRequest,
+    },
     /// Something the app did on its own that the user should hear about (a toast).
     Notice {
         message: String,
@@ -173,6 +193,7 @@ pub struct AppCore {
     pub(crate) sync_token_lock: tokio::sync::Mutex<()>,
     pub(crate) sync_cycle_lock: tokio::sync::Mutex<()>,
     pub(crate) vault: Mutex<vault::VaultRuntime>,
+    pub(crate) connect: Mutex<connect::ConnectRuntime>,
     /// Discord Rich Presence (Settings → Playback); does nothing until the shell installs a client.
     pub(crate) presence: presence::Presence,
 }
@@ -254,6 +275,7 @@ impl AppCore {
             sync_token_lock: tokio::sync::Mutex::new(()),
             sync_cycle_lock: tokio::sync::Mutex::new(()),
             vault: Mutex::new(Default::default()),
+            connect: Mutex::new(Default::default()),
             presence: presence::Presence::default(),
         });
         core.reload_providers()?;

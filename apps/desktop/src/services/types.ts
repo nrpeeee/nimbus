@@ -343,6 +343,10 @@ export type AppEvent =
   | { kind: 'settingsChanged' }
   | { kind: 'profileChanged' }
   | { kind: 'syncChanged' }
+  | { kind: 'connectChanged' }
+  | { kind: 'remoteStatus'; status: RemotePlaybackStatus }
+  | { kind: 'remoteSearch'; query: string }
+  | { kind: 'profileUnlockRequired'; profileId: string; fromDeviceName: string; request: HandoffRequest }
   | { kind: 'notice'; message: string }
 
 export interface LibraryView {
@@ -674,4 +678,77 @@ export interface KioskLockView {
   profileId?: string | null
   profileName?: string | null
   unlocked: boolean
+}
+
+// ───────────────────── Nimbus Connect ─────────────────────
+
+export interface ConnectTarget {
+  deviceId: string
+  deviceName: string
+  platform: string
+  paired: boolean
+  lanReachable: boolean
+  syncOnline: boolean
+  certFingerprint?: string | null
+  lanAddr?: string | null
+}
+
+export interface HandoffRequest {
+  profileId: string
+  target: PlayableRef
+  providerHint?: string | null
+  bingeGroup?: string | null
+  positionMs: number
+  audioLang?: string | null
+  subtitleLang?: string | null
+  subDelayMs?: number | null
+}
+
+export type TrackKindArg = 'audio' | 'subtitle'
+
+export type RemoteAction =
+  | { kind: 'pause' }
+  | { kind: 'resume' }
+  | { kind: 'seek'; positionMs: number }
+  | { kind: 'selectTrack'; trackKind: TrackKindArg; trackId?: number | null }
+  | { kind: 'stop' }
+  | { kind: 'sendSearchQuery'; query: string }
+
+export interface RemotePlaybackStatus {
+  deviceId: string
+  deviceName: string
+  state: string
+  title?: string | null
+  positionMs: number
+  durationMs: number
+  volume: number
+  muted: boolean
+}
+
+export interface PairedDeviceView {
+  deviceId: string
+  deviceName: string
+  platform: string
+  certFingerprint: string
+  pairedAt: string
+  lastSeenAt: string
+}
+
+export interface PairingSessionView {
+  code: string
+  qr: string[]
+  expiresAt: string
+  payload: string
+}
+
+export interface ConnectStatusView {
+  enabled: boolean
+  deviceId: string
+  deviceName: string
+  platform: string
+  certFingerprint: string
+  lanPort?: number | null
+  pairing?: PairingSessionView | null
+  pairedDevices: PairedDeviceView[]
+  remoteControl?: RemotePlaybackStatus | null
 }

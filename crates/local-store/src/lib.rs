@@ -17,11 +17,14 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../../migrations/local/0003_indexes.sql"),
     include_str!("../../../migrations/local/0004_constraints_and_indexes.sql"),
     include_str!("../../../migrations/local/0005_vault_and_collections.sql"),
+    include_str!("../../../migrations/local/0006_nimbus_connect.sql"),
 ];
 
 mod collections;
+mod connect;
 mod sync;
 pub use collections::{CollectionRow, RatingRow, SKIPPED_FEATURED_KEY, VaultRow};
+pub use connect::PairedDeviceRow;
 pub use sync::{ApplyOutcome, SyncSnapshot};
 
 #[derive(Debug, thiserror::Error)]
@@ -652,7 +655,7 @@ mod tests {
         let path = dir.join("t.db");
         let dev = {
             let s = Store::open(&path).unwrap();
-            assert_eq!(s.schema_version().unwrap(), 5);
+            assert_eq!(s.schema_version().unwrap(), 6);
             s.device_id().unwrap()
         };
         let index: i64 = Connection::open(&path)

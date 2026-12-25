@@ -12,6 +12,8 @@ import { TopActions } from '../components/TopActions'
 import { useSpatialNav } from './spatialNav'
 import { titleHref } from '../services/format'
 import { NowPlayingBar } from '../features/player/NowPlayingBar'
+import { RemoteBar } from '../features/player/RemoteBar'
+import { attachConnectEvents } from '../features/player/connect'
 import { MediaKeyBridge } from '../features/player/MediaKeyBridge'
 import { HomePage } from '../features/home/HomePage'
 import { SearchPage } from '../features/search/SearchPage'
@@ -148,6 +150,9 @@ function Shell() {
 
   const content = useRef<HTMLDivElement>(null)
   useEffect(() => {
+    attachConnectEvents()
+  }, [])
+  useEffect(() => {
     content.current?.scrollTo({ top: 0 })
   }, [page.pathname])
   useSpatialNav()
@@ -190,6 +195,7 @@ function Shell() {
           </RouteBoundary>
         )}
         {loc.pathname !== '/player' && <NowPlayingBar />}
+        <RemoteBar />
         <MediaKeyBridge />
         <CommandPalette />
       </main>

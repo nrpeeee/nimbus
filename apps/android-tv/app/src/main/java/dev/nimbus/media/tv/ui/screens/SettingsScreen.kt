@@ -276,6 +276,9 @@ fun SettingsScreen(core: Core, onChanged: (Settings) -> Unit) {
         item { SectionTitle("Sync", Modifier.padding(top = 10.dp)) }
         item { SyncPanel(core) }
 
+        item { SectionTitle("Nimbus Connect", Modifier.padding(top = 10.dp)) }
+        item { ConnectPanel(core) }
+
         item { SectionTitle("Local network", Modifier.padding(top = 10.dp)) }
         item {
             Text(
@@ -330,6 +333,73 @@ private fun <T> Choices(options: List<Pair<T, String>>, current: T, onPick: (T) 
 internal fun Toggle(on: Boolean, onChange: (Boolean) -> Unit) {
     NeonButton("On", { onChange(true) }, selected = on)
     NeonButton("Off", { onChange(false) }, selected = !on)
+}
+
+@Composable
+private fun ConnectPanel(core: Core) {
+    val nav = LocalNav.current
+    val scope = rememberCoroutineScope()
+    val loaded = rememberLoad(core, "connect-status", setOf(dev.nimbus.media.tv.core.CoreEvent.ConnectChanged)) {
+        core.connectStatus()
+    }
+    var busy by remember { mutableStateOf(false) }
+    val status = (loaded.state as? Load.Ok)?.value
+    if (status == null) {
+        Text("Loading Nimbus Connect…", color = Neon.c.muted, style = MaterialTheme.typography.bodySmall)
+        return
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Setting(
+            "Cross-device handoff",
+            "Discover nearby Nimbus phones and laptops over encrypted LAN mTLS (offline) or sync presence. Raw stream URLs are never sent.",
+        ) {
+            Toggle(status.enabled) { enabled ->
+                if (busy) return@Toggle
+                busy = true
+                scope.launch {
+                    attempt { core.connectSetEnabled(enabled) }
+                        .onSuccess { loaded.reload() }
+                        .onFailure { nav.toast(it.userMessage(), true) }
+                    busy = false
+                }
+            }
+        }
+        if (status.enabled) {
+            Setting("Pair a phone or laptop", "Generate a one-time 6-digit code and QR code to pair securely.") {
+                NeonButton(if (status.pairing != null) "New pairing code" else "Show pairing code", {
+                    scope.launch {
+                        attempt { core.connectPairStart() }
+                            .onSuccess { loaded.reload() }
+                            .onFailure { nav.toast(it.userMessage(), true) }
+                    }
+                }, primary = status.pairing == null)
+            }
+            status.pairing?.let { p ->
+                Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (p.qr.isNotEmpty()) QrCode(p.qr, 160.dp)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Pairing code", color = Neon.c.muted, style = MaterialTheme.typography.bodySmall)
+                        Text(p.code, color = Neon.c.accent, style = MaterialTheme.typography.displaySmall)
+                        Text("Enter this code on your phone or laptop. Expires in 5 minutes.", color = Neon.c.muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+        if (status.pairedDevices.isNotEmpty()) {
+            Text("Paired devices", color = Neon.c.text, style = MaterialTheme.typography.titleSmall)
+            status.pairedDevices.forEach { d ->
+                Setting(d.deviceName, d.platform) {
+                    NeonButton("Unpair", {
+                        scope.launch {
+                            attempt { core.connectUnpair(d.deviceId) }
+                                .onSuccess { loaded.reload() }
+                                .onFailure { nav.toast(it.userMessage(), true) }
+                        }
+                    })
+                }
+            }
+        }
+    }
 }
 
 @Composable
