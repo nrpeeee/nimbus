@@ -194,14 +194,39 @@ mod tests {
         let get = |a: &AudioTuning, k: &str| audio_properties(a).into_iter().find(|(n, _)| *n == k).map(|(_, v)| v).unwrap();
         let d = AudioTuning::default();
         assert_eq!(
-            (get(&d, "audio-channels").as_str(), get(&d, "af").as_str(), get(&d, "audio-device").as_str()),
-            ("auto-safe", "", "auto")
+            (
+                get(&d, "audio-channels").as_str(),
+                get(&d, "af").as_str(),
+                get(&d, "audio-device").as_str(),
+                get(&d, "audio-spdif").as_str(),
+                get(&d, "audio-exclusive").as_str(),
+            ),
+            ("auto-safe", "", "auto", "", "no")
         );
-        let night = AudioTuning { downmix: true, processing: AudioProcessing::Night, device: "wasapi/{x}".into() };
+        let night = AudioTuning { downmix: true, processing: AudioProcessing::Night, device: "wasapi/{x}".into(), ..Default::default() };
         assert_eq!(get(&night, "audio-channels"), "stereo");
         assert!(get(&night, "af").starts_with("lavfi=[acompressor=") && get(&night, "af").contains("alimiter"));
         assert_eq!(get(&night, "audio-device"), "wasapi/{x}");
         assert!(get(&AudioTuning { processing: AudioProcessing::Normalize, ..Default::default() }, "af").contains("dynaudnorm"));
+        // Bitstream passthrough bypasses incompatible PCM lavfi filters and stereo downmix.
+        let hd = AudioTuning {
+            downmix: true,
+            processing: AudioProcessing::Night,
+            passthrough: nimbus_playback::AudioPassthrough::AllHd,
+            device: "wasapi/{avr}".into(),
+        };
+        assert_eq!(get(&hd, "audio-spdif"), "ac3,eac3,dts,dts-hd,truehd");
+        assert_eq!(get(&hd, "audio-exclusive"), "yes");
+        assert_eq!(get(&hd, "audio-channels"), "auto-safe");
+        assert_eq!(get(&hd, "af"), "");
+        let dd = AudioTuning {
+            processing: AudioProcessing::Normalize,
+            passthrough: nimbus_playback::AudioPassthrough::Ac3Eac3,
+            ..Default::default()
+        };
+        assert_eq!(get(&dd, "audio-spdif"), "ac3,eac3");
+        assert_eq!(get(&dd, "audio-exclusive"), "no");
+        assert_eq!(get(&dd, "af"), "");
         // A device name with a line break never reaches mpv.
         assert_eq!(get(&AudioTuning { device: "a\nb".into(), ..Default::default() }, "audio-device"), "auto");
     }

@@ -30,7 +30,7 @@ export function AdvancedTab({ settings, update }: {
   const hdrNote = hdrWarning(settings.videoHdrOutput, displayHdr.data)
   const hdrLine = hdrStatus(displayHdr.loading ? undefined : displayHdr.data)
   const videoIsDefault =
-    settings.videoDecoder === 'auto-safe' && settings.videoRenderer === 'auto' && settings.videoGraphicsApi === 'auto' && settings.videoToneMapping === 'auto' && !settings.videoDeinterlace && !settings.videoHdrOutput && settings.videoQuality === 'balanced'
+    settings.videoDecoder === 'auto-safe' && settings.videoRenderer === 'auto' && settings.videoGraphicsApi === 'auto' && settings.videoToneMapping === 'auto' && !settings.videoDeinterlace && !settings.videoHdrOutput && !settings.matchFrameRate && settings.videoQuality === 'balanced'
   const bufferIsDefault = settings.bufferCacheMib === 150 && settings.bufferResumeSecs === 4 && settings.networkTimeoutSecs === 30
   return (
     <>
@@ -73,6 +73,12 @@ export function AdvancedTab({ settings, update }: {
         >
           <Switch checked={settings.videoHdrOutput} onChange={(v) => update({ videoHdrOutput: v })} label="HDR output" />
         </Row>
+        <Row
+          label="Match Display Frame Rate in Fullscreen"
+          help="Automatically switches your display refresh rate (23.976 / 24 / 25 / 50 / 59.94 / 60 Hz) to match the video while playing in fullscreen, and restores your desktop refresh rate when exiting. Stays on this device."
+        >
+          <Switch checked={settings.matchFrameRate} onChange={(v) => update({ matchFrameRate: v })} label="Match display frame rate in fullscreen" />
+        </Row>
         <Row label="Clean up interlaced video" help="For old TV recordings and DVDs that show comb-like lines on motion. Leave off for normal video.">
           <Switch checked={settings.videoDeinterlace} onChange={(v) => update({ videoDeinterlace: v })} label="Clean up interlaced video" />
         </Row>
@@ -81,7 +87,7 @@ export function AdvancedTab({ settings, update }: {
             type="button"
             className={BTN_GLASS_SM}
             disabled={videoIsDefault}
-            onClick={() => update({ videoDecoder: 'auto-safe', videoRenderer: 'auto', videoGraphicsApi: 'auto', videoToneMapping: 'auto', videoDeinterlace: false, videoHdrOutput: false, videoQuality: 'balanced' })}
+            onClick={() => update({ videoDecoder: 'auto-safe', videoRenderer: 'auto', videoGraphicsApi: 'auto', videoToneMapping: 'auto', videoDeinterlace: false, videoHdrOutput: false, matchFrameRate: false, videoQuality: 'balanced' })}
           >
             Reset to defaults
           </button>

@@ -40,6 +40,7 @@ pub use collections::{CollectionView, RatingView};
 pub use compat::CompatEntry;
 pub use connect::{ConnectStatusView, PairedDeviceView, PairingSessionView};
 pub use error::{AppError, AppResult, ErrorCode};
+pub use nimbus_playback::AudioChainCapabilities;
 pub use nimbus_sync_protocol::{ConnectTarget, HandoffRequest, RemoteAction, RemotePlaybackStatus, TrackKindArg};
 pub use profiles::{ProfileView, ProfilesView};
 pub use settings::{NetworkSettings, Settings, Theme, TorrentProfile};
@@ -196,6 +197,8 @@ pub struct AppCore {
     pub(crate) connect: Mutex<connect::ConnectRuntime>,
     /// Discord Rich Presence (Settings → Playback); does nothing until the shell installs a client.
     pub(crate) presence: presence::Presence,
+    /// Audio sink capabilities reported by the platform shell (HDMI EDID / AudioManager). Device-local, never synced.
+    pub(crate) audio_capabilities: RwLock<Option<AudioChainCapabilities>>,
 }
 
 impl AppCore {
@@ -277,6 +280,7 @@ impl AppCore {
             vault: Mutex::new(Default::default()),
             connect: Mutex::new(Default::default()),
             presence: presence::Presence::default(),
+            audio_capabilities: RwLock::new(None),
         });
         core.reload_providers()?;
         core.init_profiles();
@@ -369,6 +373,27 @@ impl AppCore {
 
     pub(crate) fn clear_streams_view(&self) {
         self.streams_view.lock().clear();
+    }
+
+    /// Update the connected audio sink's reported capabilities for sink-aware stream ranking.
+    /// Clears cached source rankings when the capabilities change.
+    pub fn set_audio_capabilities(&self, caps: AudioChainCapabilities) {
+        let caps = caps.clamped();
+        let changed = {
+            let mut slot = self.audio_capabilities.write();
+            let prev = *slot;
+            *slot = Some(caps);
+            prev != Some(caps)
+        };
+        if changed {
+            tracing::debug!(?caps, "updated audio chain capabilities");
+            self.clear_streams_view();
+        }
+    }
+
+    /// Last reported audio sink capabilities from the platform shell, if any.
+    pub fn audio_capabilities(&self) -> Option<AudioChainCapabilities> {
+        *self.audio_capabilities.read()
     }
 
     /// Run a closure against the main database on the blocking pool (add-ons, caches, sync, device-wide settings).

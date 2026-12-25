@@ -928,6 +928,8 @@ internal open class UniffiVTableCallbackInterfaceNativeSecrets(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -988,6 +990,8 @@ fun uniffi_nimbus_ffi_checksum_method_nimbuscore_call(
 fun uniffi_nimbus_ffi_checksum_method_nimbuscore_player_event(
 ): Short
 fun uniffi_nimbus_ffi_checksum_method_nimbuscore_player_stats(
+): Short
+fun uniffi_nimbus_ffi_checksum_method_nimbuscore_set_audio_capabilities(
 ): Short
 fun uniffi_nimbus_ffi_checksum_method_nimbuscore_set_player_engine(
 ): Short
@@ -1116,6 +1120,8 @@ fun uniffi_nimbus_ffi_fn_method_nimbuscore_call(`ptr`: Pointer,`command`: RustBu
 fun uniffi_nimbus_ffi_fn_method_nimbuscore_player_event(`ptr`: Pointer,`json`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_nimbus_ffi_fn_method_nimbuscore_player_stats(`ptr`: Pointer,`json`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_nimbus_ffi_fn_method_nimbuscore_set_audio_capabilities(`ptr`: Pointer,`capabilitiesJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_nimbus_ffi_fn_method_nimbuscore_set_player_engine(`ptr`: Pointer,`engine`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
@@ -1314,6 +1320,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_nimbus_ffi_checksum_method_nimbuscore_player_stats() != 18450.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_nimbus_ffi_checksum_method_nimbuscore_set_audio_capabilities() != 64336.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_nimbus_ffi_checksum_method_nimbuscore_set_player_engine() != 47923.toShort()) {
@@ -3077,6 +3086,12 @@ public interface NimbusCoreInterface {
     fun `playerStats`(`json`: kotlin.String)
     
     /**
+     * Report the connected audio sink's decoded/bitstream capabilities (serialized `AudioChainCapabilities`).
+     * Never synced across devices; clears cached stream rankings when changed.
+     */
+    fun `setAudioCapabilities`(`capabilitiesJson`: kotlin.String)
+    
+    /**
      * Kotlin says which engine it plays with ("libmpv" or "Media3 ExoPlayer"), for Settings and diagnostic reports.
      */
     fun `setPlayerEngine`(`engine`: kotlin.String)
@@ -3240,6 +3255,22 @@ open class NimbusCore: Disposable, AutoCloseable, NimbusCoreInterface
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_nimbus_ffi_fn_method_nimbuscore_player_stats(
         it, FfiConverterString.lower(`json`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Report the connected audio sink's decoded/bitstream capabilities (serialized `AudioChainCapabilities`).
+     * Never synced across devices; clears cached stream rankings when changed.
+     */
+    @Throws(FfiException::class)override fun `setAudioCapabilities`(`capabilitiesJson`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_nimbus_ffi_fn_method_nimbuscore_set_audio_capabilities(
+        it, FfiConverterString.lower(`capabilitiesJson`),_status)
 }
     }
     

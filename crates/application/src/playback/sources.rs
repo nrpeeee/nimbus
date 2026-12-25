@@ -125,6 +125,7 @@ impl AppCore {
             sub_results.into_iter().flatten().filter(|s| seen_subtitle_urls.insert(s.url.clone())).take(100).collect();
         let mut ranking = settings.ranking();
         ranking.avoid_codecs = self.codec_troubles_async().await;
+        ranking.audio_capabilities = self.audio_capabilities();
         if settings.torrent_enabled && all.iter().any(|s| matches!(s.source, StreamSource::Torrent { .. })) {
             self.ensure_torrent().await; // first use only; later lookups find it running
         }

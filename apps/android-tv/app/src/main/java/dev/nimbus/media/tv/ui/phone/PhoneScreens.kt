@@ -74,6 +74,7 @@ import dev.nimbus.media.tv.ui.components.MessageBox
 import dev.nimbus.media.tv.ui.components.episodeLabel
 import dev.nimbus.media.tv.ui.components.formatSize
 import dev.nimbus.media.tv.ui.screens.AUDIO_FORMATS
+import dev.nimbus.media.tv.ui.screens.AUDIO_PASSTHROUGH
 import dev.nimbus.media.tv.ui.screens.Load
 import dev.nimbus.media.tv.ui.screens.ProfilesPanel
 import dev.nimbus.media.tv.ui.screens.SyncPanel
@@ -704,6 +705,16 @@ fun PhoneSettings(core: Core, onChanged: (Settings) -> Unit) {
         }
         item { PSetting("HDR") { PChoices(listOf("any" to "Any", "hdr" to "HDR", "sdr" to "SDR"), s.hdrPreference) { save(s.copy(hdrPreference = it)) } } }
         item { PSetting("Audio format", "Sources with this sound are ranked first.") { PChoices(AUDIO_FORMATS, s.audioFormat) { save(s.copy(audioFormat = it)) } } }
+        item {
+            PSetting("HDMI Audio Passthrough", "Pass compressed surround bitstreams directly to an HDMI receiver.") {
+                PChoices(AUDIO_PASSTHROUGH, s.audioPassthrough) { save(s.copy(audioPassthrough = it)) }
+            }
+        }
+        item {
+            PSetting("Match content frame rate", "Switch display refresh rate to match the video during playback.") {
+                PToggle(s.matchFrameRate) { save(s.copy(matchFrameRate = it)) }
+            }
+        }
         item {
             PSetting("Biggest bitrate (Mbps)") {
                 PChoices(listOf<Pair<Int?, String>>(null to "No limit", 10 to "10", 25 to "25", 50 to "50", 100 to "100"), s.maxBitrateMbps) { save(s.copy(maxBitrateMbps = it)) }

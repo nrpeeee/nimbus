@@ -502,6 +502,15 @@ impl NimbusCore {
         self.player.set_engine(engine);
     }
 
+    /// Report the connected audio sink's decoded/bitstream capabilities (serialized `AudioChainCapabilities`).
+    /// Never synced across devices; clears cached stream rankings when changed.
+    pub fn set_audio_capabilities(&self, capabilities_json: String) -> Result<(), FfiError> {
+        let caps: nimbus_playback::AudioChainCapabilities = serde_json::from_str(&capabilities_json)
+            .map_err(|e| AppError::invalid(format!("audio capabilities are not JSON: {e}")))?;
+        self.core.set_audio_capabilities(caps);
+        Ok(())
+    }
+
     /// Load a VobSub subtitle pair (an `.idx` index and its binary `.sub` pictures, up to 32 MB)
     /// directly as raw bytes and select it. Blocks: call it off the main thread.
     pub fn add_vobsub(&self, idx_name: String, idx: Vec<u8>, sub_name: String, pictures: Vec<u8>) -> Result<(), FfiError> {

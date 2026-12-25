@@ -71,6 +71,10 @@ struct Requests {
     stop: AtomicBool,
     /// Subtitles to add once the video is open.
     subtitles: Mutex<Vec<SubtitleFile>>,
+    /// Active fullscreen refresh-rate guard (dropped automatically on stop, exit, or panic).
+    refresh_guard: Mutex<Option<display::RefreshRateGuard>>,
+    /// Last reported `container-fps` for the active video, used when toggling fullscreen mid-playback.
+    content_fps: Mutex<Option<f64>>,
 }
 
 struct Session {
@@ -91,6 +95,10 @@ pub struct MpvPlayer {
     session: Mutex<Option<Session>>,
     /// `MediaSource::session` of the source last prepared.
     source_session: AtomicU64,
+    /// Whether the shell window is currently fullscreen (refresh-rate matching only switches in fullscreen).
+    fullscreen: Arc<AtomicBool>,
+    /// Mirrors `Settings::match_frame_rate` (device-local).
+    match_frame_rate: Arc<AtomicBool>,
 }
 
 impl MpvPlayer {
@@ -102,6 +110,8 @@ impl MpvPlayer {
             snap: Arc::new(Mutex::new(PlayerSnapshot::default())),
             session: Mutex::new(None),
             source_session: AtomicU64::new(0),
+            fullscreen: Arc::new(AtomicBool::new(false)),
+            match_frame_rate: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -109,6 +119,46 @@ impl MpvPlayer {
         {
             let mut c = self.config.lock();
             c.hardware_decoding = on;
+        }
+    }
+
+    /// Tell the player whether playback is allowed to switch the display refresh rate in fullscreen.
+    pub fn set_match_frame_rate(&self, on: bool) {
+        let was = self.match_frame_rate.swap(on, Ordering::SeqCst);
+        if was && !on {
+            self.restore_refresh_rate();
+        } else if !was && on && self.fullscreen.load(Ordering::SeqCst) {
+            self.apply_refresh_rate_if_playing();
+        }
+    }
+
+    /// Tell the player whether the host window is currently fullscreen.
+    pub fn set_fullscreen(&self, fullscreen: bool) {
+        let was = self.fullscreen.swap(fullscreen, Ordering::SeqCst);
+        if was && !fullscreen {
+            self.restore_refresh_rate();
+        } else if !was && fullscreen && self.match_frame_rate.load(Ordering::SeqCst) {
+            self.apply_refresh_rate_if_playing();
+        }
+    }
+
+    fn restore_refresh_rate(&self) {
+        if let Some(s) = self.session.lock().as_ref()
+            && let Some(mut guard) = s.requests.refresh_guard.lock().take()
+        {
+            guard.restore();
+        }
+    }
+
+    fn apply_refresh_rate_if_playing(&self) {
+        let embed = self.config.lock().embed_window;
+        if let Some(s) = self.session.lock().as_ref()
+            && let Some(fps) = *s.requests.content_fps.lock()
+        {
+            let mut slot = s.requests.refresh_guard.lock();
+            if slot.is_none() {
+                *slot = display::RefreshRateGuard::enter(embed, fps);
+            }
         }
     }
 
@@ -185,6 +235,9 @@ impl MpvPlayer {
             unsafe { (lib.wakeup)(s.handle.0) };
             if let Some(t) = s.thread.take() {
                 let _ = t.join();
+            }
+            if let Some(mut guard) = s.requests.refresh_guard.lock().take() {
+                guard.restore();
             }
             // The render context goes first: mpv can't be destroyed while one is attached.
             if let Some(surface) = s.surface.take()
@@ -400,9 +453,14 @@ impl MpvPlayer {
         let embed = if config.headless || surface.is_some() { None } else { config.embed_window };
         let thread = {
             let (lib, snap, sink, requests) = (lib.clone(), self.snap.clone(), self.sink.clone(), requests.clone());
+            let display_ctx = events::DisplayContext {
+                embed,
+                fullscreen: self.fullscreen.clone(),
+                match_frame_rate: self.match_frame_rate.clone(),
+            };
             std::thread::Builder::new()
                 .name("mpv-events".into())
-                .spawn(move || event_loop(lib, h, snap, sink, requests, source, embed))
+                .spawn(move || event_loop(lib, h, snap, sink, requests, source, display_ctx))
                 .map_err(|e| fail(e.to_string()))?
         };
         let session = Session { handle: h, surface, source: source_session, requests, thread: Some(thread) };

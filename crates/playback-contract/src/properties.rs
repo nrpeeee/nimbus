@@ -21,17 +21,29 @@ pub fn subtitle_style_properties(style: SubtitleStyle) -> Vec<(&'static str, Str
 
 /// The mpv properties for the audio choices. Filter chains use FFmpeg's documented option names; they are set
 /// one at a time and never fatally, so a filter this libmpv lacks leaves sound unprocessed rather than breaking playback.
+///
+/// When HDMI / S/PDIF bitstream passthrough is active, PCM `lavfi` filters and stereo downmix are bypassed so hardware
+/// receivers decode the raw bitstream cleanly.
 pub fn audio_properties(audio: &AudioTuning) -> Vec<(&'static str, String)> {
     let a = audio.clamped();
-    let af = match a.processing {
-        AudioProcessing::Off => String::new(),
-        AudioProcessing::Normalize => "lavfi=[dynaudnorm=f=250:g=15:m=8]".to_owned(),
-        AudioProcessing::Night => {
-            "lavfi=[acompressor=threshold=0.05:ratio=6:attack=20:release=300:makeup=2,alimiter=limit=0.95]".to_owned()
+    let passthrough = a.passthrough;
+    let af = if passthrough.is_active() {
+        // Bitstream passthrough cannot pass through PCM audio filters.
+        String::new()
+    } else {
+        match a.processing {
+            AudioProcessing::Off => String::new(),
+            AudioProcessing::Normalize => "lavfi=[dynaudnorm=f=250:g=15:m=8]".to_owned(),
+            AudioProcessing::Night => {
+                "lavfi=[acompressor=threshold=0.05:ratio=6:attack=20:release=300:makeup=2,alimiter=limit=0.95]".to_owned()
+            }
         }
     };
+    let channels = if passthrough.is_active() || !a.downmix { "auto-safe" } else { "stereo" };
     vec![
-        ("audio-channels", if a.downmix { "stereo" } else { "auto-safe" }.to_owned()),
+        ("audio-spdif", passthrough.spdif_value().to_owned()),
+        ("audio-exclusive", if passthrough.requires_exclusive() { "yes" } else { "no" }.to_owned()),
+        ("audio-channels", channels.to_owned()),
         ("af", af),
         ("audio-device", if a.device.is_empty() { "auto".to_owned() } else { a.device }),
     ]

@@ -1,6 +1,6 @@
 use crate::{AppCore, AppError, AppResult};
 use nimbus_local_store::Store;
-use nimbus_playback::{AudioProcessing, AudioTuning, BufferTuning, PlayerTuning, SubtitleStyle, VideoTuning};
+use nimbus_playback::{AudioPassthrough, AudioProcessing, AudioTuning, BufferTuning, PlayerTuning, SubtitleStyle, VideoTuning};
 use nimbus_security::NetworkPolicy;
 use nimbus_stream_resolver::{AudioFormatPreference, CodecPreference, HdrPreference, RankingPreferences, Resolution};
 use parking_lot::Mutex;
@@ -107,8 +107,12 @@ pub struct Settings {
     /// Mix surround down to stereo.
     pub audio_downmix: bool,
     pub audio_processing: AudioProcessing,
+    /// HDMI / S/PDIF bitstream passthrough mode. Per device.
+    pub audio_passthrough: AudioPassthrough,
     /// Output device name from the player's list; empty is the system default.
     pub audio_device: String,
+    /// Match display refresh rate to content frame rate in fullscreen. Per device.
+    pub match_frame_rate: bool,
     /// Phones: carry on with the sound when Nimbus leaves the screen. Per device.
     pub background_audio: bool,
     // Video (per device, expert): see `VideoTuning` for the allowed values.
@@ -168,7 +172,9 @@ impl Default for Settings {
             remember_subtitle_delay: false,
             audio_downmix: false,
             audio_processing: AudioProcessing::Off,
+            audio_passthrough: AudioPassthrough::Off,
             audio_device: String::new(),
+            match_frame_rate: false,
             background_audio: false,
             video_decoder: video.decoder,
             video_renderer: video.renderer,
@@ -203,6 +209,7 @@ impl Settings {
             max_bitrate_mbps: self.max_bitrate_mbps.map(f64::from),
             avoid_codecs: Vec::new(), // filled in from what this device has struggled with (see `compat`)
             free_disk_bytes: None,
+            audio_capabilities: None, // filled in from the platform shell's reported audio sink
         }
     }
 
@@ -218,6 +225,7 @@ impl Settings {
             subtitles: self.subtitle_style(),
             audio: self.audio_tuning(),
             video: self.video_tuning(),
+            match_frame_rate: self.match_frame_rate,
         }
     }
 
@@ -235,7 +243,13 @@ impl Settings {
     }
 
     pub fn audio_tuning(&self) -> AudioTuning {
-        AudioTuning { downmix: self.audio_downmix, processing: self.audio_processing, device: self.audio_device.clone() }.clamped()
+        AudioTuning {
+            downmix: self.audio_downmix,
+            processing: self.audio_processing,
+            passthrough: self.audio_passthrough,
+            device: self.audio_device.clone(),
+        }
+        .clamped()
     }
 
     pub fn subtitle_style(&self) -> SubtitleStyle {
@@ -390,7 +404,9 @@ pub(crate) const LOCAL_ONLY_FIELDS: &[&str] = &[
     "rememberSubtitleDelay",
     "audioDownmix",
     "audioProcessing",
+    "audioPassthrough",
     "audioDevice",
+    "matchFrameRate",
     "backgroundAudio",
     "videoDecoder",
     "videoRenderer",
@@ -611,7 +627,9 @@ mod tests {
             "rememberSubtitleDelay",
             "audioDownmix",
             "audioProcessing",
+            "audioPassthrough",
             "audioDevice",
+            "matchFrameRate",
             "backgroundAudio",
             "highContrast",
             "videoDecoder",

@@ -6,6 +6,7 @@
 //! resolution is what counts.
 
 use nimbus_domain::{StreamDescriptor, StreamSource};
+use nimbus_playback::AudioChainCapabilities;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
@@ -175,6 +176,9 @@ pub struct RankingPreferences {
     /// [`TORRENT_DISK_RESERVE_BYTES`] exceeds this are marked unplayable up front.
     #[serde(default)]
     pub free_disk_bytes: Option<u64>,
+    /// Hardware audio sink capabilities reported by the platform shell. Used when `audio_format` is `Any`.
+    #[serde(default)]
+    pub audio_capabilities: Option<AudioChainCapabilities>,
 }
 
 /// Average bitrate in Mbit/s of a file of `size_bytes` that plays for `runtime_minutes`.
@@ -197,6 +201,7 @@ impl Default for RankingPreferences {
             max_bitrate_mbps: None,
             avoid_codecs: Vec::new(),
             free_disk_bytes: None,
+            audio_capabilities: None,
         }
     }
 }
@@ -239,6 +244,11 @@ re!(RE_TS_FILE, r"(?i)\.(?:m2)?ts(\s|$)");
 re!(RE_BLURAY, r"(?i)\b(blu[- ]?ray|bdrip|brrip|bd)\b");
 re!(RE_WEB, r"(?i)\b(web[- ]?dl|web[- ]?rip|web)\b");
 re!(RE_ATMOS, r"(?i)\batmos\b");
+re!(RE_TRUEHD, r"(?i)\btrue[ ._-]?hd\b");
+re!(RE_DTS_HD, r"(?i)\bdts[ ._:-]?(?:hd|x)\b");
+re!(RE_EAC3, r"(?i)(?:\be[ ._-]?ac[ ._-]?3|\bddp|\bdd\+)");
+re!(RE_AC3, r"(?i)(?:\bac[ ._-]?3|\bdd(?:[^a-z+]|$))");
+re!(RE_AAC, r"(?i)\b(?:aac|opus|mp3)\b");
 // The channel count often follows the codec with nothing between them (`DDP5.1`, `AAC2.0`).
 re!(RE_71, r"(?i)(?:\b|[a-z])7\.1\b");
 re!(RE_51, r"(?i)(?:\b|[a-z])5\.1\b");
@@ -512,6 +522,111 @@ fn audio_format_score(have: Option<&str>, want: AudioFormatPreference, reasons: 
     }
 }
 
+/// Detailed audio codec classification extracted from a stream's labels for sink-aware ranking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AudioCodecDetail {
+    truehd: bool,
+    dts_hd: bool,
+    atmos: bool,
+    eac3: bool,
+    ac3: bool,
+    aac_or_opus: bool,
+}
+
+fn parse_audio_detail(s: &StreamDescriptor) -> AudioCodecDetail {
+    let text = [s.name.as_deref(), s.description.as_deref(), s.filename.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace('_', " ");
+    let sound = RE_SIZE.replace_all(&text, " ");
+    AudioCodecDetail {
+        truehd: RE_TRUEHD.is_match(&sound),
+        dts_hd: RE_DTS_HD.is_match(&sound),
+        atmos: RE_ATMOS.is_match(&sound),
+        eac3: RE_EAC3.is_match(&sound),
+        ac3: RE_AC3.is_match(&sound),
+        aac_or_opus: RE_AAC.is_match(&sound),
+    }
+}
+
+/// Score a stream against the connected audio sink's reported capabilities when `audio_format` is `Any`.
+fn sink_audio_score(
+    have: Option<&str>,
+    detail: AudioCodecDetail,
+    caps: AudioChainCapabilities,
+    reasons: &mut Vec<String>,
+) -> i32 {
+    let caps = caps.clamped();
+    let stereo_only = caps.max_channels <= 2 && !caps.supports_hd_bitstream();
+    if detail.truehd {
+        if caps.supports_truehd {
+            if detail.atmos {
+                reasons.push("TrueHD Atmos matches your audio receiver".into());
+                return 14;
+            }
+            reasons.push("TrueHD lossless audio matches your audio receiver".into());
+            return 12;
+        }
+        if stereo_only {
+            reasons.push("TrueHD requires downmixing on your stereo output".into());
+            return -16;
+        }
+        reasons.push("TrueHD isn't natively supported by your audio output".into());
+        return -6;
+    }
+    if detail.dts_hd {
+        if caps.supports_dts_hd {
+            reasons.push("DTS-HD lossless audio matches your audio receiver".into());
+            return 12;
+        }
+        if stereo_only {
+            reasons.push("DTS-HD requires downmixing on your stereo output".into());
+            return -16;
+        }
+        reasons.push("DTS-HD isn't natively supported by your audio output".into());
+        return -6;
+    }
+    if detail.atmos {
+        if caps.supports_eac3_atmos {
+            reasons.push("Dolby Atmos (E-AC-3) matches your audio receiver".into());
+            return 12;
+        }
+        if stereo_only {
+            reasons.push("Dolby Atmos requires downmixing on your stereo output".into());
+            return -8;
+        }
+        return 0;
+    }
+    if stereo_only {
+        if have == Some("Stereo") {
+            reasons.push("Stereo audio matches your 2-channel output".into());
+            return 6;
+        }
+        if detail.aac_or_opus || detail.ac3 || detail.eac3 {
+            reasons.push("Compatible audio (AC3/AAC) plays cleanly on your output".into());
+            return 4;
+        }
+        if matches!(have, Some("7.1") | Some("5.1")) {
+            reasons.push("Surround audio requires downmixing on your stereo output".into());
+            return -4;
+        }
+        return 0;
+    }
+    match have {
+        Some("7.1") if caps.max_channels >= 8 => {
+            reasons.push("7.1 surround matches your audio receiver".into());
+            6
+        }
+        Some("5.1") if caps.max_channels >= 6 => {
+            reasons.push("5.1 surround matches your audio receiver".into());
+            4
+        }
+        _ => 0,
+    }
+}
+
 pub fn rank_streams(streams: Vec<StreamDescriptor>, prefs: &RankingPreferences) -> Vec<RankedStream> {
     // Preferences may arrive as `pt-BR`, `EN`, `por`, `Portuguese`; detected languages are lowercase ISO 639-1.
     let pref_audio: Vec<String> = prefs.audio_languages.iter().map(|l| normalize_iso1(l)).filter(|l| !l.is_empty()).collect();
@@ -641,7 +756,13 @@ pub fn rank_streams(streams: Vec<StreamDescriptor>, prefs: &RankingPreferences) 
             }
             HdrPreference::Sdr => {}
         }
-        score += audio_format_score(quality.audio.as_deref(), prefs.audio_format, &mut reasons);
+        if prefs.audio_format == AudioFormatPreference::Any
+            && let Some(caps) = prefs.audio_capabilities
+        {
+            score += sink_audio_score(quality.audio.as_deref(), parse_audio_detail(&s), caps, &mut reasons);
+        } else {
+            score += audio_format_score(quality.audio.as_deref(), prefs.audio_format, &mut reasons);
+        }
         // A limit or speed that is zero, negative or NaN means "not measured", not "nothing is fast enough".
         let max_bitrate = prefs.max_bitrate_mbps.filter(|v| v.is_finite() && *v > 0.0);
         let connection = prefs.connection_mbps.filter(|v| v.is_finite() && *v > 0.0);
@@ -1029,6 +1150,43 @@ mod tests {
         assert!(r[1].reasons.iter().any(|x| x.contains("Strong swarm")));
         assert!(r[4].reasons.iter().any(|x| x.contains("Not cached yet")));
         assert!(r[5].reasons.iter().any(|x| x.contains("No seeders")));
+    }
+
+    #[test]
+    fn sink_aware_ranking_boosts_lossless_on_avr_and_demotes_on_stereo() {
+        let truehd_atmos = s("truehd_atmos", "https://a/1", "A\n1080p", "Movie.1080p.BluRay.TrueHD.7.1.Atmos.x264");
+        let dts_hd = s("dts_hd", "https://a/2", "B\n1080p", "Movie.1080p.BluRay.DTS-HD.MA.7.1.x264");
+        let eac3_atmos = s("eac3_atmos", "https://a/3", "C\n1080p", "Movie.1080p.WEB-DL.DDP5.1.Atmos.x264");
+        let ac3 = s("ac3", "https://a/4", "D\n1080p", "Movie.1080p.WEB-DL.AC3.5.1.x264");
+        let stereo = s("stereo", "https://a/5", "E\n1080p", "Movie.1080p.WEB-DL.AAC2.0.x264");
+        let streams = vec![stereo.clone(), ac3.clone(), eac3_atmos.clone(), dts_hd.clone(), truehd_atmos.clone()];
+
+        let avr = AudioChainCapabilities { max_channels: 8, supports_eac3_atmos: true, supports_truehd: true, supports_dts_hd: true };
+        let r_avr = rank_streams(streams.clone(), &RankingPreferences { audio_capabilities: Some(avr), ..Default::default() });
+        assert_eq!(r_avr[0].stream.provider_id, "truehd_atmos");
+        assert!(r_avr[0].reasons.iter().any(|x| x.contains("TrueHD Atmos matches your audio receiver")));
+        assert!(r_avr.iter().find(|x| x.stream.provider_id == "dts_hd").unwrap().reasons.iter().any(|x| x.contains("DTS-HD")));
+        assert!(
+            r_avr.iter().find(|x| x.stream.provider_id == "eac3_atmos").unwrap().reasons.iter().any(|x| x.contains("Dolby Atmos (E-AC-3)"))
+        );
+
+        let tv = AudioChainCapabilities::default();
+        let r_tv = rank_streams(streams.clone(), &RankingPreferences { audio_capabilities: Some(tv), ..Default::default() });
+        assert_eq!(r_tv[0].stream.provider_id, "stereo");
+        assert_eq!(r_tv[1].stream.provider_id, "ac3");
+        assert!(r_tv.iter().find(|x| x.stream.provider_id == "truehd_atmos").unwrap().reasons.iter().any(|x| x.contains("downmixing")));
+        assert!(r_tv.iter().find(|x| x.stream.provider_id == "dts_hd").unwrap().reasons.iter().any(|x| x.contains("downmixing")));
+
+        // An explicit user preference overrides sink-aware ranking.
+        let r_override = rank_streams(
+            vec![truehd_atmos, stereo],
+            &RankingPreferences {
+                audio_format: AudioFormatPreference::Stereo,
+                audio_capabilities: Some(avr),
+                ..Default::default()
+            },
+        );
+        assert_eq!(r_override[0].stream.provider_id, "stereo");
     }
 
     #[test]

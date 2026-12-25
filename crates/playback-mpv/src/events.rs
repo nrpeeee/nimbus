@@ -14,6 +14,12 @@ fn read_net_stats(lib: &Mpv, h: Handle) -> (i64, i64) {
     (rate.max(0.0).round() as i64, (secs.max(0.0) * 1000.0).round() as i64)
 }
 
+pub(super) struct DisplayContext {
+    pub embed: Option<i64>,
+    pub fullscreen: Arc<AtomicBool>,
+    pub match_frame_rate: Arc<AtomicBool>,
+}
+
 pub(super) fn event_loop(
     lib: Arc<Mpv>,
     h: Handle,
@@ -21,8 +27,19 @@ pub(super) fn event_loop(
     sink: EventSink,
     requests: Arc<Requests>,
     source: MediaSource,
-    embed: Option<i64>,
+    display_ctx: DisplayContext,
 ) {
+    let DisplayContext { embed, fullscreen, match_frame_rate } = display_ctx;
+    // Ensures the display refresh rate is always restored when the event thread exits (including panics).
+    struct RestoreOnExit(Arc<Requests>);
+    impl Drop for RestoreOnExit {
+        fn drop(&mut self) {
+            if let Some(mut guard) = self.0.refresh_guard.lock().take() {
+                guard.restore();
+            }
+        }
+    }
+    let _restore_guard = RestoreOnExit(requests.clone());
     let started = Instant::now();
     let session = source.session;
     let sink = move |e: PlayerEvent| sink(session, e);
@@ -108,6 +125,17 @@ pub(super) fn event_loop(
                 tracing::info!(ms = started.elapsed().as_millis() as u64, "mpv opened the stream");
                 keep_below();
                 loaded = true;
+                if let Some(fps) = positive(get_string(&lib, h, "container-fps")) {
+                    *requests.content_fps.lock() = Some(fps);
+                    if (source.tuning.match_frame_rate || match_frame_rate.load(Ordering::SeqCst))
+                        && fullscreen.load(Ordering::SeqCst)
+                    {
+                        let mut slot = requests.refresh_guard.lock();
+                        if slot.is_none() {
+                            *slot = display::RefreshRateGuard::enter(embed, fps);
+                        }
+                    }
+                }
                 set_state(if paused { PlaybackState::Paused } else { PlaybackState::Playing });
             }
             MPV_EVENT_SEEK => seek_began = Some(Instant::now()),

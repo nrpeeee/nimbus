@@ -314,8 +314,14 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
                         setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { vis -> controls = vis == View.VISIBLE })
                     }
                 },
-                update = { v -> if (v.player !== exo) v.player = exo },
-                onRelease = { v -> v.player = null },
+                update = { v ->
+                    if (v.player !== exo) v.player = exo
+                    (native as? ExoNativePlayer)?.attachVideoSurface((v.videoSurfaceView as? android.view.SurfaceView)?.holder?.surface)
+                },
+                onRelease = { v ->
+                    (native as? ExoNativePlayer)?.attachVideoSurface(null)
+                    v.player = null
+                },
                 modifier = Modifier.fillMaxSize(),
             )
         } else {

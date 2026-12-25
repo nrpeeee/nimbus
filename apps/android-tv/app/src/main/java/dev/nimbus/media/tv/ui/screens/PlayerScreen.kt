@@ -250,9 +250,11 @@ fun PlayerScreen(core: Core, native: TvPlayer, appScope: CoroutineScope) {
                 },
                 update = { v ->
                     if (v.player !== exo) v.player = exo
+                    (native as? ExoNativePlayer)?.attachVideoSurface((v.videoSurfaceView as? android.view.SurfaceView)?.holder?.surface)
                     if (!v.hasFocus() && !upNextVisible && error == null && state != "failed" && !exoSources && !exoOverlayFocused) v.requestFocus()
                 },
                 onRelease = { v ->
+                    (native as? ExoNativePlayer)?.attachVideoSurface(null)
                     v.player = null
                     playerView = null
                 },

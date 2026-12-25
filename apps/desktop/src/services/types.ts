@@ -404,8 +404,12 @@ export interface Settings {
   // Per device: audio
   audioDownmix: boolean
   audioProcessing: AudioProcessing
+  /** HDMI / S/PDIF bitstream passthrough mode. */
+  audioPassthrough: AudioPassthrough
   /** The output device's name from `audioDevices`; empty is the system default. */
   audioDevice: string
+  /** Match display refresh rate to content frame rate in fullscreen. */
+  matchFrameRate: boolean
   /** Used by the phone app only; carried so saving here never changes it. */
   backgroundAudio: boolean
   // Per device, expert: see `videoChoices` for the values on this computer
@@ -443,6 +447,14 @@ export interface VideoChoices {
 }
 
 export type AudioProcessing = 'off' | 'normalize' | 'night'
+export type AudioPassthrough = 'off' | 'auto' | 'ac3Eac3' | 'allHd'
+
+export interface AudioChainCapabilities {
+  maxChannels: number
+  supportsEac3Atmos: boolean
+  supportsTruehd: boolean
+  supportsDtsHd: boolean
+}
 
 /** One person's profile: their own saved titles, history and settings. */
 export interface ProfileView {

@@ -6,6 +6,9 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.view.Surface
+import android.view.Window
+import java.lang.ref.WeakReference
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -73,6 +76,24 @@ class ExoNativePlayer(context: Context) : TvPlayer {
     private val bandwidthListener = androidx.media3.exoplayer.upstream.BandwidthMeter.EventListener { _, _, _ -> bandwidthSamples++ }
     /** The video decoder Media3 opened, which says whether the picture is decoded in hardware. Main thread. */
     private var videoDecoderName: String? = null
+    @Volatile private var hostWindow: WeakReference<Window>? = null
+    @Volatile private var videoSurface: WeakReference<Surface>? = null
+    private val frameRateMatcher = FrameRateMatcher()
+
+    override fun attachWindow(window: Window?) {
+        hostWindow = window?.let(::WeakReference)
+    }
+
+    /** Optional surface reference for API 31+ `Surface.setFrameRate`. */
+    fun attachVideoSurface(surface: Surface?) {
+        videoSurface = surface?.let(::WeakReference)
+    }
+
+    private fun maybeMatchFrameRate(p: ExoPlayer) {
+        if (source?.tuning?.matchFrameRate != true) return
+        val fps = p.videoFormat?.frameRate?.takeIf { it != Format.NO_VALUE.toFloat() && it.isFinite() && it > 0f } ?: return
+        frameRateMatcher.apply(fps, videoSurface?.get(), hostWindow?.get())
+    }
 
     private val analytics = object : AnalyticsListener {
         override fun onVideoDecoderInitialized(
@@ -278,6 +299,7 @@ class ExoNativePlayer(context: Context) : TvPlayer {
         prepareGen.incrementAndGet()
         main.post {
             main.removeCallbacks(ticker)
+            frameRateMatcher.restore(videoSurface?.get(), hostWindow?.get())
             _player.value?.let {
                 it.removeListener(listener)
                 it.removeAnalyticsListener(analytics)
@@ -297,7 +319,10 @@ class ExoNativePlayer(context: Context) : TvPlayer {
         val p = _player.value ?: return
         val state = when (p.playbackState) {
             Player.STATE_BUFFERING -> "buffering"
-            Player.STATE_READY -> if (p.playWhenReady) "playing" else "paused"
+            Player.STATE_READY -> {
+                maybeMatchFrameRate(p)
+                if (p.playWhenReady) "playing" else "paused"
+            }
             Player.STATE_ENDED -> "ended"
             else -> if (p.playerError != null) "failed" else return
         }
@@ -405,7 +430,10 @@ class ExoNativePlayer(context: Context) : TvPlayer {
             put("type", "tracksChanged")
             put("tracks", list)
         })
-        _player.value?.let(::reportPlaybackStats) // the picture's format is known by now
+        _player.value?.let {
+            maybeMatchFrameRate(it)
+            reportPlaybackStats(it)
+        } // the picture's format is known by now
     }
 
     private fun emit(o: JsonObject) {

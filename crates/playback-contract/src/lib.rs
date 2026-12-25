@@ -212,6 +212,77 @@ pub enum AudioProcessing {
     Night,
 }
 
+/// HDMI / S/PDIF bitstream passthrough mode (per device).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum AudioPassthrough {
+    #[default]
+    Off,
+    /// Pass through standard compressed surround codecs (`ac3`, `eac3`, `dts`).
+    Auto,
+    /// Pass through Dolby Digital and Dolby Digital Plus (`ac3`, `eac3`).
+    Ac3Eac3,
+    /// Pass through all HD bitstream codecs (`ac3`, `eac3`, `dts`, `dts-hd`, `truehd`) with exclusive output.
+    AllHd,
+}
+
+impl AudioPassthrough {
+    /// Fixed allow-list of codecs Nimbus ever passes to libmpv's `audio-spdif` option.
+    pub const ALLOWED_SPDIF_CODECS: &'static [&'static str] = &["ac3", "eac3", "dts", "dts-hd", "truehd"];
+
+    /// Fixed-list `audio-spdif` value for libmpv; empty when passthrough is disabled.
+    pub fn spdif_value(self) -> &'static str {
+        match self {
+            Self::Off => "",
+            Self::Auto => "ac3,eac3,dts",
+            Self::Ac3Eac3 => "ac3,eac3",
+            Self::AllHd => "ac3,eac3,dts,dts-hd,truehd",
+        }
+    }
+
+    pub fn is_active(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    /// TrueHD / DTS-HD require exclusive device access so the OS mixer never resamples the bitstream.
+    pub fn requires_exclusive(self) -> bool {
+        matches!(self, Self::AllHd)
+    }
+}
+
+/// Capabilities reported by the connected audio sink (TV speakers, soundbar, AVR).
+/// Device-local and never synced across devices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AudioChainCapabilities {
+    /// Maximum discrete channels supported (e.g. 2 for stereo TV, 6 for 5.1, 8 for 7.1).
+    pub max_channels: u8,
+    /// Sink natively accepts Dolby Digital Plus with Atmos (E-AC-3 JOC).
+    pub supports_eac3_atmos: bool,
+    /// Sink natively accepts Dolby TrueHD (including TrueHD Atmos).
+    pub supports_truehd: bool,
+    /// Sink natively accepts DTS-HD (MA / HRA / DTS:X).
+    pub supports_dts_hd: bool,
+}
+
+impl Default for AudioChainCapabilities {
+    fn default() -> Self {
+        Self { max_channels: 2, supports_eac3_atmos: false, supports_truehd: false, supports_dts_hd: false }
+    }
+}
+
+impl AudioChainCapabilities {
+    /// Clamp channel count into a safe range (`1..=16`).
+    pub fn clamped(self) -> Self {
+        Self { max_channels: self.max_channels.clamp(1, 16), ..self }
+    }
+
+    /// Whether the sink supports any HD/object bitstream format.
+    pub fn supports_hd_bitstream(self) -> bool {
+        self.supports_truehd || self.supports_dts_hd || self.supports_eac3_atmos
+    }
+}
+
 /// Audio output choices (per device).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -219,6 +290,8 @@ pub struct AudioTuning {
     /// Mix surround sound down to stereo, for speakers or headphones that aren't surround.
     pub downmix: bool,
     pub processing: AudioProcessing,
+    /// HDMI / S/PDIF bitstream passthrough mode.
+    pub passthrough: AudioPassthrough,
     /// The output device's name as the player lists it (see `Player::audio_devices`); empty is the system default.
     pub device: String,
 }
@@ -228,7 +301,12 @@ impl AudioTuning {
     pub fn clamped(&self) -> Self {
         let d = self.device.trim();
         let ok = d.chars().count() <= 200 && !d.chars().any(char::is_control);
-        Self { downmix: self.downmix, processing: self.processing, device: if ok { d.to_owned() } else { String::new() } }
+        Self {
+            downmix: self.downmix,
+            processing: self.processing,
+            passthrough: self.passthrough,
+            device: if ok { d.to_owned() } else { String::new() },
+        }
     }
 }
 
@@ -310,6 +388,8 @@ pub struct PlayerTuning {
     pub subtitles: SubtitleStyle,
     pub audio: AudioTuning,
     pub video: VideoTuning,
+    /// Switch the display refresh rate to match the video's frame rate (fullscreen only on desktop).
+    pub match_frame_rate: bool,
 }
 
 /// What the player is doing right now, for the stats overlay and diagnostic reports.
@@ -620,6 +700,31 @@ mod tests {
         )
         .unwrap();
         assert_eq!(src.tuning.video, d);
+    }
+
+    #[test]
+    fn audio_passthrough_and_capabilities_defaults_and_clamping() {
+        assert_eq!(AudioPassthrough::Off.spdif_value(), "");
+        assert!(!AudioPassthrough::Off.is_active());
+        assert_eq!(AudioPassthrough::Auto.spdif_value(), "ac3,eac3,dts");
+        assert_eq!(AudioPassthrough::Ac3Eac3.spdif_value(), "ac3,eac3");
+        assert_eq!(AudioPassthrough::AllHd.spdif_value(), "ac3,eac3,dts,dts-hd,truehd");
+        assert!(AudioPassthrough::AllHd.requires_exclusive());
+        assert!(!AudioPassthrough::Auto.requires_exclusive());
+        assert!(!AudioPassthrough::Ac3Eac3.requires_exclusive());
+        for mode in [AudioPassthrough::Auto, AudioPassthrough::Ac3Eac3, AudioPassthrough::AllHd] {
+            assert!(mode.is_active());
+            for codec in mode.spdif_value().split(',') {
+                assert!(AudioPassthrough::ALLOWED_SPDIF_CODECS.contains(&codec), "unexpected codec {codec}");
+            }
+        }
+        let d = AudioChainCapabilities::default();
+        assert_eq!(d.max_channels, 2);
+        assert!(!d.supports_hd_bitstream());
+        assert_eq!(AudioChainCapabilities { max_channels: 0, ..d }.clamped().max_channels, 1);
+        assert_eq!(AudioChainCapabilities { max_channels: 99, ..d }.clamped().max_channels, 16);
+        assert!(AudioChainCapabilities { supports_truehd: true, ..d }.supports_hd_bitstream());
+        assert!(!PlayerTuning::default().match_frame_rate);
     }
 
     #[test]

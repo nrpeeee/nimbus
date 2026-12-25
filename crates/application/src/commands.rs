@@ -101,6 +101,10 @@ pub async fn dispatch(core: &std::sync::Arc<AppCore>, cmd: &str, a: &Value) -> R
         }
         "player_audio_delay" => ok(core.set_audio_delay(arg(a, "delayMs")?)?),
         "audio_devices" => ok(core.audio_devices().await),
+        "set_audio_capabilities" => {
+            core.set_audio_capabilities(arg(a, "capabilities")?);
+            ok(())
+        }
         "player_subtitle_vobsub" => ok(core
             .add_vobsub(
                 &arg::<String>(a, "idxName")?,

@@ -204,6 +204,8 @@ export const api = {
   setAudioDelay: (delayMs: number) => call<void>('player_audio_delay', { delayMs }),
   /** The audio outputs this computer offers. */
   audioDevices: () => call<T.AudioDevice[]>('audio_devices'),
+  /** Report the connected audio sink's capabilities for sink-aware ranking. */
+  setAudioCapabilities: (capabilities: T.AudioChainCapabilities) => call<void>('set_audio_capabilities', { capabilities }),
   /** Codecs that have struggled on this device, which the source ranking avoids. */
   compat: () => call<T.CompatEntry[]>('compat_list'),
   /** Forget what was learned about a codec; resolves to what is left. */

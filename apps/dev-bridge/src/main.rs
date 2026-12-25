@@ -82,6 +82,7 @@ fn parse_command_body(body: &Bytes) -> Result<Value, String> {
 async fn sync_player_settings(ctx: &Ctx) {
     if let Ok(s) = ctx.core.settings().await {
         ctx.engine.set_hardware_decoding(s.hardware_decoding);
+        ctx.engine.set_match_frame_rate(s.match_frame_rate);
     }
 }
 

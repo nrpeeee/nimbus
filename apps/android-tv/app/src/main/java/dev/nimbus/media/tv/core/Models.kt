@@ -364,7 +364,9 @@ data class Settings(
     val rememberSubtitleDelay: Boolean = false,
     val audioDownmix: Boolean = false,
     val audioProcessing: String = "off",
+    val audioPassthrough: String = "off",
     val audioDevice: String = "",
+    val matchFrameRate: Boolean = false,
     /** Phones: carry on with the sound when the app leaves the screen. */
     val backgroundAudio: Boolean = false,
     val videoDecoder: String = "auto-safe",
@@ -600,6 +602,7 @@ data class PlayerTuning(
     val subtitles: SubtitleStyle = SubtitleStyle(),
     val audio: AudioTuning = AudioTuning(),
     val video: VideoTuning = VideoTuning(),
+    val matchFrameRate: Boolean = false,
 )
 
 @Serializable
@@ -628,7 +631,20 @@ data class SubtitleStyle(
 )
 
 @Serializable
-data class AudioTuning(val downmix: Boolean = false, val processing: String = "off", val device: String = "")
+data class AudioTuning(
+    val downmix: Boolean = false,
+    val processing: String = "off",
+    val passthrough: String = "off",
+    val device: String = "",
+)
+
+@Serializable
+data class AudioChainCapabilities(
+    val maxChannels: Int = 2,
+    val supportsEac3Atmos: Boolean = false,
+    val supportsTruehd: Boolean = false,
+    val supportsDtsHd: Boolean = false,
+)
 
 /** The error every command can fail with; [code] is stable, [message] is safe to show. */
 class AppException(val code: String, override val message: String, val host: String? = null) : Exception(message)

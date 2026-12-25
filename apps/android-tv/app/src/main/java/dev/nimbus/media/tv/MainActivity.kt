@@ -76,6 +76,9 @@ class MainActivity : ComponentActivity() {
                             Text(s.message, color = Neon.c.muted)
                         }
                         is Startup.Ready -> {
+                            LaunchedEffect(s.player) {
+                                s.player.attachWindow(window)
+                            }
                             LaunchedEffect(s.core) {
                                 attempt { s.core.settings() }.onSuccess { look(it) }
                                 // Settings can also change on another device (sync) or with a profile switch.

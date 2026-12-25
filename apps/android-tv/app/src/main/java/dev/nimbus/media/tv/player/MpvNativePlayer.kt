@@ -7,6 +7,8 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
 import android.view.Surface
+import android.view.Window
+import java.lang.ref.WeakReference
 import dev.jdtech.mpv.MPVLib
 import dev.nimbus.media.tv.core.CoreJson
 import dev.nimbus.media.tv.core.MediaSourceJson
@@ -74,6 +76,8 @@ class MpvNativePlayer(context: Context) : TvPlayer {
     @Volatile private var source: MediaSourceJson? = null
     /** The surface the screen has right now; the one field the main thread sets. */
     @Volatile private var surface: Surface? = null
+    @Volatile private var hostWindow: WeakReference<Window>? = null
+    private val frameRateMatcher = FrameRateMatcher()
     private var surfaceSize: String? = null
     private var voDetached = false
     /** The video track to go back to after playing the sound alone; null while the picture is on. */
@@ -218,6 +222,10 @@ class MpvNativePlayer(context: Context) : TvPlayer {
             resetPlaybackState()
             lastState = null
         }
+    }
+
+    override fun attachWindow(window: Window?) {
+        hostWindow = window?.let(::WeakReference)
     }
 
     // ── surface (called by the UI's SurfaceView, on the main thread) ──
@@ -365,6 +373,7 @@ class MpvNativePlayer(context: Context) : TvPlayer {
         worker.removeCallbacks(ticker)
         worker.removeCallbacks(netTicker)
         audioGuard?.release()
+        frameRateMatcher.restore(surface, hostWindow?.get())
         val m = mpv ?: return
         mpv = null
         runCatching { observer?.let(m::removeObserver) }
@@ -462,6 +471,12 @@ class MpvNativePlayer(context: Context) : TvPlayer {
             E.MPV_EVENT_START_FILE -> recompute()
             E.MPV_EVENT_FILE_LOADED -> {
                 loaded = true
+                if (source?.tuning?.matchFrameRate == true) {
+                    val fps = runCatching { mpv?.getPropertyString("container-fps")?.toFloatOrNull() }.getOrNull()
+                    if (fps != null && fps.isFinite() && fps > 0f) {
+                        frameRateMatcher.apply(fps, surface, hostWindow?.get())
+                    }
+                }
                 addWaitingSubtitles()
                 recompute()
                 worker.removeCallbacks(netTicker)

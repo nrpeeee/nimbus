@@ -163,13 +163,14 @@ pub async fn display_hdr() -> R<Option<nimbus_playback_mpv::display::DisplayHdr>
 
 /// Enter or leave fullscreen; returns the new state.
 #[tauri::command]
-pub fn window_fullscreen(window: tauri::WebviewWindow, fullscreen: Option<bool>) -> Result<bool, AppError> {
+pub fn window_fullscreen(window: tauri::WebviewWindow, engine: State<'_, Engine>, fullscreen: Option<bool>) -> Result<bool, AppError> {
     let err = |e: tauri::Error| AppError::new(ErrorCode::Invalid, e.to_string());
     let target = match fullscreen {
         Some(f) => f,
         None => !window.is_fullscreen().map_err(err)?,
     };
     window.set_fullscreen(target).map_err(err)?;
+    engine.0.set_fullscreen(target);
     Ok(target)
 }
 
@@ -182,6 +183,7 @@ pub async fn settings_get(core: Core<'_>) -> R<Settings> {
 pub async fn settings_set(core: Core<'_>, engine: State<'_, Engine>, settings: Settings) -> R<Settings> {
     let s = core.set_settings(settings).await?;
     engine.0.set_hardware_decoding(s.hardware_decoding);
+    engine.0.set_match_frame_rate(s.match_frame_rate);
     Ok(s)
 }
 
@@ -573,6 +575,7 @@ pub async fn profile_select(core: Core<'_>, engine: State<'_, Engine>, id: Strin
     let view = core.select_profile(&id, pin).await?;
     if let Ok(s) = core.settings().await {
         engine.0.set_hardware_decoding(s.hardware_decoding);
+        engine.0.set_match_frame_rate(s.match_frame_rate);
     }
     Ok(view)
 }
@@ -656,6 +659,13 @@ pub async fn player_audio_delay(core: Core<'_>, delay_ms: i64) -> R<()> {
 #[tauri::command]
 pub async fn audio_devices(core: Core<'_>) -> R<Vec<nimbus_playback::AudioDevice>> {
     Ok(core.audio_devices().await)
+}
+
+/// Report the connected audio sink's decoded/bitstream capabilities for sink-aware ranking.
+#[tauri::command]
+pub fn set_audio_capabilities(core: Core<'_>, capabilities: nimbus_playback::AudioChainCapabilities) -> R<()> {
+    core.set_audio_capabilities(capabilities);
+    Ok(())
 }
 
 /// Load a subtitle file the user picked (its bytes, base64) and select it.

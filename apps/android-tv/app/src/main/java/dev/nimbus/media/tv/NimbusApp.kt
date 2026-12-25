@@ -17,6 +17,7 @@ import dev.nimbus.media.tv.core.CoreEvent
 import dev.nimbus.media.tv.core.CrashReports
 import dev.nimbus.media.tv.core.KeystoreSecrets
 import dev.nimbus.media.tv.player.AppVisibility
+import dev.nimbus.media.tv.player.AudioChainMonitor
 import dev.nimbus.media.tv.player.MediaControls
 import dev.nimbus.media.tv.player.Players
 import dev.nimbus.media.tv.player.TvPlayer
@@ -42,6 +43,7 @@ class NimbusApp : Application(), SingletonImageLoader.Factory {
     /** Set once the core runs. */
     @Volatile var mediaControls: MediaControls? = null
         private set
+    @Volatile private var audioChainMonitor: AudioChainMonitor? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -58,6 +60,10 @@ class NimbusApp : Application(), SingletonImageLoader.Factory {
                 attempt { ArtworkGuard.setApproved(core.network().approvedHosts) }
                 attempt { AppVisibility.backgroundAudio = core.settings().backgroundAudio }
                 scope.launch { mediaControls = MediaControls(this@NimbusApp, core, scope).also { it.start() } }
+                audioChainMonitor?.stop()
+                audioChainMonitor = AudioChainMonitor(this@NimbusApp) { caps ->
+                    core.setAudioCapabilities(caps)
+                }.also { it.start() }
                 watchNetwork(core)
                 scope.launch(Dispatchers.IO) {
                     core.events.collect {

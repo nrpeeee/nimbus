@@ -93,6 +93,11 @@ class Core(dataDir: String, player: NativePlayer, secrets: NativeSecrets, device
         runCatching { native.playerStats(json) }
     }
 
+    /** Report the connected audio sink's HDMI/bitstream capabilities for sink-aware stream ranking. */
+    fun setAudioCapabilities(caps: AudioChainCapabilities) {
+        runCatching { native.setAudioCapabilities(CoreJson.encodeToString(caps)) }
+    }
+
     fun shutdown() {
         runCatching { native.shutdown() }
     }

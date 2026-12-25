@@ -4258,6 +4258,7 @@ name = "nimbus-stream-resolver"
 version = "0.4.7"
 dependencies = [
  "nimbus-domain",
+ "nimbus-playback",
  "regex",
  "serde",
  "serde_json",

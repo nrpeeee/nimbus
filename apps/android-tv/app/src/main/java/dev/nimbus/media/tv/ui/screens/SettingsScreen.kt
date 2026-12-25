@@ -172,6 +172,16 @@ fun SettingsScreen(core: Core, onChanged: (Settings) -> Unit) {
             }
         }
         item {
+            Setting("HDMI Audio Passthrough", "Send compressed surround bitstreams directly to your receiver or soundbar. PCM filters and downmix are bypassed while active. This device only.") {
+                Choices(AUDIO_PASSTHROUGH, s.audioPassthrough) { save(s.copy(audioPassthrough = it)) }
+            }
+        }
+        item {
+            Setting("Match content frame rate", "Switch display refresh rate to match the video (23.976 / 24 / 25 / 50 / 59.94 / 60 Hz) and restore it on stop. This device only.") {
+                Toggle(s.matchFrameRate) { save(s.copy(matchFrameRate = it)) }
+            }
+        }
+        item {
             Setting("Biggest bitrate", "Sources above this many Mbps rank lower.") {
                 Choices(listOf<Pair<Int?, String>>(null to "No limit", 10 to "10", 25 to "25", 50 to "50", 100 to "100"), s.maxBitrateMbps) { save(s.copy(maxBitrateMbps = it)) }
             }
@@ -323,6 +333,8 @@ internal val TORRENT_PROFILES = listOf("soft" to "Soft", "standard" to "Standard
 
 /** One button per choice; the current one is checked. */
 internal val AUDIO_FORMATS = listOf("any" to "Any", "atmos" to "Atmos", "surround" to "Surround", "stereo" to "Stereo")
+
+internal val AUDIO_PASSTHROUGH = listOf("off" to "Off", "auto" to "Auto", "ac3Eac3" to "DD / DD+", "allHd" to "All HD")
 
 @Composable
 private fun <T> Choices(options: List<Pair<T, String>>, current: T, onPick: (T) -> Unit) {

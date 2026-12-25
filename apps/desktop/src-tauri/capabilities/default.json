@@ -76,6 +76,7 @@
     "allow-compat-forget",
     "allow-player-audio-delay",
     "allow-audio-devices",
+    "allow-set-audio-capabilities",
     "allow-player-subtitle-file",
     "allow-player-subtitle-vobsub",
     "allow-diagnostics-report",

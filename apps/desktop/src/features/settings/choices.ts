@@ -1,6 +1,6 @@
 // The fixed lists Settings offers. The core keeps every value inside the same lists (see `Settings::clamped`), so
 // these are only what the screen shows.
-import type { AudioFormatPreference, AudioProcessing, CodecPreference, HdrPreference, Resolution, TorrentProfile } from '../../services/types'
+import type { AudioFormatPreference, AudioPassthrough, AudioProcessing, CodecPreference, HdrPreference, Resolution, TorrentProfile } from '../../services/types'
 
 export const TORRENT_PROFILES: { v: TorrentProfile; label: string; help: string }[] = [
   { v: 'soft', label: 'Soft', help: 'Gentle on your connection: up to 30 peers and about 25 Mbit/s. Good on slow or shared internet; high-bitrate video may stall.' },
@@ -60,6 +60,13 @@ export const AUDIO_PROCESSING: { v: AudioProcessing; label: string; help: string
   { v: 'off', label: 'Off', help: 'Sound is played as it comes.' },
   { v: 'normalize', label: 'Even out', help: 'Evens out loud and quiet stretches so dialogue and action sit closer together.' },
   { v: 'night', label: 'Night mode', help: 'Strong compression with a limiter: explosions stay down, whispers stay audible. Good late at night.' },
+]
+
+export const AUDIO_PASSTHROUGH: { v: AudioPassthrough; label: string; help: string }[] = [
+  { v: 'off', label: 'Off', help: 'Decode audio to PCM on this device. Works with volume leveling and stereo downmix.' },
+  { v: 'auto', label: 'Auto', help: 'Pass through AC3, E-AC3 (DD+) and DTS bitstreams directly to your receiver or soundbar.' },
+  { v: 'ac3Eac3', label: 'DD / DD+', help: 'Pass through Dolby Digital and Dolby Digital Plus only (best for optical S/PDIF and ARC).' },
+  { v: 'allHd', label: 'All HD', help: 'Pass through AC3, E-AC3, DTS, DTS-HD and TrueHD with exclusive output (for HDMI eARC / AVR).' },
 ]
 
 export const CACHE_SIZES = [50, 150, 300, 600, 1200]

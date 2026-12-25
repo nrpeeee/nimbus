@@ -3,6 +3,7 @@ package dev.nimbus.media.tv.player
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import android.view.Window
 import dev.nimbus.ffi.NativePlayer
 
 /** What the app needs from a player: the Rust core's [NativePlayer] plus where to send events. */
@@ -18,6 +19,9 @@ interface TvPlayer : NativePlayer {
 
     /** What the core and the diagnostic reports call this player: "libmpv" or "Media3 ExoPlayer". */
     val engineName: String
+
+    /** Attach the host activity window so refresh-rate matching can fall back to `preferredDisplayModeId` on API 23–30. */
+    fun attachWindow(window: Window?) {}
 }
 
 object Players {

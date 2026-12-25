@@ -138,6 +138,7 @@ pub fn run() {
                 if kiosk::is_env_enabled() {
                     let _ = win.set_decorations(false);
                     let _ = win.set_fullscreen(true);
+                    engine.set_fullscreen(true);
                 } else if let Err(e) = fit_to_work_area(&win) {
                     tracing::warn!("could not fit window to screen: {e}");
                 }
@@ -205,9 +206,10 @@ pub fn run() {
             });
             let cast_state = cast_state.map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
 
-            // Apply the saved hardware-decoding preference.
+            // Apply the saved hardware-decoding and frame-rate matching preferences.
             if let Ok(s) = settings {
                 engine.set_hardware_decoding(s.hardware_decoding);
+                engine.set_match_frame_rate(s.match_frame_rate);
             }
 
             // Windows media keys and the volume flyout's now-playing card.
@@ -346,6 +348,7 @@ pub fn run() {
             commands::compat_forget,
             commands::player_audio_delay,
             commands::audio_devices,
+            commands::set_audio_capabilities,
             commands::player_subtitle_file,
             commands::player_subtitle_vobsub,
             commands::diagnostics_report,
