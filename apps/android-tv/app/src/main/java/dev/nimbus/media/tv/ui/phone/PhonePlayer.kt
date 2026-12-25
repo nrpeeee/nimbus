@@ -121,6 +121,7 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
     var controls by remember { mutableStateOf(true) }
     var touch by remember { mutableLongStateOf(0L) }
     var panel by remember { mutableStateOf(false) }
+    var sources by remember { mutableStateOf(false) }
     var tracks by remember { mutableStateOf<List<Track>>(emptyList()) }
     var dragging by remember { mutableStateOf<Float?>(null) }
     val subtitlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -169,6 +170,7 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
                 if (pip) {
                     controls = false
                     panel = false
+                    sources = false
                 }
             }
             delay(250)
@@ -211,8 +213,8 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
         }
     }
     // Controls fade after a few seconds of playing.
-    LaunchedEffect(controls, touch, state, panel) {
-        if (controls && state == "playing" && !panel && dragging == null) {
+    LaunchedEffect(controls, touch, state, panel, sources) {
+        if (controls && state == "playing" && !panel && !sources && dragging == null) {
             delay(4000)
             controls = false
         }
@@ -289,6 +291,7 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
 
     BackHandler {
         when {
+            sources -> sources = false
             panel -> panel = false
             upNextVisible -> dismissedFor = currentVideo
             else -> leave()
@@ -306,6 +309,7 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
                         setShowNextButton(false)
                         setShowPreviousButton(false)
                         keepScreenOn = true
+                        setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { vis -> controls = vis == View.VISIBLE })
                     }
                 },
                 update = { v -> if (v.player !== exo) v.player = exo },
@@ -340,6 +344,7 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
                             val sub = listOfNotNull(np?.videoTitle, np?.streamLabel?.replace('\n', ' ')).joinToString("  ·  ")
                             if (sub.isNotBlank()) Text(sub, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = .75f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                        PButton("Source", { sources = true; touch++ })
                         PButton("Audio & subtitles", { panel = true; touch++ })
                     }
                     Row(
@@ -430,6 +435,14 @@ fun PhonePlayer(core: Core, native: TvPlayer, appScope: CoroutineScope, onPlayba
                     }
                 }
             }
+        }
+
+        // Media3 draws its own controls, so its way to another source is a button of ours beside them.
+        if (mpv == null && controls && !inPip && !sources && np != null) {
+            PButton("Source", { sources = true; touch++ }, Modifier.align(Alignment.TopEnd).padding(12.dp))
+        }
+        if (sources && !inPip) {
+            PhoneSourcePanel(core, np, position, appScope, onSwitched = { sources = false; refresh++ }, onClose = { sources = false })
         }
 
         // Media3 reports buffering too, and PlayerView draws no spinner of its own.

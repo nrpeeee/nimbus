@@ -9,6 +9,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -76,7 +78,7 @@ class CoreBindingTest {
             override fun set(key: String, value: String): Boolean { m[key] = value; return true }
             override fun delete(key: String) { m.remove(key) }
         }
-        val core = Core(dir.absolutePath, player, secrets, "JVM test")
+        val core = Core(dir.absolutePath, player, secrets, "JVM test", engine = "libmpv")
         val sync = core.syncStatus()
         assertTrue(sync.available && !sync.signedIn)
         assertEquals("JVM test", sync.deviceName)
@@ -143,6 +145,16 @@ class CoreBindingTest {
 
         core.addSubtitleFile("Film.en.srt", "1\n00:00:01,000 --> 00:00:02,000\nHello\n".toByteArray())
         assertTrue(player.calls.last { it.startsWith("sub_file ") }.endsWith(".srt"))
+
+        // The player names its engine, and pushes how the video is coping; the core reads those without asking it.
+        assertEquals("libmpv", CoreJson.parseToJsonElement(core.raw("player_engine")).jsonObject["detail"]?.jsonPrimitive?.content)
+        core.reportPlayerStats("""{"engine":"libmpv","hwdec":"mediacodec","videoCodec":"hevc","width":3840,"height":2160,"droppedFrames":2}""")
+        assertTrue(core.diagnosticReport().text.contains("hevc"))
+
+        // Switching source mid-playback opens the other one where the first left off.
+        core.play(pick.id, fromStart = false, startMs = 61_000L)
+        val swapped = CoreJson.decodeFromString<MediaSourceJson>(player.calls.last { it.startsWith("prepare ") }.removePrefix("prepare "))
+        assertEquals(61_000L, swapped.startMs)
 
         core.stop()
         assertTrue(player.calls.contains("stop"))

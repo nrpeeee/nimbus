@@ -47,6 +47,8 @@ class MpvNativePlayer(context: Context) : TvPlayer {
     private val emitLock = Any()
 
     @Volatile override var eventSink: ((String) -> Unit)? = null
+    @Volatile override var statsSink: ((String) -> Unit)? = null
+    override val engineName: String = "libmpv"
 
     private val _subDelayMs = MutableStateFlow(0L)
     /** Current subtitle delay, for the UI's subtitle-timing buttons. */
@@ -101,10 +103,14 @@ class MpvNativePlayer(context: Context) : TvPlayer {
         }
     }
 
-    /** Download speed and read-ahead, once a second while a video is open, so the core can rank sources by them. */
+    /**
+     * Download speed and read-ahead, once a second while a video is open, so the core can rank sources by them. The
+     * decoder, codec and dropped frames go along, for the core's compatibility check.
+     */
     private val netTicker = object : Runnable {
         override fun run() {
             reportNetStats()
+            reportPlaybackStats()
             worker.postDelayed(this, 1000)
         }
     }
@@ -569,6 +575,40 @@ class MpvNativePlayer(context: Context) : TvPlayer {
             put("bytesPerSec", Math.round(rate.coerceAtLeast(0.0)))
             put("bufferedMs", Math.round(secs.coerceAtLeast(0.0) * 1000))
         })
+    }
+
+    /**
+     * Push what mpv says about the video to the core (a cached snapshot, read there without asking this player), the
+     * same numbers the desktop player gives. Runs on the worker thread, where mpv is read anyway.
+     */
+    private fun reportPlaybackStats() {
+        val sink = statsSink ?: return
+        val m = mpv ?: return
+        // Unlike `readStats`, a literal "no" is kept: for `hwdec-current` it means software decoding.
+        fun raw(name: String) = runCatching { m.getPropertyString(name) }.getOrNull()?.takeIf { it.isNotBlank() }
+        fun str(name: String) = raw(name)?.takeIf { it != "no" }
+        fun num(name: String) = str(name)?.toDoubleOrNull()
+        val stats = playbackStatsJson(
+            engine = engineName,
+            videoOutput = str("current-vo"),
+            hwdec = raw("hwdec-current"),
+            videoCodec = str("video-format"),
+            width = num("video-params/w")?.toInt(),
+            height = num("video-params/h")?.toInt(),
+            fps = num("container-fps"),
+            displayFps = num("estimated-vf-fps"),
+            videoBitrate = num("video-bitrate")?.toLong(),
+            audioCodec = str("audio-codec-name"),
+            audioBitrate = num("audio-bitrate")?.toLong(),
+            audioChannels = str("audio-params/hr-channels"),
+            audioOutChannels = str("audio-out-params/hr-channels"),
+            gamma = str("video-params/gamma"),
+            container = str("file-format"),
+            droppedFrames = num("frame-drop-count")?.toLong(),
+            decoderDroppedFrames = num("decoder-frame-drop-count")?.toLong(),
+        )
+        val json = (source?.tag(stats) ?: stats).toString()
+        synchronized(emitLock) { sink(json) }
     }
 
     private fun reportVolume() {

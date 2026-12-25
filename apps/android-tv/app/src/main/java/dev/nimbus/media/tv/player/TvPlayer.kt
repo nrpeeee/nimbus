@@ -9,6 +9,15 @@ import dev.nimbus.ffi.NativePlayer
 interface TvPlayer : NativePlayer {
     /** Set once the core exists (the core needs this player to be built first). */
     var eventSink: ((String) -> Unit)?
+
+    /**
+     * Where to send a serialized `PlaybackStats` (see [playbackStatsJson]) about once a second while a video plays. The
+     * core keeps the newest and never asks the player, so a player may build it on its own thread.
+     */
+    var statsSink: ((String) -> Unit)?
+
+    /** What the core and the diagnostic reports call this player: "libmpv" or "Media3 ExoPlayer". */
+    val engineName: String
 }
 
 object Players {

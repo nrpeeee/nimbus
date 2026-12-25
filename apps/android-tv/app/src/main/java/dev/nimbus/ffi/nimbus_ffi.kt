@@ -924,6 +924,10 @@ internal open class UniffiVTableCallbackInterfaceNativeSecrets(
 
 
 
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -982,6 +986,10 @@ fun uniffi_nimbus_ffi_checksum_method_nimbuscore_add_vobsub(
 fun uniffi_nimbus_ffi_checksum_method_nimbuscore_call(
 ): Short
 fun uniffi_nimbus_ffi_checksum_method_nimbuscore_player_event(
+): Short
+fun uniffi_nimbus_ffi_checksum_method_nimbuscore_player_stats(
+): Short
+fun uniffi_nimbus_ffi_checksum_method_nimbuscore_set_player_engine(
 ): Short
 fun uniffi_nimbus_ffi_checksum_method_nimbuscore_shutdown(
 ): Short
@@ -1106,6 +1114,10 @@ fun uniffi_nimbus_ffi_fn_method_nimbuscore_add_vobsub(`ptr`: Pointer,`idxName`: 
 fun uniffi_nimbus_ffi_fn_method_nimbuscore_call(`ptr`: Pointer,`command`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_nimbus_ffi_fn_method_nimbuscore_player_event(`ptr`: Pointer,`json`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_nimbus_ffi_fn_method_nimbuscore_player_stats(`ptr`: Pointer,`json`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_nimbus_ffi_fn_method_nimbuscore_set_player_engine(`ptr`: Pointer,`engine`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_nimbus_ffi_fn_method_nimbuscore_shutdown(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
@@ -1299,6 +1311,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_nimbus_ffi_checksum_method_nimbuscore_player_event() != 56786.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_nimbus_ffi_checksum_method_nimbuscore_player_stats() != 18450.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_nimbus_ffi_checksum_method_nimbuscore_set_player_engine() != 47923.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_nimbus_ffi_checksum_method_nimbuscore_shutdown() != 25419.toShort()) {
@@ -3052,6 +3070,18 @@ public interface NimbusCoreInterface {
     fun `playerEvent`(`json`: kotlin.String)
     
     /**
+     * Kotlin pushes how the video is coping (a serialized `PlaybackStats`, `{"videoCodec": "hevc", "hwdec": "mediacodec",
+     * "droppedFrames": 3, ...}`, with the `session` of the source next to it), about once a second while playing.
+     * The core reads the last one it got. Never blocks.
+     */
+    fun `playerStats`(`json`: kotlin.String)
+    
+    /**
+     * Kotlin says which engine it plays with ("libmpv" or "Media3 ExoPlayer"), for Settings and diagnostic reports.
+     */
+    fun `setPlayerEngine`(`engine`: kotlin.String)
+    
+    /**
      * Save progress and release the player; call from `onStop`/`onDestroy`.
      */
     fun `shutdown`()
@@ -3194,6 +3224,36 @@ open class NimbusCore: Disposable, AutoCloseable, NimbusCoreInterface
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_nimbus_ffi_fn_method_nimbuscore_player_event(
         it, FfiConverterString.lower(`json`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Kotlin pushes how the video is coping (a serialized `PlaybackStats`, `{"videoCodec": "hevc", "hwdec": "mediacodec",
+     * "droppedFrames": 3, ...}`, with the `session` of the source next to it), about once a second while playing.
+     * The core reads the last one it got. Never blocks.
+     */override fun `playerStats`(`json`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_nimbus_ffi_fn_method_nimbuscore_player_stats(
+        it, FfiConverterString.lower(`json`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Kotlin says which engine it plays with ("libmpv" or "Media3 ExoPlayer"), for Settings and diagnostic reports.
+     */override fun `setPlayerEngine`(`engine`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_nimbus_ffi_fn_method_nimbuscore_set_player_engine(
+        it, FfiConverterString.lower(`engine`),_status)
 }
     }
     

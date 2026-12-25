@@ -32,6 +32,14 @@ impl FakePlayer {
             s.position_ms = *position_ms;
             s.duration_ms = *duration_ms;
         }
+        if let PlayerEvent::TracksChanged { tracks } = &e {
+            self.snap.lock().unwrap().tracks = tracks.clone();
+        }
+        if let PlayerEvent::VolumeChanged { volume, muted } = &e {
+            let mut s = self.snap.lock().unwrap();
+            s.volume = *volume;
+            s.muted = *muted;
+        }
         (self.sink)(session, e);
     }
 }

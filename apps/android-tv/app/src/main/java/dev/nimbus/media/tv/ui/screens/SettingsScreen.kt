@@ -177,6 +177,25 @@ fun SettingsScreen(core: Core, onChanged: (Settings) -> Unit) {
             }
         }
 
+        item { SectionTitle("Torrents (this device only)", Modifier.padding(top = 10.dp)) }
+        item {
+            Setting(
+                "Play torrent sources",
+                if (status?.torrentAvailable == false) "This build has no torrent engine."
+                else "Stream torrent sources peer to peer; other peers can see your IP address. Never synced to your other devices.",
+            ) {
+                Toggle(s.torrentEnabled) { save(s.copy(torrentEnabled = it)) }
+            }
+        }
+        item {
+            Setting("Torrent speed", "How hard streaming pulls: faster uses more peers and more of your connection. This device only.") {
+                Choices(TORRENT_PROFILES, s.torrentProfile) { save(s.copy(torrentProfile = it)) }
+            }
+        }
+
+        item { SectionTitle("Device compatibility", Modifier.padding(top = 10.dp)) }
+        item { CompatPanel(core) }
+
         item { SectionTitle("Buffering", Modifier.padding(top = 10.dp)) }
         item {
             Setting("Wait after running dry", "How much video to gather before resuming. Longer means fewer pauses.") {
@@ -297,6 +316,8 @@ internal fun Setting(title: String, help: String?, controls: @Composable () -> U
     }
 }
 
+internal val TORRENT_PROFILES = listOf("soft" to "Soft", "standard" to "Standard", "fast" to "Fast", "ultraFast" to "Ultra fast")
+
 /** One button per choice; the current one is checked. */
 internal val AUDIO_FORMATS = listOf("any" to "Any", "atmos" to "Atmos", "surround" to "Surround", "stereo" to "Stereo")
 
@@ -323,6 +344,47 @@ private fun About(status: AppStatus?) {
         Text("Your library and history stay on this TV. Sync is optional and runs through a server you host.", color = Neon.c.muted, style = MaterialTheme.typography.bodySmall)
         status?.let {
             Text("This device: ${it.deviceId.take(8)}", color = Neon.c.muted, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+/**
+ * Codecs this TV struggled to play, which the core noticed on its own (decoded in software, or many dropped frames) and
+ * now ranks lower. Kept on this device, never synced; forgetting one ranks it normally again.
+ */
+@Composable
+private fun CompatPanel(core: Core) {
+    val nav = LocalNav.current
+    val scope = rememberCoroutineScope()
+    val list = rememberLoad(core, "compat") { core.compatList() }
+    var busy by remember { mutableStateOf(false) }
+    (list.state as? Load.Err)?.let { e ->
+        return Setting("Codecs this TV struggled with", "Couldn't read them: ${e.message}") { NeonButton("Try again", list.reload) }
+    }
+    val entries = (list.state as? Load.Ok)?.value.orEmpty()
+    fun forget(codec: String) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                attempt { core.compatForget(codec) }
+                    .onSuccess { list.reload() }
+                    .onFailure { nav.toast(it.userMessage(), true) }
+            } finally {
+                busy = false
+            }
+        }
+    }
+    if (entries.isEmpty()) {
+        Setting("Codecs this TV struggled with", "None so far. If a codec plays badly here, Nimbus remembers it for 90 days and ranks other sources first.") {}
+        return
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        entries.forEach { e ->
+            val times = if (e.times > 1) " (${e.times} times)" else ""
+            Setting(e.codec, "${e.reason.replaceFirstChar { it.uppercase() }}$times. Ranked lower on this TV only.") {
+                NeonButton("Forget", { forget(e.codec) }, enabled = !busy)
+            }
         }
     }
 }

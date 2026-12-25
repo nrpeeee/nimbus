@@ -9,6 +9,7 @@ import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -20,7 +21,9 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import dev.nimbus.media.tv.core.CoreJson
 import dev.nimbus.media.tv.core.MediaSourceJson
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,6 +50,8 @@ class ExoNativePlayer(context: Context) : TvPlayer {
     private val main = Handler(Looper.getMainLooper())
 
     @Volatile override var eventSink: ((String) -> Unit)? = null
+    @Volatile override var statsSink: ((String) -> Unit)? = null
+    override val engineName: String = "Media3 ExoPlayer"
 
     private val _player = MutableStateFlow<ExoPlayer?>(null)
     /** The live ExoPlayer for the UI's PlayerView; null when nothing is loaded. */
@@ -61,10 +66,28 @@ class ExoNativePlayer(context: Context) : TvPlayer {
     /** What events are about; null before anything was loaded. */
     @Volatile private var source: MediaSourceJson? = null
 
+    /** Media3's own estimate of what the connection delivers; it is the singleton ExoPlayer uses unless told otherwise. */
+    private val bandwidth = DefaultBandwidthMeter.getSingletonInstance(app)
+    /** Transfers measured since the video opened. Until there is one, the estimate is only a guess for the country. */
+    private var bandwidthSamples = 0
+    private val bandwidthListener = androidx.media3.exoplayer.upstream.BandwidthMeter.EventListener { _, _, _ -> bandwidthSamples++ }
+    /** The video decoder Media3 opened, which says whether the picture is decoded in hardware. Main thread. */
+    private var videoDecoderName: String? = null
+
+    private val analytics = object : AnalyticsListener {
+        override fun onVideoDecoderInitialized(
+            eventTime: AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long,
+        ) {
+            videoDecoderName = decoderName
+        }
+    }
+
     private val ticker = object : Runnable {
         override fun run() {
             val p = _player.value ?: return
             reportPosition(p)
+            reportNetStats(p)
+            reportPlaybackStats(p)
             if (p.isPlaying) main.postDelayed(this, 1000)
         }
     }
@@ -103,10 +126,13 @@ class ExoNativePlayer(context: Context) : TvPlayer {
         // Audio focus and unplugged headphones: Media3 pauses (and reports it) by itself.
         val attributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build()
         ExoPlayer.Builder(app, renderers)
+            .setBandwidthMeter(bandwidth)
             .setAudioAttributes(attributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .build().also {
             it.addListener(listener)
+            it.addAnalyticsListener(analytics)
+            bandwidth.addEventListener(main, bandwidthListener)
             _player.value = it
         }
     }
@@ -134,6 +160,8 @@ class ExoNativePlayer(context: Context) : TvPlayer {
             val p = ensurePlayer()
             source = src
             lastState = null
+            videoDecoderName = null
+            bandwidthSamples = 0
             val timeoutMs = src.tuning.buffer.networkTimeoutSecs.coerceIn(5, 120) * 1000
             val headers = src.headers.associate { it.name to it.value.replace('\r', ' ').replace('\n', ' ') } // a header value stays on one line
             val http = DefaultHttpDataSource.Factory()
@@ -252,11 +280,14 @@ class ExoNativePlayer(context: Context) : TvPlayer {
             main.removeCallbacks(ticker)
             _player.value?.let {
                 it.removeListener(listener)
+                it.removeAnalyticsListener(analytics)
                 it.release() // frees the hardware decoder for whatever plays next
             }
+            bandwidth.removeEventListener(bandwidthListener)
             _player.value = null
             trackIndex = emptyMap()
             lastState = null
+            videoDecoderName = null
         }
     }
 
@@ -289,6 +320,55 @@ class ExoNativePlayer(context: Context) : TvPlayer {
             put("positionMs", p.currentPosition.coerceAtLeast(0))
             put("durationMs", dur)
         })
+    }
+
+    /** Download speed and read-ahead, from Media3's bandwidth estimate, so the core can rank sources by them. */
+    private fun reportNetStats(p: ExoPlayer) {
+        // A guess made before anything was measured would be learned as this connection's speed.
+        val bitsPerSec = if (bandwidthSamples > 0) bandwidth.bitrateEstimate else 0L
+        emit(buildJsonObject {
+            put("type", "netStats")
+            put("bytesPerSec", (bitsPerSec / 8).coerceAtLeast(0))
+            put("bufferedMs", (p.bufferedPosition - p.currentPosition).coerceAtLeast(0))
+        })
+    }
+
+    /** The picture's decoder, codec, size and dropped frames, pushed to the core's cache for its compatibility check. */
+    private fun reportPlaybackStats(p: ExoPlayer) {
+        val sink = statsSink ?: return
+        val video = p.videoFormat
+        val audio = p.audioFormat
+        fun known(v: Int?) = v?.takeIf { it != Format.NO_VALUE }
+        val counters = p.videoDecoderCounters?.also { it.ensureUpdated() }
+        val stats = playbackStatsJson(
+            engine = engineName,
+            hwdec = if (video != null) hwdecFromDecoderName(videoDecoderName) else null,
+            videoCodec = videoCodecFromMime(video?.sampleMimeType),
+            width = known(video?.width),
+            height = known(video?.height),
+            fps = video?.frameRate?.takeIf { it != Format.NO_VALUE.toFloat() }?.toDouble(),
+            videoBitrate = known(video?.bitrate)?.toLong(),
+            audioCodec = audio?.sampleMimeType?.substringAfter('/', "")?.takeIf { it.isNotEmpty() },
+            audioBitrate = known(audio?.bitrate)?.toLong(),
+            audioChannels = known(audio?.channelCount)?.let(::channelLayout),
+            gamma = when (video?.colorInfo?.colorTransfer) {
+                C.COLOR_TRANSFER_ST2084 -> "pq"
+                C.COLOR_TRANSFER_HLG -> "hlg"
+                null, Format.NO_VALUE -> null
+                else -> "bt.1886"
+            },
+            container = video?.containerMimeType?.substringAfter('/', "")?.takeIf { it.isNotEmpty() },
+            droppedFrames = counters?.droppedBufferCount?.toLong(),
+        )
+        sink((source?.tag(stats) ?: stats).toString())
+    }
+
+    private fun channelLayout(count: Int) = when (count) {
+        1 -> "mono"
+        2 -> "stereo"
+        6 -> "5.1"
+        8 -> "7.1"
+        else -> "${count}ch"
     }
 
     private fun reportTracks(tracks: Tracks) {
@@ -325,6 +405,7 @@ class ExoNativePlayer(context: Context) : TvPlayer {
             put("type", "tracksChanged")
             put("tracks", list)
         })
+        _player.value?.let(::reportPlaybackStats) // the picture's format is known by now
     }
 
     private fun emit(o: JsonObject) {

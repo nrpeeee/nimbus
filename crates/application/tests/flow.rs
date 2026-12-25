@@ -988,3 +988,90 @@ async fn preflight_disk_space_and_live_swarm_stats_are_exposed_to_clients() {
     .expect("swarmStats emitted on tick");
     assert_eq!(swarm_ev, (18, 64, 4_500_000));
 }
+
+fn track(id: i64, kind: nimbus_playback::TrackKind) -> nimbus_playback::Track {
+    nimbus_playback::Track { id, kind, title: None, lang: None, codec: None, selected: true, external: false, source: None }
+}
+
+/// A film that has started playing on its first playable source.
+async fn film_playing() -> (std::sync::Arc<nimbus_application::AppCore>, std::sync::Arc<FakePlayer>) {
+    let addr = mock().await;
+    let (core, fake) = core_with_fake().await;
+    core.approve_host(&addr.to_string()).await.unwrap();
+    core.install_provider(&format!("http://{addr}/stremio/manifest.json")).await.unwrap();
+    let id = MediaId::new("nmock", "1").unwrap();
+    let sv = core.streams(PlayableRef { media_type: MediaType::Movie, id, video_id: None }).await.unwrap();
+    let first = sv.streams.iter().find(|s| s.playable && !is_torrent(s)).unwrap().id.clone();
+    core.play(&first, false).await.unwrap();
+    fake.emit(PlayerEvent::StateChanged { state: PlaybackState::Playing });
+    fake.emit(PlayerEvent::Position { position_ms: 20_000, duration_ms: 90_000 });
+    (core, fake)
+}
+
+#[tokio::test]
+async fn a_picture_with_no_audio_track_switches_to_the_next_source_after_three_seconds() {
+    use nimbus_playback::TrackKind::{Audio, Video};
+    let (core, fake) = film_playing().await;
+    let first_url = fake.prepared.lock().unwrap()[0].url.clone();
+    let mut events = core.subscribe();
+    fake.emit(PlayerEvent::TracksChanged { tracks: vec![track(1, Video)] });
+    tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
+    assert_eq!(fake.prepared.lock().unwrap().len(), 1, "not before it has played for a few seconds");
+    eventually_within(8, || async { fake.prepared.lock().unwrap().len() == 2 }).await;
+    assert_ne!(fake.prepared.lock().unwrap()[1].url, first_url, "another source, not a retry of the silent one");
+    assert_eq!(fake.prepared.lock().unwrap()[1].start_ms, Some(18_000), "from where it was");
+    let message = tokio::time::timeout(SOON, async {
+        loop {
+            if let nimbus_application::AppEvent::Notice { message } = events.recv().await.unwrap() {
+                return message;
+            }
+        }
+    })
+    .await
+    .expect("notice emitted");
+    assert!(message.contains("has no audio track"), "{message}");
+
+    // The replacement has sound, so it is left alone.
+    fake.emit(PlayerEvent::StateChanged { state: PlaybackState::Playing });
+    fake.emit(PlayerEvent::TracksChanged { tracks: vec![track(1, Video), track(2, Audio)] });
+    tokio::time::sleep(std::time::Duration::from_millis(4_500)).await;
+    assert_eq!(fake.prepared.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_late_audio_track_or_a_muted_player_keeps_the_source() {
+    use nimbus_playback::TrackKind::{Audio, Video};
+    let (core, fake) = film_playing().await;
+    let _ = &core;
+    // The audio track turns up a moment after the picture's: nothing to do.
+    fake.emit(PlayerEvent::TracksChanged { tracks: vec![track(1, Video)] });
+    tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+    fake.emit(PlayerEvent::TracksChanged { tracks: vec![track(1, Video), track(2, Audio)] });
+    tokio::time::sleep(std::time::Duration::from_millis(3_500)).await;
+    assert_eq!(fake.prepared.lock().unwrap().len(), 1, "it has sound after all");
+
+    // Someone who muted the player doesn't hear anything either way, so silence says nothing about the source.
+    fake.emit(PlayerEvent::VolumeChanged { volume: 100.0, muted: true });
+    fake.emit(PlayerEvent::TracksChanged { tracks: vec![track(1, Video)] });
+    tokio::time::sleep(std::time::Duration::from_millis(4_500)).await;
+    assert_eq!(fake.prepared.lock().unwrap().len(), 1, "muted: left alone");
+}
+
+#[tokio::test]
+async fn silence_only_counts_while_playing_and_once_the_picture_exists() {
+    use nimbus_playback::TrackKind::{Subtitle, Video};
+    let (core, fake) = film_playing().await;
+    let _ = &core;
+    // No video track yet: the player is still opening the stream.
+    fake.emit(PlayerEvent::TracksChanged { tracks: vec![track(1, Subtitle)] });
+    // Paused, the clock doesn't run.
+    fake.emit(PlayerEvent::StateChanged { state: PlaybackState::Paused });
+    fake.emit(PlayerEvent::TracksChanged { tracks: vec![track(1, Video)] });
+    tokio::time::sleep(std::time::Duration::from_millis(4_500)).await;
+    assert_eq!(fake.prepared.lock().unwrap().len(), 1);
+    // Playing again, it is still watched, and counts from now.
+    fake.emit(PlayerEvent::StateChanged { state: PlaybackState::Playing });
+    tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
+    assert_eq!(fake.prepared.lock().unwrap().len(), 1);
+    eventually_within(8, || async { fake.prepared.lock().unwrap().len() == 2 }).await;
+}

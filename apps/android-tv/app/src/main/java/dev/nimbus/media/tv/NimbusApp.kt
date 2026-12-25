@@ -51,8 +51,9 @@ class NimbusApp : Application(), SingletonImageLoader.Factory {
         scope.launch(Dispatchers.IO) {
             _startup.value = try {
                 val player = Players.create(this@NimbusApp)
-                val core = Core(File(filesDir, "nimbus").absolutePath, player, KeystoreSecrets(this@NimbusApp), deviceName())
+                val core = Core(File(filesDir, "nimbus").absolutePath, player, KeystoreSecrets(this@NimbusApp), deviceName(), player.engineName)
                 player.eventSink = core::reportPlayerEvent
+                player.statsSink = core::reportPlayerStats
                 // Artwork is fetched by Coil, outside the core, so it gets the approved-host list from here.
                 attempt { ArtworkGuard.setApproved(core.network().approvedHosts) }
                 attempt { AppVisibility.backgroundAudio = core.settings().backgroundAudio }

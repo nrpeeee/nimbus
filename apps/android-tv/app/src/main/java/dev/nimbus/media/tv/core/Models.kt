@@ -408,6 +408,10 @@ data class ProfilesView(
 @Serializable
 data class NetworkSettings(val approvedHosts: List<String> = emptyList())
 
+/** A codec this device struggled to play (decoded in software, or dropped many frames); sources using it rank lower. */
+@Serializable
+data class CompatEntry(val codec: String, val reason: String, val times: Int = 1, val at: String = "")
+
 @Serializable
 data class AppStatus(
     val version: String,

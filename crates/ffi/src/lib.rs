@@ -10,10 +10,14 @@
 //! Threading: `call` blocks on the core's own Tokio runtime, so Kotlin must
 //! invoke it off the main thread (Dispatchers.IO). [`NativePlayer`] methods are
 //! called from Rust worker threads and must hand work to the main looper
-//! without blocking.
+//! without blocking. What the core wants to know about the player in return (decoder, codec, dropped frames, the
+//! engine in use) is not asked for over the bridge: Kotlin pushes a stats snapshot about once a second
+//! ([`NimbusCore::player_stats`]) and the core reads the last one, so no Rust worker ever waits on Android's main looper.
 
 use nimbus_application::{AppCore, AppError};
-use nimbus_playback::{EventSink, MediaSource, MpvTarget, PlaybackState, Player, PlayerError, PlayerEvent, PlayerSnapshot, mpv_options};
+use nimbus_playback::{
+    EventSink, MediaSource, MpvTarget, PlaybackState, PlaybackStats, Player, PlayerError, PlayerEvent, PlayerSnapshot, mpv_options,
+};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock};
@@ -141,9 +145,44 @@ struct BridgePlayer {
     /// relative to the snapshot. Holds the session last prepared.
     event_lock: Mutex<u64>,
     sink: EventSink,
+    /// The newest stats Kotlin pushed for the source being played; read by the core without calling into Kotlin.
+    stats: Mutex<Option<PlaybackStats>>,
+    /// The engine Kotlin plays with, e.g. "libmpv" or "Media3 ExoPlayer".
+    engine: Mutex<String>,
 }
 
+/// What the engine is called until Kotlin says otherwise: the Media3 player is the one every device can run.
+const DEFAULT_ENGINE: &str = "Media3 ExoPlayer";
+
 impl BridgePlayer {
+    fn new(native: Arc<dyn NativePlayer>, snapshot: PlayerSnapshot, sink: EventSink) -> Self {
+        Self {
+            native,
+            snap: Mutex::new(snapshot),
+            event_lock: Mutex::new(0),
+            sink,
+            stats: Mutex::new(None),
+            engine: Mutex::new(DEFAULT_ENGINE.to_owned()),
+        }
+    }
+
+    /// Stats pushed by Kotlin, kept for `Player::stats`. Like events, they carry the `session` of the source they are
+    /// about, so the last numbers of the previous title are not taken for the next one's.
+    fn record_stats(&self, session: Option<u64>, stats: PlaybackStats) {
+        let current = self.event_lock.lock();
+        if session.is_some_and(|s| s != *current) {
+            return;
+        }
+        *self.stats.lock() = Some(stats);
+    }
+
+    fn set_engine(&self, engine: String) {
+        let engine = engine.trim();
+        if !engine.is_empty() {
+            *self.engine.lock() = engine.to_owned();
+        }
+    }
+
     /// An event reported by Kotlin: apply it to the snapshot and pass it on, in one step. Kotlin works on its main
     /// thread, so it can still be reporting on the previous source after `prepare`; `session` tells those apart.
     fn record(&self, session: Option<u64>, e: PlayerEvent) {
@@ -191,7 +230,10 @@ impl BridgePlayer {
                 s.error = Some(message.clone());
                 s.state = PlaybackState::Failed;
             }
-            PlayerEvent::Closed => *s = Self::reset_snapshot(&s, PlaybackState::Idle),
+            PlayerEvent::Closed => {
+                *s = Self::reset_snapshot(&s, PlaybackState::Idle);
+                *self.stats.lock() = None;
+            }
         }
     }
 }
@@ -212,6 +254,7 @@ impl Player for BridgePlayer {
             let mut s = self.snap.lock();
             *s = PlayerSnapshot { title: Some(source.title.clone()), ..Self::reset_snapshot(&s, PlaybackState::Buffering) };
         }
+        *self.stats.lock() = None;
         (self.sink)(*current, PlayerEvent::StateChanged { state: PlaybackState::Buffering });
         // Not while holding the lock: Kotlin may report something from inside this call, on this thread.
         drop(current);
@@ -295,6 +338,7 @@ impl Player for BridgePlayer {
     fn stop(&self) -> Result<(), PlayerError> {
         self.native.stop();
         let current = self.event_lock.lock();
+        *self.stats.lock() = None;
         let changed = {
             let mut s = self.snap.lock();
             let was = s.state;
@@ -308,6 +352,17 @@ impl Player for BridgePlayer {
     }
     fn snapshot(&self) -> PlayerSnapshot {
         self.snap.lock().clone()
+    }
+    /// The last stats Kotlin pushed. Never calls into Kotlin, so it can't wait on the main looper.
+    fn stats(&self) -> Option<PlaybackStats> {
+        let mut stats = self.stats.lock().clone()?;
+        if stats.engine.is_none() {
+            stats.engine = Some(self.engine.lock().clone());
+        }
+        Some(stats)
+    }
+    fn engine_info(&self) -> String {
+        self.engine.lock().clone()
     }
 }
 
@@ -342,12 +397,7 @@ impl NimbusCore {
         let slot: Arc<OnceLock<Arc<BridgePlayer>>> = Arc::new(OnceLock::new());
         let slot2 = slot.clone();
         let core = rt.block_on(AppCore::start(std::path::Path::new(&data_dir), move |sink| {
-            let p = Arc::new(BridgePlayer {
-                native: player,
-                snap: Mutex::new(PlayerSnapshot { volume: 100.0, ..Default::default() }),
-                event_lock: Mutex::new(0),
-                sink,
-            });
+            let p = Arc::new(BridgePlayer::new(player, PlayerSnapshot { volume: 100.0, ..Default::default() }, sink));
             let _ = slot2.set(p.clone());
             p
         }))?;
@@ -411,8 +461,8 @@ impl NimbusCore {
             serde_json::from_str(&args_json).map_err(|e| AppError::invalid(format!("arguments are not JSON: {e}")))?
         };
         let result = match command.as_str() {
-            // The Android player always draws video inside the app.
-            "player_engine" => json!({"available": true, "detail": "Media3 ExoPlayer", "embedded": true}),
+            // The Android player always draws video inside the app; which engine it is, Kotlin says.
+            "player_engine" => json!({"available": true, "detail": self.player.engine_info(), "embedded": true}),
             _ => self.rt.block_on(nimbus_application::commands::dispatch(&self.core, &command, &args))?,
         };
         Ok(result.to_string())
@@ -430,6 +480,25 @@ impl NimbusCore {
             Ok((session, ev)) => self.player.record(session, ev),
             Err(e) => tracing::warn!("ignoring malformed player event: {e}"),
         }
+    }
+
+    /// Kotlin pushes how the video is coping (a serialized `PlaybackStats`, `{"videoCodec": "hevc", "hwdec": "mediacodec",
+    /// "droppedFrames": 3, ...}`, with the `session` of the source next to it), about once a second while playing.
+    /// The core reads the last one it got. Never blocks.
+    pub fn player_stats(&self, json: String) {
+        let parsed = serde_json::from_str::<Value>(&json).and_then(|v| {
+            let session = v.get("session").and_then(Value::as_u64);
+            Ok((session, serde_json::from_value::<PlaybackStats>(v)?))
+        });
+        match parsed {
+            Ok((session, stats)) => self.player.record_stats(session, stats),
+            Err(e) => tracing::warn!("ignoring malformed player stats: {e}"),
+        }
+    }
+
+    /// Kotlin says which engine it plays with ("libmpv" or "Media3 ExoPlayer"), for Settings and diagnostic reports.
+    pub fn set_player_engine(&self, engine: String) {
+        self.player.set_engine(engine);
     }
 
     /// Load a VobSub subtitle pair (an `.idx` index and its binary `.sub` pictures, up to 32 MB)
@@ -554,12 +623,7 @@ mod tests {
     #[test]
     fn a_player_that_fails_inside_prepare_does_not_hang_the_app() {
         let native = Arc::new(FailsAtOnce::default());
-        let bridge = Arc::new(BridgePlayer {
-            native: native.clone(),
-            snap: Mutex::new(PlayerSnapshot::default()),
-            event_lock: Mutex::new(0),
-            sink: Arc::new(|_, _| {}),
-        });
+        let bridge = Arc::new(BridgePlayer::new(native.clone(), PlayerSnapshot::default(), Arc::new(|_, _| {})));
         let _ = native.0.set(Arc::downgrade(&bridge));
         let (tx, rx) = std::sync::mpsc::channel();
         let b = bridge.clone();
@@ -576,12 +640,7 @@ mod tests {
     #[test]
     fn volume_and_mute_survive_a_new_title_and_a_stop_and_bad_values_are_refused() {
         let sink: EventSink = Arc::new(|_, _| {});
-        let bridge = BridgePlayer {
-            native: Arc::new(RecordingPlayer::default()),
-            snap: Mutex::new(PlayerSnapshot { volume: 100.0, ..Default::default() }),
-            event_lock: Mutex::new(0),
-            sink,
-        };
+        let bridge = BridgePlayer::new(Arc::new(RecordingPlayer::default()), PlayerSnapshot { volume: 100.0, ..Default::default() }, sink);
         bridge.set_volume(40.0).unwrap();
         bridge.set_muted(true).unwrap();
         assert!(bridge.set_volume(f64::NAN).is_err());
@@ -606,6 +665,45 @@ mod tests {
         bridge.stop().unwrap();
         let s = bridge.snapshot();
         assert_eq!((s.volume, s.muted, s.state, s.title), (40.0, true, PlaybackState::Idle, None));
+    }
+
+    /// A native player that would hang the caller if it were ever asked anything while stats are read.
+    #[test]
+    fn pushed_stats_are_cached_per_source_and_never_ask_the_native_player() {
+        let bridge = BridgePlayer::new(Arc::new(RecordingPlayer::default()), PlayerSnapshot::default(), Arc::new(|_, _| {}));
+        assert_eq!(bridge.stats(), None, "nothing pushed yet");
+        assert_eq!(bridge.engine_info(), "Media3 ExoPlayer");
+        bridge.set_engine("  libmpv ".into());
+        bridge.set_engine("   ".into());
+        assert_eq!(bridge.engine_info(), "libmpv", "a blank name changes nothing");
+
+        let source: MediaSource = serde_json::from_value(json!({
+            "url": "http://x/a.mp4", "title": "A", "headers": [], "startMs": null, "subtitles": [],
+            "audioLanguages": [], "subtitleLanguages": [], "session": 7
+        }))
+        .unwrap();
+        bridge.prepare(source).unwrap();
+        let hevc = PlaybackStats { video_codec: Some("hevc".into()), hwdec: Some("mediacodec".into()), dropped_frames: Some(3), ..Default::default() };
+        bridge.record_stats(Some(7), hevc.clone());
+        let got = bridge.stats().unwrap();
+        assert_eq!((got.video_codec.as_deref(), got.hwdec.as_deref(), got.dropped_frames), (Some("hevc"), Some("mediacodec"), Some(3)));
+        assert_eq!(got.engine.as_deref(), Some("libmpv"), "the engine is filled in when Kotlin did not name one");
+
+        // The previous title's last numbers arrive late: ignored.
+        bridge.record_stats(Some(6), PlaybackStats { video_codec: Some("av1".into()), ..Default::default() });
+        assert_eq!(bridge.stats().unwrap().video_codec.as_deref(), Some("hevc"));
+        // A new source starts clean, and so does a stop.
+        let next: MediaSource = serde_json::from_value(json!({
+            "url": "http://x/b.mp4", "title": "B", "headers": [], "startMs": null, "subtitles": [],
+            "audioLanguages": [], "subtitleLanguages": [], "session": 8
+        }))
+        .unwrap();
+        bridge.prepare(next).unwrap();
+        assert_eq!(bridge.stats(), None);
+        bridge.record_stats(Some(8), PlaybackStats { engine: Some("Media3 ExoPlayer 1.5".into()), ..hevc });
+        assert_eq!(bridge.stats().unwrap().engine.as_deref(), Some("Media3 ExoPlayer 1.5"));
+        bridge.stop().unwrap();
+        assert_eq!(bridge.stats(), None);
     }
 
     /// The whole Android flow through the FFI surface, with a fake Kotlin player.
@@ -635,6 +733,10 @@ mod tests {
         assert_eq!(home["rows"].as_array().unwrap().len(), 3);
         let engine: Value = serde_json::from_str(&core.call("player_engine".into(), String::new()).unwrap()).unwrap();
         assert_eq!(engine["embedded"], true);
+        assert_eq!(engine["detail"], "Media3 ExoPlayer", "until Kotlin names its engine");
+        core.set_player_engine("libmpv".into());
+        let engine: Value = serde_json::from_str(&core.call("player_engine".into(), String::new()).unwrap()).unwrap();
+        assert_eq!(engine["detail"], "libmpv");
         let status: Value = serde_json::from_str(&core.call("app_status".into(), "{}".into()).unwrap()).unwrap();
         assert_eq!(status["torrentAvailable"], true, "the Android core registers a torrent factory");
 
@@ -652,6 +754,10 @@ mod tests {
 
         // Kotlin reports events; the core sees them and forwards them back out.
         core.player_event(json!({"type": "stateChanged", "state": "playing"}).to_string());
+        core.player_stats(json!({"videoCodec": "hevc", "hwdec": "mediacodec", "width": 3840, "height": 2160, "droppedFrames": 1}).to_string());
+        core.player_stats("not json".into()); // ignored, no panic
+        let stats = core.player.stats().expect("the pushed stats reach the core");
+        assert_eq!((stats.video_codec.as_deref(), stats.width, stats.engine.as_deref()), (Some("hevc"), Some(3840), Some("libmpv")));
         core.player_event(json!({"type": "position", "positionMs": 42_000, "durationMs": 90_000}).to_string());
         let view: Value = serde_json::from_str(&core.call("player_state".into(), "{}".into()).unwrap()).unwrap();
         assert_eq!(view["snapshot"]["positionMs"], 42_000);

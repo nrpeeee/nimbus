@@ -10,6 +10,9 @@ const MIN_START_DEADLINE: Duration = Duration::from_secs(25);
 const STALLS_TO_SWITCH: usize = 3;
 const STALL_WINDOW: Duration = Duration::from_secs(45);
 const MAX_AUTO_SWITCHES: u8 = 2;
+/// How long a video has to play without any audio track before the source counts as silent. (Track lists can arrive
+/// in pieces, so a moment's grace keeps a late audio track from being mistaken for none.)
+const SILENT_AFTER: Duration = Duration::from_secs(3);
 /// How long to wait before trying a source again after the connection dropped.
 const RETRY_PAUSE: Duration = Duration::from_millis(1500);
 /// How long a video whose connection is gone waits for the device to be online again.
@@ -22,6 +25,8 @@ const STUCK_SECS: u32 = 4;
 /// Reasons that mean the connection went away, not that the source is bad: the same source gets another chance.
 const FAILED: &str = "couldn't be played";
 const NETWORK_LOST: &str = "lost its connection";
+/// A picture with no audio track at all.
+const NO_AUDIO_TRACK: &str = "has no audio track";
 
 /// Watches the current playback. Both plain web and torrent sources are watched; seeking and the first seconds of
 /// playback are expected to buffer, so they don't count. Speed learning only runs when `measure_speed` is true (plain
@@ -41,6 +46,10 @@ pub(crate) struct Trouble {
     size_bytes: Option<u64>,
     fired: bool,
     audio_checked: bool,
+    /// The last track list had a video track but no audio track at all.
+    video_without_audio: bool,
+    /// When the current unbroken run of `Playing` began.
+    playing_run_since: Option<Instant>,
 }
 
 /// How long a source may take to open and start: the user's connection time-out plus a margin for the jump to a resume
@@ -67,7 +76,17 @@ impl Trouble {
             size_bytes,
             fired: false,
             audio_checked: false,
+            video_without_audio: false,
+            playing_run_since: None,
         }
+    }
+
+    /// A video that has been playing for `SILENT_AFTER` with no audio track to play.
+    fn silent_for_long_enough(&self, now: Instant) -> bool {
+        self.active
+            && !self.fired
+            && self.video_without_audio
+            && self.playing_run_since.is_some_and(|p| now.duration_since(p) >= SILENT_AFTER)
     }
 }
 
@@ -110,6 +129,11 @@ impl AppCore {
             return None;
         }
         let now = Instant::now();
+        if state == PlaybackState::Playing {
+            t.playing_run_since.get_or_insert(now);
+        } else {
+            t.playing_run_since = None;
+        }
         match state {
             PlaybackState::Playing | PlaybackState::Paused => {
                 if !t.reached_playing {
@@ -149,14 +173,32 @@ impl AppCore {
         }
     }
 
-    /// A source whose audio tracks are all tagged with languages, none of them yours, is the wrong one.
+    /// A source whose audio tracks are all tagged with languages, none of them yours, is the wrong one. So is one
+    /// that plays a picture with no audio track at all, once it has been playing for a few seconds.
     pub(super) fn note_tracks(&self, tracks: &[Track], preferred: &[String]) -> Option<&'static str> {
         let audio: Vec<&Track> = tracks.iter().filter(|t| t.kind == TrackKind::Audio).collect();
         if audio.is_empty() {
-            return None; // not known yet
+            let has_video = tracks.iter().any(|t| t.kind == TrackKind::Video);
+            // A track list without a video track is the player still opening the stream: not known yet.
+            let watched = has_video && self.watches_audio();
+            let muted = watched && self.player.snapshot().muted;
+            let mut t = self.trouble.lock();
+            if !t.active || t.fired {
+                return None;
+            }
+            t.video_without_audio = watched;
+            if watched && !muted && t.silent_for_long_enough(Instant::now()) {
+                t.fired = true;
+                return Some(NO_AUDIO_TRACK);
+            }
+            return None;
         }
         let mut t = self.trouble.lock();
-        if !t.active || t.fired || t.audio_checked {
+        if !t.active || t.fired {
+            return None;
+        }
+        t.video_without_audio = false;
+        if t.audio_checked {
             return None;
         }
         // The track list only exists once the stream has opened. A slow server can spend most of the deadline just
@@ -182,12 +224,30 @@ impl AppCore {
 
     /// Once a second: a source that hasn't started playing in time counts as trouble.
     pub(super) fn watchdog(&self) -> Option<&'static str> {
+        // Asked before taking the trouble lock: the player and the now-playing state have locks of their own.
+        let silent_candidate = self.trouble.lock().video_without_audio;
+        let silent_ok = silent_candidate && self.watches_audio() && !self.player.snapshot().muted;
         let mut t = self.trouble.lock();
         if t.active && !t.fired && !t.reached_playing && t.began.elapsed() > t.deadline {
             t.fired = true;
             return Some("didn't start in time");
         }
+        if silent_ok && t.silent_for_long_enough(Instant::now()) {
+            t.fired = true;
+            return Some(NO_AUDIO_TRACK);
+        }
         None
+    }
+
+    /// Whether silence would be a fault of the source: films and episodes are meant to be heard, while a live channel
+    /// or a stream the app doesn't know the kind of can legitimately come without audio.
+    fn watches_audio(&self) -> bool {
+        self.now_playing.lock().as_ref().is_some_and(|n| {
+            matches!(
+                n.target.media_type,
+                nimbus_domain::MediaType::Movie | nimbus_domain::MediaType::Series | nimbus_domain::MediaType::Episode
+            )
+        })
     }
 
     /// Learn the connection's speed: samples taken while the buffer is low (so the download is running

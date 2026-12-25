@@ -3,6 +3,7 @@ package dev.nimbus.media.tv.ui.screens
 import dev.nimbus.media.tv.core.attempt
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -50,6 +51,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import dev.nimbus.media.tv.core.Core
+import dev.nimbus.media.tv.core.NowPlayingInfo
 import dev.nimbus.media.tv.core.Track
 import dev.nimbus.media.tv.player.MpvNativePlayer
 import dev.nimbus.media.tv.player.TvStats
@@ -105,6 +107,10 @@ fun MpvOverlay(
     onPanelOpen: (Boolean) -> Unit,
     videoFocus: FocusRequester,
     modifier: Modifier = Modifier,
+    /** What is playing, so "Switch source" can look up its other sources. */
+    nowPlaying: NowPlayingInfo? = null,
+    /** A different source was started; the screen refreshes what it shows about what is playing. */
+    onSourceSwitched: () -> Unit = {},
 ) {
     val c = Neon.c
     val nav = LocalNav.current
@@ -115,6 +121,7 @@ fun MpvOverlay(
     val subDelay by player.subDelayMs.collectAsStateWithLifecycle()
     val audioDelay by player.audioDelayMs.collectAsStateWithLifecycle()
     var showStats by remember { mutableStateOf(false) }
+    var sourcesOpen by remember { mutableStateOf(false) }
     var stats by remember { mutableStateOf<TvStats?>(null) }
     var swarm by remember { mutableStateOf<dev.nimbus.media.tv.core.CoreEvent.SwarmStats?>(null) }
     LaunchedEffect(core) {
@@ -178,7 +185,11 @@ fun MpvOverlay(
             pendingSeek = -1
         }
     }
-    LaunchedEffect(panelOpen) { if (panelOpen) refreshTracks() }
+    LaunchedEffect(panelOpen) {
+        if (panelOpen) refreshTracks() else sourcesOpen = false
+    }
+    // Back from the source list goes to the audio and subtitle choices; the screen's own handler closes the panel.
+    BackHandler(enabled = panelOpen && sourcesOpen) { sourcesOpen = false }
 
     Box(modifier.fillMaxSize()) {
         // Remote keys while the video has focus. A sibling of the panel, not its parent,
@@ -232,7 +243,7 @@ fun MpvOverlay(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(formatTime(shown), style = MaterialTheme.typography.bodyMedium, color = Color.White)
                     Text(
-                        "◀ ▶ seek    OK play / pause    ▼ audio & subtitles",
+                        "◀ ▶ seek    OK play / pause    ▼ audio, subtitles & source",
                         style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = .7f),
                     )
                     Text(if (duration > 0) formatTime(duration) else "", style = MaterialTheme.typography.bodyMedium, color = Color.White)
@@ -247,12 +258,25 @@ fun MpvOverlay(
             modifier = Modifier.align(Alignment.CenterEnd),
         ) {
             val first = remember { FocusRequester() }
-            LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+            LaunchedEffect(sourcesOpen) { if (!sourcesOpen) runCatching { first.requestFocus() } }
             Column(
                 Modifier.fillMaxHeight().width(440.dp).background(c.surface.copy(alpha = .96f))
                     .verticalScroll(rememberScrollState()).padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (sourcesOpen) {
+                    SourceSwitchPanel(
+                        core, nowPlaying, position, appScope,
+                        onSwitched = {
+                            sourcesOpen = false
+                            onPanelOpen(false)
+                            onSourceSwitched()
+                        },
+                        onBack = { sourcesOpen = false },
+                        backLabel = "‹ Audio & subtitles",
+                    )
+                    return@Column
+                }
                 fun pick(command: String, trackId: Long?) {
                     appScope.launch {
                         attempt {
@@ -300,6 +324,10 @@ fun MpvOverlay(
 
                 Text("Playback stats", style = MaterialTheme.typography.titleMedium, color = c.text, modifier = Modifier.padding(top = 12.dp))
                 NeonButton(if (showStats) "Hide stats  (Info key)" else "Show stats  (Info key)", { showStats = !showStats })
+
+                Text("Source", style = MaterialTheme.typography.titleMedium, color = c.text, modifier = Modifier.padding(top = 12.dp))
+                NeonButton("Switch source…", { sourcesOpen = true }, enabled = nowPlaying != null)
+                Text("Pick another ranked source and carry on from here.", style = MaterialTheme.typography.bodySmall, color = c.muted)
             }
         }
     }

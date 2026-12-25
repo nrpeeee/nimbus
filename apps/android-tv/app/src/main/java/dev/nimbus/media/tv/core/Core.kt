@@ -60,7 +60,7 @@ val CoreJson = Json {
  * desktop app uses; calls run on [Dispatchers.IO] because the core blocks
  * while it talks to add-ons and the database.
  */
-class Core(dataDir: String, player: NativePlayer, secrets: NativeSecrets, deviceName: String) {
+class Core(dataDir: String, player: NativePlayer, secrets: NativeSecrets, deviceName: String, engine: String? = null) {
     private val _events = MutableSharedFlow<CoreEvent>(
         extraBufferCapacity = 128,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -71,11 +71,22 @@ class Core(dataDir: String, player: NativePlayer, secrets: NativeSecrets, device
         override fun onEvent(json: String) {
             decodeEvent(json)?.let { _events.tryEmit(it) }
         }
-    }, secrets, deviceName)
+    }, secrets, deviceName).also { n ->
+        // Settings → About and the diagnostic reports name the engine the core was given.
+        engine?.let { runCatching { n.setPlayerEngine(it) } }
+    }
 
     /** Forward a serialized player event from the native player. */
     fun reportPlayerEvent(json: String) {
         runCatching { native.playerEvent(json) }
+    }
+
+    /**
+     * Forward a serialized `PlaybackStats` (decoder, codec, dropped frames…) from the native player. The core keeps the
+     * newest and reads it without calling back into the player, so this never blocks and any thread may call it.
+     */
+    fun reportPlayerStats(json: String) {
+        runCatching { native.playerStats(json) }
     }
 
     fun shutdown() {
@@ -127,10 +138,15 @@ class Core(dataDir: String, player: NativePlayer, secrets: NativeSecrets, device
     suspend fun streams(target: PlayableRef): StreamsView =
         call("streams", buildJsonObject { put("target", CoreJson.encodeToJsonElement(target)) })
 
-    suspend fun play(streamId: String, fromStart: Boolean) {
+    /**
+     * Play a source. With [startMs] it opens there instead of at the saved resume point, which is how the player
+     * hot-swaps to another source of what is already playing without losing the place.
+     */
+    suspend fun play(streamId: String, fromStart: Boolean, startMs: Long? = null) {
         raw("play", buildJsonObject {
             put("streamId", streamId)
             put("fromStart", fromStart)
+            if (startMs != null) put("startMs", startMs.coerceAtLeast(0L))
         })
     }
 
@@ -210,6 +226,11 @@ class Core(dataDir: String, player: NativePlayer, secrets: NativeSecrets, device
         raw("settings_set", buildJsonObject { put("settings", CoreJson.encodeToJsonElement(s)) })
     }
     suspend fun status(): AppStatus = call("app_status")
+
+    // ── device compatibility (what this device struggled to play; local to it, never synced) ──
+    suspend fun compatList(): List<CompatEntry> = call("compat_list")
+    /** Forget one codec's note; returns what is left. */
+    suspend fun compatForget(codec: String): List<CompatEntry> = call("compat_forget", buildJsonObject { put("codec", codec) })
 
     // ── profiles ──
     suspend fun profiles(): ProfilesView = call("profiles_list")

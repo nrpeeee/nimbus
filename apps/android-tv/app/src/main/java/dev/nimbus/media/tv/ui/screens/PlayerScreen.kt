@@ -13,10 +13,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
@@ -33,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -89,6 +93,11 @@ fun PlayerScreen(core: Core, native: TvPlayer, appScope: CoroutineScope) {
     var controlsVisible by remember { mutableStateOf(false) }
     var playerView by remember { mutableStateOf<PlayerView?>(null) }
     var refreshInfo by remember { mutableStateOf(0) }
+    // Media3's own controls have no room for a source list, so "Switch source" is a button and a panel of ours.
+    var exoSources by remember { mutableStateOf(false) }
+    var exoOverlayFocused by remember { mutableStateOf(false) }
+    // A button or panel that is gone can't hold the focus, whatever it last reported.
+    LaunchedEffect(controlsVisible, exoSources) { if (!controlsVisible && !exoSources) exoOverlayFocused = false }
 
     // Up next state belongs to one episode, so a finished countdown can't
     // carry over and skip the following episode too.
@@ -193,6 +202,10 @@ fun PlayerScreen(core: Core, native: TvPlayer, appScope: CoroutineScope) {
         val v = playerView
         when {
             error != null || state == "failed" -> leave()
+            exoSources -> {
+                exoSources = false
+                focusVideo()
+            }
             upNextVisible -> {
                 dismissedFor = currentVideo
                 focusVideo()
@@ -237,7 +250,7 @@ fun PlayerScreen(core: Core, native: TvPlayer, appScope: CoroutineScope) {
                 },
                 update = { v ->
                     if (v.player !== exo) v.player = exo
-                    if (!v.hasFocus() && !upNextVisible && error == null && state != "failed") v.requestFocus()
+                    if (!v.hasFocus() && !upNextVisible && error == null && state != "failed" && !exoSources && !exoOverlayFocused) v.requestFocus()
                 },
                 onRelease = { v ->
                     v.player = null
@@ -250,7 +263,42 @@ fun PlayerScreen(core: Core, native: TvPlayer, appScope: CoroutineScope) {
             MpvOverlay(
                 core, mpvPlayer, appScope, state, position, duration,
                 controlsVisible, { controlsVisible = it }, panelOpen, { panelOpen = it }, videoFocus,
+                nowPlaying = np, onSourceSwitched = { refreshInfo++ },
             )
+        }
+
+        if (mpvPlayer == null) {
+            AnimatedVisibility(
+                controlsVisible && !exoSources && np != null, enter = fadeIn(), exit = fadeOut(),
+                modifier = Modifier.align(Alignment.TopEnd).padding(top = 28.dp, end = 48.dp),
+            ) {
+                NeonButton("Switch source", { exoSources = true }, Modifier.onFocusChanged { exoOverlayFocused = it.hasFocus })
+            }
+            AnimatedVisibility(
+                exoSources,
+                enter = slideInHorizontally { it } + fadeIn(),
+                exit = slideOutHorizontally { it } + fadeOut(),
+                modifier = Modifier.align(Alignment.CenterEnd),
+            ) {
+                Column(
+                    Modifier.fillMaxHeight().width(440.dp).background(c.surface.copy(alpha = .96f))
+                        .verticalScroll(rememberScrollState()).padding(24.dp).onFocusChanged { exoOverlayFocused = it.hasFocus },
+                ) {
+                    SourceSwitchPanel(
+                        core, np, position, appScope,
+                        onSwitched = {
+                            exoSources = false
+                            refreshInfo++
+                            focusVideo()
+                        },
+                        onBack = {
+                            exoSources = false
+                            focusVideo()
+                        },
+                        backLabel = "‹ Back to video",
+                    )
+                }
+            }
         }
 
         // Title bar, shown with the controls.
