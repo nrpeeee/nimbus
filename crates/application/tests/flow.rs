@@ -90,10 +90,16 @@ async fn browse_to_play_vertical_slice() {
     assert_eq!(src.start_ms, None);
     assert!(src.audio_languages.contains(&"eng".to_string()));
 
-    // Provider headers survive validation; disallowed ones are dropped.
-    let with_headers = sv.streams.iter().find(|s| !s.stream.headers.is_empty()).unwrap();
-    assert_eq!(with_headers.stream.headers.len(), 1);
-    assert_eq!(with_headers.stream.headers[0].name, "user-agent");
+    // Stream headers are stripped from StreamsView IPC so secrets never leak to the webview,
+    // while validated provider headers (like User-Agent) are still preserved internally for playback/casting.
+    assert!(sv.streams.iter().all(|s| s.stream.headers.is_empty()), "StreamsView IPC must strip stream headers");
+    let with_headers = sv.streams.iter().find(|s| s.stream.name.as_deref().unwrap_or("").contains("720p")).unwrap();
+    core.play(&with_headers.id, true).await.unwrap();
+    let cast_headers = core.cast_target().unwrap().headers;
+    assert_eq!(cast_headers.len(), 1);
+    assert!(cast_headers.contains_key("user-agent"), "{cast_headers:?}");
+    // Restore playback of the redirect stream so the progress assertions below run unchanged.
+    core.play(&redirect_id, false).await.unwrap();
 
     // 6. Progress is stored locally, throttled, and on pause.
     fake.emit(PlayerEvent::Position { position_ms: 30_000, duration_ms: 90_000 });
@@ -110,8 +116,16 @@ async fn browse_to_play_vertical_slice() {
     let view = core.details(MediaType::Movie, &movie.id, None).await.unwrap();
     assert_eq!(view.resume.as_ref().unwrap().position_ms, 45_000);
     core.play(&top.id, false).await.unwrap();
-    assert_eq!(fake.prepared.lock().unwrap().last().unwrap().start_ms, Some(40_000));
-    assert_eq!(fake.prepared.lock().unwrap().last().unwrap().subtitles.len(), 3, "2 stream subs + 1 from the subtitles resource");
+    let top_src = fake.prepared.lock().unwrap().last().unwrap().clone();
+    assert_eq!(top_src.start_ms, Some(40_000));
+    assert_eq!(top_src.subtitles.len(), 3, "2 stream subs + 1 from the subtitles resource");
+    for sub in &top_src.subtitles {
+        assert!(
+            sub.url.starts_with("http://127.0.0.1:") && sub.url.contains("/s/"),
+            "external Media3 subtitles must be proxied via StreamProxy: {}",
+            sub.url
+        );
+    }
     core.play(&top.id, true).await.unwrap();
     assert_eq!(fake.prepared.lock().unwrap().last().unwrap().start_ms, None);
 

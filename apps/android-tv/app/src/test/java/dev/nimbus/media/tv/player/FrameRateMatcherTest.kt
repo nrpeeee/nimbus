@@ -1,9 +1,16 @@
 package dev.nimbus.media.tv.player
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class FrameRateMatcherTest {
     @Test
     fun picksExactModeThenIntegerMultipleAtMatchingResolution() {
@@ -22,5 +29,25 @@ class FrameRateMatcherTest {
         assertEquals(1, FrameRateMatcher.pickDisplayModeId(60.0f, 3840, 2160, modes))
         assertNull(FrameRateMatcher.pickDisplayModeId(0f, 3840, 2160, modes))
         assertNull(FrameRateMatcher.pickDisplayModeId(23.976f, 1280, 720, modes))
+    }
+
+    @Test
+    fun retainsPendingFpsWhenSurfaceIsNullAndClearsOnRestore() {
+        val matcher = FrameRateMatcher()
+        matcher.apply(23.98f, surface = null, window = null)
+        assertEquals(23.976f, matcher.pendingFpsForTest(), 0.01f)
+        matcher.reapplyOnSurface(surface = null, window = null)
+        assertEquals(23.976f, matcher.pendingFpsForTest(), 0.01f)
+        matcher.restore(surface = null, window = null)
+        assertEquals(0f, matcher.pendingFpsForTest(), 0.001f)
+    }
+
+    @Test
+    fun exoSubtitleLoopbackGuardRejectsNonLoopbackUrls() {
+        assertTrue(ExoNativePlayer.isLoopbackProxyUrl("http://127.0.0.1:41234/s/0123456789abcdef0123456789abcdef/sub.srt"))
+        assertTrue(ExoNativePlayer.isLoopbackProxyUrl("http://localhost:41234/s/0123456789abcdef0123456789abcdef/sub.vtt"))
+        assertFalse(ExoNativePlayer.isLoopbackProxyUrl("https://evil.example/sub.srt"))
+        assertFalse(ExoNativePlayer.isLoopbackProxyUrl("http://169.254.169.254/latest/meta-data/"))
+        assertFalse(ExoNativePlayer.isLoopbackProxyUrl("file:///etc/passwd"))
     }
 }

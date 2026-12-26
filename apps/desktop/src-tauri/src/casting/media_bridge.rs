@@ -11,7 +11,7 @@ use axum::{
 use bytes::{Bytes, BytesMut};
 use futures::stream;
 use if_addrs::{IfAddr, get_if_addrs};
-use nimbus_security::SafeHttpClient;
+use nimbus_security::{SafeHttpClient, StreamProxy};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -45,16 +45,31 @@ pub struct RemuxSession {
     pub transcode_video_to_h264: bool,
     /// Optional start offset passed as `-ss` before `-i`
     pub start_position_secs: Option<f64>,
+    /// True only for the local torrent engine's loopback HTTP server; all other inputs are routed via [`StreamProxy`].
+    pub local: bool,
+}
+
+#[derive(Clone)]
+struct StoredRemuxSession {
+    /// Loopback capability URL from [`StreamProxy`] (for remote inputs) or validated loopback torrent URL (for local inputs).
+    input_url: String,
+    /// Validated headers (empty when routed through [`StreamProxy`], which attaches them upstream).
+    headers: HashMap<String, String>,
+    transcode_video_to_h264: bool,
+    start_position_secs: Option<f64>,
+    local: bool,
 }
 
 #[derive(Clone)]
 struct BridgeAppState {
     streams: Arc<RwLock<HashMap<String, StreamSession>>>,
-    remuxes: Arc<RwLock<HashMap<String, RemuxSession>>>,
+    remuxes: Arc<RwLock<HashMap<String, StoredRemuxSession>>>,
     /// Subtitles already converted to WebVTT by the core's checked read: nothing is fetched when the TV asks.
     subtitles: Arc<RwLock<HashMap<String, String>>>,
     /// Relays an add-on's link: every redirect hop is checked against the network policy.
     http: SafeHttpClient,
+    /// Loopback HTTP/HLS policy proxy used to isolate FFmpeg `-i` inputs from raw upstream URLs and SSRF redirects.
+    stream_proxy: Arc<Mutex<Option<Arc<StreamProxy>>>>,
     /// For the torrent engine's loopback address only: no redirects, no proxy.
     local_client: reqwest::Client,
     ffmpeg_path: Option<PathBuf>,
@@ -92,6 +107,7 @@ impl MediaBridge {
             remuxes: Arc::new(RwLock::new(HashMap::new())),
             subtitles: Arc::new(RwLock::new(HashMap::new())),
             http,
+            stream_proxy: Arc::new(Mutex::new(None)),
             local_client,
             ffmpeg_path,
             peer: Arc::new(std::sync::RwLock::new(None)),
@@ -172,14 +188,56 @@ impl MediaBridge {
         Ok(session_id)
     }
 
+    async fn ensure_stream_proxy(&self) -> Result<Arc<StreamProxy>, CastError> {
+        let mut slot = self.state.stream_proxy.lock().await;
+        if let Some(proxy) = slot.as_ref() {
+            return Ok(proxy.clone());
+        }
+        let proxy = StreamProxy::start(self.state.http.clone())
+            .await
+            .map_err(|e| CastError::MediaBridge(format!("Failed to start stream policy proxy: {e}")))?;
+        *slot = Some(proxy.clone());
+        Ok(proxy)
+    }
+
     pub async fn register_remux(&self, session: RemuxSession) -> Result<String, CastError> {
         if self.state.ffmpeg_path.is_none() {
             return Err(CastError::MediaBridge("FFmpeg binary not found (set NIMBUS_FFMPEG or place ffmpeg in PATH)".into()));
         }
-        check_upstream(&session.upstream_url)?;
+        let stored = self.prepare_remux_session(session).await?;
         let session_id = Uuid::new_v4().to_string();
-        self.state.remuxes.write().await.insert(session_id.clone(), session);
+        self.state.remuxes.write().await.insert(session_id.clone(), stored);
         Ok(session_id)
+    }
+
+    async fn prepare_remux_session(&self, session: RemuxSession) -> Result<StoredRemuxSession, CastError> {
+        check_upstream(&session.upstream_url)?;
+        // Reject CRLF / control characters in all header keys and values before anything touches FFmpeg or the proxy.
+        let validated_headers = validate_remux_headers(&session.headers)?;
+        let (input_url, headers) = if session.local {
+            let parsed = url::Url::parse(&session.upstream_url).map_err(|e| CastError::MediaBridge(format!("Invalid local URL: {e}")))?;
+            if parsed.scheme() != "http" || !matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")) {
+                return Err(CastError::MediaBridge("Local remux inputs must be loopback http:// URLs".into()));
+            }
+            // Local torrent URLs carry no upstream headers.
+            (session.upstream_url, HashMap::new())
+        } else {
+            let parsed =
+                url::Url::parse(&session.upstream_url).map_err(|e| CastError::MediaBridge(format!("Invalid upstream URL: {e}")))?;
+            let proxy = self.ensure_stream_proxy().await?;
+            let proxy_session = proxy
+                .register(parsed, validated_headers)
+                .map_err(|e| CastError::MediaBridge(format!("Upstream URL rejected by policy proxy: {e}")))?;
+            // StreamProxy injects the validated headers upstream; FFmpeg only sees the loopback capability URL.
+            (proxy_session.url, HashMap::new())
+        };
+        Ok(StoredRemuxSession {
+            input_url,
+            headers,
+            transcode_video_to_h264: session.transcode_video_to_h264,
+            start_position_secs: session.start_position_secs,
+            local: session.local,
+        })
     }
 
     /// Keep a subtitle, already converted to WebVTT, for the TV to fetch.
@@ -206,10 +264,48 @@ impl MediaBridge {
         self.state.streams.write().await.clear();
         self.state.remuxes.write().await.clear();
         self.state.subtitles.write().await.clear();
+        if let Some(proxy) = self.state.stream_proxy.lock().await.as_ref() {
+            proxy.revoke_all();
+        }
         for (_, stop) in self.state.ffmpeg_jobs.lock().await.drain() {
             let _ = stop.send(());
         }
     }
+}
+
+/// Reject `\r`, `\n`, `\0`, control characters, or invalid header names before formatting FFmpeg `-headers`
+/// or registering with [`StreamProxy`].
+fn validate_remux_headers(headers: &HashMap<String, String>) -> Result<Vec<(String, String)>, CastError> {
+    let mut validated = Vec::with_capacity(headers.len());
+    for (k, v) in headers {
+        if k.is_empty()
+            || k.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0 || b == b':' || b <= 0x20 || b >= 0x7f)
+            || v.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0 || b == 0x7f || (b < 0x20 && b != b'\t'))
+        {
+            return Err(CastError::MediaBridge("Invalid characters in stream header".into()));
+        }
+        let pair = nimbus_security::validate_header(k, v).map_err(|e| CastError::MediaBridge(e.to_string()))?;
+        validated.push(pair);
+    }
+    Ok(validated)
+}
+
+/// Format validated headers for FFmpeg's `-headers` flag, rejecting any CR/LF/NUL injection in keys or values.
+fn format_ffmpeg_headers(headers: &HashMap<String, String>) -> Result<String, CastError> {
+    let mut raw_headers = String::new();
+    for (k, v) in headers {
+        if k.is_empty()
+            || k.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0 || b == b':' || b <= 0x20 || b >= 0x7f)
+            || v.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0 || b == 0x7f || (b < 0x20 && b != b'\t'))
+        {
+            return Err(CastError::MediaBridge("Rejected header containing control or CRLF characters".into()));
+        }
+        raw_headers.push_str(k);
+        raw_headers.push_str(": ");
+        raw_headers.push_str(v);
+        raw_headers.push_str("\r\n");
+    }
+    Ok(raw_headers)
 }
 
 /// Only http(s) addresses may be relayed or handed to FFmpeg: no `file:`, `concat:` or other inputs.
@@ -330,13 +426,13 @@ async fn remux_stream_handler(Path(file): Path<String>, State(state): State<Brid
     }
 
     if !session.headers.is_empty() {
-        let mut raw_headers = String::new();
-        for (k, v) in &session.headers {
-            raw_headers.push_str(k);
-            raw_headers.push_str(": ");
-            raw_headers.push_str(v);
-            raw_headers.push_str("\r\n");
-        }
+        let raw_headers = match format_ffmpeg_headers(&session.headers) {
+            Ok(h) => h,
+            Err(e) => {
+                warn!(%session_id, error = %e, "Refused remux with unsafe headers");
+                return (StatusCode::BAD_REQUEST, "Invalid stream headers").into_response();
+            }
+        };
         cmd.args(["-headers", &raw_headers]);
     }
 
@@ -344,9 +440,11 @@ async fn remux_stream_handler(Path(file): Path<String>, State(state): State<Brid
         cmd.args(["-ss", &format!("{pos:.3}")]);
     }
 
-    // Only network inputs: FFmpeg also reads local files and `concat:`/`file:` inputs, and a playlist can name them.
-    cmd.args(["-protocol_whitelist", "http,https,tcp,tls,crypto,hls"]);
-    cmd.args(["-i", &session.upstream_url]);
+    // Both StreamProxy (remote) and the torrent server (local) serve over loopback HTTP; crypto/hls remain
+    // allowed for AES-128 encrypted HLS playlists rewritten by StreamProxy.
+    let whitelist = if session.local { "http,tcp" } else { "http,tcp,crypto,hls" };
+    cmd.args(["-protocol_whitelist", whitelist]);
+    cmd.args(["-i", &session.input_url]);
 
     // Map primary video + optional primary audio; drop embedded PGS/ASS tracks that break MP4 muxing
     cmd.args(["-map", "0:v:0", "-map", "0:a:0?"]);
@@ -651,4 +749,73 @@ fn strip_ass_tags(text: &str) -> String {
     }
 
     result.replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nimbus_security::NetworkPolicy;
+
+    #[test]
+    fn ffmpeg_header_formatting_rejects_crlf_and_control_chars() {
+        let mut ok = HashMap::new();
+        ok.insert("User-Agent".into(), "Nimbus/0.5".into());
+        assert_eq!(format_ffmpeg_headers(&ok).unwrap(), "User-Agent: Nimbus/0.5\r\n");
+        assert!(validate_remux_headers(&ok).is_ok());
+
+        for (k, v) in [
+            ("User-Agent", "ok\r\nX-Injected: evil"),
+            ("User-Agent", "ok\nX-Injected: evil"),
+            ("User-Agent", "ok\0null"),
+            ("Bad\r\nKey", "val"),
+            ("Bad:Key", "val"),
+            ("", "val"),
+        ] {
+            let mut bad = HashMap::new();
+            bad.insert(k.to_owned(), v.to_owned());
+            assert!(format_ffmpeg_headers(&bad).is_err(), "format should reject ({k:?}, {v:?})");
+            assert!(validate_remux_headers(&bad).is_err(), "validate should reject ({k:?}, {v:?})");
+        }
+    }
+
+    #[tokio::test]
+    async fn remux_routes_remote_inputs_through_stream_proxy_and_revokes_on_clear() {
+        let http = SafeHttpClient::new(NetworkPolicy::default().shared());
+        let bridge = MediaBridge::start(http).await.unwrap();
+        let mut headers = HashMap::new();
+        headers.insert("Authorization".into(), "Bearer top-secret".into());
+
+        let stored = bridge
+            .prepare_remux_session(RemuxSession {
+                upstream_url: "https://cdn.example.com/movie.mkv".into(),
+                headers,
+                transcode_video_to_h264: false,
+                start_position_secs: None,
+                local: false,
+            })
+            .await
+            .unwrap();
+
+        assert!(stored.input_url.starts_with("http://127.0.0.1:") && stored.input_url.contains("/s/"), "{}", stored.input_url);
+        assert!(stored.headers.is_empty(), "headers must stay inside StreamProxy, not passed to FFmpeg");
+
+        // CRLF headers are rejected before proxy registration.
+        let mut crlf = HashMap::new();
+        crlf.insert("Referer".into(), "https://ok.example\r\nHost: evil".into());
+        assert!(
+            bridge
+                .prepare_remux_session(RemuxSession {
+                    upstream_url: "https://cdn.example.com/movie.mkv".into(),
+                    headers: crlf,
+                    transcode_video_to_h264: false,
+                    start_position_secs: None,
+                    local: false,
+                })
+                .await
+                .is_err()
+        );
+
+        // Shutting down revokes the proxy capability URL cleanly.
+        bridge.shutdown().await;
+    }
 }

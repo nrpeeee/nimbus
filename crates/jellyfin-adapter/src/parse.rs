@@ -2,7 +2,7 @@
 
 use nimbus_domain::limits::{self, clean_text};
 use nimbus_domain::{
-    MediaDetails, MediaId, MediaSummary, MediaType, PosterShape, StreamDescriptor, StreamSource, SubtitleDescriptor, Video,
+    HttpHeader, MediaDetails, MediaId, MediaSummary, MediaType, PosterShape, StreamDescriptor, StreamSource, SubtitleDescriptor, Video,
 };
 use nimbus_provider_api::{
     CatalogDef, ProviderManifest, ProviderProtocol, Resource, ResourceDef, encode_component, sanitize_http_url, sanitize_image_url,
@@ -407,15 +407,23 @@ fn subtitle_ext(codec: Option<&str>) -> &'static str {
     }
 }
 
+fn same_origin(a: &Url, b: &Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host_str().map(str::to_ascii_lowercase) == b.host_str().map(str::to_ascii_lowercase)
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
 pub fn parse_subtitles(
     base: &Url,
     api_key: &str,
+    device_id: &str,
     provider_id: &str,
     item_id: &str,
     media_source_id: &str,
     streams: &[WireMediaStream],
 ) -> Vec<SubtitleDescriptor> {
     let base_str = base.as_str().trim_end_matches('/');
+    let auth_hdr = HttpHeader { name: "Authorization".to_owned(), value: crate::media_browser_auth_value(device_id, Some(api_key)) };
     let mut out = Vec::new();
     for (pos, ms) in streams.iter().enumerate() {
         if !ms.stream_type.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("subtitle")) {
@@ -424,30 +432,28 @@ pub fn parse_subtitles(
         let external = ms.is_external.unwrap_or(false);
         let text_sub = ms.is_text_subtitle_stream.unwrap_or(true);
         let url_raw = if let Some(delivery) = ms.delivery_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let mut full = if delivery.starts_with("http://") || delivery.starts_with("https://") {
+            if delivery.starts_with("http://") || delivery.starts_with("https://") {
                 delivery.to_owned()
+            } else if delivery.starts_with("//") {
+                match base.join(delivery) {
+                    Ok(u) => u.to_string(),
+                    Err(_) => continue,
+                }
             } else {
                 let sep = if delivery.starts_with('/') { "" } else { "/" };
                 format!("{base_str}{sep}{delivery}")
-            };
-            if !full.contains("api_key=") && !full.contains("ApiKey=") {
-                let sep = if full.contains('?') { '&' } else { '?' };
-                full.push_str(&format!("{sep}api_key={}", encode_component(api_key)));
             }
-            full
         } else if external || text_sub {
             let idx = ms.index.unwrap_or(pos as u32);
             let ext = subtitle_ext(ms.codec.as_deref());
-            format!(
-                "{base_str}/Videos/{}/{}/Subtitles/{idx}/0/Stream.{ext}?api_key={}",
-                encode_component(item_id),
-                encode_component(media_source_id),
-                encode_component(api_key),
-            )
+            format!("{base_str}/Videos/{}/{}/Subtitles/{idx}/0/Stream.{ext}", encode_component(item_id), encode_component(media_source_id),)
         } else {
             continue;
         };
         let Some(url) = sanitize_http_url(Some(&url_raw)) else { continue };
+        let Ok(parsed) = Url::parse(&url) else { continue };
+        // Only send Jellyfin credentials to the configured Jellyfin server origin; never leak auth to third-party URLs.
+        let headers = if same_origin(base, &parsed) { vec![auth_hdr.clone()] } else { Vec::new() };
         let lang = opt_text(ms.language.as_deref(), 16).map(|l| l.to_ascii_lowercase()).unwrap_or_else(|| "und".to_owned());
         let label = opt_text(ms.display_title.as_deref(), 80).or_else(|| opt_text(ms.title.as_deref(), 80));
         let idx = ms.index.unwrap_or(pos as u32);
@@ -457,6 +463,7 @@ pub fn parse_subtitles(
             lang,
             label,
             provider_id: provider_id.to_owned(),
+            headers,
         });
         if out.len() >= limits::MAX_SUBTITLES {
             break;
@@ -468,20 +475,18 @@ pub fn parse_subtitles(
 pub fn parse_direct_play_streams(
     base: &Url,
     api_key: &str,
+    device_id: &str,
     provider_id: &str,
     provider_name: &str,
     item: &WireBaseItem,
 ) -> Vec<StreamDescriptor> {
     let base_str = base.as_str().trim_end_matches('/');
+    let auth_hdr = HttpHeader { name: "Authorization".to_owned(), value: crate::media_browser_auth_value(device_id, Some(api_key)) };
     let mut out = Vec::new();
     for source in &item.media_sources {
         let ms_id = source.id.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(item.id.trim());
-        let url_raw = format!(
-            "{base_str}/Videos/{}/stream?static=true&MediaSourceId={}&api_key={}",
-            encode_component(item.id.trim()),
-            encode_component(ms_id),
-            encode_component(api_key),
-        );
+        let url_raw =
+            format!("{base_str}/Videos/{}/stream?static=true&MediaSourceId={}", encode_component(item.id.trim()), encode_component(ms_id),);
         let Some(url) = sanitize_http_url(Some(&url_raw)) else { continue };
 
         let video = source.media_streams.iter().find(|s| s.stream_type.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("video")));
@@ -535,7 +540,7 @@ pub fn parse_direct_play_streams(
         }
 
         let filename = source.path.as_deref().and_then(file_basename).or_else(|| opt_text(source.name.as_deref(), 300));
-        let subtitles = parse_subtitles(base, api_key, provider_id, item.id.trim(), ms_id, &source.media_streams);
+        let subtitles = parse_subtitles(base, api_key, device_id, provider_id, item.id.trim(), ms_id, &source.media_streams);
 
         out.push(StreamDescriptor {
             provider_id: provider_id.to_owned(),
@@ -546,7 +551,7 @@ pub fn parse_direct_play_streams(
             filename,
             size_bytes,
             binge_group: Some(format!("{provider_id}-direct")),
-            headers: vec![],
+            headers: vec![auth_hdr.clone()],
             expires: false,
             subtitles,
         });

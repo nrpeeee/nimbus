@@ -61,15 +61,27 @@ pub fn normalize_server_url(raw: &str) -> Result<Url, ProviderError> {
     Ok(url)
 }
 
-fn auth_header(token: Option<&str>) -> Vec<(String, String)> {
+/// Sanitize a per-install UUID into a safe Jellyfin `DeviceId` token (prevents session collisions across installs).
+pub fn sanitize_device_id(raw: &str) -> String {
+    let cleaned: String = raw.trim().chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).take(64).collect();
+    if cleaned.is_empty() { "nimbus".to_owned() } else { cleaned }
+}
+
+/// Format the Jellyfin `Authorization: MediaBrowser ...` header value.
+pub fn media_browser_auth_value(device_id: &str, token: Option<&str>) -> String {
     let version = env!("CARGO_PKG_VERSION");
-    let value = match token.filter(|t| !t.trim().is_empty()) {
+    let dev = sanitize_device_id(device_id);
+    match token.map(str::trim).filter(|t| !t.is_empty()) {
         Some(t) => {
-            format!("MediaBrowser Client=\"Nimbus\", Device=\"Nimbus\", DeviceId=\"nimbus\", Version=\"{version}\", Token=\"{}\"", t.trim())
+            let safe_token: String = t.chars().filter(|c| !c.is_control() && *c != '"').collect();
+            format!("MediaBrowser Client=\"Nimbus\", Device=\"Nimbus\", DeviceId=\"{dev}\", Version=\"{version}\", Token=\"{safe_token}\"")
         }
-        None => format!("MediaBrowser Client=\"Nimbus\", Device=\"Nimbus\", DeviceId=\"nimbus\", Version=\"{version}\""),
-    };
-    vec![("Authorization".to_owned(), value)]
+        None => format!("MediaBrowser Client=\"Nimbus\", Device=\"Nimbus\", DeviceId=\"{dev}\", Version=\"{version}\""),
+    }
+}
+
+fn auth_header(device_id: &str, token: Option<&str>) -> Vec<(String, String)> {
+    vec![("Authorization".to_owned(), media_browser_auth_value(device_id, token))]
 }
 
 fn join_url(base: &Url, path: &str, query: &[(&str, String)]) -> Url {
@@ -96,6 +108,7 @@ pub async fn authenticate_by_name(
     raw_url: &str,
     username: &str,
     password: &str,
+    device_id: &str,
 ) -> Result<JellyfinAuth, ProviderError> {
     let base = normalize_server_url(raw_url)?;
     let _ = client.check_url(base.as_str())?;
@@ -105,12 +118,12 @@ pub async fn authenticate_by_name(
     }
     let url = join_url(&base, "/Users/AuthenticateByName", &[]);
     let (_, auth): (_, WireAuthResponse) =
-        client.post_json(url.as_str(), &auth_header(None), &AuthByNameBody { username: user, pw: password }, INFO_LIMIT).await?;
+        client.post_json(url.as_str(), &auth_header(device_id, None), &AuthByNameBody { username: user, pw: password }, INFO_LIMIT).await?;
     let token = auth.access_token.trim().to_owned();
     if token.is_empty() {
         return Err(ProviderError::malformed("Jellyfin did not return an access token"));
     }
-    let info = fetch_system_info(client, &base, &token).await?;
+    let info = fetch_system_info(client, &base, device_id, &token).await?;
     Ok(JellyfinAuth {
         base_url: base,
         user_id: auth.user.id,
@@ -122,15 +135,20 @@ pub async fn authenticate_by_name(
 }
 
 /// Verify an API key against a Jellyfin server and resolve the active user ID.
-pub async fn authenticate_with_api_key(client: &SafeHttpClient, raw_url: &str, api_key: &str) -> Result<JellyfinAuth, ProviderError> {
+pub async fn authenticate_with_api_key(
+    client: &SafeHttpClient,
+    raw_url: &str,
+    api_key: &str,
+    device_id: &str,
+) -> Result<JellyfinAuth, ProviderError> {
     let base = normalize_server_url(raw_url)?;
     let _ = client.check_url(base.as_str())?;
     let token = api_key.trim();
     if token.is_empty() {
         return Err(ProviderError::NotAManifest("Enter a Jellyfin API key".into()));
     }
-    let info = fetch_system_info(client, &base, token).await?;
-    let user_id = resolve_user_id(client, &base, token).await?;
+    let info = fetch_system_info(client, &base, device_id, token).await?;
+    let user_id = resolve_user_id(client, &base, device_id, token).await?;
     Ok(JellyfinAuth {
         base_url: base,
         user_id,
@@ -141,14 +159,15 @@ pub async fn authenticate_with_api_key(client: &SafeHttpClient, raw_url: &str, a
     })
 }
 
-async fn fetch_system_info(client: &SafeHttpClient, base: &Url, token: &str) -> Result<WireSystemInfo, ProviderError> {
+async fn fetch_system_info(client: &SafeHttpClient, base: &Url, device_id: &str, token: &str) -> Result<WireSystemInfo, ProviderError> {
     let url = join_url(base, "/System/Info", &[]);
-    let (_, info): (_, WireSystemInfo) = client.get_json_with_headers(url.as_str(), &auth_header(Some(token)), INFO_LIMIT).await?;
+    let (_, info): (_, WireSystemInfo) =
+        client.get_json_with_headers(url.as_str(), &auth_header(device_id, Some(token)), INFO_LIMIT).await?;
     Ok(info)
 }
 
-async fn resolve_user_id(client: &SafeHttpClient, base: &Url, token: &str) -> Result<String, ProviderError> {
-    let headers = auth_header(Some(token));
+async fn resolve_user_id(client: &SafeHttpClient, base: &Url, device_id: &str, token: &str) -> Result<String, ProviderError> {
+    let headers = auth_header(device_id, Some(token));
     let me_url = join_url(base, "/Users/Me", &[]);
     if let Ok((_, user)) = client.get_json_with_headers::<WireUser>(me_url.as_str(), &headers, INFO_LIMIT).await
         && !user.id.trim().is_empty()
@@ -169,17 +188,19 @@ pub struct JellyfinProvider {
     base: Url,
     user_id: String,
     api_key: String,
+    device_id: String,
     manifest: ProviderManifest,
 }
 
 impl JellyfinProvider {
     /// Connect to a Jellyfin server using an already-authenticated [`JellyfinAuth`] and fetch its libraries.
-    pub async fn connect(client: SafeHttpClient, auth: JellyfinAuth) -> Result<Self, ProviderError> {
+    pub async fn connect(client: SafeHttpClient, auth: JellyfinAuth, device_id: &str) -> Result<Self, ProviderError> {
+        let device_id = sanitize_device_id(device_id);
         let views_url = join_url(&auth.base_url, &format!("/Users/{}/Views", encode_component(&auth.user_id)), &[]);
         let (_, views): (_, WireItemsResponse) =
-            client.get_json_with_headers(views_url.as_str(), &auth_header(Some(&auth.access_token)), LIST_LIMIT).await?;
+            client.get_json_with_headers(views_url.as_str(), &auth_header(&device_id, Some(&auth.access_token)), LIST_LIMIT).await?;
         let manifest = build_manifest(&auth.server_id, &auth.server_name, &auth.version, &views.items);
-        Ok(Self { client, base: auth.base_url, user_id: auth.user_id, api_key: auth.access_token, manifest })
+        Ok(Self { client, base: auth.base_url, user_id: auth.user_id, api_key: auth.access_token, device_id, manifest })
     }
 
     /// Rebuild a provider from a cached manifest and secret token retrieved from `SecretStore`.
@@ -188,11 +209,12 @@ impl JellyfinProvider {
         base_url: &str,
         api_key: String,
         user_id: String,
+        device_id: &str,
         manifest: ProviderManifest,
     ) -> Result<Self, ProviderError> {
         let base = normalize_server_url(base_url)?;
         let _ = client.check_url(base.as_str())?;
-        Ok(Self { client, base, user_id, api_key, manifest })
+        Ok(Self { client, base, user_id, api_key, device_id: sanitize_device_id(device_id), manifest })
     }
 
     pub fn base_url(&self) -> &Url {
@@ -210,7 +232,7 @@ impl JellyfinProvider {
         limit: usize,
     ) -> Result<T, ProviderError> {
         let url = join_url(&self.base, path, query);
-        Ok(self.client.get_json_with_headers(url.as_str(), &auth_header(Some(&self.api_key)), limit).await?.1)
+        Ok(self.client.get_json_with_headers(url.as_str(), &auth_header(&self.device_id, Some(&self.api_key)), limit).await?.1)
     }
 
     async fn fetch_item_by_id(&self, item_id: &str) -> Result<Option<WireBaseItem>, ProviderError> {
@@ -364,7 +386,7 @@ impl MediaProvider for JellyfinProvider {
         let Some(item) = self.resolve_playable_item(target, alternate_ids).await? else {
             return Ok(vec![]);
         };
-        Ok(parse_direct_play_streams(&self.base, &self.api_key, &self.manifest.id, &self.manifest.name, &item))
+        Ok(parse_direct_play_streams(&self.base, &self.api_key, &self.device_id, &self.manifest.id, &self.manifest.name, &item))
     }
 
     async fn get_subtitles(&self, target: &PlayableRef) -> Result<Vec<SubtitleDescriptor>, ProviderError> {
@@ -374,7 +396,15 @@ impl MediaProvider for JellyfinProvider {
         let mut out = Vec::new();
         for ms in &item.media_sources {
             let ms_id = ms.id.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(item.id.trim());
-            out.extend(parse_subtitles(&self.base, &self.api_key, &self.manifest.id, item.id.trim(), ms_id, &ms.media_streams));
+            out.extend(parse_subtitles(
+                &self.base,
+                &self.api_key,
+                &self.device_id,
+                &self.manifest.id,
+                item.id.trim(),
+                ms_id,
+                &ms.media_streams,
+            ));
         }
         Ok(out)
     }
@@ -474,7 +504,9 @@ mod tests {
                                         {"Index":0,"Type":"Video","Codec":"hevc","Width":3840,"Height":2160,"VideoRange":"HDR","VideoRangeType":"DOVIWithHDR10"},
                                         {"Index":1,"Type":"Audio","Codec":"truehd","Channels":8,"Language":"eng","DisplayTitle":"TrueHD 7.1 Atmos"},
                                         {"Index":2,"Type":"Subtitle","Codec":"subrip","Language":"eng","DisplayTitle":"English (SRT)","IsExternal":true,"IsTextSubtitleStream":true},
-                                        {"Index":3,"Type":"Subtitle","Codec":"ass","Language":"jpn","DisplayTitle":"Japanese (ASS)","IsExternal":false,"IsTextSubtitleStream":true,"DeliveryUrl":"/Videos/mov-matrix/ms-matrix-4k/Subtitles/3/0/Stream.ass"}
+                                        {"Index":3,"Type":"Subtitle","Codec":"ass","Language":"jpn","DisplayTitle":"Japanese (ASS)","IsExternal":false,"IsTextSubtitleStream":true,"DeliveryUrl":"/Videos/mov-matrix/ms-matrix-4k/Subtitles/3/0/Stream.ass"},
+                                        {"Index":4,"Type":"Subtitle","Codec":"srt","Language":"fra","DisplayTitle":"Third-Party Sub","IsExternal":true,"IsTextSubtitleStream":true,"DeliveryUrl":"https://thirdparty.example/subs/matrix.srt"},
+                                        {"Index":5,"Type":"Subtitle","Codec":"srt","Language":"deu","DisplayTitle":"Proto-Rel Sub","IsExternal":true,"IsTextSubtitleStream":true,"DeliveryUrl":"//evil.example/subs/matrix.srt"}
                                     ]
                                 }]
                             }],
@@ -529,7 +561,7 @@ mod tests {
     async fn unapproved_lan_server_is_blocked_by_safe_http_client() {
         let (base, _) = spawn_mock_jellyfin().await;
         let blocked = SafeHttpClient::new(NetworkPolicy::default().shared());
-        let err = authenticate_with_api_key(&blocked, &base, "secret-key").await.unwrap_err();
+        let err = authenticate_with_api_key(&blocked, &base, "secret-key", "install-uuid-1").await.unwrap_err();
         assert!(matches!(err, ProviderError::Network(SecurityError::DestinationBlocked { .. })), "{err:?}");
     }
 
@@ -537,13 +569,14 @@ mod tests {
     async fn authenticates_by_name_and_maps_libraries_items_and_direct_play_streams() {
         let (base, requests) = spawn_mock_jellyfin().await;
         let client = client_for(&base);
+        let dev_id = "550e8400-e29b-41d4-a716-446655440000";
 
-        let auth = authenticate_by_name(&client, &base, "Alice", "s3cr3t-pw").await.unwrap();
+        let auth = authenticate_by_name(&client, &base, "Alice", "s3cr3t-pw", dev_id).await.unwrap();
         assert_eq!(auth.user_id, "u1");
         assert_eq!(auth.access_token, "tok-from-signin");
         assert_eq!(auth.server_name, "HomeNAS");
 
-        let provider = JellyfinProvider::connect(client, auth).await.unwrap();
+        let provider = JellyfinProvider::connect(client, auth, dev_id).await.unwrap();
         let m = provider.manifest();
         assert_eq!(m.protocol, ProviderProtocol::Jellyfin);
         assert_eq!(m.id, "jellyfin.srv42");
@@ -585,16 +618,30 @@ mod tests {
         assert_eq!(s.filename.as_deref(), Some("The.Matrix.1999.2160p.Remux.mkv"));
         match &s.source {
             StreamSource::Url { url } => {
-                assert!(url.contains("/Videos/mov-matrix/stream?static=true&MediaSourceId=ms-matrix-4k&api_key=tok-from-signin"), "{url}");
+                assert!(url.contains("/Videos/mov-matrix/stream?static=true&MediaSourceId=ms-matrix-4k"), "{url}");
+                assert!(!url.contains("api_key=") && !url.contains("tok-from-signin"), "stream URL must not carry api_key: {url}");
             }
             other => panic!("expected Url stream, got {other:?}"),
         }
+        assert_eq!(s.headers.len(), 1);
+        assert_eq!(s.headers[0].name, "Authorization");
+        assert!(s.headers[0].value.contains("Token=\"tok-from-signin\"") && s.headers[0].value.contains(&format!("DeviceId=\"{dev_id}\"")));
+
         let desc = s.description.as_deref().unwrap();
         assert!(desc.contains("MKV") && desc.contains("2160p") && desc.contains("HEVC") && desc.contains("DV") && desc.contains("HDR10"));
         assert!(desc.contains("TrueHD 7.1 Atmos"), "{desc}");
-        assert_eq!(s.subtitles.len(), 2);
-        assert!(s.subtitles[0].url.contains("Stream.srt?api_key=tok-from-signin"));
-        assert!(s.subtitles[1].url.contains("Stream.ass?api_key=tok-from-signin"));
+        assert_eq!(s.subtitles.len(), 4);
+        // Same-origin subtitles carry auth in headers and never in URL query string.
+        assert!(s.subtitles[0].url.ends_with("/Stream.srt") && !s.subtitles[0].url.contains("api_key="));
+        assert_eq!(s.subtitles[0].headers.len(), 1);
+        assert!(s.subtitles[0].headers[0].value.contains("Token=\"tok-from-signin\""));
+        assert!(s.subtitles[1].url.ends_with("/Stream.ass") && !s.subtitles[1].url.contains("api_key="));
+        assert_eq!(s.subtitles[1].headers.len(), 1);
+        // Third-party absolute and protocol-relative subtitle URLs NEVER get api_key or auth headers.
+        assert_eq!(s.subtitles[2].url, "https://thirdparty.example/subs/matrix.srt");
+        assert!(s.subtitles[2].headers.is_empty(), "third-party subtitle must not receive Jellyfin auth headers");
+        assert_eq!(s.subtitles[3].url, "http://evil.example/subs/matrix.srt");
+        assert!(s.subtitles[3].headers.is_empty(), "protocol-relative third-party subtitle must not receive Jellyfin auth headers");
 
         // Series episode resolution from Stremio-style video_id
         let ep_streams = provider
@@ -607,21 +654,28 @@ mod tests {
             .unwrap();
         assert_eq!(ep_streams.len(), 1);
         match &ep_streams[0].source {
-            StreamSource::Url { url } => assert!(url.contains("/Videos/ep-102/stream?static=true&MediaSourceId=ms-ep-102")),
+            StreamSource::Url { url } => {
+                assert!(url.contains("/Videos/ep-102/stream?static=true&MediaSourceId=ms-ep-102"));
+                assert!(!url.contains("api_key="));
+            }
             other => panic!("expected Url stream, got {other:?}"),
         }
 
-        // Verify Authorization: MediaBrowser Token=... header was sent on authenticated calls.
+        // Verify Authorization: MediaBrowser DeviceId=<uuid>, Token=... header was sent on authenticated calls.
         let seen = requests.lock().unwrap();
-        assert!(seen.iter().any(|r| r.contains("Authorization: MediaBrowser") && r.contains("Token=\"tok-from-signin\"")
-            || r.contains("authorization: MediaBrowser") && r.contains("Token=\"tok-from-signin\"")));
+        assert!(seen.iter().any(|r| {
+            let l = r.to_ascii_lowercase();
+            l.contains("authorization: mediabrowser")
+                && r.contains(&format!("DeviceId=\"{dev_id}\""))
+                && r.contains("Token=\"tok-from-signin\"")
+        }));
     }
 
     #[tokio::test]
     async fn authenticates_with_api_key() {
         let (base, _) = spawn_mock_jellyfin().await;
         let client = client_for(&base);
-        let auth = authenticate_with_api_key(&client, &base, "api-key-123").await.unwrap();
+        let auth = authenticate_with_api_key(&client, &base, "api-key-123", "install-uuid-2").await.unwrap();
         assert_eq!(auth.user_id, "u1");
         assert_eq!(auth.access_token, "api-key-123");
         assert_eq!(auth.server_id, "srv-42");

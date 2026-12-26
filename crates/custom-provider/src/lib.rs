@@ -358,6 +358,7 @@ fn subtitle(w: WireSubtitle, idx: usize, provider_id: &str) -> Option<SubtitleDe
         lang: opt_text(w.lang, 16).map(|l| l.to_ascii_lowercase()).unwrap_or_else(|| "und".into()),
         label: opt_text(w.label, 80),
         provider_id: provider_id.to_owned(),
+        headers: Vec::new(),
     })
 }
 

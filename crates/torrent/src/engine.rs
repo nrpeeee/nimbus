@@ -131,26 +131,92 @@ struct Active {
     route: Arc<RouteInner>,
 }
 
+/// Peer IP blocklist (P2P plaintext format) blocking non-public IPv4 and IPv6 ranges
+/// (unspecified, RFC1918, CGNAT, loopback, link-local / cloud metadata, ULA, IPv4-mapped private,
+/// multicast, and reserved). Loaded by `librqbit` v9 via `SessionOptions::blocklist_url` (`file://`),
+/// which blocks both incoming and outgoing BitTorrent peer connections.
+///
+/// Note on trackers: `AppCore` pre-filters tracker URLs through `SafeHttpClient::allowed_trackers()`
+/// before `TorrentEngine::open`, but upstream `librqbit` v9's internal HTTP/UDP tracker client does
+/// not expose a custom DNS resolver or HTTP redirect hook.
+const PEER_BLOCKLIST_IPV4: &str = "\
+unspecified:0.0.0.0-0.255.255.255\n\
+rfc1918_10:10.0.0.0-10.255.255.255\n\
+cgnat:100.64.0.0-100.127.255.255\n\
+loopback:127.0.0.0-127.255.255.255\n\
+link_local_metadata:169.254.0.0-169.254.255.255\n\
+rfc1918_172:172.16.0.0-172.31.255.255\n\
+rfc1918_192:192.168.0.0-192.168.255.255\n\
+multicast_reserved:224.0.0.0-255.255.255.254\n";
+
+const PEER_BLOCKLIST_IPV6: &str = "\
+v6_loopback:::-::1\n\
+v6_v4mapped_unspec:::ffff:0.0.0.0-::ffff:0.255.255.255\n\
+v6_v4mapped_10:::ffff:10.0.0.0-::ffff:10.255.255.255\n\
+v6_v4mapped_cgnat:::ffff:100.64.0.0-::ffff:100.127.255.255\n\
+v6_v4mapped_loopback:::ffff:127.0.0.0-::ffff:127.255.255.255\n\
+v6_v4mapped_meta:::ffff:169.254.0.0-::ffff:169.254.255.255\n\
+v6_v4mapped_172:::ffff:172.16.0.0-::ffff:172.31.255.255\n\
+v6_v4mapped_192:::ffff:192.168.0.0-::ffff:192.168.255.255\n\
+v6_ula:fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff\n\
+v6_link_local:fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff\n\
+v6_multicast:ff00::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffe\n";
+
+fn write_peer_blocklist(cache_dir: &std::path::Path, include_ipv6: bool) -> Result<String, String> {
+    let path = cache_dir.join("p2p-blocklist.txt");
+    let mut content = String::from(PEER_BLOCKLIST_IPV4);
+    if include_ipv6 {
+        content.push_str(PEER_BLOCKLIST_IPV6);
+    }
+    std::fs::write(&path, content).map_err(|e| format!("can't write torrent peer blocklist: {e}"))?;
+    let abs = std::fs::canonicalize(&path).unwrap_or(path);
+    // On Windows, `std::fs::canonicalize` returns a `\\?\C:\...` verbatim path which `Url::from_file_path`
+    // rejects; strip the verbatim prefix cleanly so `file:///C:/...` is always valid.
+    #[cfg(windows)]
+    let abs = {
+        let s = abs.to_string_lossy();
+        s.strip_prefix(r"\\?\").map(PathBuf::from).unwrap_or(abs)
+    };
+    url::Url::from_file_path(&abs).map(|u| u.to_string()).map_err(|()| format!("can't form file:// URL for blocklist {}", abs.display()))
+}
+
 impl TorrentEngine {
     pub async fn start(cfg: TorrentConfig) -> Result<Arc<Self>, String> {
         // Nothing is kept between runs: start from an empty cache.
         let _ = std::fs::remove_dir_all(&cfg.cache_dir);
         std::fs::create_dir_all(&cfg.cache_dir).map_err(|e| format!("can't create the torrent cache: {e}"))?;
 
-        let mut opts = SessionOptions {
-            bind_device_name: cfg.bind_device.clone(),
-            ratelimits: LimitsConfig { upload_bps: cfg.upload_bytes_per_sec.and_then(NonZeroU32::new), download_bps: None },
-            // How many disk jobs may run at once (it starts no threads). Every open stream holds one of these for as long
-            // as it lives, so the default of 8 would leave none for writing downloaded pieces, and playback would hang.
-            runtime_worker_threads: Some(MAX_CONNECTIONS + 8),
-            ..Default::default()
+        let build_opts = |blocklist_url: String| {
+            let mut opts = SessionOptions {
+                bind_device_name: cfg.bind_device.clone(),
+                ratelimits: LimitsConfig { upload_bps: cfg.upload_bytes_per_sec.and_then(NonZeroU32::new), download_bps: None },
+                // How many disk jobs may run at once (it starts no threads). Every open stream holds one of these for as long
+                // as it lives, so the default of 8 would leave none for writing downloaded pieces, and playback would hang.
+                runtime_worker_threads: Some(MAX_CONNECTIONS + 8),
+                blocklist_url: Some(blocklist_url),
+                // Disable LAN peer discovery multicast so private-network hosts are not probed.
+                disable_local_service_discovery: true,
+                ..Default::default()
+            };
+            if cfg.enable_dht {
+                opts.dht =
+                    Some(librqbit::DhtSessionConfig { persistence: cfg.dht_persistence.then(Default::default), ..Default::default() });
+            } else {
+                opts.dht = None;
+            }
+            opts
         };
-        if cfg.enable_dht {
-            opts.dht = Some(librqbit::DhtSessionConfig { persistence: cfg.dht_persistence.then(Default::default), ..Default::default() });
-        } else {
-            opts.dht = None;
-        }
-        let session = Session::new_with_opts(cfg.cache_dir.clone(), opts).await.map_err(|e| format!("torrent engine: {e}"))?;
+
+        let blocklist_url = write_peer_blocklist(&cfg.cache_dir, true)?;
+        let session = match Session::new_with_opts(cfg.cache_dir.clone(), build_opts(blocklist_url)).await {
+            Ok(s) => s,
+            Err(e) => {
+                // Fall back to IPv4-only blocklist if upstream parser ever rejects an IPv6 range line.
+                tracing::warn!(error = %e, "torrent session init with IPv4+IPv6 blocklist failed; retrying with IPv4-only blocklist");
+                let v4_url = write_peer_blocklist(&cfg.cache_dir, false)?;
+                Session::new_with_opts(cfg.cache_dir.clone(), build_opts(v4_url)).await.map_err(|e| format!("torrent engine: {e}"))?
+            }
+        };
 
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|e| format!("torrent server: {e}"))?;
         let port = listener.local_addr().map_err(|e| format!("torrent server: {e}"))?.port();
@@ -214,7 +280,12 @@ impl TorrentEngine {
             self.teardown_active(a).await;
         }
         let deadline = tokio::time::Instant::now() + req.open_timeout.unwrap_or(OPEN_TIMEOUT);
-        let magnet = format!("magnet:?xt=urn:btih:{norm_hash}");
+        // `librqbit` v9 reads magnet trackers from `&tr=` query pairs (not `AddTorrentOptions::trackers`).
+        let mut magnet_url = url::Url::parse(&format!("magnet:?xt=urn:btih:{norm_hash}")).expect("valid magnet URI");
+        for tr in &req.trackers {
+            magnet_url.query_pairs_mut().append_pair("tr", tr);
+        }
+        let magnet: String = magnet_url.into();
         let effective_budget = req.cache_budget_bytes.or(self.default_cache_budget_bytes);
         let storage_factory =
             AdaptiveStorageFactory::new(self.cache_dir.clone(), norm_hash.clone(), req.file_idx.map(|i| i as usize), effective_budget);
@@ -956,5 +1027,33 @@ mod tests {
         assert!(engine.swarm_stats().is_none());
         let remaining = engine.session.with_torrents(|torrents| torrents.count());
         assert_eq!(remaining, 0, "close_inner must leave zero orphan torrents in session");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn peer_blocklist_blocks_private_loopback_link_local_and_metadata_ips() {
+        let engine = engine("blocklist").await;
+        for blocked in [
+            "0.0.0.0",
+            "127.0.0.1",
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "224.0.0.1",
+            "::1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "::ffff:192.168.1.1",
+            "fc00::1",
+            "fe80::1",
+        ] {
+            let ip: std::net::IpAddr = blocked.parse().unwrap();
+            assert!(engine.session.blocklist.has(ip), "expected {blocked} to be blocked in librqbit blocklist");
+        }
+        for allowed in ["93.184.216.34", "1.1.1.1", "2606:2800:220:1:248:1893:25c8:1946"] {
+            let ip: std::net::IpAddr = allowed.parse().unwrap();
+            assert!(!engine.session.blocklist.has(ip), "expected public IP {allowed} to remain allowed");
+        }
     }
 }

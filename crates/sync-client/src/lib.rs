@@ -297,12 +297,21 @@ impl SyncClient {
         if endpoints.authorization_endpoint.is_none() && endpoints.device_authorization_endpoint.is_none() {
             return Err(SyncError::Config("the identity provider supports neither browser nor device sign-in".into()));
         }
-        for u in
-            [Some(&endpoints.token_endpoint), endpoints.authorization_endpoint.as_ref(), endpoints.device_authorization_endpoint.as_ref()]
-                .into_iter()
-                .flatten()
+        for u in [
+            Some(&endpoints.token_endpoint),
+            endpoints.authorization_endpoint.as_ref(),
+            endpoints.device_authorization_endpoint.as_ref(),
+            endpoints.revocation_endpoint.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
         {
-            check_url(u)?;
+            let parsed = check_url(u)?;
+            if !matches_idp_origin(&parsed, &[&issuer]) {
+                return Err(SyncError::Config(
+                    "an identity provider endpoint does not match the issuer's origin or downgrades HTTPS".into(),
+                ));
+            }
         }
         Ok(ServerInfo { base: base.as_str().trim_end_matches('/').to_owned(), config, endpoints })
     }
@@ -1087,5 +1096,77 @@ mod tests {
         let app = axum_like_server(cfg).await;
         let info = SyncClient::new().discover(&format!("{app}/?ref=share#top")).await.unwrap();
         assert_eq!(info.base, app);
+    }
+
+    #[tokio::test]
+    async fn discover_blocks_cross_origin_endpoints_and_https_downgrades() {
+        async fn serve_oidc_doc(doc: serde_json::Value) -> String {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = l.local_addr().unwrap();
+            let issuer = format!("http://{addr}");
+            let mut doc = doc;
+            if doc["issuer"].is_null() {
+                doc["issuer"] = serde_json::Value::String(issuer.clone());
+            }
+            let body = doc.to_string();
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut s, _)) = l.accept().await else { break };
+                    let body = body.clone();
+                    tokio::spawn(async move {
+                        let mut b = [0u8; 2048];
+                        let _ = s.read(&mut b).await;
+                        let r = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = s.write_all(r.as_bytes()).await;
+                    });
+                }
+            });
+            issuer
+        }
+
+        let cases = [
+            // Cross-origin token_endpoint
+            serde_json::json!({
+                "token_endpoint": "https://attacker.example/oauth/token",
+                "authorization_endpoint": "http://127.0.0.1:1/authorize"
+            }),
+            // Cross-origin authorization_endpoint
+            serde_json::json!({
+                "token_endpoint": "http://127.0.0.1:1/token",
+                "authorization_endpoint": "https://attacker.example/oauth/authorize"
+            }),
+            // Cross-origin revocation_endpoint
+            serde_json::json!({
+                "token_endpoint": "http://127.0.0.1:1/token",
+                "authorization_endpoint": "http://127.0.0.1:1/authorize",
+                "revocation_endpoint": "https://attacker.example/oauth/revoke"
+            }),
+        ];
+
+        let client = SyncClient::new();
+        for doc in cases {
+            let issuer = serve_oidc_doc(doc).await;
+            let cfg = ClientConfig {
+                protocol: PROTOCOL.into(),
+                issuer,
+                client_id: "test-client".into(),
+                scopes: vec!["openid".into()],
+                audience: None,
+                features: vec![],
+            };
+            let app = axum_like_server(cfg).await;
+            let err = client.discover(&app).await.unwrap_err();
+            assert!(matches!(err, SyncError::Config(ref m) if m.contains("origin") || m.contains("HTTPS")), "unexpected error: {err:?}");
+        }
+
+        // Verify HTTPS -> HTTP downgrade is blocked by matches_idp_origin for discovery endpoints.
+        let https_issuer = Url::parse("https://auth.example.com").unwrap();
+        assert!(!matches_idp_origin(&Url::parse("http://auth.example.com/token").unwrap(), &[&https_issuer]));
+        assert!(!matches_idp_origin(&Url::parse("http://127.0.0.1:8080/token").unwrap(), &[&https_issuer]));
+        assert!(matches_idp_origin(&Url::parse("https://auth.example.com/token").unwrap(), &[&https_issuer]));
+        assert!(matches_idp_origin(&Url::parse("https://login.example.com/revoke").unwrap(), &[&https_issuer]));
     }
 }

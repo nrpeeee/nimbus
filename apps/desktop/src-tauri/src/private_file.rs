@@ -40,6 +40,10 @@ fn rename_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Replace `path` with `bytes` in one step, readable only by this user.
 pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+        tighten_dir(dir);
+    }
     let tmp = temp_path(path);
     // Left over from a crash between creating it and the rename.
     let _ = std::fs::remove_file(&tmp);
@@ -72,9 +76,31 @@ pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Restrict a directory to owner-only (`0700`) on Unix. Does nothing on Windows or when missing.
+pub fn tighten_dir(dir: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(dir)
+            && meta.is_dir()
+            && meta.permissions().mode() & 0o077 != 0
+        {
+            match std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)) {
+                Ok(()) => tracing::info!("restricted {} to owner-only (0700)", dir.display()),
+                Err(e) => tracing::warn!("couldn't restrict {}: {e}", dir.display()),
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
 /// A copy written by an older version may be readable by other users: make it this user's only. Does nothing on
 /// Windows (see the module notes) or when there's no file.
 pub fn tighten(path: &Path) {
+    if let Some(dir) = path.parent() {
+        tighten_dir(dir);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -144,15 +170,19 @@ mod tests {
     fn only_this_user_can_read_it() {
         use std::os::unix::fs::PermissionsExt;
         let dir = folder("mode");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         let p = dir.join("sync-secrets.json");
         // An older version left it readable by everyone.
         std::fs::write(&p, b"old").unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
         write(&p, b"new").unwrap();
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700, "parent dir tightened to 0700");
         assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600, "rewriting tightens it");
 
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
         tighten(&p);
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700, "tighten secures parent dir");
         assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600, "so does starting the app");
         tighten(&dir.join("missing.json")); // no file: nothing to do, no panic
         std::fs::remove_dir_all(dir).unwrap();

@@ -3,11 +3,11 @@
 
 use super::*;
 
-const NETWORK_PROTOCOLS: &str = "protocol_whitelist=[http,https,tcp,tls,crypto,hls,data,httpproxy]";
+const NETWORK_PROTOCOLS: &str = "protocol_whitelist=[http,https,tcp,tls,crypto,hls,data]";
 
 /// What every mpv instance Nimbus creates starts with, the playing one and the throwaway one that lists audio devices:
-/// no user config or scripts, no youtube-dl hook, no terminal, no IPC socket, nothing found next to the media, and
-/// only network protocols. One list, so a new instance can't be made without it.
+/// no user config or scripts, no youtube-dl hook, no terminal, no IPC socket, nothing found next to the media, TLS
+/// verification enabled, and only network protocols. One list, so a new instance can't be made without it.
 pub const HARDENED: &[(&str, &str)] = &[
     ("config", "no"),
     ("load-scripts", "no"),
@@ -18,6 +18,7 @@ pub const HARDENED: &[(&str, &str)] = &[
     ("audio-file-auto", "no"),
     ("cover-art-auto", "no"),
     ("load-unsafe-playlists", "no"),
+    ("tls-verify", "yes"),
     ("stream-lavf-o", NETWORK_PROTOCOLS),
     ("demuxer-lavf-o", NETWORK_PROTOCOLS),
 ];
@@ -179,7 +180,6 @@ fn android_options(set: &mut impl FnMut(&str, &str), source: &MediaSource) {
         // Subtitle fonts come from the system.
         ("sub-fonts-dir", "/system/fonts"),
         ("sub-font", "Roboto"),
-        ("tls-verify", "yes"),
     ] {
         set(k, v);
     }

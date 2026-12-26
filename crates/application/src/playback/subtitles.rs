@@ -53,7 +53,11 @@ impl AppCore {
             let http = &http;
             let mut files = futures::stream::iter(list)
                 .map(|(i, wanted, s)| async move {
-                    let fetched = tokio::time::timeout(FETCH_TIMEOUT, http.fetch(&s.url, MAX_SUBTITLE_BYTES)).await.ok()?.ok()?;
+                    let headers: Vec<(String, String)> = s.headers.iter().map(|h| (h.name.clone(), h.value.clone())).collect();
+                    let fetched = tokio::time::timeout(FETCH_TIMEOUT, http.fetch_with_headers(&s.url, &headers, MAX_SUBTITLE_BYTES))
+                        .await
+                        .ok()?
+                        .ok()?;
                     Some((format!("{i}.{}", extension(fetched.final_url.path())), fetched.bytes, wanted, s))
                 })
                 .buffered(FETCHES_AT_ONCE);

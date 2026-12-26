@@ -55,6 +55,9 @@ pub struct ExternalSubtitle {
     pub url: String,
     pub lang: String,
     pub title: Option<String>,
+    /// Internal request headers for fetching this subtitle via `SafeHttpClient` / `StreamProxy`. Never serialized to players.
+    #[serde(default, skip_serializing)]
+    pub headers: Vec<HttpHeader>,
 }
 
 /// A subtitle for what is already playing, saved to disk.
@@ -975,5 +978,29 @@ mod tests {
         let ev = PlayerEvent::ChaptersChanged { chapters: vec![out[1].clone()] };
         let j = serde_json::to_string(&ev).unwrap();
         assert!(j.contains(r#""type":"chaptersChanged""#) && j.contains(r#""kind":"intro""#));
+    }
+
+    #[test]
+    fn desktop_mpv_options_enforce_tls_verify_and_exclude_httpproxy() {
+        let src = MediaSource {
+            url: "https://cdn.example/video.mp4".into(),
+            headers: vec![],
+            title: "Test".into(),
+            start_ms: None,
+            subtitles: vec![],
+            audio_languages: vec![],
+            subtitle_languages: vec![],
+            tuning: PlayerTuning::default(),
+            dolby_vision: false,
+            session: 1,
+        };
+        let opts =
+            mpv_options(&MpvTarget::Desktop { headless: true, embed_window: None, own_surface: false, hardware_decoding: false }, &src);
+        assert!(opts.iter().any(|(k, v)| k == "tls-verify" && v == "yes"), "desktop mpv must set tls-verify=yes");
+        for (k, v) in &opts {
+            if k == "stream-lavf-o" || k == "demuxer-lavf-o" {
+                assert!(!v.contains("httpproxy"), "{k} must not allow httpproxy: {v}");
+            }
+        }
     }
 }

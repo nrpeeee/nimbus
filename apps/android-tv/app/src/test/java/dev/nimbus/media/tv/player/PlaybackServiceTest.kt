@@ -1,10 +1,12 @@
 package dev.nimbus.media.tv.player
 
+import android.app.NotificationManager
 import android.content.Intent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -21,12 +23,21 @@ class PlaybackServiceTest {
         AppVisibility.listening = false
     }
 
-    /** A leftover notification button must not leave a service (and its notification) behind. */
+    /**
+     * When started before async MediaControls init completes (or from a leftover notification button),
+     * PlaybackService must call startForeground(...) before stopSelf() so Android 12+ never throws
+     * ForegroundServiceDidNotStartInTimeException.
+     */
     @Test
     fun does_not_stay_when_nothing_is_open() {
-        val service = Robolectric.buildService(PlaybackService::class.java, Intent().setAction(MediaControls.PLAY)).create().startCommand(0, 1)
-        assertTrue(shadowOf(service.get()).isStoppedBySelf)
-        service.destroy()
+        val controller = Robolectric.buildService(PlaybackService::class.java, Intent().setAction(MediaControls.PLAY)).create().startCommand(0, 1)
+        val service = controller.get()
+        val shadow = shadowOf(service)
+        // minimalNotification() created the playback channel and startForeground/stopForeground ran before stopSelf().
+        assertNotNull(service.getSystemService(NotificationManager::class.java).getNotificationChannel(MediaControls.CHANNEL))
+        assertTrue(shadow.isForegroundStopped)
+        assertTrue(shadow.isStoppedBySelf)
+        controller.destroy()
     }
 
     @Test

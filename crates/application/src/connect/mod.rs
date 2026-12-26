@@ -157,11 +157,17 @@ impl ConnectRuntime {
     }
 }
 
-fn generate_six_digit_code() -> String {
-    let mut b = [0u8; 4];
-    let _ = getrandom::getrandom(&mut b);
-    let n = u32::from_be_bytes(b) % 1_000_000;
-    format!("{n:06}")
+fn generate_six_digit_code() -> AppResult<String> {
+    // Rejection sampling avoids modulo bias while propagating OS RNG errors (never falling back to "000000").
+    const LIMIT: u32 = (u32::MAX / 1_000_000) * 1_000_000;
+    loop {
+        let mut b = [0u8; 4];
+        getrandom::getrandom(&mut b).map_err(|e| AppError::new(ErrorCode::Storage, format!("couldn't generate pairing code: {e}")))?;
+        let n = u32::from_be_bytes(b);
+        if n < LIMIT {
+            return Ok(format!("{:06}", n % 1_000_000));
+        }
+    }
 }
 
 fn local_lan_ipv4() -> Option<std::net::Ipv4Addr> {
@@ -363,7 +369,7 @@ impl AppCore {
     pub async fn connect_pair_start(&self) -> AppResult<PairingSessionView> {
         let device_id = self.connect_device_uuid().await?;
         let identity = self.ensure_connect_identity()?;
-        let code = generate_six_digit_code();
+        let code = generate_six_digit_code()?;
         let expires_at = Utc::now() + chrono::Duration::from_std(PAIRING_TTL).unwrap_or_else(|_| chrono::Duration::minutes(5));
         let lan_port = {
             let mut rt = self.connect.lock();

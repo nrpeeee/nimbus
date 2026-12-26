@@ -57,4 +57,6 @@ pub enum SecurityError {
     InvalidHeader(String),
     #[error("could not decode response: {0}")]
     Decode(String),
+    #[error("could not generate cryptographic randomness: {0}")]
+    Random(String),
 }

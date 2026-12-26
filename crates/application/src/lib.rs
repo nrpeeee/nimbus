@@ -172,6 +172,8 @@ pub struct AppCore {
     pub(crate) stream_proxy_ref: RwLock<Option<Arc<nimbus_security::StreamProxy>>>,
     /// Active stream proxy session id belonging to the currently playing HTTP stream.
     pub(crate) active_proxy_session: Mutex<Option<u64>>,
+    /// Active stream proxy session ids belonging to proxied external subtitles (for players like Media3).
+    pub(crate) active_subtitle_proxy_sessions: Mutex<Vec<u64>>,
     /// Held while a source starts (see `play_inner`), so two start-ups never overlap.
     pub(crate) play_lock: tokio::sync::Mutex<()>,
     /// Moved on by every `play` and `stop`; a start-up that sees it change gives way to the newer request.
@@ -268,6 +270,7 @@ impl AppCore {
             stream_proxy: tokio::sync::Mutex::new(None),
             stream_proxy_ref: RwLock::new(None),
             active_proxy_session: Mutex::new(None),
+            active_subtitle_proxy_sessions: Mutex::new(Vec::new()),
             play_lock: tokio::sync::Mutex::new(()),
             play_generation: tokio::sync::watch::Sender::new(0),
             player_session: std::sync::atomic::AtomicU64::new(0),
@@ -421,20 +424,27 @@ impl AppCore {
         }
     }
 
-    pub(crate) fn replace_active_proxy_session(&self, next: Option<u64>) {
+    pub(crate) fn replace_active_proxy_sessions(&self, next: Option<u64>, next_subtitles: Vec<u64>) {
         let prev = {
             let mut slot = self.active_proxy_session.lock();
             std::mem::replace(&mut *slot, next)
+        };
+        let prev_subs = {
+            let mut slot = self.active_subtitle_proxy_sessions.lock();
+            std::mem::replace(&mut *slot, next_subtitles)
         };
         if let Some(id) = prev
             && Some(id) != next
         {
             self.revoke_proxy_session(id);
         }
+        for id in prev_subs {
+            self.revoke_proxy_session(id);
+        }
     }
 
     pub(crate) fn revoke_active_proxy(&self) {
-        self.replace_active_proxy_session(None);
+        self.replace_active_proxy_sessions(None, Vec::new());
     }
 
     pub(crate) fn clear_streams_view(&self) {

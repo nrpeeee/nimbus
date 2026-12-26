@@ -31,8 +31,6 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -50,6 +48,10 @@ class MpvNativePlayer(context: Context) : TvPlayer {
     private val app = context.applicationContext
     /** Every call into mpv happens here: some wait for the network or the decoder, which would freeze the app's screen. */
     private val worker = Handler(HandlerThread("nimbus-mpv").apply { start() }.looper)
+    /** Dedicated thread for blocking native `MPVLib.destroy()` so it never blocks `detachSurface()` or `worker`. */
+    private val destroyer = Handler(HandlerThread("nimbus-mpv-destroy").apply { start() }.looper)
+    /** Guards `mpv` handle publication, `surface`, and surface attach/detach (never held across `m.destroy()`). */
+    private val surfaceLock = Any()
     private val emitLock = Any()
 
     @Volatile override var eventSink: ((String) -> Unit)? = null
@@ -236,30 +238,47 @@ class MpvNativePlayer(context: Context) : TvPlayer {
     // ── surface (called by the UI's SurfaceView, on the main thread) ──
 
     fun attachSurface(s: Surface) {
-        surface = s
+        synchronized(surfaceLock) { surface = s }
         worker.post {
-            // Already gone again: detachSurface skips the queue.
-            if (surface === s) mpv?.let { applySurface(it, s) }
+            var attached = false
+            synchronized(surfaceLock) {
+                if (surface === s) {
+                    mpv?.let {
+                        applySurfaceLocked(it, s)
+                        attached = true
+                    }
+                }
+            }
+            if (attached && loaded && source?.tuning?.matchFrameRate == true) {
+                val fps = runCatching { mpv?.getPropertyString("container-fps")?.toFloatOrNull() }.getOrNull()
+                if (fps != null && fps.isFinite() && fps > 0f) {
+                    frameRateMatcher.apply(fps, s, hostWindow?.get())
+                } else {
+                    frameRateMatcher.reapplyOnSurface(s, hostWindow?.get())
+                }
+            }
         }
     }
 
     fun surfaceSize(width: Int, height: Int) {
         worker.post {
             val size = "${width}x$height"
-            surfaceSize = size
-            mpv?.let { m -> runCatching { m.setPropertyString("android-surface-size", size) } }
+            synchronized(surfaceLock) {
+                surfaceSize = size
+                mpv?.let { m -> runCatching { m.setPropertyString("android-surface-size", size) } }
+            }
         }
     }
 
     /**
-     * Must release the surface before returning: Android frees it right after this callback. The wait has a limit, because
-     * the system closes an app whose main thread doesn't answer for 5 seconds.
+     * Releases the surface synchronously before returning to `SurfaceHolder.Callback.surfaceDestroyed`,
+     * because Android frees the `ANativeWindow` immediately afterward. Blocking `m.destroy()` runs on
+     * [destroyer] only after `mpv` is cleared and detached under [surfaceLock], so this never queues
+     * behind teardown or times out while libmpv is still rendering to the freed surface.
      */
     fun detachSurface() {
-        surface = null
-        val released = CountDownLatch(1)
-        // Ahead of whatever else is queued (a start or a stop can take a while, and neither needs this surface).
-        worker.postAtFrontOfQueue {
+        synchronized(surfaceLock) {
+            surface = null
             mpv?.let { m ->
                 runCatching {
                     m.setPropertyString("vo", "null")
@@ -268,9 +287,7 @@ class MpvNativePlayer(context: Context) : TvPlayer {
                 }
                 voDetached = true
             }
-            released.countDown()
         }
-        if (!released.await(SURFACE_WAIT_MS, TimeUnit.MILLISECONDS)) Log.w(TAG, "mpv was slow to release the surface")
     }
 
     /** With the screen off there is nothing to draw, so the video isn't decoded either. */
@@ -288,7 +305,7 @@ class MpvNativePlayer(context: Context) : TvPlayer {
         }
     }
 
-    private fun applySurface(m: MPVLib, s: Surface) {
+    private fun applySurfaceLocked(m: MPVLib, s: Surface) {
         runCatching {
             m.attachSurface(s)
             m.setOptionString("force-window", "yes")
@@ -317,10 +334,9 @@ class MpvNativePlayer(context: Context) : TvPlayer {
             fail("The video player couldn't start")
             return
         }
-        mpv = m
         // With no surface yet (the player screen isn't up, or the app is in the background) mpv must not open its video
         // output: it fails, and the picture stays black once there is a surface.
-        val showing = surface != null
+        val showing = synchronized(surfaceLock) { surface != null }
         try {
             val visibility = listOfNotNull(
                 if (showing) null else "vo" to "null",
@@ -335,16 +351,31 @@ class MpvNativePlayer(context: Context) : TvPlayer {
             m.init()
         } catch (t: Throwable) {
             Log.e(TAG, "mpv init failed", t)
-            teardown()
+            destroyer.post { runCatching { m.destroy() } }
             fail("The video player couldn't start")
             return
         }
         val obs = Observer(id)
         val log = LogObserver(id)
-        observer = obs
-        logObserver = log
-        m.addObserver(obs)
-        m.addLogObserver(log)
+        synchronized(surfaceLock) {
+            mpv = m
+            observer = obs
+            logObserver = log
+            m.addObserver(obs)
+            m.addLogObserver(log)
+            voDetached = !showing
+            val currentSurface = surface
+            if (currentSurface != null) {
+                applySurfaceLocked(m, currentSurface)
+            } else if (showing) {
+                // Surface was destroyed while m.init() was running; keep VO detached.
+                runCatching {
+                    m.setPropertyString("vo", "null")
+                    m.setOptionString("force-window", "no")
+                }
+                voDetached = true
+            }
+        }
         val F = MPVLib.MpvFormat
         for ((name, fmt) in listOf(
             "time-pos" to F.MPV_FORMAT_DOUBLE,
@@ -362,8 +393,6 @@ class MpvNativePlayer(context: Context) : TvPlayer {
             "audio-delay" to F.MPV_FORMAT_DOUBLE,
         )) m.observeProperty(name, fmt)
 
-        voDetached = !showing
-        surface?.let { applySurface(m, it) }
         recompute() // "buffering"
         try {
             m.command(arrayOf("loadfile", src.url, "replace"))
@@ -373,22 +402,30 @@ class MpvNativePlayer(context: Context) : TvPlayer {
         }
     }
 
-    /** Invalidates mpv's callbacks, then destroys the instance (frees the hardware decoder). */
+    /** Detaches surface and invalidates callbacks immediately, then offloads blocking `destroy()` to [destroyer]. */
     private fun teardown() {
         session++
         worker.removeCallbacks(ticker)
         worker.removeCallbacks(netTicker)
         audioGuard?.release()
-        frameRateMatcher.restore(surface, hostWindow?.get())
-        val m = mpv ?: return
-        mpv = null
-        runCatching { observer?.let(m::removeObserver) }
-        runCatching { logObserver?.let(m::removeLogObserver) }
-        runCatching { m.detachSurface() }
-        runCatching { m.destroy() }
-        observer = null
-        logObserver = null
-        voDetached = false
+        val currentSurface = synchronized(surfaceLock) { surface }
+        frameRateMatcher.restore(currentSurface, hostWindow?.get())
+        val m = synchronized(surfaceLock) {
+            val cur = mpv ?: return
+            mpv = null
+            runCatching { observer?.let(cur::removeObserver) }
+            runCatching { logObserver?.let(cur::removeLogObserver) }
+            runCatching {
+                cur.setPropertyString("vo", "null")
+                cur.setOptionString("force-window", "no")
+                cur.detachSurface()
+            }
+            observer = null
+            logObserver = null
+            voDetached = false
+            cur
+        }
+        destroyer.post { runCatching { m.destroy() } }
     }
 
     private fun resetPlaybackState() {
@@ -492,7 +529,8 @@ class MpvNativePlayer(context: Context) : TvPlayer {
                 if (source?.tuning?.matchFrameRate == true) {
                     val fps = runCatching { mpv?.getPropertyString("container-fps")?.toFloatOrNull() }.getOrNull()
                     if (fps != null && fps.isFinite() && fps > 0f) {
-                        frameRateMatcher.apply(fps, surface, hostWindow?.get())
+                        val currentSurface = synchronized(surfaceLock) { surface }
+                        frameRateMatcher.apply(fps, currentSurface, hostWindow?.get())
                     }
                 }
                 addWaitingSubtitles()
@@ -717,7 +755,6 @@ class MpvNativePlayer(context: Context) : TvPlayer {
 
     companion object {
         private const val TAG = "NimbusMpv"
-        private const val SURFACE_WAIT_MS = 3_000L
         private val urlPattern = Regex("""\b[a-z][a-z0-9+.-]*://\S+""", RegexOption.IGNORE_CASE)
 
         /** A message safe to show and store: never a URL (they can carry tokens). */

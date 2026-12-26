@@ -233,7 +233,7 @@ class MediaControls(private val app: Context, private val core: Core, private va
         const val BACK = "dev.nimbus.BACK"
         const val FORWARD = "dev.nimbus.FORWARD"
         const val STOP = "dev.nimbus.STOP"
-        private const val CHANNEL = "playback"
+        internal const val CHANNEL = "playback"
         private const val STEP_MS = 10_000L
         private const val NEXT_EPISODE_MS = 60_000L
         private const val ART_PX = 512

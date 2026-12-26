@@ -187,6 +187,7 @@ data class SubtitleDescriptor(
     val lang: String,
     val label: String? = null,
     val providerId: String,
+    val headers: List<HttpHeader> = emptyList(),
 )
 
 @Serializable
