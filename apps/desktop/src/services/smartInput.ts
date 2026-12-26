@@ -57,6 +57,12 @@ export function detectInput(input: string): SmartInput {
   }
   const magnet = parseMagnet(v)
   if (magnet) return magnet
+  if (/^stremio:\/\/\S+$/i.test(v)) {
+    try {
+      const u = new URL(v.replace(/^stremio:\/\//i, 'https://'))
+      if (u.host) return { kind: 'addon', raw: v, host: u.host }
+    } catch { /* not a valid stremio URL */ }
+  }
   if (/^https?:\/\/\S+$/i.test(v)) {
     let u: URL | null = null
     try { u = new URL(v) } catch { /* not a URL after all */ }

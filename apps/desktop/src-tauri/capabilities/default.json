@@ -18,6 +18,7 @@
     "updater:default",
     "process:allow-restart",
     "allow-app-status",
+    "allow-deep-link-take-pending",
     "allow-install-info",
     "allow-player-engine",
     "allow-display-hdr",

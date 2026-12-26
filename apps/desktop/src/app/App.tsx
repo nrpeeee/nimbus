@@ -20,6 +20,7 @@ import { SearchPage } from '../features/search/SearchPage'
 import { TitleModal } from '../features/details/TitleModal'
 import { PlayerPage } from '../features/player/PlayerPage'
 import { VideoOverlay } from '../features/player/VideoOverlay'
+import { DeepLinkInstallModal } from '../features/providers/DeepLinkInstallModal'
 import { WindowFrame } from '../components/WindowControls'
 import { Loading } from '../components/ui'
 
@@ -160,12 +161,13 @@ function Shell() {
   // Home and the player page run their artwork right up to the title bar.
   const overlayTop = home || page.pathname === '/player'
   if (videoMode) {
-    // The media keys and Ctrl+K keep working over the video.
+    // The media keys, Ctrl+K, and deep-link install prompts keep working over the video.
     return (
       <>
         <VideoOverlay />
         <MediaKeyBridge />
         <CommandPalette />
+        <DeepLinkInstallModal />
       </>
     )
   }
@@ -198,6 +200,7 @@ function Shell() {
         <RemoteBar />
         <MediaKeyBridge />
         <CommandPalette />
+        <DeepLinkInstallModal />
       </main>
     </div>
   )

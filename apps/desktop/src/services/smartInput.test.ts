@@ -15,6 +15,10 @@ describe('detectInput', () => {
   it('reads stream URLs, manifests and plain text', () => {
     expect(detectInput('https://cdn.example.com/v/My_Show.S01E02.1080p.mkv?token=1')).toMatchObject({ kind: 'stream', host: 'cdn.example.com', ext: 'mkv', secure: true, file: expect.any(String) })
     expect(detectInput('https://addon.example.com/manifest.json').kind).toBe('addon')
+    expect(detectInput('stremio://torrentio.strem.fun/providers=yts,eztv|sort=qualitysize/manifest.json')).toMatchObject({
+      kind: 'addon',
+      host: 'torrentio.strem.fun',
+    })
     expect(detectInput('https://example.com/live/index.m3u8')).toMatchObject({ kind: 'stream', ext: 'm3u8' })
     expect(detectInput('dune part two')).toEqual({ kind: 'text', text: 'dune part two' })
     expect(detectInput('  ').kind).toBe('empty')

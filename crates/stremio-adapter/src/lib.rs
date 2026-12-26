@@ -35,7 +35,8 @@ pub struct StremioProvider {
 impl StremioProvider {
     /// Fetch and validate a manifest, e.g. `https://v3-cinemeta.strem.io/manifest.json`.
     pub async fn load(client: SafeHttpClient, manifest_url: &str) -> Result<Self, ProviderError> {
-        let url = client.check_url(manifest_url)?;
+        let normalized = normalize_manifest_url(manifest_url)?;
+        let url = client.check_url(normalized.as_str())?;
         let (final_url, json): (Url, serde_json::Value) = client.get_json(url.as_str(), MANIFEST_LIMIT).await?;
         let manifest = parse_manifest(&json)?;
         Ok(Self { client, base: base_url(&final_url)?, manifest })
@@ -43,7 +44,8 @@ impl StremioProvider {
 
     /// Rebuild from a manifest already validated and stored locally.
     pub fn from_cached(client: SafeHttpClient, manifest_url: &str, manifest: ProviderManifest) -> Result<Self, ProviderError> {
-        let url = client.check_url(manifest_url)?;
+        let normalized = normalize_manifest_url(manifest_url)?;
+        let url = client.check_url(normalized.as_str())?;
         Ok(Self { client, base: base_url(&url)?, manifest })
     }
 
@@ -62,12 +64,99 @@ impl StremioProvider {
     }
 }
 
-/// The add-on's base URL: the manifest URL minus a trailing `manifest.json`.
+/// Normalize a user-provided Stremio add-on URL into an `http(s)://.../manifest.json` URL:
+/// - trims surrounding whitespace
+/// - accepts `https://`, `http://`, `stremio://` (case-insensitive), or a bare host/path (defaults to `https://`)
+/// - maps `stremio://` to `http://` only for loopback (`localhost`, `127.0.0.1`, `[::1]`) and `https://` otherwise
+/// - appends `/manifest.json` when the caller passed a base URL without it, preserving any config path segments and
+///   query parameters verbatim without double-encoding percent-escapes or mutating Base64/encrypted config segments
+pub fn normalize_manifest_url(raw: &str) -> Result<Url, ProviderError> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Err(ProviderError::NotAManifest("add-on URL is empty".into()));
+    }
+    let with_scheme = if s.len() >= 10 && s.is_char_boundary(10) && s[..10].eq_ignore_ascii_case("stremio://") {
+        let rest = &s[10..];
+        let host = rest.split(['/', '?', ':', '#']).next().unwrap_or("");
+        let local = host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || rest.starts_with("[::1]");
+        format!("{}://{rest}", if local { "http" } else { "https" })
+    } else if s.contains("://") {
+        s.to_owned()
+    } else {
+        format!("https://{s}")
+    };
+
+    let mut url = Url::parse(&with_scheme).map_err(|e| ProviderError::NotAManifest(format!("invalid add-on URL: {e}")))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(ProviderError::NotAManifest(format!("unsupported URL scheme '{}'", url.scheme())));
+    }
+    url.set_fragment(None);
+    let path = url.path().trim_end_matches('/').to_owned();
+    if !path.ends_with("/manifest.json") {
+        let new_path = if path.is_empty() { "/manifest.json".to_owned() } else { format!("{path}/manifest.json") };
+        url.set_path(&new_path);
+    } else if url.path() != path {
+        url.set_path(&path);
+    }
+    Ok(url)
+}
+
+/// Canonical deduplication key for a Stremio manifest URL.
+/// Normalizes scheme, host casing, default port, trailing `/manifest.json`, and common delimiter percent-encoding
+/// (`%7C`/`%7c` -> `|`, `%3A`/`%3a` -> `:`, `%2C`/`%2c` -> `,`, `%3D`/`%3d` -> `=`, `%3B` -> `;`, `%2B` -> `+`,
+/// `%40` -> `@`) purely for duplicate comparison without altering the actual URL sent on the wire.
+pub fn canonical_manifest_key(raw: &str) -> Option<String> {
+    let url = normalize_manifest_url(raw).ok()?;
+    let mut out = format!("{}://{}", url.scheme(), url.host_str()?);
+    if let Some(port) = url.port() {
+        out.push_str(&format!(":{port}"));
+    }
+    out.push_str(&unescape_common_delimiters(url.path()));
+    if let Some(q) = url.query() {
+        out.push('?');
+        out.push_str(q);
+    }
+    Some(out)
+}
+
+fn unescape_common_delimiters(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut out = String::with_capacity(path.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            let ch = (hi << 4) | lo;
+            if matches!(ch, b'|' | b':' | b',' | b'=' | b';' | b'+' | b'@') {
+                out.push(ch as char);
+                i += 3;
+                continue;
+            }
+        }
+        let ch = path[i..].chars().next().unwrap_or_default();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// The add-on's base URL: the manifest URL minus a trailing `/manifest.json`.
+/// Preserves all preceding config path segments and any query parameters.
 pub fn base_url(manifest_url: &Url) -> Result<Url, ProviderError> {
     let mut base = manifest_url.clone();
-    base.set_query(None);
     base.set_fragment(None);
-    let path = base.path().to_owned();
+    let path = base.path().trim_end_matches('/').to_owned();
     let trimmed = path
         .strip_suffix("/manifest.json")
         .ok_or_else(|| ProviderError::NotAManifest("Stremio add-on URLs end in /manifest.json".into()))?;
@@ -206,15 +295,142 @@ mod tests {
     fn base_and_resource_urls() {
         let m = Url::parse("https://addon.example/abc%20cfg/manifest.json?x=1").unwrap();
         let base = base_url(&m).unwrap();
-        assert_eq!(base.as_str(), "https://addon.example/abc%20cfg");
+        assert_eq!(base.as_str(), "https://addon.example/abc%20cfg?x=1");
         let u = build_resource_url(&base, "stream", "series", "tt1:2:3", &[]);
-        assert_eq!(u.as_str(), "https://addon.example/abc%20cfg/stream/series/tt1%3A2%3A3.json");
+        assert_eq!(u.as_str(), "https://addon.example/abc%20cfg/stream/series/tt1%3A2%3A3.json?x=1");
         let u = build_resource_url(&base, "catalog", "movie", "top", &[("search", "the matrix".into()), ("skip", "100".into())]);
-        assert_eq!(u.as_str(), "https://addon.example/abc%20cfg/catalog/movie/top/search=the%20matrix&skip=100.json");
-        // Ids can't escape the path.
-        let u = build_resource_url(&base, "meta", "movie", "../../admin?x#y", &[]);
+        assert_eq!(u.as_str(), "https://addon.example/abc%20cfg/catalog/movie/top/search=the%20matrix&skip=100.json?x=1");
+        // Ids can't escape the path or inject query parameters.
+        let m_no_q = Url::parse("https://addon.example/abc%20cfg/manifest.json").unwrap();
+        let base_no_q = base_url(&m_no_q).unwrap();
+        let u = build_resource_url(&base_no_q, "meta", "movie", "../../admin?x#y", &[]);
         assert_eq!(u.path(), "/abc%20cfg/meta/movie/..%2F..%2Fadmin%3Fx%23y.json");
         assert!(u.query().is_none());
+    }
+
+    #[test]
+    fn normalize_stremio_schemes_and_base_urls() {
+        assert_eq!(
+            normalize_manifest_url("  stremio://torrentio.strem.fun/providers=yts,eztv|sort=qualitysize/manifest.json  ").unwrap().as_str(),
+            "https://torrentio.strem.fun/providers=yts,eztv|sort=qualitysize/manifest.json"
+        );
+        assert_eq!(
+            normalize_manifest_url("STREMIO://localhost:7000/manifest.json").unwrap().as_str(),
+            "http://localhost:7000/manifest.json"
+        );
+        assert_eq!(normalize_manifest_url("stremio://127.0.0.1:7000/cfg").unwrap().as_str(), "http://127.0.0.1:7000/cfg/manifest.json");
+        assert_eq!(normalize_manifest_url("stremio://[::1]:7000/manifest.json").unwrap().as_str(), "http://[::1]:7000/manifest.json");
+        assert_eq!(
+            normalize_manifest_url("stremio://localhost.example.com/manifest.json").unwrap().as_str(),
+            "https://localhost.example.com/manifest.json"
+        );
+        // Base URL without /manifest.json preserves config segment and query params.
+        assert_eq!(
+            normalize_manifest_url("https://addon.example/providers=yts,eztv|sort=qualitysize?token=abc").unwrap().as_str(),
+            "https://addon.example/providers=yts,eztv|sort=qualitysize/manifest.json?token=abc"
+        );
+    }
+
+    #[test]
+    fn preserves_symbols_percent_encoding_and_base64_without_double_encoding() {
+        // Raw symbols: | = , : ; + @
+        let raw = "https://torrentio.strem.fun/providers=yts,eztv|sort=qualitysize|lang=en:es;fr+de@1/manifest.json";
+        let norm = normalize_manifest_url(raw).unwrap();
+        assert_eq!(norm.as_str(), raw);
+        let base = base_url(&norm).unwrap();
+        assert_eq!(
+            build_resource_url(&base, "stream", "series", "tt0944947:1:2", &[]).as_str(),
+            "https://torrentio.strem.fun/providers=yts,eztv|sort=qualitysize|lang=en:es;fr+de@1/stream/series/tt0944947%3A1%3A2.json"
+        );
+
+        // Pre-encoded %7C and %2F must not be double-encoded (%257C) or blindly unescaped (%2F -> /).
+        let encoded = "https://addon.example/providers=yts%2Ceztv%7Ctoken=a%2Fb%3Dc/manifest.json";
+        let norm_enc = normalize_manifest_url(encoded).unwrap();
+        assert_eq!(norm_enc.as_str(), encoded);
+        assert!(!norm_enc.as_str().contains("%257C"));
+        assert!(norm_enc.as_str().contains("%2F"));
+        let base_enc = base_url(&norm_enc).unwrap();
+        assert_eq!(
+            build_resource_url(&base_enc, "catalog", "movie", "top", &[]).as_str(),
+            "https://addon.example/providers=yts%2Ceztv%7Ctoken=a%2Fb%3Dc/catalog/movie/top.json"
+        );
+
+        // Base64 / Base64URL config segments (Comet, MediaFusion, AIOStreams).
+        let b64 = "https://comet.example/eyJpbmRleGVycyI6WyJ0b3JyZW50aW8iXSwicmVzb2x1dGlvbnMiOlsiNGsiXX0=/manifest.json";
+        let norm_b64 = normalize_manifest_url(b64).unwrap();
+        assert_eq!(norm_b64.as_str(), b64);
+        let base_b64 = base_url(&norm_b64).unwrap();
+        assert_eq!(
+            build_resource_url(&base_b64, "stream", "movie", "tt0133093", &[]).as_str(),
+            "https://comet.example/eyJpbmRleGVycyI6WyJ0b3JyZW50aW8iXSwicmVzb2x1dGlvbnMiOlsiNGsiXX0=/stream/movie/tt0133093.json"
+        );
+
+        // Deduplication key treats raw and percent-encoded delimiters identically.
+        assert_eq!(
+            canonical_manifest_key("https://torrentio.strem.fun/providers=yts,eztv|sort=qualitysize/manifest.json"),
+            canonical_manifest_key("stremio://TORRENTIO.STREM.FUN/providers=yts%2ceztv%7Csort=qualitysize/manifest.json")
+        );
+    }
+
+    #[tokio::test]
+    async fn http_round_trip_with_raw_symbols_and_percent_encoded_config() {
+        use nimbus_security::NetworkPolicy;
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = listener.accept().await else { break };
+                let sink = sink.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("").to_owned();
+                    sink.lock().unwrap().push(first_line.clone());
+                    let body = if first_line.contains("/manifest.json") {
+                        r#"{"id":"test.symbols","name":"Sym","version":"1.0.0","types":["series"],"resources":["stream"]}"#
+                    } else {
+                        r#"{"streams":[]}"#
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let client = SafeHttpClient::new(NetworkPolicy::from_strings(&[&addr.to_string()]).0.shared());
+        let raw_url = format!("http://{addr}/providers=yts,eztv|sort=qualitysize|qualityfilter=scr/manifest.json?lang=en");
+        let provider = StremioProvider::load(client, &raw_url).await.unwrap();
+        let _ = provider
+            .get_streams(&PlayableRef {
+                id: MediaId::from_stremio("tt0944947").unwrap(),
+                media_type: MediaType::Episode,
+                video_id: Some("tt0944947:1:2".into()),
+            })
+            .await
+            .unwrap();
+
+        let lines = seen.lock().unwrap().clone();
+        assert_eq!(lines.len(), 2);
+        assert!(
+            lines[0].contains("/providers=yts,eztv|sort=qualitysize|qualityfilter=scr/manifest.json?lang=en"),
+            "manifest request: {}",
+            lines[0]
+        );
+        assert!(
+            lines[1].contains("/providers=yts,eztv|sort=qualitysize|qualityfilter=scr/stream/series/tt0944947%3A1%3A2.json?lang=en"),
+            "stream request: {}",
+            lines[1]
+        );
     }
 
     #[test]

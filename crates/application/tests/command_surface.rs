@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 /// Commands only the desktop shell has: they need a window or the desktop's own player and installer, so `dispatch`
 /// doesn't, and each other client answers them itself or does without.
 const DESKTOP_ONLY: &[&str] = &[
+    "deep_link_take_pending",
     "install_info",
     "player_engine",
     "display_hdr",

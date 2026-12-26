@@ -63,6 +63,28 @@ export function onMediaKey(cb: (key: 'next') => void): () => void {
   }
 }
 
+/** Subscribe to incoming `stremio://` deep-link URLs forwarded by the desktop shell. */
+export function onDeepLink(cb: (url: string) => void): () => void {
+  if (!inTauri) return () => {}
+  let un: (() => void) | undefined
+  let canceled = false
+  import('@tauri-apps/api/event')
+    .then(({ listen }) => {
+      if (canceled) return
+      return listen<string>('nimbus://deep-link', (e) => {
+        if (typeof e.payload === 'string' && e.payload.trim()) cb(e.payload)
+      }).then((u) => {
+        if (canceled) u()
+        else un = u
+      })
+    })
+    .catch(() => {})
+  return () => {
+    canceled = true
+    un?.()
+  }
+}
+
 /** Subscribe to core events. Returns an unsubscribe function. */
 export function onAppEvent(cb: (e: T.AppEvent) => void): () => void {
   if (inTauri) {
@@ -118,6 +140,8 @@ function engine(): Promise<T.EngineStatus> {
 
 export const api = {
   status: () => call<T.AppStatus>('app_status'),
+  /** Drain any `stremio://` deep-link URLs captured on cold start and mark the webview ready for live events. */
+  takePendingDeepLinks: () => (inTauri ? call<string[]>('deep_link_take_pending') : Promise.resolve([])),
   installInfo: () => call<T.InstallInfo>('install_info'),
   /** Null when Windows can't say (or off Windows). */
   displayHdr: () => call<T.DisplayHdr | null>('display_hdr'),

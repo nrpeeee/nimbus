@@ -48,6 +48,11 @@
     "icon": ["icons/32x32.png", "icons/64x64.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.png", "icons/icon.icns", "icons/icon.ico"]
   },
   "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["stremio"]
+      }
+    },
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIyRTcxNjJDN0M1MDBCOTgKUldTWUMxQjhMQmJuSWppdFBOeXBGQTUrVUMxZTRzUmh0dXhTSnpzbnFoOGdLUlROMTFBK0lQYkMK",
       "endpoints": [

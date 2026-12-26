@@ -203,7 +203,11 @@ impl AppCore {
     pub async fn preview_provider(&self, url: &str) -> AppResult<ProviderPreview> {
         let (p, manifest_url) = self.load_provider(url).await?;
         let id = p.provider_id().to_owned();
-        let already_installed = self.providers.read().iter().any(|i| i.provider.provider_id() == id);
+        let incoming_key = nimbus_stremio::canonical_manifest_key(&manifest_url);
+        let already_installed = self.providers.read().iter().any(|i| {
+            i.provider.provider_id() == id
+                || (incoming_key.is_some() && nimbus_stremio::canonical_manifest_key(&i.manifest_url) == incoming_key)
+        });
         let trust = self.trust_for_provider(p.manifest().protocol, &manifest_url);
         Ok(ProviderPreview { manifest: p.manifest().clone(), manifest_url, trust, already_installed })
     }

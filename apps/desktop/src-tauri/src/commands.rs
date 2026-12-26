@@ -25,6 +25,13 @@ pub async fn app_status(core: Core<'_>) -> R<AppStatus> {
     core.status().await
 }
 
+/// Drain any `stremio://` deep-link URLs captured during cold start and mark the frontend ready
+/// to receive live `nimbus://deep-link` events directly.
+#[tauri::command]
+pub fn deep_link_take_pending(pending: State<'_, crate::PendingDeepLinks>) -> Vec<String> {
+    pending.take_and_mark_ready()
+}
+
 /// How this copy of Nimbus was installed, which decides how it can be updated.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
