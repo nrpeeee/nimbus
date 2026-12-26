@@ -40,7 +40,7 @@
       "../../../LICENSE": "LICENSE.txt",
       "../../../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"
     },
-    "shortDescription": "A media app that keeps your library on your own devices",
+    "shortDescription": "No-nonsense, private media player for Windows, Linux, macOS, Android TV/phone, and Nimbus OS. Works with Stremio add-ons and Jellyfin—no account or tracking.",
     "linux": {
       "deb": { "depends": ["libmpv2"] },
       "rpm": { "depends": ["libmpv.so.2()(64bit)"] }

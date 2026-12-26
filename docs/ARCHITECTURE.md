@@ -1,28 +1,31 @@
 # Architecture
 
 ```
-React UI (apps/desktop/src)            Android TV (Kotlin/Compose, apps/android-tv)
+React UI (apps/desktop/src)            Android TV/Phone (Kotlin/Compose, apps/android-tv)
         │ typed Tauri commands                 │ UniFFI facade (crates/ffi)
         ▼                                      ▼
             nimbus-application :: AppCore
-   ┌──────────────┬──────────────┬───────────────┬──────────────┐
-   │ providers    │ catalog      │ playback      │ settings     │
-   │ install/     │ home/search/ │ streams/play/ │ prefs +      │
-   │ detect/order │ details      │ progress pump │ network      │
-   └──────┬───────┴──────┬───────┴───────┬───────┴──────┬───────┘
-          │              │               │              │
-   provider-api    local-store     playback-contract  security
-   ├ stremio       (SQLite +       ├ playback-mpv     (policy, safe
-   └ custom v1      outbox)        └ Media3 (Kotlin)   HTTP client)
+   ┌──────────────┬──────────────┬───────────────┬──────────────┬───────────────┐
+   │ providers    │ catalog      │ playback      │ settings     │ connect       │
+   │ install/     │ home/search/ │ streams/play/ │ prefs/vault/ │ mDNS + pinned │
+   │ detect/order │ details      │ progress pump │ network      │ Ed25519 mTLS  │
+   └──────┬───────┴──────┬───────┴───────┬───────┴──────┬───────┴───────┬───────┘
+          │              │               │              │               │
+   provider-api    local-store     playback-contract  security     crates/torrent
+   ├ stremio       (SQLite +       ├ playback-mpv     (policy,     (librqbit v9 +
+   ├ custom v1      outbox, vault, ├ libmpv (And 8+)   SafeHttp,    bounded ring
+   └ jellyfin       collections)   └ Media3 (And 7.x)  StreamProxy) storage)
           │
    stream-resolver (rank + explain)
 ```
 
 ## Rules the code follows
 
-- **The UI never handles URLs it could hand to the player.** `streams()` returns ranked sources with stable ids. `play(stream_id)` looks the source up in the core's cache, so a compromised webview can't make the player open an arbitrary address.
-- **Adapters validate at the boundary.** Every provider response is size-capped, parsed leniently (one bad item is skipped) and converted into domain types with bounded strings and lists. Image URLs that aren't http(s) are dropped. Provider headers go through an allowlist.
-- **Platforms own UI and playback, the core owns logic.** `AppCore::start` takes a closure that builds the platform `Player` with the core's event sink. Desktop passes libmpv; Android passes a Media3 bridge.
+- **Stream IDs, header stripping, and `play_direct`.** `streams()` returns ranked sources with stable ids, and `StreamsView::sanitized_for_client()` strips auth headers and redacts URLs before crossing IPC. Normal UI playback calls `play(stream_id)`, which looks up the unredacted descriptor core-side. `play_direct(source)` exists for core-mediated direct URL/magnet handoff (validated through network policy and `StreamProxy`), and Chromecast casting relays remux FFmpeg inputs through `StreamProxy` (or validated loopback torrent URLs) with CRLF header rejection.
+- **Adapters validate at the boundary.** Every provider response (`stremio-adapter`, `custom-provider`, `jellyfin-adapter`) is size-capped, parsed leniently (one bad item is skipped), and converted into domain types with bounded strings and lists. Image URLs that aren't http(s) are dropped. Provider headers go through an allowlist.
+- **Platforms own UI and playback, the core owns logic.** `AppCore::start` takes a closure that builds the platform `Player` with the core's event sink. Desktop passes `libmpv` (plus `SleepInhibitor` on Windows/Linux/macOS); Android passes `libmpv` on Android 8.0+ with Media3 (`ExoPlayer`) fallback on Android 7.x.
+- **Extension Vault, Collections & Ratings.** `local-store` and `sync-*` store a zero-knowledge PBKDF2 + AES-256-GCM encrypted extension vault (never syncing plaintext URLs or LAN approvals) plus per-profile collections, collection items, and 1–5 star ratings. Note: UI controls for creating collections/ratings are still incomplete (`userLists.ts` is unused on desktop; Android tabs are currently read-only).
+- **Nimbus Connect (`crates/application/src/connect/`).** Offline LAN mDNS discovery with pinned Ed25519 mTLS certificates (`connect_paired_devices`) and ephemeral Sync presence fallback for ID-based playback handoff and PIN-gated remote control.
 - **Playback never waits on storage.** Player events go through an unbounded channel to a pump task. The pump throttles saves (every 10 s, on seeks, on pause/stop/end) and writes on the blocking pool.
 - **Local-first.** Catalog pages (30 min) and details (6 h) are cached. When a provider fails, a stale copy is served and marked `stale` or `offline`. Library titles open from their stored snapshot even with no provider.
 - **Every user-visible write enqueues a sync operation in the same transaction** (favorites with tombstones, progress with revisions, preferences, provider installs). The sync engine sends the queued operations in `sync_outbox` to your server.
@@ -38,14 +41,14 @@ React UI (apps/desktop/src)            Android TV (Kotlin/Compose, apps/android-
 
 ## Why separate playback engines
 
-libmpv on desktop and Media3 on Android TV each integrate with their platform's rendering, audio focus and codecs. The shared `Player` trait plus `PlayerEvent` keeps the application logic identical on both.
+`libmpv` powers both desktop and **Android 8.0+**, while **Media3 (`ExoPlayer`)** serves as the fallback on **Android 7.x** (or if native `libmpv` fails to load). Each integrates with its platform's rendering, audio focus, and decoders, while the shared `Player` trait and `PlayerEvent` keep application logic identical across platforms.
 
-## Android TV bridge (`crates/ffi`)
+## Android TV & Phone bridge (`crates/ffi`)
 
 The Android app doesn't get a second API. `crates/application/src/commands.rs` maps command names to `AppCore` calls with JSON arguments; the desktop dev bridge and the FFI crate both use it. Over UniFFI the app sees three things:
 
 - `NimbusCore(dataDir, player, listener)` with `call(command, argsJson)`, `playerEvent(json)` and `shutdown()`.
-- `NativePlayer`, implemented in Kotlin with Media3 ExoPlayer (`prepare(sourceJson)`, `play`, `seek`, track selection, `stop`).
+- `NativePlayer`, implemented in Kotlin by `MpvNativePlayer` (Android 8+) or `ExoNativePlayer` (Android 7.x fallback).
 - `EventListener.onEvent(json)` for core events (player state, library and extension changes).
 
 Errors cross as `FfiException.App(json)` carrying the same `AppError` (`code`, `message`, `host`) the desktop UI gets. `call` blocks, so Kotlin calls it on `Dispatchers.IO`; player methods hand their work to the main looper and return at once.

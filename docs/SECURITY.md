@@ -22,30 +22,51 @@ Responses are size-capped while streaming (manifest 512 KB, catalog 4 MB, meta 8
 
 ### What the policy can't see
 
-- **HTTP/HLS playback proxy.** `StreamSource::Url` playback on both desktop (`libmpv`) and Android TV (`ExoPlayer`) is routed through a loopback policy proxy (`127.0.0.1:<ephemeral>`, 128-bit capability token, rejecting `Origin` / `Sec-Fetch-*` / non-loopback `Host`). Upstream fetches go through `SafeHttpClient`, pinning DNS on every connection and redirect hop. HLS playlists (`.m3u8`, max 2 MiB) have variant, segment, `#EXT-X-KEY`, and `#EXT-X-MAP` URIs rewritten into scoped loopback capability URLs so hostile playlists cannot probe local or metadata addresses.
-- **Tracker DNS later on.** The engine resolves tracker names again when it announces; a name that answered with a public address at check time could answer with a private one then.
-- **The cast bridge.** Casting hands the TV either the checked URL itself or, when headers or remuxing are needed, a loopback-resolved relay that fetches through the checked client. The relay listens only after a cast starts, on the LAN address facing that TV, and refuses every other peer. FFmpeg is limited to http(s) and HLS protocols, but an HLS playlist's segments can still name other hosts, and FFmpeg resolves those names itself: the same gap as the player's own requests above.
-- **Peers.** BitTorrent peers come from trackers, the DHT and other peers, and can be any address, including on the local network. That is how BitTorrent works; turn torrents off (Settings) if that matters on your network.
+- **Tracker DNS later on.** `crates/torrent` filters trackers before opening a torrent and loads a `librqbit` v9 peer IP blocklist (`file://` P2P plaintext list blocking non-public IPv4 and IPv6 ranges: loopback, private, link-local, metadata, multicast, and reserved) with Local Service Discovery (LSD) disabled and magnet trackers passed via `&tr=`. However, the engine resolves tracker hostnames again when it announces; a name that answered with a public address at check time could answer with a private one later.
+- **Peers.** BitTorrent peers come from trackers, the DHT, and other peers. The blocklist filters non-public IP ranges, but peers still see your IP address; turn torrents off (**Settings → Torrents**) if that matters on your network.
 
-## Playback
+## Loopback HTTP/HLS policy proxy (`crates/security/src/proxy.rs`)
 
-- The UI references sources by id; the core looks up the URL. The webview never supplies a URL to the player.
-- Before playback the core resolves redirects itself (validating each hop) and gives mpv the final URL, with only the headers that may go there: when a redirect leaves the provider's origin, `Authorization` and `Cookie` are dropped for the player too, not just for the check.
-- mpv is started with `config=no`, `load-scripts=no`, `ytdl=no` (no yt-dlp execution), no auto-loading of local subtitle/audio files, and an FFmpeg `protocol_whitelist` of network protocols only. A test proves an HTTP-served HLS playlist pointing at `file://` can't play.
-- Provider-requested headers pass an allowlist (`User-Agent`, `Referer`, `Origin`, `Cookie`, `Authorization`, `Accept-Language`) and reject control characters.
+`StreamSource::Url` playback on both desktop (`libmpv`) and Android (`libmpv` / Media3 `ExoPlayer`)—plus Chromecast FFmpeg remuxing and Media3 external subtitles—is routed through `StreamProxy`:
+
+- Listens strictly on `127.0.0.1:<ephemeral>` and verifies `peer.is_loopback()`.
+- Uses 128-bit cryptographic capability tokens (`/s/<token>/...`) with `getrandom` error propagation (never silently falls back to weak randomness).
+- Rejects browser headers (`Origin`, `Sec-Fetch-*`) and non-loopback `Host` headers with `403 Forbidden`.
+- Forwards `HEAD` as upstream `HEAD` and disables gzip on the stream client so byte-range requests and lengths stay exact.
+- Fetches every upstream resource through `SafeHttpClient`, pinning DNS on every connection and redirect hop.
+- **Magic-byte sniffing:** Peeks up to 1,024 leading bytes to detect `#EXTM3U` (HLS) and `<MPD` (DASH, including after `<?xml ...?>` prologs/comments) even on extensionless URLs.
+- **HLS rewriting:** Playlists (`.m3u8`, max 2 MiB) have variant, segment, `#EXT-X-KEY`, `#EXT-X-MAP`, `#EXT-X-PREFETCH:`, and other `URI="..."` attributes rewritten into scoped loopback capability URLs so hostile playlists cannot probe local or metadata addresses.
+- **DASH fail-closed:** Unproxied DASH manifests are blocked with `403 Forbidden` (both by URL/`Content-Type` and by `<MPD` magic bytes) so raw MPD XML never reaches `libmpv` or `ExoPlayer` unproxied.
+
+## Playback & Casting
+
+- The UI references sources by id; the core looks up the URL. `StreamsView::sanitized_for_client()` strips auth headers and redacts URLs (via `redact_url`) before sending stream or subtitle views across IPC to the webview or Android UI. `play_direct` accepts validated direct URL/magnet strings for core-mediated handoff/testing while still enforcing network policy and `StreamProxy`.
+- Before playback, the core resolves redirects itself (validating each hop) and strips `Authorization` and `Cookie` headers when a redirect leaves the provider's origin.
+- `crates/playback-contract/src/mpv_options.rs` enforces `config=no`, `load-scripts=no`, `ytdl=no`, `tls-verify=yes` across desktop and Android, no auto-loading of local subtitle/audio files, and an FFmpeg `protocol_whitelist` of network protocols only (`httpproxy` removed). A test proves an HTTP-served HLS playlist pointing at `file://` can't play.
+- Provider-requested headers pass an allowlist (`User-Agent`, `Referer`, `Origin`, `Cookie`, `Authorization`, `Accept-Language`) and reject CRLF / control characters.
 - `$` is stripped from titles passed to mpv's window title (property expansion).
+- **Chromecast (`apps/desktop/src-tauri/src/casting/media_bridge.rs`):** The bridge listens only after a cast starts, on the LAN address facing that TV, and refuses every other peer. Remux FFmpeg `-i` inputs are routed through `StreamProxy` (except the torrent engine's validated loopback URL). CRLF and control characters are rejected in all remux header keys and values before touching FFmpeg or the proxy, and `MediaBridge` shuts down on app exit.
+
+## Native Jellyfin (`crates/jellyfin-adapter`)
+
+- Authenticates using the `Authorization: MediaBrowser ...` header instead of `?api_key=` URL query strings so tokens don't leak into URLs or logs.
+- Derives `DeviceId` from a sanitized per-install UUID to prevent session collisions across installs.
+- Restricts subtitle auth headers strictly to **same-origin** URLs matching the configured Jellyfin server (`same_origin`), never leaking tokens to third-party subtitle hosts.
+- Stores Jellyfin tokens in the OS credential store / Android Keystore (never synced), and routes every API request through `SafeHttpClient` with per-host LAN approval enforcement.
 
 ## Desktop shell
 
 - Each command is registered in `generate_handler!` (`src/lib.rs`) and granted to the `main` window only via `capabilities/default.json`; `build.rs` fails the build if the two (or the `#[tauri::command]` functions) disagree, so a new command can't be callable without a grant and a removed one can't stay granted. No filesystem, shell or HTTP plugins are enabled.
-- CSP: scripts from the app only; images may load from http(s) (posters); `connect-src` is IPC only.
+- CSP: scripts from the app only; images load strictly via the core's custom artwork protocol (`img-src 'self' data: nimbus-art: http://nimbus-art.localhost https://nimbus-art.localhost`, not arbitrary remote `http:`/`https:`); `connect-src` is IPC only (`object-src 'none'`, `frame-ancestors 'none'`).
 - Command arguments deserialize into validated domain types (`MediaId`, `MediaType`, …).
+- **Fallback secret storage (`apps/desktop/src-tauri/src/secrets.rs`):** When no OS keyring is available (e.g., headless Linux / bare WSL), secrets are stored in a fallback file encrypted with **AES-256-GCM** using a machine-bound **HKDF-SHA256** key (bound to persistent `/etc/machine-id` on Linux / Nimbus OS) and written atomically with `0700` directory / `0600` file permissions. Legacy plaintext fallback files migrate transparently on read/write.
 
 ## Android TV
 
 - Extension, catalog, metadata and stream requests all go through the Rust core, so the network policy (blocked metadata addresses, private and loopback addresses only after approval, redirect checks) is the same as desktop.
 - Cleartext HTTP is allowed in `network_security_config.xml` because home-server extensions and streams are often plain HTTP. Which hosts are reachable is the core's decision, not Android's.
-- Like desktop, two things fetch directly rather than through the core: poster images (Coil) and the media player itself, which follows HLS/DASH segment URLs inside a stream it was given.
+- Like desktop, poster images (Coil) load outside `SafeHttpClient`. Video streams and Media3 external subtitles go through `StreamProxy`, and `ExoNativePlayer` enforces loopback-only external subtitle URLs.
+- `KeystoreSecrets` encrypts secrets with an AES-256-GCM key held in the Android Keystore, uses `.commit()` on delete/forget so removals persist immediately, and refuses to regenerate the shared Keystore alias on non-invalidation errors when other secrets already exist in preferences.
 - Player error messages are built from Media3 error codes with any URL removed, so stream tokens don't reach the screen or the database.
 - `allowBackup="false"`: the library database isn't copied into Android cloud backups.
 
@@ -57,7 +78,8 @@ Responses are size-capped while streaming (manifest 512 KB, catalog 4 MB, meta 8
 
 - The apps are OAuth public clients: authorization code + PKCE (S256) with a one-shot loopback redirect on desktop, the device authorization grant on TV. No client secret exists.
 - Tokens are sent only over https, or plain http to loopback/private addresses. The sync HTTP client doesn't follow redirects, so a bearer token can't be bounced elsewhere.
-- Refresh tokens live in the OS credential store (Android: Keystore-encrypted); access tokens only in memory.
+- `SyncClient::discover()` enforces `matches_idp_origin` and blocks HTTPS → HTTP downgrades on `token`, `authorization`, `device_authorization`, and `revocation` endpoints.
+- Refresh tokens live in the OS credential store (Linux headless fallback: AES-256-GCM encrypted file; Android: Keystore-encrypted); access tokens only in memory.
 - The server accepts only asymmetrically signed JWTs from the configured issuer with the expected audience, checks expiry, and takes the user id from the token. Unknown key ids trigger at most one JWKS refetch a minute.
 - Synced data is deliberately small: no extension URLs, stream links, network approvals, or poster URLs that could carry a secret. Every operation is validated (sizes, ranges, key allowlist) and future timestamps are clamped.
 - Revoked device ids are never accepted again; "Delete cloud data" removes the account's rows in one transaction.
@@ -68,7 +90,24 @@ Responses are size-capped while streaming (manifest 512 KB, catalog 4 MB, meta 8
 
 Panics (Rust) and uncaught exceptions (Kotlin) are written to a local `crash-reports/` folder only. Reports are redacted before they touch disk: URLs reduced the same way as logs, JWTs, bearer tokens, `token=`/`api_key=`/`password=`-style values, long key-like strings and the home folder path replaced. Tests feed real-looking extension URLs and tokens through both redactors.
 
+## Extension Vault
+
+- Client-side zero-knowledge encryption using **PBKDF2** (100,000–1,000,000 iterations) + **AES-256-GCM** before leaving the device.
+- The sync server stores only opaque ciphertext, nonce, salt, and iteration count (`extension_vaults`)—never plaintext extension URLs, API keys, or tokens.
+- Per-device LAN host approvals are never included in the vault and never synced.
+
+## Nimbus Connect
+
+- Discovers screens on the local network via mDNS and authenticates peers with **pinned Ed25519 mutual TLS** certificates (`connect_paired_devices`), with ephemeral Sync presence as fallback.
+- Pairing codes propagate `getrandom` errors (never silently fall back to predictable codes).
+- Playback handoff sends media/source identifiers—never raw stream URLs or auth tokens—and enforces receiver PIN lock gates before accepting commands.
+
+## Nimbus OS & Kiosk Mode
+
+- The unprivileged `nimbus` kiosk user has a locked password (`passwd -l`) and no `sudo` group membership. Passwordless autologin is restricted strictly to `tty1` via PAM (`pam_succeed_if.so`).
+- System controls run under a scoped Polkit rule (`50-nimbus-kiosk.rules`) restricted to local active sessions of user `nimbus` (NetworkManager Wi-Fi, `login1` idle/sleep inhibit, suspend/reboot/power-off, and starting `nimbus-rauc-update.service`). Read-only RAUC D-Bus status queries use `50-nimbus-rauc-readonly.conf`.
+- Kiosk Settings and Extensions PIN locks are enforced in the desktop backend (`src-tauri/src/kiosk.rs`), not just hidden in React.
+
 ## Not yet covered
 
-- Credential storage for extensions that need configuration — will use the same OS credential store as sync.
 - Script-based providers — deliberately unsupported; would need a sandboxed runtime.

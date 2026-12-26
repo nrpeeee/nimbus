@@ -72,7 +72,7 @@ function Welcome({ onInstalled }: { onInstalled: () => void }) {
       <p className="mt-2 max-w-xl text-sm text-mist">
         Nimbus doesn't come with content. Add catalogs and sources from extensions you trust. Your library and progress stay on this device.
       </p>
-      <div className="mt-8 grid w-full gap-4 md:grid-cols-3">
+      <div className={`mt-8 grid w-full gap-4 ${import.meta.env.DEV ? 'md:grid-cols-3' : 'md:grid-cols-2'}`}>
         <div className={card}>
           <h2 className="text-sm font-medium text-pearl">Official Stremio catalog</h2>
           <p className="mb-2 flex-1 text-[13px] text-muted">Cinemeta adds movie and series catalogs, search and details. It provides metadata only, no streams.</p>
@@ -85,14 +85,16 @@ function Welcome({ onInstalled }: { onInstalled: () => void }) {
           <p className="mb-2 flex-1 text-[13px] text-muted">Paste a Stremio add-on manifest or a Nimbus provider URL. You'll see what it can do before installing.</p>
           <Link data-nav className={BTN_GLASS_SM} to="/addons">Open Extensions</Link>
         </div>
-        <div className={card}>
-          <h2 className="text-sm font-medium text-pearl">Try the test provider</h2>
-          <p className="mb-2 flex-1 text-[13px] text-muted">
-            Run <code className="font-mono text-xs text-mist">cargo run -p nimbus-test-fixtures</code> and add{' '}
-            <code className="break-all font-mono text-xs text-mist">http://127.0.0.1:7878/stremio/manifest.json</code>.
-          </p>
-          <Link data-nav className={BTN_GLASS_SM} to="/addons?url=http%3A%2F%2F127.0.0.1%3A7878%2Fstremio%2Fmanifest.json">Add it</Link>
-        </div>
+        {import.meta.env.DEV && (
+          <div className={card}>
+            <h2 className="text-sm font-medium text-pearl">Try the test provider</h2>
+            <p className="mb-2 flex-1 text-[13px] text-muted">
+              Run <code className="font-mono text-xs text-mist">cargo run -p nimbus-test-fixtures</code> and add{' '}
+              <code className="break-all font-mono text-xs text-mist">http://127.0.0.1:7878/stremio/manifest.json</code>.
+            </p>
+            <Link data-nav className={BTN_GLASS_SM} to="/addons?url=http%3A%2F%2F127.0.0.1%3A7878%2Fstremio%2Fmanifest.json">Add it</Link>
+          </div>
+        )}
       </div>
     </div>
   )

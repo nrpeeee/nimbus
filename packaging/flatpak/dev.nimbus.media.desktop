@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Nimbus
-Comment=Local-first media discovery and playback
+Comment=No-nonsense, private media player for Windows, Linux, macOS, Android TV/phone, and Nimbus OS. Works with Stremio add-ons and Jellyfin—no account or tracking.
 Exec=nimbus-desktop
 Icon=dev.nimbus.media
 Terminal=false

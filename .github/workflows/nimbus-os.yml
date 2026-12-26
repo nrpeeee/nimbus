@@ -2,7 +2,7 @@ name: nimbus-os
 
 on:
   push:
-    branches: [main, feat/nimbus-os-trixie-ab]
+    branches: [main]
   pull_request:
 
 jobs:
@@ -47,7 +47,7 @@ jobs:
           bash packaging/nimbus-os/overlay/usr/local/sbin/nimbus-rauc-update --dry-run
           bash packaging/nimbus-os/overlay/usr/local/sbin/install-nimbus-os --help >/dev/null
 
-      - name: Validate RAUC, GRUB, systemd units, and release signing key
+      - name: Validate RAUC, GRUB, and systemd units
         run: |
           for unit in \
             packaging/nimbus-os/overlay/etc/systemd/system/nimbus-data-init.service \
@@ -82,12 +82,8 @@ jobs:
           grep -q '^export XDG_CACHE_HOME="/data/home/nimbus/\.cache"' \
             packaging/nimbus-os/overlay/usr/local/bin/nimbus-kiosk-session
 
-          # Verify obsolete apt/dpkg self-updater files are gone.
+          # Verify obsolete apt/dpkg self-updater files and legacy minisign pubkey are gone.
           test ! -e packaging/nimbus-os/overlay/usr/local/sbin/nimbus-os-update
           test ! -e packaging/nimbus-os/overlay/etc/systemd/system/nimbus-os-update.service
           test ! -e packaging/nimbus-os/overlay/etc/systemd/system/nimbus-os-update.timer
-
-          # Verify Nimbus OS release signing key matches apps/desktop/src-tauri/tauri.conf.json.
-          expected_pub="$(jq -r '.plugins.updater.pubkey' apps/desktop/src-tauri/tauri.conf.json | base64 -d)"
-          actual_pub="$(cat packaging/nimbus-os/overlay/etc/nimbus-os/release-signing.pub)"
-          test "$expected_pub" = "$actual_pub"
+          test ! -e packaging/nimbus-os/overlay/etc/nimbus-os/release-signing.pub

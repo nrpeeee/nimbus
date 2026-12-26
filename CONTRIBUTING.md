@@ -27,7 +27,7 @@ cd apps/desktop && pnpm install && pnpm typecheck && pnpm test
 cd apps/android-tv && ./gradlew testDebugUnitTest   # needs a host build of the core; see docs/BUILDING.md
 ```
 
-To try the app without any real extension, run `cargo run -p nimbus-test-fixtures` and add `http://127.0.0.1:7878/stremio/manifest.json` under Extensions. For UI work in a normal browser, see "UI in a normal browser" in the [README](README.md#the-ui-in-a-normal-browser-for-development).
+To try the app without any real extension, run `cargo run -p nimbus-test-fixtures` and add `http://127.0.0.1:7878/stremio/manifest.json` under Extensions. For UI work in a normal browser, see [docs/BUILDING.md](docs/BUILDING.md#the-ui-in-a-normal-browser-for-development).
 
 ## Generated Kotlin bindings
 

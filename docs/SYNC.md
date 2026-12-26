@@ -12,11 +12,14 @@ Android TV ──┘          (Axum)         └─ PostgreSQL
 
 | Synced | Never leaves the device |
 |---|---|
-| Favorites (and removals) | Installed extensions and their URLs (they can contain tokens) |
+| Favorites (and removals) | Plaintext installed extension URLs and API keys (use the encrypted Extension Vault instead) |
 | Watch progress per movie/episode, completed flag | Stream links, subtitles, anything from a provider |
 | "Remove from Continue Watching", marking watched / not watched, removing from history (these are ordinary progress changes) | Approved local hosts (they describe *this* network) |
-| Settings: quality, codec / HDR / bitrate preferences, languages, quick play, autoplay next, theme | Hardware decoding, buffering, subtitle appearance and remembered subtitle delays (they describe *this* machine) |
-| A small summary per title (name, type, year, poster) so other devices can show it before fetching anything | Poster URLs that might carry a secret (query strings, long or key-like path segments) |
+| Settings: quality, codec / HDR / bitrate preferences, languages, quick play, autoplay next, theme | Hardware decoding, buffering, subtitle appearance, torrent cache budget, and remembered subtitle delays (they describe *this* machine) |
+| Profiles (name, color, deletions; PINs never sync) | Profile PINs and Jellyfin tokens |
+| Extension Vault (client-side PBKDF2 + AES-256-GCM ciphertext only) | Vault passphrase and plaintext extension backup |
+| Collections, collection items, and 1–5 star ratings (per profile; *backend complete, UI controls partial*) | Poster URLs that might carry a secret (query strings, long or key-like path segments) |
+| A small summary per title (name, type, year, poster) so other devices can show it before fetching anything | |
 
 ## Profiles and sync
 
@@ -55,7 +58,9 @@ Both apps are OAuth public clients: there is no client secret to steal.
 - **Desktop**: authorization code + PKCE (S256). The app opens your browser and receives the result on a one-time `http://127.0.0.1:<random port>/callback` listener (RFC 8252), checking the `state` parameter.
 - **Android TV**: the device authorization grant (RFC 8628). The TV shows a code and a QR code; you approve on your phone and the TV notices on its own.
 
-The refresh token is stored in the OS credential store: Windows Credential Manager, the macOS Keychain, the Secret Service on Linux (falls back to a 0600 file in the app's data folder if there is none, e.g. WSL), or on Android encrypted with a key held in the Android Keystore. Access tokens stay in memory. Refresh tokens are rotated when the provider rotates them.
+The refresh token is stored in the OS credential store: Windows Credential Manager, the macOS Keychain, the Secret Service on Linux (falls back to an AES-256-GCM encrypted file with machine-bound HKDF-SHA256 key and `0700`/`0600` permissions if there is none, e.g. bare WSL), or on Android encrypted with a key held in the Android Keystore. Access tokens stay in memory. Refresh tokens are rotated when the provider rotates them.
+
+`SyncClient::discover()` enforces `matches_idp_origin` and blocks HTTPS → HTTP downgrades on `token`, `authorization`, `device_authorization`, and `revocation` endpoints returned by the identity provider's discovery document.
 
 The server validates every access token's signature (keys from the provider's JWKS, refetched when a new key id appears), issuer, audience and expiry, and only accepts asymmetric algorithms. The user id comes from the token, never from the request.
 
@@ -215,7 +220,7 @@ Without `NIMBUS_TEST_DATABASE_URL` these tests skip themselves.
 | `GET /v1/devices` | This account's devices |
 | `DELETE /v1/devices/{id}` | Revoke a device |
 | `POST /v1/sync/changes` | Push up to 500 operations (each may name a `profile`) |
-| `GET /v1/sync/changes?cursor=` | Records changed after the cursor (pages of up to 500); add `&profiles=1` for every profile and the profile list |
+| `GET /v1/sync/changes?cursor=` | Records changed after the cursor (pages of up to 500); supports `&profiles=1`, `&vault=1`, and `&collections=1` |
 | `GET /v1/sync/snapshot` | Same, from the beginning |
 | `GET /v1/account` | Display name and counts (needs a signed-in device) |
 | `DELETE /v1/account/data` | Delete everything for this account (needs a signed-in device) |

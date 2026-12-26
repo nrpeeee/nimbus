@@ -10,7 +10,7 @@
 pkgname=nimbus
 pkgver=0.5.0
 pkgrel=1
-pkgdesc="Local-first media discovery and playback"
+pkgdesc="No-nonsense, private media player for Windows, Linux, macOS, Android TV/phone, and Nimbus OS. Works with Stremio add-ons and Jellyfin—no account or tracking."
 arch=('x86_64' 'aarch64')
 url="https://github.com/nrpeeee/nimbus"
 license=('GPL-3.0-or-later')
@@ -81,7 +81,7 @@ package() {
 [Desktop Entry]
 Type=Application
 Name=Nimbus
-Comment=Local-first media discovery and playback
+Comment=No-nonsense, private media player for Windows, Linux, macOS, Android TV/phone, and Nimbus OS. Works with Stremio add-ons and Jellyfin—no account or tracking.
 Exec=nimbus
 Icon=nimbus
 Terminal=false

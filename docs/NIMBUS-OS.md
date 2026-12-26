@@ -17,9 +17,11 @@
 | `p5` | `NIMBUS_DATA` | Rest of disk | ext4 (`rw,noatime`) | `/data` | Persistent `/home/nimbus`, Wi-Fi, Bluetooth, `machine-id`, logs, RAUC status |
 
 - **Single update path:** Signed `.raucb` bundles installed via `rauc install` (scheduled daily by `nimbus-rauc-update.timer`). `unattended-upgrades`, in-place `dpkg -i`, and `tauri_plugin_updater` (when `NIMBUS_KIOSK=1`) are disabled.
-- **Hybrid UEFI + Legacy BIOS fallback:** Both `x86_64-efi` (via `EFI/BOOT/grub.cfg`) and `i386-pc` resolve `NIMBUS_EFI` and share `/boot/efi/grub/grubenv`. GRUB selects the first slot in `$ORDER` with `*_OK=1` and `*_TRY=0`, writes `*_TRY=1`, and boots it (with a fallback to any `*_OK=1` slot, then Slot A, so the system never drops to a dead `grub>` prompt).
-- **Boot-health confirmation:** `nimbus-boot-health.service` verifies `/data`, bind mounts, core services (`dbus`, `NetworkManager`, `systemd-logind`, `rauc`), and kiosk stability before calling `rauc status mark-good` (resetting `*_TRY=0`). On failure of an unconfirmed slot, it calls `rauc status mark-bad` and reboots **only if the other slot has `*_OK=1`**.
+- **Hybrid UEFI + Legacy BIOS fallback:** Both `x86_64-efi` (via `EFI/BOOT/grub.cfg`) and `i386-pc` resolve `NIMBUS_EFI` and share `/boot/efi/grub/grubenv`. GRUB boots with `quiet splash loglevel=3 rd.systemd.show_status=auto`, selects the first slot in `$ORDER` with `*_OK=1` and `*_TRY=0`, writes `*_TRY=1`, and boots it (falling back to any `*_OK=1` slot, then Slot A, so the system never drops to a dead `grub>` prompt).
+- **Boot-health confirmation:** `nimbus-boot-health.service` (`TimeoutStartSec=210s`) verifies `/data`, bind mounts, core services (`dbus`, `NetworkManager`, `systemd-logind`, `rauc`), and kiosk process stability using `/proc/<pid>/stat` start times (immune to crash-loops and PID reuse) before calling `rauc status mark-good` and recording `<slot>:<version>` in `/data/rauc/confirmed-slots`. On failure of an unconfirmed trial slot (`*_TRY=1`), it calls `rauc status mark-bad` and reboots **only if the other slot has `*_OK=1`**.
+- **Sleep inhibition during playback:** `Nimbus Desktop` holds a `logind` `idle:sleep` inhibitor file descriptor while playing or buffering (`apps/desktop/src-tauri/src/sleep_inhibit.rs`, permitted by Polkit rule `50-nimbus-kiosk.rules`) and releases it immediately on pause, stop, end, or close.
 - **Persistent `/data` separation:** `nimbus-data-init.service` runs after `data.mount` and before `local-fs.target`, `systemd-journal-flush.service`, `dbus.service`, `NetworkManager.service`, `bluetooth.service`, `seatd.service`, `rauc.service`, and `getty@tty1.service`. `nimbus-kiosk-session` pins `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, and `MESA_SHADER_CACHE_DIR` under `/data/home/nimbus/`.
+- **Staged-version update check & in-app UI:** `nimbus-rauc-update` reads both the inactive RAUC slot version (`rauc status --output-format=shell`, parsed safely without `eval`) and `/data/rauc/staged-version` to skip redundant downloads already awaiting reboot, and strictly sanitizes release bundle filenames and HTTPS URLs. Inside the app, **Settings → System** shows `OsUpdateCard` (and **Settings → About** summarizes update status) backed by `kiosk_os_update_status` and `kiosk_os_update_trigger`.
 
 ---
 
@@ -117,15 +119,15 @@ Flash `Nimbus-OS-<version>-amd64.img` directly with Balena Etcher / Rufus / `dd`
 sudo install-nimbus-os --image /path/to/Nimbus-OS-0.5.0-amd64.img
 ```
 
-`install-nimbus-os` hides the currently booted disk, prompts for `YES` confirmation, writes the GPT image, relocates the backup GPT header (`sgdisk -e`), and expands partition 5 (`/data`) to fill the drive.
+`install-nimbus-os` hides the currently booted disk, prompts for `YES` confirmation, writes the GPT image, relocates the backup GPT header (`sgdisk -e`), expands partition 5 (`/data`) to fill the drive, **randomizes target disk, partition, and filesystem UUIDs** (`sgdisk`, `tune2fs`, `mkfs.vfat`, `mkfs.ext4`), reinstalls BIOS+UEFI GRUB, and rewrites target `grub.cfg`, `EFI/BOOT/grub.cfg`, `/etc/fstab`, `/etc/rauc/system.conf`, and `/data/rauc/slot-partuuids` so a live USB left plugged in never collides with the internal SSD.
 
 ---
 
 ## 4. Operations & Troubleshooting
 
-- **Recovery terminal:** Press `Ctrl+Alt+F2` (login `nimbus` / `nimbus`); `Ctrl+Alt+F1` returns to the kiosk. Passwordless autologin is restricted to `tty1` only.
-- **Check A/B slot status:** `sudo rauc status` and `sudo grub-editenv /boot/efi/grub/grubenv list`.
-- **Manual bundle update:** `sudo rauc install /path/to/Nimbus-OS-<ver>-amd64.raucb && sudo reboot`.
-- **Manual update check:** `sudo /usr/local/sbin/nimbus-rauc-update`.
+- **Account & Polkit hardening:** The `nimbus` user password is locked (`passwd -l`) and `nimbus` is **not** in the `sudo` group (`gpasswd -d nimbus sudo`). Passwordless autologin is restricted strictly to `tty1` via PAM (`pam_succeed_if.so`). Scoped Polkit rules (`overlay/etc/polkit-1/rules.d/50-nimbus-kiosk.rules`) permit local active `nimbus` sessions to manage Wi-Fi (`NetworkManager`), hold `login1` idle/sleep inhibitors, trigger suspend/reboot/power-off, and start `nimbus-rauc-update.service`. Read-only RAUC status D-Bus access is scoped by `overlay/etc/dbus-1/system.d/50-nimbus-rauc-readonly.conf`.
+- **Check A/B slot status:** Use **Settings → System** (in-app `OsUpdateCard`), or from a recovery root shell run `rauc status` and `grub-editenv /boot/efi/grub/grubenv list`.
+- **Manual bundle update:** Click **Check for updates** / **Install update** in **Settings → System**, or run `rauc install /path/to/Nimbus-OS-<ver>-amd64.raucb && reboot` from root.
+- **Manual update check:** `/usr/local/sbin/nimbus-rauc-update` (as root; checks GitHub Releases, verifies HTTPS and filename safety, and skips already-staged versions awaiting reboot).
 - **Kiosk session log:** `/data/home/nimbus/.local/share/nimbus/kiosk-session.log` (bind-mounted at `/home/nimbus/.local/share/nimbus/kiosk-session.log`).
-- **Security note before public release:** The image currently adds `nimbus` to the `sudo` group with default password `nimbus` for recovery/QEMU convenience; remove or lock down default credentials before shipping public appliance images.
+- **Release signing:** Debian 13 A/B uses RAUC CA keyring verification (`/etc/rauc/ca.cert.pem`). The legacy Debian 12 `release-signing.pub` / `.deb.sig` updater files have been removed.

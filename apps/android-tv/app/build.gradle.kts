@@ -31,8 +31,8 @@ android {
     // Release signing: keystore.properties next to this project (not committed):
     //   storeFile=/path/to/nimbus-release.jks  storePassword=…  keyAlias=nimbus  keyPassword=…
     // or the NIMBUS_KEYSTORE / NIMBUS_KEYSTORE_PASSWORD / NIMBUS_KEY_ALIAS / NIMBUS_KEY_PASSWORD
-    // environment variables. Without either, release builds use the debug key
-    // (fine for sideloading your own TV, not for distribution).
+    // environment variables. Release builds fail closed when signing credentials are missing; pass
+    // -Pnimbus.allowDebugReleaseSigning=true ONLY for unsigned local/CI test builds.
     val ks = Properties().apply {
         rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
         System.getenv("NIMBUS_KEYSTORE")?.let { setProperty("storeFile", it) }
@@ -40,9 +40,32 @@ android {
         System.getenv("NIMBUS_KEY_ALIAS")?.let { setProperty("keyAlias", it) }
         System.getenv("NIMBUS_KEY_PASSWORD")?.let { setProperty("keyPassword", it) }
     }
-    val hasReleaseKey = ks.getProperty("storeFile") != null
+    val requiredKsKeys = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+    val hasAnyReleaseKey = requiredKsKeys.any { !ks.getProperty(it).isNullOrBlank() }
+    val hasCompleteReleaseKey = requiredKsKeys.all { !ks.getProperty(it).isNullOrBlank() }
+    val allowDebugReleaseSigning = providers.gradleProperty("nimbus.allowDebugReleaseSigning").orNull == "true"
+    val isReleaseTaskRequested = gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }
+
+    if (isReleaseTaskRequested) {
+        if (hasCompleteReleaseKey) {
+            val ksFile = file(ks.getProperty("storeFile"))
+            if (!ksFile.exists()) {
+                throw org.gradle.api.GradleException("nimbus: release keystore file not found at ${ksFile.absolutePath}")
+            }
+        } else if (hasAnyReleaseKey) {
+            val missing = requiredKsKeys.filter { ks.getProperty(it).isNullOrBlank() }
+            throw org.gradle.api.GradleException("nimbus: incomplete release signing configuration; missing: ${missing.joinToString(", ")}")
+        } else if (!allowDebugReleaseSigning) {
+            throw org.gradle.api.GradleException(
+                "nimbus: release signing credentials missing. Configure apps/android-tv/keystore.properties " +
+                    "or NIMBUS_KEYSTORE / NIMBUS_KEYSTORE_PASSWORD / NIMBUS_KEY_ALIAS / NIMBUS_KEY_PASSWORD " +
+                    "(pass -Pnimbus.allowDebugReleaseSigning=true only for local/CI test builds)."
+            )
+        }
+    }
+
     signingConfigs {
-        if (hasReleaseKey) {
+        if (hasCompleteReleaseKey) {
             create("release") {
                 storeFile = file(ks.getProperty("storeFile"))
                 storePassword = ks.getProperty("storePassword")
@@ -61,11 +84,13 @@ android {
             // Compose is much smoother on TV hardware in a non-debuggable build.
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = if (hasReleaseKey) {
-                signingConfigs.getByName("release")
-            } else {
-                logger.warn("nimbus: no release keystore configured; signing the release APK with the debug key")
-                signingConfigs.getByName("debug")
+            signingConfig = when {
+                hasCompleteReleaseKey -> signingConfigs.getByName("release")
+                allowDebugReleaseSigning -> {
+                    logger.warn("nimbus: nimbus.allowDebugReleaseSigning=true; signing release APK with the debug key (test/CI only)")
+                    signingConfigs.getByName("debug")
+                }
+                else -> null
             }
         }
     }
@@ -88,8 +113,10 @@ android {
             val target = rootDir.resolve("../../target/debug")
             test.systemProperty("jna.library.path", target.absolutePath)
             test.systemProperty("nimbus.target", target.absolutePath)
-            // Screenshot tests write PNGs to app/build/screens.
-            test.systemProperty("roborazzi.test.record", "true")
+            // Forward optional Roborazzi flags (e.g. -Proborazzi.test.record=true or -Proborazzi.test.verify=true)
+            // instead of unconditionally re-recording PNGs in app/build/screens.
+            providers.gradleProperty("roborazzi.test.record").orNull?.let { test.systemProperty("roborazzi.test.record", it) }
+            providers.gradleProperty("roborazzi.test.verify").orNull?.let { test.systemProperty("roborazzi.test.verify", it) }
             // Optional Maven mirror for Robolectric's android-all download.
             providers.gradleProperty("robolectricRepo").orNull?.let { test.systemProperty("robolectric.dependency.repo.url", it) }
         }
