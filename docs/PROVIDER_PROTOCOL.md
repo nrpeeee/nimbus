@@ -1,12 +1,12 @@
 # Provider protocols
 
-Nimbus speaks two protocols. The UI can't tell which one a result came from.
+Nimbus speaks three provider protocols. The UI treats results from all three uniformly.
 
 ## Stremio add-ons
 
 Implemented per <https://stremio.github.io/stremio-addon-sdk/protocol.html>:
 
-- Install from `…/manifest.json` (also accepts `stremio://` links).
+- Install from `…/manifest.json` (also accepts pasted `stremio://` links; OS-level 1-click `stremio://` browser handlers are not registered yet).
 - Resources: `catalog`, `meta`, `stream`, `subtitles` (string or object form, with `types` and `idPrefixes`). `addon_catalog` is ignored.
 - Catalog extras: `search`, `genre`, `skip`, including `extraRequired`.
 - Requests: `{base}/{resource}/{type}/{id}[/{extra}].json`, components encoded like `encodeURIComponent`, so an id can't escape its path segment.
@@ -70,6 +70,15 @@ GET /v1/media/{media_id}/subtitles?type=series[&video={video_id}]
 ```
 
 Malformed list items are skipped. Strings, lists and bodies are bounded (see `crates/domain/src/limits.rs`). Only `http`/`https` URLs are accepted anywhere.
+
+## Native Jellyfin adapter (`crates/jellyfin-adapter`)
+
+Connects directly to self-hosted Jellyfin servers over `SafeHttpClient` (enforcing the same per-host LAN approval rules as extensions):
+
+- **Authentication:** Username/password sign-in or API key, sent strictly via the `Authorization: MediaBrowser Client="Nimbus", Device="Nimbus", DeviceId="<uuid>", Version="...", Token="..."` header (never `?api_key=` query strings). `DeviceId` is derived from a sanitized per-install UUID to prevent session collisions.
+- **Secret isolation:** Access tokens are stored in the OS credential store (desktop) or Android Keystore—never synced and never leaked across IPC (`StreamsView::sanitized_for_client()`).
+- **Subtitles:** Subtitle auth headers are attached **only** when the subtitle URL shares the exact origin (`same_origin`) of the configured Jellyfin server.
+- **Catalog & ranking integration:** Exposes Jellyfin libraries as catalogs, supports cross-ID stream merging across IMDb/TMDB/TVDB IDs, and boosts local personal-server direct-play streams in ranking.
 
 ## Testing your provider
 

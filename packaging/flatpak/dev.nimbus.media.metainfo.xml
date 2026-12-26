@@ -4,9 +4,9 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
   <name>Nimbus</name>
-  <summary>Local-first media discovery and playback</summary>
+  <summary>Private media player for Stremio add-ons and Jellyfin</summary>
   <description>
-    <p>Browse catalogs, keep a library and play video from the extensions you install. Your library and settings stay on your device unless you turn on sync. Nimbus comes with no content of its own.</p>
+    <p>No-nonsense, private media player for Windows, Linux, macOS, Android TV/phone, and Nimbus OS. Works with Stremio add-ons and Jellyfin—no account or tracking. Nimbus comes with no content of its own.</p>
   </description>
   <launchable type="desktop-id">dev.nimbus.media.desktop</launchable>
   <url type="homepage">https://github.com/nrpeeee/nimbus</url>

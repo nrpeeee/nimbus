@@ -2,6 +2,24 @@
 
 Notable changes per release. Dates are when the tag was created. Versions follow [Semantic Versioning](https://semver.org/); while Nimbus is 0.x, any release may change behavior.
 
+## Unreleased
+
+### Security
+- **SSRF, proxy & TLS hardening:** `StreamProxy` now sniffs `#EXTM3U` and `<MPD` magic bytes (including XML prologs), fails closed (`403`) on unproxied DASH manifests, rewrites `#EXT-X-PREFETCH:` tags, forwards `HEAD` as upstream `HEAD`, disables gzip on the stream client, and propagates `getrandom` errors for capability tokens.
+- **Casting & Media3 subtitles:** Chromecast FFmpeg remux inputs now route through `StreamProxy` with CRLF/control-char header rejection and clean `MediaBridge` shutdown on exit. Media3 external subtitles are proxied through `StreamProxy` and enforce loopback-only URLs.
+- **Desktop & Android secrets / Jellyfin:** Jellyfin auth moved from `?api_key=` query strings to `Authorization: MediaBrowser ...` headers with per-install `DeviceId`, strict same-origin subtitle auth, and `StreamsView::sanitized_for_client()` header/URL stripping across IPC. Desktop fallback secrets now use AES-256-GCM + machine-bound HKDF-SHA256 (`0700`/`0600`) with transparent migration; `KeystoreSecrets` avoids regenerating the shared alias when other secrets exist and commits deletions immediately.
+- **mpv, OIDC & torrents:** Enforced `tls-verify=yes` and dropped `httpproxy` from `protocol_whitelist` across desktop and Android. `SyncClient::discover()` enforces `matches_idp_origin` and blocks HTTPS → HTTP downgrades on OAuth endpoints. `librqbit` v9 loads a non-public IPv4/IPv6 peer blocklist (`file://`) with LSD disabled and passes magnet trackers via `&tr=`.
+- **Nimbus OS hardening:** Locked `nimbus` password (`passwd -l`), removed `sudo` group membership, restricted passwordless autologin to `tty1` via PAM, scoped Polkit rules (`50-nimbus-kiosk.rules`) and read-only RAUC D-Bus access (`50-nimbus-rauc-readonly.conf`), and enforced kiosk Settings/Extensions PIN locks in the backend.
+
+### Fixed
+- **Playback, ring buffer & display refresh:** Hardened torrent ring-buffer piece pinning, `play_direct`/artwork handling, `libmpv` FFI lifecycle, and Windows display refresh-rate restoration. Unified HTTP/torrent auto-switch deadline (`network_timeout_secs + 10`, 40 s default) and added cross-platform sleep/display-idle inhibition during playback (`login1` D-Bus / `SetThreadExecutionState` / `IOPMAssertionCreateWithName`).
+- **Kiosk & Android TV stability:** Fixed kiosk fullscreen/PIN locking, migrated spatial navigation, added **Settings → System** in-app RAUC update UI (`OsUpdateCard`), skipped kiosk status polling when unsupported or during playback, fixed `PlaybackService` foreground-start crash when `MediaControls` is null, decoupled `MpvNativePlayer.detachSurface()` from blocking native destroy, and synchronized `FrameRateMatcher` across threads.
+- **Nimbus OS A/B reliability:** Hardened `nimbus-boot-health` with `/proc/<pid>/stat` start-time checks and `TimeoutStartSec=210s`, added staged-version deduplication to `nimbus-rauc-update`, and randomized disk/partition/filesystem UUIDs in `install-nimbus-os` so live USBs never collide with internal SSDs.
+- **Pre-v0.5.1 release & UI polish:** Ordered `nimbus-os` before `publish` flips `draft=false` (passing the `linux-x64-deb` artifact directly), removed unused `.deb.sig` / `release-signing.pub` / deleted branch trigger remnants, made Android release signing fail closed without keystore credentials (`-Pnimbus.allowDebugReleaseSigning=true` reserved strictly for `rust-ci.yml`), removed hardcoded `roborazzi.test.record = true`, gated the dev-only `cargo run -p nimbus-test-fixtures` onboarding card behind `import.meta.env.DEV`, and aligned app/package descriptions.
+
+### Changed
+- **Documentation overhaul:** Rewrote `README.md` for everyday users first with exact per-device install guides and honest feature status, restructured `docs/BUILDING.md` with a developer Quick Start, updated `CONTRIBUTING.md`, and aligned technical docs (`SECURITY`, `PLAYBACK`, `NIMBUS-OS`, `ARCHITECTURE`, `DATABASE`, `OPERATIONS`, `PROVIDER_PROTOCOL`, `SYNC`, `READINESS`, `ROADMAP`) with `main`.
+
 ## 0.5.0 (Dec 25, 2026)
 
 - **Stream ranking & torrent recovery:** Added seeder and debrid-cache ([RD+], [TB+], uncached) scoring, pre-flight disk space filtering, fast-fail startup timeouts, and unified HTTP/Torrent mid-stream auto-failover.

@@ -6,11 +6,11 @@ Everything needed to install, upgrade, back up, restore and remove Nimbus, on ea
 
 | | Data | Secrets |
 |---|---|---|
-| Desktop (Windows) | `%APPDATA%\dev.nimbus.media\` — `nimbus.db` (+ `-wal`, `-shm`), `crash-reports\`, `logs\`, `diagnostics\`, window position | Windows Credential Manager, entry `dev.nimbus.media` / `sync.refresh_token` (only while signed in to sync) |
-| Desktop (Linux) | `~/.local/share/dev.nimbus.media/` | Secret Service (GNOME Keyring/KWallet); without one, `sync-secrets.json` (0600) in the data folder |
-| Desktop (macOS) | `~/Library/Application Support/dev.nimbus.media/` | Keychain |
-| Android TV | App-private storage `files/nimbus/` (database, crash reports) | Ciphertext in app-private preferences; key in the Android Keystore |
-| Sync server | PostgreSQL volume `pgdata` | None (it validates tokens with the identity provider's public keys) |
+| Desktop (Windows) | `%APPDATA%\dev.nimbus.media\` — `nimbus.db` (+ `-wal`, `-shm`), `crash-reports\`, `logs\`, `diagnostics\`, window position | Windows Credential Manager (`dev.nimbus.media`: sync refresh token, Jellyfin tokens) |
+| Desktop (Linux) | `~/.local/share/dev.nimbus.media/` | Secret Service (GNOME Keyring/KWallet); without one, an **AES-256-GCM** encrypted fallback file (machine-bound HKDF-SHA256 key, `0700`/`0600` permissions) in the data folder |
+| Desktop (macOS) | `~/Library/Application Support/dev.nimbus.media/` | Keychain (sync refresh token, Jellyfin tokens) |
+| Android TV / Phone | App-private storage `files/nimbus/` (database, crash reports) | Ciphertext in app-private preferences; key in the Android Keystore (sync refresh token, Jellyfin tokens) |
+| Sync server | PostgreSQL volume `pgdata` | None (it validates tokens with the identity provider's public keys; Extension Vault blobs are client-encrypted ciphertext) |
 
 Settings → About shows the desktop data folder.
 
@@ -99,5 +99,6 @@ Nimbus installs no services, scheduled tasks, drivers or browser extensions, and
 4. `cd apps/android-tv && ./gradlew testDebugUnitTest` (after `cargo build -p nimbus-ffi -p nimbus-test-fixtures`)
 5. Bump the version: `node scripts/version.mjs set <x.y.z>` (updates `version.json`, `Cargo.toml`, `apps/desktop/package.json`, `tauri.conf.json` and the Flatpak's metainfo, with today as its release date), then `node scripts/version.mjs bump` for the build number (Android's `versionCode`) and `cargo update --workspace` for `Cargo.lock`. Add the release to `CHANGELOG.md`. Commit, push and wait for CI to pass before tagging: the release workflow publishes without waiting for it.
 6. Windows: `libmpv-2.dll` in `apps/desktop/src-tauri/libmpv/x86_64/` (and `aarch64/` for ARM64; see BUILDING.md), then `pnpm tauri build --bundles nsis`. Install it, check `libmpv-2.dll` sits next to `Nimbus.exe`, play the test video.
-7. Android: release keystore configured (BUILDING.md), `scripts/build-android.sh`, then `scripts/verify-apk.sh <apk>`: it must not say "DEBUG key" for a public release. For a tagged release CI does all of this and attaches the APK; if it fails, the release stays a draft.
-8. Sync server: `docker build -f deploy/sync/Dockerfile .`, deploy, `curl https://<server>/healthz`.
+7. Android: release builds **fail closed** without keystore credentials (`keystore.properties` or `NIMBUS_KEYSTORE*`). Configure your release key (BUILDING.md), run `scripts/build-android.sh`, then `scripts/verify-apk.sh <apk>` (must not say "DEBUG key" for a public release). For a tagged release, `android-release.yml` signs with repository secrets and verifies the exact release certificate SHA-256; `rust-ci.yml` alone passes `-Pnimbus.allowDebugReleaseSigning=true`.
+8. Tagged release publish order: `.github/workflows/release.yml` builds desktop packages, Flatpak, signed Android APK, license notices, and **Nimbus OS** (`.img.xz` + `.raucb` from the `linux-x64-deb` artifact), uploading assets to the draft release; `publish` flips `draft=false` only after all required jobs (including `nimbus-os`) succeed.
+9. Sync server: `docker build -f deploy/sync/Dockerfile .`, deploy, `curl https://<server>/healthz`.

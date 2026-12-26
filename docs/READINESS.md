@@ -8,14 +8,14 @@ Last updated Dec 26, 2026.
 |---|---|
 | Windows desktop | The most complete. Playback, diagnostics, recovery, database upgrades and in-app video have all been tried on a real PC. |
 | Linux desktop | Verified across Debian (`.deb`), CentOS (`.rpm`), Arch and Manjaro (`PKGBUILD`), and `.flatpak` (Dec 25, 2026), plus Ubuntu (WSL2 with hardware decoding) and an external tester report. AppImage on a real machine and ARM64 remain untried. |
-| Nimbus OS (Debian 13 A/B `.img.xz` + `.raucb`) | Hybrid UEFI + Legacy BIOS A/B boot, signed RAUC upgrade, and automatic failed-slot rollback verified end-to-end in QEMU, alongside CI validation (`shellcheck`, dry-run image/QEMU checks, RAUC/GRUB contract checks, Rust CLI/sysfs parser tests, and frontend System panel tests). Signed production release images (`.img.xz`) and RAUC bundles (`.raucb`) built, verified with `rauc info` (`check-purpose=codesign`), and published on GitHub Releases (`v0.5.0`). Untried on real laptop hardware yet. |
+| Nimbus OS (Debian 13 A/B `.img.xz` + `.raucb`) | Hybrid UEFI + Legacy BIOS A/B boot, signed RAUC upgrade, and automatic failed-slot rollback verified end-to-end in QEMU, alongside CI validation (`shellcheck`, dry-run image/QEMU checks, RAUC/GRUB contract checks, Rust CLI/sysfs parser tests, and frontend System panel tests). PRs 1–3 hardened the kiosk account (locked password, no `sudo`, scoped Polkit + read-only RAUC D-Bus), added `login1` playback sleep inhibition, randomized target UUIDs in `install-nimbus-os`, hardened `nimbus-boot-health` PID start-time stability & `nimbus-rauc-update` staged-version checks, and added in-app `OsUpdateCard` UI. Untried on real laptop hardware yet. |
 | macOS desktop (Apple Silicon) | Experimental. Unsigned `aarch64-apple-darwin` `.dmg` with bundled `libmpv.2.dylib` builds, passes `otool -L` standalone verification, and smoke-tests in CI on `macos-15`. Untried on a real Mac. |
 | ARM64 desktop | Experimental. Windows and Linux ARM64 packages build in CI, and nobody has run them. |
 | Android TV | Runs on the emulator and on two real TVs (a Fire TV and a TCL). No automated tests run on a device. |
 | Android phone | A first version, tried on the emulator and one real phone, including background audio and the notification controls. |
 | Testing | CI runs on GitHub: formatting, Clippy, the Rust and frontend tests, `cargo audit`, Nimbus OS script/config validation, an Android job (with cached Robolectric Maven artifacts) and desktop bundles for Windows (x64/ARM64), Linux (x64/ARM64), and macOS (`macos-15`, Apple Silicon). The Android screenshot tests now also run on Windows. |
 | Publisher identity | Not decided yet: the Windows signing name, Apple Developer ID, app identifier, and Android package and key. |
-| Signing | The release workflow builds, signs (updater signatures) and publishes releases. There is no Windows Authenticode or Apple Developer signing/notarization yet (macOS `.dmg` builds are ad-hoc signed). Android release builds are signed with the project's own key since 0.4.3. |
+| Signing | The release workflow builds, signs (updater signatures), builds Nimbus OS before flipping `draft=false`, and publishes releases. Android release builds **fail closed** without keystore credentials (only `rust-ci.yml` passes `-Pnimbus.allowDebugReleaseSigning=true`). There is no Windows Authenticode or Apple Developer signing/notarization yet (macOS `.dmg` builds are ad-hoc signed). |
 
 ## Windows
 
@@ -26,7 +26,9 @@ Last updated Dec 26, 2026.
 - Updating with a wrong signing key hasn't been tried.
 - The ARM64 build is experimental: it has never run on an ARM PC.
 
-One lesson from real use: slow providers can take around 30 seconds to open a stream, so the start deadline is the "give up on a stalled connection" setting plus 10 seconds (40 seconds by default). The same allowance covers resolving a playback link, redirects included.
+One lesson from real use: slow providers can take around 30 seconds to open a stream, so the start deadline is the "give up on a stalled connection" setting plus 10 seconds (**40 seconds** by default), unified across both HTTP and torrent sources. The same allowance covers resolving a playback link, redirects included.
+
+**Refresh-rate matching & Collections/Ratings scope:** Fullscreen display refresh-rate matching is supported on **Windows desktop** (with display-mode restore) and **Android** (`FrameRateMatcher`); the toggle is hidden on Linux and macOS. Collections and star ratings have full SQLite/PostgreSQL sync backend support, while UI wiring is still partial (`apps/desktop/src/services/userLists.ts` is unused on desktop; Android TV and phone Library tabs are currently read-only).
 
 ### Trying the Windows ARM64 build
 
@@ -45,7 +47,7 @@ You'll need an ARM64 PC (Snapdragon X, Surface Pro 11 and similar) and the ARM64
 - The app starts under WSLg on Ubuntu with both Wayland and X11, and the Rust tests pass on Linux.
 - Playback works, including NVDEC hardware decoding (an RTX 4070 through WSL).
 - Secrets use the Secret Service, with a file as a fallback.
-- On Debian 13 (WSL) the release deb and rpm build. The deb declares `libmpv2 | libmpv1`, `libwebkit2gtk-4.1-0` and `libgtk-3-0`, the rpm requires the matching sonames and `libmpv.so.2`, and the extracted binary opens a window.
+- On Debian 13 (WSL) the release deb and rpm build. The deb declares `libmpv2`, `libwebkit2gtk-4.1-0` and `libgtk-3-0`, the rpm requires the matching sonames and `libmpv.so.2`, and the extracted binary opens a window.
 
 **Real-distro verification, Dec 25, 2026:** Tested and confirmed working across **Debian** (`.deb`), **CentOS** (`.rpm`), **Arch** and **Manjaro** (`packaging/arch/PKGBUILD`), and **`.flatpak`** across distributions. Earlier in December 2026, an external tester also reported the Linux app works like the Windows version.
 
