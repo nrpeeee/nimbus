@@ -5,8 +5,8 @@
 //! configured cache budget (capped to the torrent's own total size for smaller
 //! torrents). The first 16 MiB and last 16 MiB of the selected video file are
 //! permanently pinned so container metadata (MKV Cues, MP4 `moov` atom) stays
-//! readable across seeks. Remaining slots hold a sliding LRU window around the
-//! playhead (`[playhead - 64 MiB .. playhead + budget]`), reporting evicted
+//! readable across seeks. Remaining slots hold a sliding window around the
+//! playhead (`[playhead - 16 MiB .. playhead + 60% budget]`), reporting evicted
 //! pieces as absent so `librqbit` can re-fetch them on seek.
 
 use crate::disk::{self, StoragePlan};
@@ -15,7 +15,7 @@ use librqbit::storage::filesystem::FilesystemStorageFactory;
 use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage};
 use librqbit::{ManagedTorrentShared, TorrentMetadata};
 use librqbit_core::lengths::ValidPieceIndex;
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex, RwLock};
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -28,7 +28,10 @@ pub const PIN_HEAD_BYTES: u64 = 16 * 1024 * 1024;
 /// Permanently pinned container index/moov region at the end of the video file.
 pub const PIN_TAIL_BYTES: u64 = 16 * 1024 * 1024;
 /// Backward read window kept hot behind the playhead before pieces become eviction candidates.
-pub const BACK_WINDOW_BYTES: u64 = 64 * 1024 * 1024;
+pub const BACK_WINDOW_BYTES: u64 = 16 * 1024 * 1024;
+/// Protected forward read-ahead window fraction of the ring budget (60%).
+const AHEAD_WINDOW_NUM: u64 = 3;
+const AHEAD_WINDOW_DEN: u64 = 5;
 
 /// Error returned when a read hits a piece that is not currently resident in the ring buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -57,6 +60,27 @@ struct SlotEntry {
     last_used: u64,
     /// True once `librqbit` validated this piece (or a direct full write occurred in tests).
     validated: bool,
+    /// Active concurrent reads/writes holding this slot; non-zero blocks eviction.
+    in_flight: u32,
+}
+
+/// RAII pin that keeps a resident piece's slot from being evicted while disk I/O is in flight.
+struct SlotPin<'a> {
+    core: &'a RingCore,
+    piece_index: u32,
+    slot: usize,
+}
+
+impl Drop for SlotPin<'_> {
+    fn drop(&mut self) {
+        let mut st = self.core.state.lock();
+        if let Some(entry) = st.piece_to_slot.get_mut(&self.piece_index) {
+            entry.in_flight = entry.in_flight.saturating_sub(1);
+            if entry.in_flight == 0 {
+                self.core.slot_released.notify_all();
+            }
+        }
+    }
 }
 
 struct RingState {
@@ -88,6 +112,8 @@ pub struct RingCore {
     files: Vec<FileLayout>,
     pinned_pieces: HashSet<u32>,
     state: Mutex<RingState>,
+    slot_locks: Vec<RwLock<()>>,
+    slot_released: Condvar,
     evicted_count: AtomicU64,
     removed: AtomicBool,
 }
@@ -134,6 +160,7 @@ impl RingCore {
 
         let initial_playhead = target_file_idx.and_then(|i| layouts.get(i)).map_or(0, |f| f.offset_in_torrent);
         let free_slots = (0..slot_count).rev().collect();
+        let slot_locks = (0..slot_count).map(|_| RwLock::new(())).collect();
 
         Ok(Arc::new(Self {
             ring_path,
@@ -151,6 +178,8 @@ impl RingCore {
                 clock: 0,
                 playhead_abs_offset: initial_playhead,
             }),
+            slot_locks,
+            slot_released: Condvar::new(),
             evicted_count: AtomicU64::new(0),
             removed: AtomicBool::new(false),
         }))
@@ -203,60 +232,109 @@ impl RingCore {
         st.evicted_pieces.remove(&piece_index);
     }
 
-    /// Allocate (or refresh) a slot for `piece_index`, evicting an unpinned piece outside the
-    /// sliding window first (LRU), or the oldest unpinned piece if all slots are inside the window.
-    fn acquire_slot(&self, piece_index: u32) -> anyhow::Result<usize> {
+    /// Pin an existing resident piece's slot so it cannot be evicted while a concurrent read runs.
+    fn pin_for_read(&self, piece_index: u32) -> io::Result<SlotPin<'_>> {
         let mut st = self.state.lock();
         let tick = st.next_tick();
-        if let Some(entry) = st.piece_to_slot.get_mut(&piece_index) {
-            entry.last_used = tick;
-            return Ok(entry.slot);
-        }
-
-        let slot = if let Some(s) = st.free_slots.pop() {
-            s
-        } else {
-            let win_start = st.playhead_abs_offset.saturating_sub(BACK_WINDOW_BYTES);
-            let win_end = st.playhead_abs_offset.saturating_add(self.budget_bytes);
-
-            let pick_victim = |outside_only: bool| -> Option<(u32, usize)> {
-                let mut best: Option<(u32, usize, u64, u64)> = None; // (pid, slot, last_used, dist)
-                for (&pid, &entry) in &st.piece_to_slot {
-                    if self.pinned_pieces.contains(&pid) {
-                        continue;
-                    }
-                    let p_start = u64::from(pid).saturating_mul(self.piece_length);
-                    let p_end = p_start.saturating_add(self.piece_length);
-                    let in_window = p_end > win_start && p_start < win_end;
-                    if outside_only && in_window {
-                        continue;
-                    }
-                    let dist = p_start.abs_diff(st.playhead_abs_offset);
-                    let replace = match best {
-                        None => true,
-                        Some((_, _, best_used, best_dist)) => {
-                            (entry.last_used, std::cmp::Reverse(dist)) < (best_used, std::cmp::Reverse(best_dist))
-                        }
-                    };
-                    if replace {
-                        best = Some((pid, entry.slot, entry.last_used, dist));
-                    }
-                }
-                best.map(|(pid, slot, _, _)| (pid, slot))
-            };
-
-            let Some((victim_pid, victim_slot)) = pick_victim(true).or_else(|| pick_victim(false)) else {
-                anyhow::bail!("ring storage has no evictable slots (all {} slots are pinned)", self.slot_count);
-            };
-            st.piece_to_slot.remove(&victim_pid);
-            st.evicted_pieces.insert(victim_pid);
-            self.evicted_count.fetch_add(1, Ordering::Relaxed);
-            victim_slot
+        let Some(entry) = st.piece_to_slot.get_mut(&piece_index) else {
+            return Err(io::Error::new(io::ErrorKind::NotFound, EvictedPieceError { piece_index }));
         };
+        entry.last_used = tick;
+        entry.in_flight = entry.in_flight.saturating_add(1);
+        Ok(SlotPin { core: self, piece_index, slot: entry.slot })
+    }
 
-        st.evicted_pieces.remove(&piece_index);
-        st.piece_to_slot.insert(piece_index, SlotEntry { slot, last_used: tick, validated: false });
-        Ok(slot)
+    /// Allocate (or refresh) and pin a slot for `piece_index`, evicting validated unpinned pieces
+    /// outside `[playhead - min(16 MiB, 25% budget), playhead + 60% budget]` first (behind lookback
+    /// by LRU, then far-ahead furthest first), before falling back to in-window pieces furthest from
+    /// the playhead. Never evicts permanently pinned or active `in_flight > 0` slots.
+    fn acquire_slot_pinned(&self, piece_index: u32) -> anyhow::Result<SlotPin<'_>> {
+        let mut st = self.state.lock();
+        loop {
+            let tick = st.next_tick();
+            if let Some(entry) = st.piece_to_slot.get_mut(&piece_index) {
+                entry.last_used = tick;
+                entry.in_flight = entry.in_flight.saturating_add(1);
+                let slot = entry.slot;
+                st.evicted_pieces.remove(&piece_index);
+                return Ok(SlotPin { core: self, piece_index, slot });
+            }
+
+            let slot = if let Some(s) = st.free_slots.pop() {
+                s
+            } else {
+                let ph = st.playhead_abs_offset;
+                let back_window = BACK_WINDOW_BYTES.min(self.budget_bytes / 4);
+                let ahead_window = ((u128::from(self.budget_bytes) * u128::from(AHEAD_WINDOW_NUM)) / u128::from(AHEAD_WINDOW_DEN)) as u64;
+                let win_start = ph.saturating_sub(back_window);
+                let win_end = ph.saturating_add(ahead_window);
+
+                let pick_victim = |outside_only: bool, validated_only: bool| -> Option<(u32, usize)> {
+                    let mut best: Option<(u32, usize, (u8, u64, u64))> = None;
+                    for (&pid, &entry) in &st.piece_to_slot {
+                        if self.pinned_pieces.contains(&pid) || entry.in_flight > 0 {
+                            continue;
+                        }
+                        if validated_only && !entry.validated {
+                            continue;
+                        }
+                        let p_start = u64::from(pid).saturating_mul(self.piece_length);
+                        let p_end = p_start.saturating_add(self.piece_length);
+                        let in_window = p_end > win_start && p_start < win_end;
+                        if outside_only && in_window {
+                            continue;
+                        }
+                        // Lower key = preferred eviction victim:
+                        // - Tier 0: behind protected lookback (`p_end <= win_start`): LRU, then furthest behind.
+                        // - Tier 1 (outside_only): beyond read-ahead (`p_start >= win_end`): furthest ahead first, then LRU.
+                        // - Tier 1 (fallback): behind playhead inside lookback (`p_end <= ph`): furthest behind first, then LRU.
+                        // - Tier 2 (fallback): strictly ahead of playhead inside window (`p_start > ph`): furthest ahead first, then LRU.
+                        // - Tier 3 (fallback): piece containing the playhead itself (evict dead last).
+                        let key = if p_end <= win_start {
+                            (0u8, entry.last_used, u64::MAX - ph.saturating_sub(p_end))
+                        } else if outside_only {
+                            (1u8, u64::MAX - p_start, entry.last_used)
+                        } else if p_end <= ph {
+                            (1u8, u64::MAX - ph.saturating_sub(p_end), entry.last_used)
+                        } else if p_start > ph {
+                            (2u8, u64::MAX - p_start, entry.last_used)
+                        } else {
+                            (3u8, entry.last_used, 0)
+                        };
+                        let replace = match best {
+                            None => true,
+                            Some((_, _, best_key)) => key < best_key,
+                        };
+                        if replace {
+                            best = Some((pid, entry.slot, key));
+                        }
+                    }
+                    best.map(|(pid, slot, _)| (pid, slot))
+                };
+
+                let victim = pick_victim(true, true)
+                    .or_else(|| pick_victim(false, true))
+                    .or_else(|| pick_victim(true, false))
+                    .or_else(|| pick_victim(false, false));
+
+                if let Some((victim_pid, victim_slot)) = victim {
+                    st.piece_to_slot.remove(&victim_pid);
+                    st.evicted_pieces.insert(victim_pid);
+                    self.evicted_count.fetch_add(1, Ordering::Relaxed);
+                    victim_slot
+                } else if st.piece_to_slot.iter().any(|(&pid, entry)| !self.pinned_pieces.contains(&pid) && entry.in_flight > 0) {
+                    // All unpinned slots have active I/O in flight; wait for one to release its pin.
+                    self.slot_released.wait(&mut st);
+                    continue;
+                } else {
+                    anyhow::bail!("ring storage has no evictable slots (all {} slots are pinned)", self.slot_count);
+                }
+            };
+
+            st.evicted_pieces.remove(&piece_index);
+            st.piece_to_slot.insert(piece_index, SlotEntry { slot, last_used: tick, validated: false, in_flight: 1 });
+            return Ok(SlotPin { core: self, piece_index, slot });
+        }
     }
 
     fn slot_offset(&self, slot: usize, in_piece_offset: u64) -> u64 {
@@ -403,18 +481,14 @@ impl TorrentStorage for BoundedRingStorage {
             let in_piece = abs % self.core.piece_length;
             let chunk = ((self.core.piece_length - in_piece).min(buf.len() as u64)) as usize;
 
-            let slot = {
-                let mut st = self.core.state.lock();
-                let tick = st.next_tick();
-                let Some(entry) = st.piece_to_slot.get_mut(&piece_idx) else {
-                    return Err(io::Error::new(io::ErrorKind::NotFound, EvictedPieceError { piece_index: piece_idx }).into());
-                };
-                entry.last_used = tick;
-                entry.slot
+            let pin = self.core.pin_for_read(piece_idx)?;
+            let file_off = self.core.slot_offset(pin.slot, in_piece);
+            let res = {
+                let _io = self.core.slot_locks[pin.slot].read();
+                self.core.read_at(file_off, &mut buf[..chunk])
             };
-
-            let file_off = self.core.slot_offset(slot, in_piece);
-            self.core.read_at(file_off, &mut buf[..chunk])?;
+            drop(pin);
+            res?;
             buf = &mut buf[chunk..];
             abs = abs.saturating_add(chunk as u64);
         }
@@ -428,9 +502,14 @@ impl TorrentStorage for BoundedRingStorage {
             let in_piece = abs % self.core.piece_length;
             let chunk = ((self.core.piece_length - in_piece).min(buf.len() as u64)) as usize;
 
-            let slot = self.core.acquire_slot(piece_idx)?;
-            let file_off = self.core.slot_offset(slot, in_piece);
-            self.core.write_at(file_off, &buf[..chunk])?;
+            let pin = self.core.acquire_slot_pinned(piece_idx)?;
+            let file_off = self.core.slot_offset(pin.slot, in_piece);
+            let res = {
+                let _io = self.core.slot_locks[pin.slot].write();
+                self.core.write_at(file_off, &buf[..chunk])
+            };
+            drop(pin);
+            res?;
             buf = &buf[chunk..];
             abs = abs.saturating_add(chunk as u64);
         }
@@ -647,15 +726,157 @@ mod tests {
 
         storage.pwrite_all(0, 0, &vec![0xAA; piece_len as usize]).unwrap();
         storage.pwrite_all(0, piece_len, &vec![0xBB; piece_len as usize]).unwrap();
+        // Playback advances past piece 0 before piece 2 evicts it.
+        core.set_playhead(0, 2 * piece_len);
         storage.pwrite_all(0, 2 * piece_len, &vec![0xCC; piece_len as usize]).unwrap();
         assert!(core.was_evicted(0));
 
         // Simulate librqbit re-fetching piece 0 after a seek back.
+        core.set_playhead(0, 0);
         storage.pwrite_all(0, 0, &vec![0xAA; piece_len as usize]).unwrap();
         assert!(!core.was_evicted(0));
         let mut buf = vec![0u8; piece_len as usize];
         storage.pread_exact(0, 0, &mut buf).unwrap();
         assert!(buf.iter().all(|&b| b == 0xAA));
+    }
+
+    #[test]
+    fn sequential_fill_beyond_budget_preserves_immediate_lookahead() {
+        let piece_len = 64 * 1024;
+        let total_len = 40 * piece_len;
+        let budget = 10 * piece_len; // 10 rolling slots; protected forward window = 60% = 6 pieces (0..6)
+        let path = temp_ring_path("seq-fill");
+        let core = RingCore::new(path, piece_len, total_len, budget, vec![(0, total_len)], None).unwrap();
+        let storage = BoundedRingStorage::new(core.clone());
+
+        // Playhead stays at piece 0 while download races sequentially far beyond ring budget.
+        core.set_playhead(0, 0);
+        for p in 0u32..30 {
+            let data = vec![(p as u8).wrapping_add(1); piece_len as usize];
+            storage.pwrite_all(0, u64::from(p) * piece_len, &data).unwrap();
+            core.mark_validated(p);
+        }
+
+        // Immediate lookahead pieces [0..6) must never be evicted during sequential fill.
+        let mut buf = vec![0u8; piece_len as usize];
+        for p in 0u32..6 {
+            assert!(core.has_piece(p), "immediate lookahead piece {p} was evicted");
+            storage.pread_exact(0, u64::from(p) * piece_len, &mut buf).unwrap();
+            let expected = (p as u8).wrapping_add(1);
+            assert!(buf.iter().all(|&b| b == expected), "lookahead piece {p} corrupted");
+        }
+        assert!(core.evicted_count() >= 20);
+    }
+
+    #[test]
+    fn fallback_eviction_skips_unvalidated_and_picks_furthest_ahead() {
+        let piece_len = 64 * 1024;
+        let total_len = 16 * piece_len;
+        // 4 slots; protected window ahead of playhead 0 is 60% = 2.4 pieces -> pieces 0, 1, 2 are inside window.
+        // Force fallback by placing all 4 pieces inside the window (piece 0..=2 + piece 3 with playhead at 1).
+        let budget = 4 * piece_len;
+        let path = temp_ring_path("fallback");
+        let core = RingCore::new(path, piece_len, total_len, budget, vec![(0, total_len)], None).unwrap();
+        let storage = BoundedRingStorage::new(core.clone());
+
+        core.set_playhead(0, piece_len); // window = [0.0, 3.4 * piece_len) -> pieces 0, 1, 2, 3 all inside!
+        for p in 0u32..4 {
+            storage.pwrite_all(0, u64::from(p) * piece_len, &vec![p as u8; piece_len as usize]).unwrap();
+        }
+        // Mark 1 (playhead) and 2 (ahead) validated, leave 0 (behind) and 3 (furthest ahead) UNVALIDATED.
+        core.mark_validated(1);
+        core.mark_validated(2);
+        // Writing piece 4 must skip unvalidated 0 and 3, and between validated 1 (playhead) and 2 (ahead), evict 2.
+        storage.pwrite_all(0, 4 * piece_len, &vec![4; piece_len as usize]).unwrap();
+        assert!(core.has_piece(0), "unvalidated piece 0 must be skipped when validated victim exists");
+        assert!(core.has_piece(3), "unvalidated piece 3 must be skipped when validated victim exists");
+        assert!(core.has_piece(1), "playhead piece 1 must be preserved over ahead piece 2");
+        assert!(!core.has_piece(2), "validated ahead piece 2 should be evicted before playhead piece 1");
+
+        // Now mark everything validated and place playhead at 0; verify furthest ahead (4) is evicted over playhead 0.
+        for p in [0u32, 1, 3, 4] {
+            core.mark_validated(p);
+        }
+        core.set_playhead(0, 0);
+        storage.pwrite_all(0, 5 * piece_len, &vec![5; piece_len as usize]).unwrap();
+        assert!(core.has_piece(0) && core.has_piece(1), "playhead and immediate lookahead must survive");
+        assert!(!core.has_piece(4), "furthest ahead piece 4 must be evicted");
+    }
+
+    #[test]
+    fn concurrent_read_write_evict_stress_without_corruption() {
+        let piece_len = 16 * 1024;
+        let total_pieces: u32 = 32;
+        let total_len = u64::from(total_pieces) * piece_len;
+        let budget = 6 * piece_len; // Small ring so evictions happen constantly under contention
+        let path = temp_ring_path("stress");
+        let core = RingCore::new(path, piece_len, total_len, budget, vec![(0, total_len)], None).unwrap();
+
+        let signature = move |pid: u32| -> Vec<u8> {
+            let mut v = vec![0u8; piece_len as usize];
+            for (i, b) in v.iter_mut().enumerate() {
+                *b = ((pid as usize * 31 + i * 7) & 0xff) as u8;
+            }
+            v
+        };
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut handles = Vec::new();
+
+        // 4 concurrent writers pounding overlapping pieces and triggering continuous evictions.
+        for tid in 0u32..4 {
+            let core = core.clone();
+            handles.push(std::thread::spawn(move || {
+                let storage = BoundedRingStorage::new(core.clone());
+                for iter in 0u32..250 {
+                    let pid = (iter.wrapping_mul(5).wrapping_add(tid * 3)) % total_pieces;
+                    if iter % 10 == 0 {
+                        core.set_playhead(0, u64::from(pid) * piece_len);
+                    }
+                    let data = signature(pid);
+                    storage.pwrite_all(0, u64::from(pid) * piece_len, &data).unwrap();
+                    core.mark_validated(pid);
+                }
+            }));
+        }
+
+        // 4 concurrent readers verifying every successful read matches its piece signature byte-for-byte.
+        let successful_reads = Arc::new(AtomicU64::new(0));
+        for tid in 0u32..4 {
+            let core = core.clone();
+            let stop = stop.clone();
+            let ok_reads = successful_reads.clone();
+            handles.push(std::thread::spawn(move || {
+                let storage = BoundedRingStorage::new(core);
+                let mut buf = vec![0u8; piece_len as usize];
+                let mut iter = 0u32;
+                while !stop.load(Ordering::Acquire) {
+                    let pid = (iter.wrapping_mul(3).wrapping_add(tid)) % total_pieces;
+                    iter = iter.wrapping_add(1);
+                    match storage.pread_exact(0, u64::from(pid) * piece_len, &mut buf) {
+                        Ok(()) => {
+                            let expected = signature(pid);
+                            assert_eq!(buf, expected, "TOCTOU data corruption detected while reading piece {pid}");
+                            ok_reads.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(e) => {
+                            let io_err = e.downcast::<io::Error>().expect("expected io::Error on missing piece");
+                            assert!(is_evicted_piece_error(&io_err), "unexpected read error: {io_err}");
+                        }
+                    }
+                }
+            }));
+        }
+
+        for h in handles.drain(..4) {
+            h.join().unwrap();
+        }
+        stop.store(true, Ordering::Release);
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert!(core.evicted_count() > 0, "stress test should exercise evictions");
+        assert!(successful_reads.load(Ordering::Relaxed) > 0, "stress test should complete reads");
     }
 
     #[test]

@@ -205,7 +205,7 @@ impl Settings {
             resolution: self.preferred_resolution,
             audio_languages: self.audio_languages.clone(),
             subtitle_languages: self.subtitle_languages.clone(),
-            capabilities: Default::default(),
+            capabilities: Default::default(), // callers (`sources`, `play_direct`) fill `capabilities.torrent` from `AppCore`
             connection_mbps: None,
             runtime_minutes: None,
             codec: self.preferred_codec,

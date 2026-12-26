@@ -71,10 +71,12 @@ struct Requests {
     stop: AtomicBool,
     /// Subtitles to add once the video is open.
     subtitles: Mutex<Vec<SubtitleFile>>,
-    /// Active fullscreen refresh-rate guard (dropped automatically on stop, exit, or panic).
+    /// Active fullscreen refresh-rate guard (dropped automatically on stop, EOF, exit, or panic).
     refresh_guard: Mutex<Option<display::RefreshRateGuard>>,
     /// Last reported `container-fps` for the active video, used when toggling fullscreen mid-playback.
     content_fps: Mutex<Option<f64>>,
+    /// Whether this session's initial `MediaSource::tuning.match_frame_rate` requested refresh-rate matching.
+    source_match_frame_rate: AtomicBool,
 }
 
 struct Session {
@@ -93,6 +95,9 @@ pub struct MpvPlayer {
     sink: EventSink,
     snap: Arc<Mutex<PlayerSnapshot>>,
     session: Mutex<Option<Session>>,
+    /// Serializes OS display refresh-rate switches/restores independently of `session` so
+    /// `ChangeDisplaySettingsExW` is never invoked while holding `self.session.lock()`.
+    display_lock: Arc<Mutex<()>>,
     /// `MediaSource::session` of the source last prepared.
     source_session: AtomicU64,
     /// Whether the shell window is currently fullscreen (refresh-rate matching only switches in fullscreen).
@@ -109,6 +114,7 @@ impl MpvPlayer {
             sink,
             snap: Arc::new(Mutex::new(PlayerSnapshot::default())),
             session: Mutex::new(None),
+            display_lock: Arc::new(Mutex::new(())),
             source_session: AtomicU64::new(0),
             fullscreen: Arc::new(AtomicBool::new(false)),
             match_frame_rate: Arc::new(AtomicBool::new(false)),
@@ -123,42 +129,43 @@ impl MpvPlayer {
     }
 
     /// Tell the player whether playback is allowed to switch the display refresh rate in fullscreen.
+    /// Offloads any OS display mode change off the caller thread and never holds `self.session.lock()`.
     pub fn set_match_frame_rate(&self, on: bool) {
         let was = self.match_frame_rate.swap(on, Ordering::SeqCst);
-        if was && !on {
-            self.restore_refresh_rate();
-        } else if !was && on && self.fullscreen.load(Ordering::SeqCst) {
-            self.apply_refresh_rate_if_playing();
+        let requests = self.session.lock().as_ref().map(|s| s.requests.clone());
+        if let Some(requests) = requests {
+            if !on {
+                requests.source_match_frame_rate.store(false, Ordering::SeqCst);
+            }
+            if was != on {
+                self.spawn_refresh_reconcile(requests);
+            }
         }
     }
 
     /// Tell the player whether the host window is currently fullscreen.
+    /// Offloads any OS display mode change off the caller thread and never holds `self.session.lock()`.
     pub fn set_fullscreen(&self, fullscreen: bool) {
         let was = self.fullscreen.swap(fullscreen, Ordering::SeqCst);
-        if was && !fullscreen {
-            self.restore_refresh_rate();
-        } else if !was && fullscreen && self.match_frame_rate.load(Ordering::SeqCst) {
-            self.apply_refresh_rate_if_playing();
-        }
-    }
-
-    fn restore_refresh_rate(&self) {
-        if let Some(s) = self.session.lock().as_ref()
-            && let Some(mut guard) = s.requests.refresh_guard.lock().take()
+        if was != fullscreen
+            && let Some(requests) = self.session.lock().as_ref().map(|s| s.requests.clone())
         {
-            guard.restore();
+            self.spawn_refresh_reconcile(requests);
         }
     }
 
-    fn apply_refresh_rate_if_playing(&self) {
+    fn spawn_refresh_reconcile(&self, requests: Arc<Requests>) {
+        if !display::refresh_rate_matching_supported() {
+            return;
+        }
         let embed = self.config.lock().embed_window;
-        if let Some(s) = self.session.lock().as_ref()
-            && let Some(fps) = *s.requests.content_fps.lock()
-        {
-            let mut slot = s.requests.refresh_guard.lock();
-            if slot.is_none() {
-                *slot = display::RefreshRateGuard::enter(embed, fps);
-            }
+        let display_lock = self.display_lock.clone();
+        let fullscreen = self.fullscreen.clone();
+        let match_frame_rate = self.match_frame_rate.clone();
+        if let Err(e) = std::thread::Builder::new().name("mpv-refresh-rate".into()).spawn(move || {
+            reconcile_refresh_rate(&display_lock, &requests, &fullscreen, &match_frame_rate, embed);
+        }) {
+            tracing::warn!("couldn't spawn refresh-rate reconcile thread: {e}");
         }
     }
 
@@ -236,19 +243,13 @@ impl MpvPlayer {
             if let Some(t) = s.thread.take() {
                 let _ = t.join();
             }
-            if let Some(mut guard) = s.requests.refresh_guard.lock().take() {
-                guard.restore();
-            }
+            restore_refresh_guard(&self.display_lock, &s.requests);
             // The render context goes first: mpv can't be destroyed while one is attached.
-            if let Some(surface) = s.surface.take()
-                && !surface.0.detach()
-            {
-                // Freeing the player now would leave the window drawing from freed memory. Leave it be.
-                tracing::warn!("the video surface couldn't be released; leaving the stopped player in memory");
-                return;
-            }
-            // SAFETY: the event thread has exited, nothing else uses the handle.
-            unsafe { (lib.terminate_destroy)(s.handle.0) };
+            let surface = s.surface.take();
+            destroy_after_detach(surface.as_ref(), || {
+                // SAFETY: the event thread has exited, nothing else uses the handle.
+                unsafe { (lib.terminate_destroy)(s.handle.0) };
+            });
         }
     }
 
@@ -339,13 +340,75 @@ const OBS_SUB_DELAY: u64 = 8;
 const OBS_AUDIO_DELAY: u64 = 9;
 const OBS_CHAPTERS: u64 = 10;
 
-/// libmpv refuses to create a player (it returns null) unless `LC_NUMERIC` is "C". GTK, which the Linux
-/// shell runs on, sets the process locale from the environment at startup, so put it back before each
-/// player is created. Windows has no such requirement.
-fn force_c_numeric_locale() {
+/// Detach any attached GL video surface before destroying the underlying `mpv_handle`.
+/// If detaching fails (the UI/GL thread still holds an active `mpv_render_context`), `destroy` is
+/// skipped to prevent a use-after-free when the GL thread renders or tears down.
+fn destroy_after_detach(surface: Option<&render::SurfaceHandle>, destroy: impl FnOnce()) {
+    if let Some(sf) = surface
+        && !sf.0.detach()
+    {
+        tracing::warn!("the video surface couldn't be released; leaving the stopped player in memory");
+        return;
+    }
+    destroy();
+}
+
+/// Reconcile the OS display refresh rate with the latest desired state without holding `MpvPlayer::session`.
+/// Serialized by `display_lock` so rapid fullscreen toggles, EOF, or `stop()` cannot apply out of order.
+pub(crate) fn reconcile_refresh_rate(
+    display_lock: &Mutex<()>,
+    requests: &Requests,
+    fullscreen: &AtomicBool,
+    match_frame_rate: &AtomicBool,
+    embed: Option<i64>,
+) {
+    let _op = display_lock.lock();
+    let fps = *requests.content_fps.lock();
+    let want_match = !requests.stop.load(Ordering::SeqCst)
+        && fullscreen.load(Ordering::SeqCst)
+        && (match_frame_rate.load(Ordering::SeqCst) || requests.source_match_frame_rate.load(Ordering::SeqCst));
+    if let (true, Some(fps)) = (want_match, fps) {
+        let already_active = requests.refresh_guard.lock().is_some();
+        if !already_active {
+            let guard = display::RefreshRateGuard::enter(embed, fps);
+            let still_want = !requests.stop.load(Ordering::SeqCst)
+                && fullscreen.load(Ordering::SeqCst)
+                && (match_frame_rate.load(Ordering::SeqCst) || requests.source_match_frame_rate.load(Ordering::SeqCst))
+                && requests.content_fps.lock().is_some();
+            if still_want {
+                *requests.refresh_guard.lock() = guard;
+            } else if let Some(mut g) = guard {
+                g.restore();
+            }
+        }
+    } else {
+        let guard = requests.refresh_guard.lock().take();
+        if let Some(mut g) = guard {
+            g.restore();
+        }
+    }
+}
+
+/// Restore any active refresh-rate guard under `display_lock`, never holding `refresh_guard.lock()`
+/// across OS display mode calls.
+pub(crate) fn restore_refresh_guard(display_lock: &Mutex<()>, requests: &Requests) {
+    let _op = display_lock.lock();
+    let guard = requests.refresh_guard.lock().take();
+    if let Some(mut g) = guard {
+        g.restore();
+    }
+}
+
+/// Set the process's `LC_NUMERIC` locale to `"C"` as required by `libmpv` (`mpv_create` returns null
+/// otherwise on Unix).
+///
+/// Must be called once on the main thread during startup before spawning worker threads (on Linux,
+/// call alongside `gtk::disable_setlocale()` before GTK initializes). Calling `setlocale` from worker
+/// threads while GTK/WebKitGTK/mpv threads run is POSIX UB. Windows has no such requirement.
+pub fn init_c_numeric_locale() {
     #[cfg(unix)]
-    // SAFETY: setlocale is called with a valid category and a NUL-terminated string; it only changes
-    // number formatting for C library calls, which this program does not rely on.
+    // SAFETY: called once on the main thread during process startup before spawning worker threads;
+    // valid locale category and NUL-terminated `"C"` string.
     unsafe {
         libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr());
     }
@@ -355,7 +418,6 @@ impl MpvPlayer {
     /// Create and start a player for `source` with `config`.
     fn start(&self, source: MediaSource, config: MpvConfig) -> Result<(), StartError> {
         let lib = self.lib().map_err(StartError::Player)?;
-        force_c_numeric_locale();
         // The volume and mute the user had: a new player starts at mpv's own 100, so they are put back below.
         let (keep_volume, keep_muted) = {
             let s = self.snap.lock();
@@ -437,30 +499,36 @@ impl MpvPlayer {
             unsafe { (lib.terminate_destroy)(h.0) };
             return Err(StartError::Surface(e));
         }
-        let fail = |msg: String| {
-            if let Some(sf) = &surface {
-                sf.0.detach();
-            }
-            fail(msg)
+        let fail_attached = |msg: String| {
+            destroy_after_detach(surface.as_ref(), || {
+                // SAFETY: handle created above and either had no surface or detached cleanly.
+                unsafe { (lib.terminate_destroy)(h.0) };
+            });
+            StartError::Player(PlayerError::Command(msg))
         };
 
         (self.sink)(source.session, PlayerEvent::StateChanged { state: PlaybackState::Buffering });
 
         if let Err(e) = run_command(&lib, h, &["loadfile", &source.url, "replace"]) {
-            return Err(fail(e.to_string()));
+            return Err(fail_attached(e.to_string()));
         }
 
-        let requests = Arc::new(Requests::default());
+        let requests =
+            Arc::new(Requests { source_match_frame_rate: AtomicBool::new(source.tuning.match_frame_rate), ..Default::default() });
         let source_session = source.session;
         let embed = if config.headless || surface.is_some() { None } else { config.embed_window };
         let thread = {
             let (lib, snap, sink, requests) = (lib.clone(), self.snap.clone(), self.sink.clone(), requests.clone());
-            let display_ctx =
-                events::DisplayContext { embed, fullscreen: self.fullscreen.clone(), match_frame_rate: self.match_frame_rate.clone() };
+            let display_ctx = events::DisplayContext {
+                embed,
+                fullscreen: self.fullscreen.clone(),
+                match_frame_rate: self.match_frame_rate.clone(),
+                display_lock: self.display_lock.clone(),
+            };
             std::thread::Builder::new()
                 .name("mpv-events".into())
                 .spawn(move || event_loop(lib, h, snap, sink, requests, source, display_ctx))
-                .map_err(|e| fail(e.to_string()))?
+                .map_err(|e| fail_attached(e.to_string()))?
         };
         let session = Session { handle: h, surface, source: source_session, requests, thread: Some(thread) };
         let replaced = self.session.lock().replace(session);
@@ -544,7 +612,6 @@ impl Player for MpvPlayer {
     }
     fn audio_devices(&self) -> Vec<AudioDevice> {
         let Ok(lib) = self.lib() else { return Vec::new() };
-        force_c_numeric_locale();
         // A throwaway player with nothing loaded: just enough to ask the audio system what is plugged in.
         // SAFETY: no preconditions.
         let raw = unsafe { (lib.create)() };
@@ -650,4 +717,36 @@ fn set_string(lib: &Mpv, h: Handle, name: &str, value: &str) {
     let (n, v) = (cstr(name), cstr(value));
     // SAFETY: valid handle and NUL-terminated strings; mpv copies them.
     let _ = unsafe { (lib.set_property_string)(h.0, n.as_ptr(), v.as_ptr()) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct StubSurface(bool);
+
+    impl render::VideoSurface for StubSurface {
+        fn attach(&self, _target: render::RenderTarget) -> Result<(), String> {
+            Ok(())
+        }
+        fn detach(&self) -> bool {
+            self.0
+        }
+    }
+
+    #[test]
+    fn destroy_after_detach_skips_destroy_when_surface_refuses_to_detach() {
+        let mut destroyed = false;
+        let stuck = render::SurfaceHandle(Arc::new(StubSurface(false)));
+        destroy_after_detach(Some(&stuck), || destroyed = true);
+        assert!(!destroyed, "mpv_handle must not be destroyed if GL surface failed to detach");
+
+        let released = render::SurfaceHandle(Arc::new(StubSurface(true)));
+        destroy_after_detach(Some(&released), || destroyed = true);
+        assert!(destroyed, "mpv_handle should be destroyed once GL surface detaches");
+
+        let mut no_surface_destroyed = false;
+        destroy_after_detach(None, || no_surface_destroyed = true);
+        assert!(no_surface_destroyed);
+    }
 }

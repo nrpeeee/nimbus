@@ -334,15 +334,21 @@ fn load_gl() -> Result<GlLoader, String> {
 
 /// mpv's lookup callback.
 unsafe extern "C" fn get_proc_address(_ctx: *mut c_void, name: *const c_char) -> *mut c_void {
-    let Ok(l) = gl_loader() else { return std::ptr::null_mut() };
-    // SAFETY: mpv passes a NUL-terminated name.
-    let p = unsafe { (l.get_proc)(name) };
-    if p.is_null() {
-        // SAFETY: as above.
-        unsafe { libc::dlsym(l.lib, name) }
-    } else {
-        p
+    if name.is_null() {
+        return std::ptr::null_mut();
     }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(l) = gl_loader() else { return std::ptr::null_mut() };
+        // SAFETY: mpv passes a NUL-terminated name.
+        let p = unsafe { (l.get_proc)(name) };
+        if p.is_null() {
+            // SAFETY: as above.
+            unsafe { libc::dlsym(l.lib, name) }
+        } else {
+            p
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// GTK's display connection, so mpv can hand hardware-decoded frames to the GPU without copying. Only offered when

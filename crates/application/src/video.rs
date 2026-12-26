@@ -19,6 +19,8 @@ pub struct VideoChoices {
     pub renderers: Vec<Choice>,
     pub graphics_apis: Vec<Choice>,
     pub tone_mappings: Vec<Choice>,
+    /// Whether this platform's desktop video backend supports automatic fullscreen display refresh-rate switching.
+    pub refresh_rate_matching_supported: bool,
 }
 
 const fn c(value: &'static str, label: &'static str) -> Choice {
@@ -60,6 +62,7 @@ pub fn video_choices_for(os: &str) -> VideoChoices {
             c("reinhard", "Reinhard (soft)"),
             c("clip", "Clip (no compression)"),
         ],
+        refresh_rate_matching_supported: os == "windows",
     }
 }
 
@@ -90,6 +93,9 @@ mod tests {
             win.decoders.iter().any(|d| d.value == "d3d11va")
                 && !win.decoders.iter().any(|d| d.value == "videotoolbox" || d.value == "vaapi")
         );
+        assert!(win.refresh_rate_matching_supported);
+        assert!(!video_choices_for("linux").refresh_rate_matching_supported);
+        assert!(!video_choices_for("macos").refresh_rate_matching_supported);
         assert!(video_choices_for("macos").decoders.iter().any(|d| d.value == "videotoolbox"));
     }
 }

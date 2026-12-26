@@ -54,6 +54,20 @@ pub(crate) fn portable_data_dir() -> Option<std::path::PathBuf> {
 }
 
 pub fn run() {
+    // On Unix, libmpv requires `LC_NUMERIC=C` (`mpv_create` returns null otherwise).
+    // Configure the process locale once on the main thread before any worker threads (Tokio,
+    // GTK, WebKitGTK, libmpv) are spawned to avoid POSIX `setlocale` UB. On Linux, also disable
+    // GTK's automatic `setlocale(LC_ALL, "")` so `gtk_init()` does not overwrite `LC_NUMERIC`.
+    #[cfg(target_os = "linux")]
+    {
+        gtk::disable_setlocale();
+        // SAFETY: strictly single-threaded startup before any worker threads exist.
+        unsafe { libc::setlocale(libc::LC_ALL, c"".as_ptr()) };
+        nimbus_playback_mpv::init_c_numeric_locale();
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    nimbus_playback_mpv::init_c_numeric_locale();
+
     // Before any window or thread exists: send the web view's own storage into the portable folder too.
     if let Some(dir) = portable_data_dir() {
         // SAFETY: nothing else is running yet, so no other thread can be reading the environment.

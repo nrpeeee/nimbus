@@ -129,14 +129,20 @@ type Callback = Box<dyn Fn() + Send + Sync>;
 pub struct RenderContext {
     lib: Arc<Mpv>,
     raw: *mut mpv_render_context,
-    /// Kept boxed at a fixed address for mpv's callback; freed after the context.
-    callback: Option<Box<Callback>>,
+    /// Heap-allocated callback owned via `Box::into_raw` at a fixed address so moving `RenderContext`
+    /// never aliases/retags a live `Box`; unregistered and reclaimed in `Drop` or on replacement.
+    callback: Option<*mut Callback>,
 }
 
 unsafe extern "C" fn on_update(data: *mut c_void) {
-    // SAFETY: `data` is the `Box<Callback>` owned by the RenderContext, which unregisters it before freeing it.
-    let cb = unsafe { &*(data as *const Callback) };
-    cb();
+    if data.is_null() {
+        return;
+    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: `data` is the raw `Callback` allocation owned by `RenderContext`, which unregisters it before freeing it.
+        let cb = unsafe { &*(data as *const Callback) };
+        cb();
+    }));
 }
 
 impl RenderContext {
@@ -149,12 +155,21 @@ impl RenderContext {
     /// Call `f` whenever mpv has a new frame (or anything else) to draw. It runs on one of mpv's threads and must not
     /// call into mpv: schedule a redraw on the UI thread instead.
     pub fn set_update_callback(&mut self, f: impl Fn() + Send + Sync + 'static) {
-        let mut boxed: Box<Callback> = Box::new(Box::new(f));
-        let data: *mut Callback = &mut *boxed;
-        let Some(api) = self.api() else { return };
-        // SAFETY: valid context; `data` stays valid until replaced or the context is freed (see Drop).
-        unsafe { (api.set_update_callback)(self.raw, Some(on_update), data.cast()) };
-        self.callback = Some(boxed);
+        let Some(set_cb) = self.lib.render.as_ref().map(|a| a.set_update_callback) else { return };
+        if let Some(prev) = self.callback.take() {
+            // Unregister any previous callback before freeing it so mpv cannot invoke freed memory.
+            // SAFETY: valid context; unregistering synchronizes with mpv's callback invocation before returning.
+            unsafe {
+                set_cb(self.raw, None, std::ptr::null_mut());
+                drop(Box::from_raw(prev));
+            }
+        }
+        // Store the raw callback pointer in `self.callback` before registering it with mpv so the
+        // `Box` is never moved after handing out its address.
+        let ptr: *mut Callback = Box::into_raw(Box::new(Box::new(f) as Callback));
+        self.callback = Some(ptr);
+        // SAFETY: valid context; `ptr` stays valid at a fixed address until replaced or the context is freed (see Drop).
+        unsafe { set_cb(self.raw, Some(on_update), ptr.cast()) };
     }
 
     /// Draw the current frame into framebuffer `fbo` (0: the default one) of `width`×`height` pixels. `flip_y` for
@@ -198,13 +213,32 @@ impl Drop for RenderContext {
                 (api.free)(self.raw);
             }
         }
-        self.callback = None;
+        if let Some(ptr) = self.callback.take() {
+            // SAFETY: allocated with `Box::into_raw` in `set_update_callback` and unregistered above.
+            unsafe { drop(Box::from_raw(ptr)) };
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn on_update_catches_panics_and_ignores_null() {
+        // SAFETY: null pointer is checked explicitly.
+        unsafe { on_update(std::ptr::null_mut()) };
+
+        let cb: Callback = Box::new(|| {
+            panic!("callback panic");
+        });
+        let ptr: *mut Callback = Box::into_raw(Box::new(cb));
+        // SAFETY: valid `Callback` allocation; panic must be caught before crossing `extern "C"`.
+        unsafe {
+            on_update(ptr.cast());
+            drop(Box::from_raw(ptr));
+        }
+    }
 
     #[test]
     fn work_the_other_thread_never_started_is_called_off_for_good() {

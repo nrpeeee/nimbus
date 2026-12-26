@@ -18,6 +18,26 @@ const CACHE = CACHE_SIZES.map((n) => ({ v: n, label: String(n) }))
 const WAITS = RESUME_WAITS.map((n) => ({ v: n, label: `${n} s` }))
 const GIVE_UP = TIMEOUTS.map((n) => ({ v: n, label: `${n} s` }))
 
+export function RefreshRateMatchingRow({
+  supported,
+  checked,
+  onChange,
+}: {
+  supported: boolean
+  checked: boolean
+  onChange: (v: boolean) => void
+}) {
+  if (!supported) return null
+  return (
+    <Row
+      label="Match Display Frame Rate in Fullscreen"
+      help="Automatically switches your display refresh rate (23.976 / 24 / 25 / 50 / 59.94 / 60 Hz) to match the video while playing in fullscreen, and restores your desktop refresh rate when exiting. Stays on this device."
+    >
+      <Switch checked={checked} onChange={onChange} label="Match display frame rate in fullscreen" />
+    </Row>
+  )
+}
+
 export function AdvancedTab({ settings, update }: {
   settings: Settings
   update: (patch: Partial<Settings>) => Promise<void>
@@ -29,8 +49,9 @@ export function AdvancedTab({ settings, update }: {
   const videoChoices = useAsync(() => api.videoChoices().catch(() => null), [])
   const hdrNote = hdrWarning(settings.videoHdrOutput, displayHdr.data)
   const hdrLine = hdrStatus(displayHdr.loading ? undefined : displayHdr.data)
+  const refreshRateSupported = videoChoices.data?.refreshRateMatchingSupported ?? false
   const videoIsDefault =
-    settings.videoDecoder === 'auto-safe' && settings.videoRenderer === 'auto' && settings.videoGraphicsApi === 'auto' && settings.videoToneMapping === 'auto' && !settings.videoDeinterlace && !settings.videoHdrOutput && !settings.matchFrameRate && settings.videoQuality === 'balanced'
+    settings.videoDecoder === 'auto-safe' && settings.videoRenderer === 'auto' && settings.videoGraphicsApi === 'auto' && settings.videoToneMapping === 'auto' && !settings.videoDeinterlace && !settings.videoHdrOutput && (!refreshRateSupported || !settings.matchFrameRate) && settings.videoQuality === 'balanced'
   const bufferIsDefault = settings.bufferCacheMib === 150 && settings.bufferResumeSecs === 4 && settings.networkTimeoutSecs === 30
   return (
     <>
@@ -73,12 +94,11 @@ export function AdvancedTab({ settings, update }: {
         >
           <Switch checked={settings.videoHdrOutput} onChange={(v) => update({ videoHdrOutput: v })} label="HDR output" />
         </Row>
-        <Row
-          label="Match Display Frame Rate in Fullscreen"
-          help="Automatically switches your display refresh rate (23.976 / 24 / 25 / 50 / 59.94 / 60 Hz) to match the video while playing in fullscreen, and restores your desktop refresh rate when exiting. Stays on this device."
-        >
-          <Switch checked={settings.matchFrameRate} onChange={(v) => update({ matchFrameRate: v })} label="Match display frame rate in fullscreen" />
-        </Row>
+        <RefreshRateMatchingRow
+          supported={refreshRateSupported}
+          checked={settings.matchFrameRate}
+          onChange={(v) => update({ matchFrameRate: v })}
+        />
         <Row label="Clean up interlaced video" help="For old TV recordings and DVDs that show comb-like lines on motion. Leave off for normal video.">
           <Switch checked={settings.videoDeinterlace} onChange={(v) => update({ videoDeinterlace: v })} label="Clean up interlaced video" />
         </Row>

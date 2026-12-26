@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::SeekFrom;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
@@ -64,10 +64,15 @@ impl TorrentConfig {
     }
 }
 
+type ActiveHandle = Arc<Mutex<Option<(String, Arc<ManagedTorrent>)>>>;
+
 struct RouteInner {
+    token: String,
     session: Arc<Session>,
     torrent_id: Arc<AtomicUsize>,
     handle: Mutex<Arc<ManagedTorrent>>,
+    active_handle: ActiveHandle,
+    closed: AtomicBool,
     ring: Option<Arc<RingCore>>,
     factory: Option<AdaptiveStorageFactory>,
     trackers: Vec<String>,
@@ -102,8 +107,8 @@ pub struct TorrentEngine {
     generation: watch::Sender<u64>,
     /// The torrent being played.
     current: tokio::sync::Mutex<Option<Active>>,
-    /// Handle of the currently playing torrent, readable without blocking on async locks for live swarm telemetry.
-    active_handle: Mutex<Option<Arc<ManagedTorrent>>>,
+    /// Handle of the currently playing torrent (keyed by route token), readable without blocking on async locks for live swarm telemetry.
+    active_handle: ActiveHandle,
     /// Torrents replaced by a newer `open` whose player has not switched over yet. They keep serving until
     /// `finish_switch` (or the next `open`/`close`), so switching quality doesn't cut the picture while the new
     /// torrent is still looking for peers.
@@ -122,6 +127,8 @@ struct Active {
     hash: String,
     /// The key of its entry in `Shared::routes`.
     token: String,
+    /// Shared route state so teardown serializes with in-flight `refetch_route`.
+    route: Arc<RouteInner>,
 }
 
 impl TorrentEngine {
@@ -159,7 +166,7 @@ impl TorrentEngine {
             server_task,
             generation: watch::Sender::new(0),
             current: tokio::sync::Mutex::new(None),
-            active_handle: Mutex::new(None),
+            active_handle: Arc::new(Mutex::new(None)),
             retired: tokio::sync::Mutex::new(Vec::new()),
         }))
     }
@@ -204,8 +211,7 @@ impl TorrentEngine {
             }
         };
         if let Some(a) = same_old {
-            self.remove_route(&a.token);
-            self.delete_torrent(a.id.load(Ordering::Acquire)).await;
+            self.teardown_active(a).await;
         }
         let deadline = tokio::time::Instant::now() + req.open_timeout.unwrap_or(OPEN_TIMEOUT);
         let magnet = format!("magnet:?xt=urn:btih:{norm_hash}");
@@ -249,23 +255,28 @@ impl TorrentEngine {
             r = self.start_stream(&handle, id_cell.clone(), Some(storage_factory), &req, deadline) => r,
         };
         match started {
-            Ok((stream, token)) => {
+            Ok((stream, token, route)) => {
                 // Checked under the lock `close` and the next `open` also take, so only one of them wins.
                 let mut cur = self.current.lock().await;
                 if self.is_stale(ticket) {
                     drop(cur);
                     self.remove_route(&token);
-                    if ours {
-                        self.delete_torrent(id_cell.load(Ordering::Acquire)).await;
+                    route.closed.store(true, Ordering::Release);
+                    let _guard = route.refetch_lock.lock().await;
+                    let final_id = id_cell.load(Ordering::Acquire);
+                    drop(_guard);
+                    if ours && final_id != usize::MAX {
+                        self.delete_torrent(final_id).await;
                     }
                     return Err(SUPERSEDED.into());
                 }
-                let old = cur.replace(Active { id: id_cell, hash: norm_hash, token });
-                *self.active_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle.clone());
+                let old = cur.replace(Active { id: id_cell, hash: norm_hash, token: token.clone(), route });
+                *self.active_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some((token, handle.clone()));
                 drop(cur);
                 if let Some(old) = old {
                     if old.id.load(Ordering::Acquire) == id {
                         self.remove_route(&old.token);
+                        old.route.closed.store(true, Ordering::Release);
                     } else {
                         self.retired.lock().await.push(old);
                     }
@@ -282,7 +293,7 @@ impl TorrentEngine {
         }
     }
 
-    /// Wait for the torrent to be ready and publish the file to play. Returns the address and its route key.
+    /// Wait for the torrent to be ready and publish the file to play. Returns the address, route key, and route handle.
     async fn start_stream(
         &self,
         handle: &Arc<ManagedTorrent>,
@@ -290,7 +301,7 @@ impl TorrentEngine {
         factory: Option<AdaptiveStorageFactory>,
         req: &TorrentRequest,
         deadline: tokio::time::Instant,
-    ) -> Result<(TorrentStream, String), String> {
+    ) -> Result<(TorrentStream, String, Arc<RouteInner>), String> {
         tokio::time::timeout_at(deadline, handle.wait_until_initialized())
             .await
             .map_err(|_| "The torrent took too long to start".to_owned())?
@@ -325,9 +336,12 @@ impl TorrentEngine {
         let mime = http::mime_for(&leaf);
         let ring = factory.as_ref().and_then(AdaptiveStorageFactory::ring_core);
         let inner = Arc::new(RouteInner {
+            token: token.clone(),
             session: self.session.clone(),
             torrent_id,
             handle: Mutex::new(handle.clone()),
+            active_handle: self.active_handle.clone(),
+            closed: AtomicBool::new(false),
             ring,
             factory,
             trackers: req.trackers.clone(),
@@ -339,15 +353,17 @@ impl TorrentEngine {
             mime,
         });
         if let Ok(mut routes) = self.shared.routes.lock() {
-            routes.insert(token.clone(), Route { inner, open: watch::Sender::new(()) });
+            routes.insert(token.clone(), Route { inner: inner.clone(), open: watch::Sender::new(()) });
         }
         let stream = TorrentStream { url: format!("http://127.0.0.1:{}/t/{token}/{leaf}", self.shared.port), title: handle.name() };
-        Ok((stream, token))
+        Ok((stream, token, inner))
     }
 
     fn remove_route(&self, token: &str) {
-        if let Ok(mut routes) = self.shared.routes.lock() {
-            routes.remove(token);
+        if let Ok(mut routes) = self.shared.routes.lock()
+            && let Some(route) = routes.remove(token)
+        {
+            route.inner.closed.store(true, Ordering::Release);
         }
     }
 
@@ -357,25 +373,70 @@ impl TorrentEngine {
         }
     }
 
+    /// Close a route, serialize against any in-flight `refetch_route`, and delete its final torrent id.
+    async fn teardown_active(&self, active: Active) {
+        self.remove_route(&active.token);
+        active.route.closed.store(true, Ordering::Release);
+        let _guard = active.route.refetch_lock.lock().await;
+        let id = active.id.load(Ordering::Acquire);
+        drop(_guard);
+        if id != usize::MAX {
+            self.delete_torrent(id).await;
+        }
+    }
+
     /// Stop serving and delete the torrents a newer `open` replaced.
     async fn drop_retired(&self) {
         let old: Vec<Active> = std::mem::take(&mut *self.retired.lock().await);
         for a in old {
-            self.remove_route(&a.token);
-            self.delete_torrent(a.id.load(Ordering::Acquire)).await;
+            self.teardown_active(a).await;
         }
     }
 
     async fn close_inner(&self) {
         // Any `open` still in flight is now stale.
         self.next_ticket();
-        if let Ok(mut routes) = self.shared.routes.lock() {
-            routes.clear();
-        }
+        let removed_routes: Vec<Arc<RouteInner>> = if let Ok(mut routes) = self.shared.routes.lock() {
+            routes
+                .drain()
+                .map(|(_, r)| {
+                    r.inner.closed.store(true, Ordering::Release);
+                    r.inner
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         *self.active_handle.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let current = self.current.lock().await.take();
         let retired = std::mem::take(&mut *self.retired.lock().await);
-        for id in current.into_iter().chain(retired).map(|a| a.id.load(Ordering::Acquire)) {
+        let to_wait: Vec<Arc<RouteInner>> = {
+            let mut seen: HashSet<usize> = HashSet::new();
+            removed_routes
+                .into_iter()
+                .chain(current.iter().chain(retired.iter()).map(|a| a.route.clone()))
+                .filter(|r| {
+                    r.closed.store(true, Ordering::Release);
+                    seen.insert(Arc::as_ptr(r) as usize)
+                })
+                .collect()
+        };
+        // Serialize with every in-flight `refetch_route` so closing cannot race and leak orphan torrents.
+        let mut ids = HashSet::new();
+        for r in to_wait {
+            let _guard = r.refetch_lock.lock().await;
+            let id = r.torrent_id.load(Ordering::Acquire);
+            if id != usize::MAX {
+                ids.insert(id);
+            }
+        }
+        for a in current.into_iter().chain(retired) {
+            let id = a.id.load(Ordering::Acquire);
+            if id != usize::MAX {
+                ids.insert(id);
+            }
+        }
+        for id in ids {
             self.delete_torrent(id).await;
         }
     }
@@ -395,7 +456,7 @@ impl TorrentBackend for TorrentEngine {
     }
 
     fn swarm_stats(&self) -> Option<SwarmStats> {
-        let handle = self.active_handle.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        let handle = self.active_handle.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, h)| h.clone())?;
         let live = handle.stats().live?;
         let download_bytes_per_sec =
             if live.download_speed.mbps.is_finite() && live.download_speed.mbps > 0.0 { live.download_speed.as_bytes() } else { 0 };
@@ -534,47 +595,103 @@ fn build_torrent_bytes(info_bytes: &[u8], trackers: &[String]) -> Vec<u8> {
 
 /// Re-add the torrent using the existing [`AdaptiveStorageFactory`] / [`RingCore`] so `librqbit` resets its
 /// in-memory `have` bitfield for evicted pieces and re-fetches the sought region cleanly.
-async fn refetch_route(route: &RouteInner, failed_handle_id: usize) -> std::io::Result<Arc<ManagedTorrent>> {
-    let _guard = route.refetch_lock.lock().await;
-    let current_id = route.torrent_id.load(Ordering::Acquire);
-    if current_id != failed_handle_id {
-        // Another concurrent range request already refreshed this route.
-        return Ok(route.handle.lock().unwrap_or_else(|e| e.into_inner()).clone());
-    }
-    let Some(factory) = route.factory.clone() else {
-        return Err(std::io::Error::other("cannot refetch without ring storage factory"));
-    };
-    let old_handle = route.handle.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let info_bytes = old_handle
-        .with_metadata(|m| m.info_bytes.clone())
-        .map_err(|e| std::io::Error::other(format!("missing metadata for refetch: {e}")))?;
-    let torrent_bytes = build_torrent_bytes(&info_bytes, &route.trackers);
-    let _ = route.session.delete(TorrentIdOrHash::Id(current_id), false).await;
+///
+/// Runs inside a non-cancellable spawned task serialized by `route.refetch_lock` so HTTP connection hangup or
+/// concurrent `close_inner` cannot abandon a newly added torrent and leak it in `Session`.
+async fn refetch_route(route: &Arc<RouteInner>, failed_handle_id: usize) -> std::io::Result<Arc<ManagedTorrent>> {
+    let route = route.clone();
+    tokio::spawn(async move {
+        let _guard = route.refetch_lock.lock().await;
+        if route.closed.load(Ordering::Acquire) {
+            return Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "torrent route closed"));
+        }
+        let current_id = route.torrent_id.load(Ordering::Acquire);
+        if current_id == usize::MAX {
+            return Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "torrent route closed"));
+        }
+        if current_id != failed_handle_id {
+            // Another concurrent range request already refreshed this route.
+            return Ok(route.handle.lock().unwrap_or_else(|e| e.into_inner()).clone());
+        }
+        let Some(factory) = route.factory.clone() else {
+            return Err(std::io::Error::other("cannot refetch without ring storage factory"));
+        };
+        let old_handle = route.handle.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let info_bytes = old_handle
+            .with_metadata(|m| m.info_bytes.clone())
+            .map_err(|e| std::io::Error::other(format!("missing metadata for refetch: {e}")))?;
+        let torrent_bytes = build_torrent_bytes(&info_bytes, &route.trackers);
+        let _ = route.session.delete(TorrentIdOrHash::Id(current_id), false).await;
+        if route.closed.load(Ordering::Acquire) {
+            route.torrent_id.store(usize::MAX, Ordering::Release);
+            if let Some(ring) = &route.ring {
+                ring.remove_backing_file();
+            }
+            return Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "torrent route closed"));
+        }
 
-    let opts = AddTorrentOptions {
-        overwrite: true,
-        only_files: Some(vec![route.file_idx]),
-        trackers: (!route.trackers.is_empty()).then(|| route.trackers.clone()),
-        peer_limit: Some(route.profile.peer_limit()),
-        ratelimits: LimitsConfig {
-            upload_bps: route.upload_bps.and_then(NonZeroU32::new),
-            download_bps: route.profile.download_bytes_per_sec().and_then(NonZeroU32::new),
-        },
-        storage_factory: Some(factory.boxed()),
-        ..Default::default()
-    };
-    let added = route.session.add_torrent(AddTorrent::from_bytes(torrent_bytes), Some(opts)).await.map_err(std::io::Error::other)?;
-    let (new_id, new_handle) = match added {
-        AddTorrentResponse::Added(id, h) | AddTorrentResponse::AlreadyManaged(id, h) => (id, h),
-        AddTorrentResponse::ListOnly(_) => return Err(std::io::Error::other("refetch returned ListOnly")),
-    };
-    new_handle.wait_until_initialized().await.map_err(std::io::Error::other)?;
-    route.torrent_id.store(new_id, Ordering::Release);
-    *route.handle.lock().unwrap_or_else(|e| e.into_inner()) = new_handle.clone();
-    Ok(new_handle)
+        let opts = AddTorrentOptions {
+            overwrite: true,
+            only_files: Some(vec![route.file_idx]),
+            trackers: (!route.trackers.is_empty()).then(|| route.trackers.clone()),
+            peer_limit: Some(route.profile.peer_limit()),
+            ratelimits: LimitsConfig {
+                upload_bps: route.upload_bps.and_then(NonZeroU32::new),
+                download_bps: route.profile.download_bytes_per_sec().and_then(NonZeroU32::new),
+            },
+            storage_factory: Some(factory.boxed()),
+            ..Default::default()
+        };
+        let added = match route.session.add_torrent(AddTorrent::from_bytes(torrent_bytes), Some(opts)).await {
+            Ok(a) => a,
+            Err(e) => {
+                route.torrent_id.store(usize::MAX, Ordering::Release);
+                return Err(std::io::Error::other(e));
+            }
+        };
+        let (new_id, new_handle) = match added {
+            AddTorrentResponse::Added(id, h) | AddTorrentResponse::AlreadyManaged(id, h) => (id, h),
+            AddTorrentResponse::ListOnly(_) => {
+                route.torrent_id.store(usize::MAX, Ordering::Release);
+                return Err(std::io::Error::other("refetch returned ListOnly"));
+            }
+        };
+        if route.closed.load(Ordering::Acquire) {
+            let _ = route.session.delete(TorrentIdOrHash::Id(new_id), true).await;
+            route.torrent_id.store(usize::MAX, Ordering::Release);
+            return Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "torrent route closed"));
+        }
+        if let Err(e) = new_handle.wait_until_initialized().await {
+            let delete_files = route.closed.load(Ordering::Acquire);
+            let _ = route.session.delete(TorrentIdOrHash::Id(new_id), delete_files).await;
+            route.torrent_id.store(usize::MAX, Ordering::Release);
+            return Err(std::io::Error::other(e));
+        }
+        if route.closed.load(Ordering::Acquire) {
+            let _ = route.session.delete(TorrentIdOrHash::Id(new_id), true).await;
+            route.torrent_id.store(usize::MAX, Ordering::Release);
+            return Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "torrent route closed"));
+        }
+        route.torrent_id.store(new_id, Ordering::Release);
+        *route.handle.lock().unwrap_or_else(|e| e.into_inner()) = new_handle.clone();
+        {
+            let mut active = route.active_handle.lock().unwrap_or_else(|e| e.into_inner());
+            if !route.closed.load(Ordering::Acquire) && active.as_ref().is_some_and(|(tok, _)| tok == &route.token) {
+                *active = Some((route.token.clone(), new_handle.clone()));
+            }
+        }
+        Ok(new_handle)
+    })
+    .await
+    .map_err(std::io::Error::other)?
 }
 
-async fn send_file(route: &RouteInner, mut start: u64, mut remaining: u64, out: &mut (impl AsyncWrite + Unpin)) -> std::io::Result<()> {
+async fn send_file(
+    route: &Arc<RouteInner>,
+    mut start: u64,
+    mut remaining: u64,
+    out: &mut (impl AsyncWrite + Unpin),
+) -> std::io::Result<()> {
     const MAX_REFETCHES: usize = 4;
     let mut refetches = 0usize;
     let mut buf = vec![0u8; 64 * 1024];
@@ -695,12 +812,11 @@ mod tests {
             open_timeout: None,
             cache_budget_bytes: None,
         };
-        let token = engine
+        let (_, token, _) = engine
             .start_stream(&handle, Arc::new(AtomicUsize::new(id)), None, &request, tokio::time::Instant::now() + OPEN_TIMEOUT)
             .await
-            .unwrap()
-            .1;
-        *engine.active_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+            .unwrap();
+        *engine.active_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some((token.clone(), handle));
         token
     }
 
@@ -782,5 +898,63 @@ mod tests {
         }
         engine.close().await;
         assert!(engine.swarm_stats().is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn refetch_route_updates_active_handle_and_serializes_with_close() {
+        let engine = engine("refetch-close").await;
+        let dir = std::env::temp_dir().join(format!("nimbus-torrent-refetch-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let film = dir.join("film.mp4");
+        std::fs::write(&film, vec![0x5Au8; 300_000]).unwrap();
+        let spawner = librqbit::spawn_utils::BlockingSpawner::new(1);
+        let made = librqbit::create_torrent(&film, Default::default(), &spawner).await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let factory = AdaptiveStorageFactory::new(
+            engine.cache_dir.clone(),
+            "0123456789abcdef0123456789abcdef01234567".into(),
+            Some(0),
+            Some(512 * 1024 * 1024),
+        );
+        let opts = AddTorrentOptions { overwrite: true, storage_factory: Some(factory.clone().boxed()), ..Default::default() };
+        let added = engine.session.add_torrent(AddTorrent::from_bytes(made.as_bytes().unwrap()), Some(opts)).await.unwrap();
+        let AddTorrentResponse::Added(old_id, old_handle) = added else { panic!("not added") };
+        let id_cell = Arc::new(AtomicUsize::new(old_id));
+        let request = TorrentRequest {
+            info_hash: "0123456789abcdef0123456789abcdef01234567".into(),
+            file_idx: Some(0),
+            trackers: vec![],
+            profile: TorrentProfile::default(),
+            open_timeout: None,
+            cache_budget_bytes: Some(512 * 1024 * 1024),
+        };
+        let (_, token, route) = engine
+            .start_stream(&old_handle, id_cell.clone(), Some(factory), &request, tokio::time::Instant::now() + OPEN_TIMEOUT)
+            .await
+            .unwrap();
+        *engine.current.lock().await = Some(Active {
+            id: id_cell,
+            hash: "0123456789abcdef0123456789abcdef01234567".into(),
+            token: token.clone(),
+            route: route.clone(),
+        });
+        *engine.active_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some((token.clone(), old_handle.clone()));
+
+        // Refetch must update `active_handle` to the replacement ManagedTorrent.
+        let new_handle = refetch_route(&route, old_id).await.unwrap();
+        let active_id = engine.active_handle.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, h)| h.id());
+        assert_eq!(active_id, Some(new_handle.id()));
+        assert_ne!(new_handle.id(), old_id);
+
+        // Concurrent refetch + close must serialize cleanly and leave zero orphan torrents in `session`.
+        let r_clone = route.clone();
+        let new_id = new_handle.id();
+        let refetch_fut = tokio::spawn(async move { refetch_route(&r_clone, new_id).await });
+        engine.close().await;
+        let _ = refetch_fut.await;
+        assert!(engine.swarm_stats().is_none());
+        let remaining = engine.session.with_torrents(|torrents| torrents.count());
+        assert_eq!(remaining, 0, "close_inner must leave zero orphan torrents in session");
     }
 }

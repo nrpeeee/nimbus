@@ -178,13 +178,19 @@ fn resolve_fullscreen_target(kiosk_enabled: bool, requested: Option<bool>, curre
 /// Enter or leave fullscreen; returns the new state.
 /// When `NIMBUS_KIOSK=1`, un-fullscreen requests are ignored so the appliance stays borderless fullscreen.
 #[tauri::command]
-pub fn window_fullscreen(window: tauri::WebviewWindow, engine: State<'_, Engine>, fullscreen: Option<bool>) -> Result<bool, AppError> {
+pub async fn window_fullscreen(
+    window: tauri::WebviewWindow,
+    engine: State<'_, Engine>,
+    fullscreen: Option<bool>,
+) -> Result<bool, AppError> {
     let err = |e: tauri::Error| AppError::new(ErrorCode::Invalid, e.to_string());
     let kiosk = crate::kiosk::is_env_enabled();
     let current = if kiosk { true } else { window.is_fullscreen().map_err(err)? };
     let target = resolve_fullscreen_target(kiosk, fullscreen, current);
     window.set_fullscreen(target).map_err(err)?;
-    engine.0.set_fullscreen(target);
+    let player = engine.0.clone();
+    // Run refresh-rate reconciliation off the UI / async worker thread.
+    tauri::async_runtime::spawn_blocking(move || player.set_fullscreen(target));
     Ok(target)
 }
 
@@ -197,7 +203,9 @@ pub async fn settings_get(core: Core<'_>) -> R<Settings> {
 pub async fn settings_set(core: Core<'_>, engine: State<'_, Engine>, settings: Settings) -> R<Settings> {
     let s = core.set_settings(settings).await?;
     engine.0.set_hardware_decoding(s.hardware_decoding);
-    engine.0.set_match_frame_rate(s.match_frame_rate);
+    let player = engine.0.clone();
+    let match_fps = s.match_frame_rate;
+    tauri::async_runtime::spawn_blocking(move || player.set_match_frame_rate(match_fps));
     Ok(s)
 }
 
@@ -617,7 +625,9 @@ pub async fn profile_select(core: Core<'_>, engine: State<'_, Engine>, id: Strin
     let view = core.select_profile(&id, pin).await?;
     if let Ok(s) = core.settings().await {
         engine.0.set_hardware_decoding(s.hardware_decoding);
-        engine.0.set_match_frame_rate(s.match_frame_rate);
+        let player = engine.0.clone();
+        let match_fps = s.match_frame_rate;
+        tauri::async_runtime::spawn_blocking(move || player.set_match_frame_rate(match_fps));
     }
     Ok(view)
 }
