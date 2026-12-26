@@ -51,6 +51,7 @@ export function SkipChapterPill({
     >
       <button
         type="button"
+        data-nav
         onClick={onAction}
         disabled={isCreditsNext && next.busy}
         className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-full bg-accent px-3.5 text-xs font-semibold text-canvas transition-opacity hover:opacity-90 nimbus-focus disabled:opacity-50"
@@ -60,6 +61,7 @@ export function SkipChapterPill({
       </button>
       <button
         type="button"
+        data-nav
         onClick={() => setDismissedKey(key)}
         aria-label={`Dismiss ${label}`}
         className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-muted transition-colors hover:bg-white/[0.1] hover:text-pearl nimbus-focus"

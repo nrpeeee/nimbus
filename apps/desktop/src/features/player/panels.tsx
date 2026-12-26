@@ -149,6 +149,7 @@ export function EpisodesPanel({ np, onClose, fail, controlsProps, className }: C
             <button
               key={n}
               type="button"
+              data-nav
               aria-pressed={shown === n}
               onClick={() => setSeason(n)}
               className={`shrink-0 cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium transition-colors nimbus-focus ${shown === n ? 'bg-white/[0.14] text-pearl' : 'text-muted hover:text-pearl'}`}
@@ -165,6 +166,7 @@ export function EpisodesPanel({ np, onClose, fail, controlsProps, className }: C
             <button
               key={v.id}
               type="button"
+              data-nav
               aria-current={current ? 'true' : undefined}
               disabled={!!busy && busy !== v.id}
               onClick={() => pick(v)}
@@ -275,11 +277,11 @@ export function InfoPanel({ np, s, onClose, controlsProps, className, withStats 
       </div>
       {withStats && <StatsList s={s} />}
       <div className="flex flex-wrap gap-2 border-t border-white/[0.08] pt-3">
-        <button type="button" className={BTN_GLASS_SM} onClick={() => setReportOpen(true)}>Report a problem…</button>
+        <button type="button" data-nav className={BTN_GLASS_SM} onClick={() => setReportOpen(true)}>Report a problem…</button>
         {saved && inTauri && (
           <>
-            <button type="button" className={BTN_GHOST_SM} onClick={() => api.openDiagnosticReport(false).catch(() => {})}>Open</button>
-            <button type="button" className={BTN_GHOST_SM} onClick={() => api.openDiagnosticReport(true).catch(() => {})}>Folder</button>
+            <button type="button" data-nav className={BTN_GHOST_SM} onClick={() => api.openDiagnosticReport(false).catch(() => {})}>Open</button>
+            <button type="button" data-nav className={BTN_GHOST_SM} onClick={() => api.openDiagnosticReport(true).catch(() => {})}>Folder</button>
           </>
         )}
       </div>

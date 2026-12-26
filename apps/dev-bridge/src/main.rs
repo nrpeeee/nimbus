@@ -135,6 +135,18 @@ async fn dispatch(ctx: &Ctx, cmd: &str, a: &Value) -> Result<Value, AppError> {
         "kiosk_audio_set_mute" => Err(nimbus_application::AppError::invalid("System controls need the desktop app on Linux")),
         "kiosk_audio_set_sink" => Err(nimbus_application::AppError::invalid("System controls need the desktop app on Linux")),
         "kiosk_power_action" => Err(nimbus_application::AppError::invalid("System controls need the desktop app on Linux")),
+        "kiosk_os_update_status" => Ok(json!({
+            "available": false,
+            "activeSlot": null,
+            "activeVersion": null,
+            "stagedVersion": null,
+            "bootHealth": "unknown",
+            "rebootRequired": false,
+            "updating": false,
+            "updateState": "idle",
+            "detail": null
+        })),
+        "kiosk_os_update_trigger" => Err(nimbus_application::AppError::invalid("Nimbus OS updates need the desktop app on Linux")),
         "kiosk_lock_verify" => Err(nimbus_application::AppError::invalid("System controls need the desktop app on Linux")),
         "kiosk_lock_configure" => Err(nimbus_application::AppError::invalid("System controls need the desktop app on Linux")),
         _ => {

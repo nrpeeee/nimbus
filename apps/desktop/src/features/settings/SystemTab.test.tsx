@@ -11,18 +11,23 @@ import {
   BluetoothManagerCard,
   CaregiverPinLockCard,
   DisplayAudioCard,
+  OsUpdateCard,
   POWER_COPY,
   PowerControlsCard,
   WifiManagerCard,
 } from './SystemTab'
+import { shouldPollKioskStatus } from '../../app/kiosk'
 import windowControlsCode from '../../components/WindowControls.tsx?raw'
 import addonsPageCode from '../providers/AddonsPage.tsx?raw'
+import aboutTabCode from './AboutTab.tsx?raw'
+import networkTabCode from './NetworkTab.tsx?raw'
 import type {
   AudioSystemStatus,
   BluetoothDevice,
   BrightnessInfo,
   KioskLockView,
   KioskSystemStatus,
+  OsUpdateStatus,
   ProfileView,
   WifiNetwork,
 } from '../../services/types'
@@ -293,8 +298,119 @@ describe('Kiosk guards in shell and extensions', () => {
     expect(windowControlsCode).toContain('if (!customFrame || kiosk.enabled) return null')
   })
 
-  it('protects Extensions behind PinLockGate when locked', () => {
+  it('protects Extensions and Sync & network behind PinLockGate when locked', () => {
     expect(addonsPageCode).toContain('<PinLockGate area="Extensions" />')
     expect(addonsPageCode).toContain('kiosk.lock?.enabled && !kiosk.lock.unlocked')
+    expect(networkTabCode).toContain('<PinLockGate area="Sync & network" />')
+  })
+
+  it('hides Tauri desktop updater and .deb/.rpm hints in AboutTab when in Nimbus OS kiosk mode', () => {
+    expect(aboutTabCode).toContain("kiosk.fromEnv || install.data?.kind === 'nimbusOs'")
+    expect(aboutTabCode).toContain('Nimbus OS updates')
+  })
+})
+
+describe('OsUpdateCard', () => {
+  it('renders active slot, version, boot health, staged update, and Reboot to Apply button', () => {
+    const status: OsUpdateStatus = {
+      available: true,
+      activeSlot: 'A',
+      activeVersion: '0.5.0',
+      stagedVersion: '0.5.1',
+      bootHealth: 'good',
+      rebootRequired: true,
+      updating: false,
+      updateState: 'staged',
+      detail: null,
+    }
+    const html = renderToStaticMarkup(
+      <OsUpdateCard
+        status={status}
+        busy={false}
+        supported={true}
+        onRefresh={noop}
+        onTriggerUpdate={noop}
+        onRequestReboot={noop}
+      />,
+    )
+    expect(html).toContain('Slot A')
+    expect(html).toContain('v0.5.0')
+    expect(html).toContain('v0.5.1 staged')
+    expect(html).toContain('Healthy')
+    expect(html).toContain('Check / Install OS Update')
+    expect(html).toContain('Reboot to Apply')
+  })
+
+  it('renders clean fallback when not on Nimbus OS', () => {
+    const html = renderToStaticMarkup(
+      <OsUpdateCard
+        status={{
+          available: false,
+          activeSlot: null,
+          activeVersion: null,
+          stagedVersion: null,
+          bootHealth: 'unknown',
+          rebootRequired: false,
+          updating: false,
+          updateState: 'idle',
+          detail: null,
+        }}
+        busy={false}
+        supported={false}
+        onRefresh={noop}
+        onTriggerUpdate={noop}
+        onRequestReboot={noop}
+      />,
+    )
+    expect(html).toContain('Not on Nimbus OS')
+    expect(html).not.toContain('Reboot to Apply')
+  })
+})
+
+describe('shouldPollKioskStatus', () => {
+  it('disables polling when systemControlsSupported is false', () => {
+    expect(
+      shouldPollKioskStatus({
+        enabled: true,
+        systemControlsSupported: false,
+        playbackState: 'idle',
+        pathname: '/',
+      }),
+    ).toBe(false)
+  })
+
+  it('pauses polling during active playback when Settings is closed, but polls in Settings or when paused/idle', () => {
+    expect(
+      shouldPollKioskStatus({
+        enabled: true,
+        systemControlsSupported: true,
+        playbackState: 'playing',
+        pathname: '/player',
+      }),
+    ).toBe(false)
+    expect(
+      shouldPollKioskStatus({
+        enabled: true,
+        systemControlsSupported: true,
+        playbackState: 'buffering',
+        pathname: '/',
+      }),
+    ).toBe(false)
+    expect(
+      shouldPollKioskStatus({
+        enabled: true,
+        systemControlsSupported: true,
+        playbackState: 'playing',
+        pathname: '/settings',
+      }),
+    ).toBe(true)
+    expect(
+      shouldPollKioskStatus({
+        enabled: true,
+        systemControlsSupported: true,
+        playbackState: 'paused',
+        pathname: '/player',
+      }),
+    ).toBe(true)
   })
 })

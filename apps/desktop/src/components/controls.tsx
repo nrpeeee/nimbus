@@ -20,6 +20,7 @@ export function Switch({
       <input
         type="checkbox"
         role="switch"
+        data-nav
         checked={checked}
         disabled={disabled}
         aria-label={label}
@@ -59,7 +60,7 @@ export function Segmented<T extends string>({
   return (
     <div role="group" aria-label={label} className={SEGMENTS}>
       {options.map(([v, l]) => (
-        <button key={v} type="button" aria-pressed={value === v} onClick={() => onChange(v)} className={`${SEGMENT} ${value === v ? SEGMENT_ON : SEGMENT_IDLE}`}>
+        <button key={v} type="button" data-nav aria-pressed={value === v} onClick={() => onChange(v)} className={`${SEGMENT} ${value === v ? SEGMENT_ON : SEGMENT_IDLE}`}>
           {l}
         </button>
       ))}

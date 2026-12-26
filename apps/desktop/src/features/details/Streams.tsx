@@ -97,6 +97,7 @@ function StreamRow({ r, best, busy, onPlay }: { r: RankedStream; best: boolean; 
         {r.stream.source.kind === 'external' && (
           <button
             type="button"
+            data-nav
             className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-muted transition-colors hover:bg-white/[0.06] hover:text-pearl nimbus-focus"
             onClick={() => {
               if (r.stream.source.kind === 'external') navigator.clipboard?.writeText(r.stream.source.url).catch(() => {})
@@ -112,6 +113,7 @@ function StreamRow({ r, best, busy, onPlay }: { r: RankedStream; best: boolean; 
     <div className="transition-colors hover:bg-white/[0.04]">
       <button
         type="button"
+        data-nav
         onClick={onPlay}
         aria-label={`Play ${res ?? ''} ${label} from ${r.stream.providerName}`.replace(/\s+/g, ' ')}
         className="flex w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-2 text-left nimbus-focus focus-visible:outline-offset-[-2px]!"
@@ -178,7 +180,7 @@ export function StreamList({
           {heading}
           {data && <span className="ml-1 text-xs font-normal tabular-nums text-muted"> {playable.length}</span>}
         </h3>
-        <Link to="/addons" className="rounded text-xs font-medium text-muted hover:text-pearl hover:underline nimbus-focus">
+        <Link to="/addons" data-nav className="rounded text-xs font-medium text-muted hover:text-pearl hover:underline nimbus-focus">
           Manage extensions
         </Link>
       </div>
@@ -189,10 +191,10 @@ export function StreamList({
             {fromStart ? 'Starting from the beginning' : <>Resuming from <strong className="tabular-nums text-pearl">{fmtTime(progress!.positionMs)}</strong></>}
           </span>
           <div role="group" aria-label="Where to start" className={SEGMENTS}>
-            <button type="button" aria-pressed={!fromStart} className={`${SEGMENT} ${!fromStart ? SEGMENT_ON : SEGMENT_IDLE}`} onClick={() => setFromStart(false)}>
+            <button type="button" data-nav aria-pressed={!fromStart} className={`${SEGMENT} ${!fromStart ? SEGMENT_ON : SEGMENT_IDLE}`} onClick={() => setFromStart(false)}>
               Resume
             </button>
-            <button type="button" aria-pressed={fromStart} className={`${SEGMENT} ${fromStart ? SEGMENT_ON : SEGMENT_IDLE}`} onClick={() => setFromStart(true)}>
+            <button type="button" data-nav aria-pressed={fromStart} className={`${SEGMENT} ${fromStart ? SEGMENT_ON : SEGMENT_IDLE}`} onClick={() => setFromStart(true)}>
               Start over
             </button>
           </div>
@@ -230,6 +232,7 @@ export function StreamList({
         <>
           <button
             type="button"
+            data-nav
             onClick={() => setShowOther((v) => !v)}
             aria-expanded={showOther}
             className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-1 py-1 text-xs font-medium text-muted hover:text-pearl nimbus-focus"

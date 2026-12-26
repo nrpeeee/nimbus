@@ -98,6 +98,7 @@ export function UpNext({ view, suspended = false, className = '' }: { view: Play
       role="dialog"
       aria-modal="false"
       aria-label="Up next"
+      data-nav-scope
       onClick={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => {
@@ -122,10 +123,10 @@ export function UpNext({ view, suspended = false, className = '' }: { view: Play
         <span className="block h-full origin-left bg-accent transition-transform duration-1000 ease-linear" style={{ transform: `scaleX(${(COUNTDOWN_S - left) / COUNTDOWN_S})` }} />
       </div>
       <div className="mt-3 flex items-center gap-2">
-        <button type="button" className={BTN_PRIMARY_SM} onClick={playNext} disabled={busy}>
+        <button type="button" data-nav className={BTN_PRIMARY_SM} onClick={playNext} disabled={busy}>
           {busy ? <Spinner small /> : <Play className="h-4 w-4 fill-current" aria-hidden="true" />} Play now
         </button>
-        <button type="button" className={BTN_GHOST_SM} onClick={() => setDismissedFor(currentVideo)} disabled={busy}>
+        <button type="button" data-nav className={BTN_GHOST_SM} onClick={() => setDismissedFor(currentVideo)} disabled={busy}>
           Cancel
         </button>
       </div>

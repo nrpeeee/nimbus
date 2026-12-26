@@ -193,15 +193,15 @@ export function DelayStepper({ label, valueMs, step, unit, onSet, earlier, later
   return (
     <div className="flex flex-wrap items-center gap-1.5 pt-1">
       <span className="mr-auto text-xs font-medium text-muted">{label}</span>
-      <button type="button" className={STEP} onClick={() => onSet(valueMs - step)}>
+      <button type="button" data-nav className={STEP} onClick={() => onSet(valueMs - step)}>
         −{stepText}<span className="sr-only"> {earlier}</span>
       </button>
       <span className="min-w-[3.5rem] text-center text-xs font-medium tabular-nums text-pearl" aria-live="polite">{shown}</span>
-      <button type="button" className={STEP} onClick={() => onSet(valueMs + step)}>
+      <button type="button" data-nav className={STEP} onClick={() => onSet(valueMs + step)}>
         +{stepText}<span className="sr-only"> {later}</span>
       </button>
       {valueMs !== 0 && (
-        <button type="button" className="cursor-pointer rounded-lg px-2 py-1.5 text-[11px] font-medium text-muted hover:text-pearl nimbus-focus" onClick={() => onSet(0)}>
+        <button type="button" data-nav className="cursor-pointer rounded-lg px-2 py-1.5 text-[11px] font-medium text-muted hover:text-pearl nimbus-focus" onClick={() => onSet(0)}>
           Reset<span className="sr-only"> {label.toLowerCase()}</span>
         </button>
       )}
@@ -221,6 +221,7 @@ export function Option({ on, onClick, disabled, children, aside, dashed }: {
   return (
     <button
       type="button"
+      data-nav
       aria-pressed={on === undefined ? undefined : on}
       onClick={onClick}
       disabled={disabled}
@@ -282,12 +283,13 @@ export function Panel({ title, onClose, children, label, className = '', ...rest
       role="dialog"
       aria-modal="true"
       aria-label={label}
+      data-nav-scope
       {...rest}
       className={`z-30 max-h-[55vh] w-80 space-y-2 overflow-y-auto rounded-xl p-4 shadow-float nimbus-glass-elevated no-scrollbar animate-pop sm:w-96 ${className}`}
     >
       <div className="flex items-center justify-between border-b border-white/[0.08] pb-2">
         <h2 className="text-sm font-medium text-pearl">{title}</h2>
-        <button type="button" data-close onClick={onClose} aria-label="Close panel" className="cursor-pointer rounded-lg p-1 text-muted hover:text-pearl nimbus-focus">
+        <button type="button" data-close data-nav onClick={onClose} aria-label="Close panel" className="cursor-pointer rounded-lg p-1 text-muted hover:text-pearl nimbus-focus">
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
       </div>

@@ -8,17 +8,21 @@
 use crate::private_file;
 use nimbus_application::{AppCore, AppError, AppResult, ErrorCode};
 use ring::digest::{Context, SHA256};
-use ring::rand::{SecureRandom, SystemRandom};
+use ring::pbkdf2::{self, PBKDF2_HMAC_SHA256};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const LOCK_FILE: &str = "kiosk-lock.json";
-const PIN_ROUNDS: u32 = 20_000;
+const LEGACY_PIN_ROUNDS: u32 = 20_000;
+const PIN_PBKDF2_ROUNDS: u32 = 210_000;
 const MAX_PIN_TRIES: u32 = 5;
 const PIN_LOCKOUT: Duration = Duration::from_secs(30);
+#[cfg(target_os = "linux")]
+const CMD_TIMEOUT: Duration = Duration::from_secs(15);
 /// Minimum screen brightness percentage so non-technical users cannot accidentally blank the display.
 pub const MIN_BRIGHTNESS_PERCENT: u8 = 5;
 
@@ -149,6 +153,45 @@ pub enum PowerAction {
     Sleep,
     Restart,
     Shutdown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OsUpdateStatus {
+    /// True when running on a Nimbus OS RAUC A/B installation.
+    pub available: bool,
+    /// Booted RAUC slot (`"A"` or `"B"`).
+    pub active_slot: Option<String>,
+    /// Currently running Nimbus OS version.
+    pub active_version: Option<String>,
+    /// Version staged in the inactive A/B slot awaiting reboot.
+    pub staged_version: Option<String>,
+    /// Boot health of the active slot: `"good"`, `"verifying"`, `"unconfirmed"`, `"bad"`, or `"unknown"`.
+    pub boot_health: String,
+    /// True when a newer image is staged in the inactive slot and will activate on reboot.
+    pub reboot_required: bool,
+    /// True while `nimbus-rauc-update.service` is actively running.
+    pub updating: bool,
+    /// `"idle"`, `"running"`, `"staged"`, or `"failed"`.
+    pub update_state: String,
+    /// Optional human-readable detail or error.
+    pub detail: Option<String>,
+}
+
+impl Default for OsUpdateStatus {
+    fn default() -> Self {
+        Self {
+            available: false,
+            active_slot: None,
+            active_version: None,
+            staged_version: None,
+            boot_health: "unknown".into(),
+            reboot_required: false,
+            updating: false,
+            update_state: "idle".into(),
+            detail: None,
+        }
+    }
 }
 
 pub fn power_action_systemctl_arg(action: PowerAction) -> &'static str {
@@ -556,7 +599,247 @@ pub fn parse_pactl_sinks(output: &str, default_sink: Option<&str>) -> Vec<AudioS
     sinks
 }
 
+// ───────────────────────────── RAUC / OS update parsers ─────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RaucSlotInfo {
+    pub name: String,
+    pub bootname: Option<String>,
+    pub state: String,
+    pub boot_status: Option<String>,
+    pub slot_status: Option<String>,
+    pub bundle_version: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RaucParsedStatus {
+    pub booted: Option<String>,
+    pub primary: Option<String>,
+    pub slots: Vec<RaucSlotInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SystemdUnitState {
+    pub active_state: String,
+    pub sub_state: String,
+    pub result: String,
+}
+
+/// Extract `rauc.slot=<A|B>` from `/proc/cmdline`.
+pub fn parse_cmdline_rauc_slot(cmdline: &str) -> Option<String> {
+    for token in cmdline.split_whitespace() {
+        if let Some(slot) = token.strip_prefix("rauc.slot=") {
+            let trimmed = slot.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Parse `systemctl show -p ActiveState,SubState,Result <unit>` output.
+pub fn parse_systemd_unit_show(output: &str) -> SystemdUnitState {
+    let mut st = SystemdUnitState::default();
+    for line in output.lines() {
+        let Some((k, v)) = line.trim().split_once('=') else { continue };
+        match k {
+            "ActiveState" => st.active_state = v.trim().to_owned(),
+            "SubState" => st.sub_state = v.trim().to_owned(),
+            "Result" => st.result = v.trim().to_owned(),
+            _ => {}
+        }
+    }
+    st
+}
+
+/// Parse `rauc status --output-format=json`.
+pub fn parse_rauc_status_json(output: &str) -> Option<RaucParsedStatus> {
+    let root: serde_json::Value = serde_json::from_str(output).ok()?;
+    let obj = root.as_object()?;
+    let booted = obj.get("booted").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_owned);
+    let primary =
+        obj.get("boot_primary").or_else(|| obj.get("primary")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_owned);
+
+    let mut slots = Vec::new();
+    if let Some(arr) = obj.get("slots").and_then(|v| v.as_array()) {
+        for entry in arr {
+            let Some(map) = entry.as_object() else { continue };
+            for (slot_name, val) in map {
+                let Some(so) = val.as_object() else { continue };
+                let bootname = so.get("bootname").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_owned);
+                let state = so.get("state").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+                let boot_status = so.get("boot_status").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_owned);
+                let status_obj = so.get("slot_status").and_then(|v| v.as_object());
+                let slot_status =
+                    status_obj.and_then(|s| s.get("status")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_owned);
+                let bundle_version = status_obj
+                    .and_then(|s| s.get("bundle"))
+                    .and_then(|b| b.get("version"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                slots.push(RaucSlotInfo { name: slot_name.clone(), bootname, state, boot_status, slot_status, bundle_version });
+            }
+        }
+    }
+    Some(RaucParsedStatus { booted, primary, slots })
+}
+
+fn unquote_shell_value(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('\'') && trimmed.ends_with('\'')) || (trimmed.starts_with('"') && trimmed.ends_with('"')))
+    {
+        trimmed[1..trimmed.len() - 1].to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Fallback parser for `rauc status --output-format=shell`.
+pub fn parse_rauc_status_shell(output: &str) -> Option<RaucParsedStatus> {
+    let mut booted: Option<String> = None;
+    let mut primary: Option<String> = None;
+    let mut by_idx: HashMap<String, RaucSlotInfo> = HashMap::new();
+    let mut saw_any = false;
+
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let val = unquote_shell_value(v);
+        if k == "RAUC_SYSTEM_BOOTED_BOOTNAME" || k == "RAUC_SLOT_BOOTED" {
+            if !val.is_empty() {
+                booted = Some(val);
+                saw_any = true;
+            }
+        } else if k == "RAUC_SYSTEM_BOOT_PRIMARY" || k == "RAUC_BOOT_PRIMARY" {
+            if !val.is_empty() {
+                primary = Some(val);
+                saw_any = true;
+            }
+        } else if let Some(idx) = k.strip_prefix("RAUC_SLOT_NAME_") {
+            saw_any = true;
+            by_idx.entry(idx.to_owned()).or_default().name = val;
+        } else if let Some(idx) = k.strip_prefix("RAUC_SLOT_BOOTNAME_") {
+            saw_any = true;
+            if !val.is_empty() {
+                by_idx.entry(idx.to_owned()).or_default().bootname = Some(val);
+            }
+        } else if let Some(idx) = k.strip_prefix("RAUC_SLOT_STATE_") {
+            saw_any = true;
+            by_idx.entry(idx.to_owned()).or_default().state = val;
+        } else if let Some(idx) = k.strip_prefix("RAUC_SLOT_BOOT_STATUS_") {
+            saw_any = true;
+            if !val.is_empty() {
+                by_idx.entry(idx.to_owned()).or_default().boot_status = Some(val);
+            }
+        } else if let Some(idx) = k.strip_prefix("RAUC_SLOT_STATUS_") {
+            saw_any = true;
+            if !val.is_empty() {
+                by_idx.entry(idx.to_owned()).or_default().slot_status = Some(val);
+            }
+        } else if let Some(idx) = k.strip_prefix("RAUC_SLOT_BUNDLE_VERSION_") {
+            saw_any = true;
+            if !val.is_empty() {
+                by_idx.entry(idx.to_owned()).or_default().bundle_version = Some(val);
+            }
+        }
+    }
+
+    if !saw_any {
+        return None;
+    }
+    let mut keys: Vec<String> = by_idx.keys().cloned().collect();
+    keys.sort();
+    let slots = keys.into_iter().filter_map(|k| by_idx.remove(&k)).collect();
+    Some(RaucParsedStatus { booted, primary, slots })
+}
+
+/// Assemble user-facing [`OsUpdateStatus`] from RAUC status, version files, and systemd service states.
+pub fn assemble_os_update_status(
+    rauc: Option<&RaucParsedStatus>,
+    version_file: Option<&str>,
+    staged_file: Option<&str>,
+    cmdline_slot: Option<&str>,
+    update_unit: Option<&SystemdUnitState>,
+    health_unit: Option<&SystemdUnitState>,
+) -> OsUpdateStatus {
+    let clean_opt = |s: Option<&str>| -> Option<String> { s.map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned) };
+    let file_ver = clean_opt(version_file);
+    let staged_marker = clean_opt(staged_file);
+    let cmdline_slot = clean_opt(cmdline_slot);
+
+    let available = rauc.is_some() || file_ver.is_some() || cmdline_slot.is_some();
+    if !available {
+        return OsUpdateStatus::default();
+    }
+
+    let booted_slot = rauc.and_then(|r| {
+        r.slots
+            .iter()
+            .find(|s| s.state == "booted")
+            .or_else(|| r.booted.as_ref().and_then(|b| r.slots.iter().find(|s| s.bootname.as_deref() == Some(b.as_str()))))
+    });
+    let inactive_slot = rauc.and_then(|r| r.slots.iter().find(|s| s.state == "inactive"));
+
+    let active_slot = booted_slot.and_then(|s| s.bootname.clone()).or_else(|| rauc.and_then(|r| r.booted.clone())).or(cmdline_slot);
+
+    let active_version = file_ver.or_else(|| booted_slot.and_then(|s| s.bundle_version.clone()));
+
+    let inactive_is_bad = inactive_slot.and_then(|s| s.boot_status.as_deref()).is_some_and(|b| b.eq_ignore_ascii_case("bad"));
+    let inactive_is_primary = rauc
+        .and_then(|r| r.primary.as_deref())
+        .is_some_and(|p| inactive_slot.is_some_and(|s| s.name == p || s.bootname.as_deref() == Some(p)));
+
+    // Only treat the inactive slot as a staged pending update when it is marked primary (next boot target)
+    // or matches the staged-version marker written by `nimbus-rauc-update` (and is not marked bad).
+    let staged_version = if inactive_is_bad {
+        None
+    } else if inactive_is_primary {
+        inactive_slot.and_then(|s| s.bundle_version.clone()).or(staged_marker).filter(|v| active_version.as_deref() != Some(v.as_str()))
+    } else {
+        staged_marker.filter(|v| active_version.as_deref() != Some(v.as_str()))
+    };
+
+    let reboot_required = staged_version.is_some() || (inactive_is_primary && !inactive_is_bad);
+
+    let boot_health = match booted_slot.and_then(|s| s.boot_status.as_deref()) {
+        Some(s) if s.eq_ignore_ascii_case("good") => "good".to_owned(),
+        Some(s) if s.eq_ignore_ascii_case("bad") => "bad".to_owned(),
+        _ => match health_unit {
+            Some(u) if u.active_state == "activating" => "verifying".to_owned(),
+            Some(u) if u.active_state == "active" || (u.active_state == "inactive" && u.result == "success") => "good".to_owned(),
+            Some(u) if u.active_state == "failed" => "unconfirmed".to_owned(),
+            _ => "unknown".to_owned(),
+        },
+    };
+
+    let updating = update_unit.is_some_and(|u| u.active_state == "activating" || u.active_state == "active");
+    let failed = update_unit.is_some_and(|u| u.active_state == "failed");
+    let (update_state, detail) = if updating {
+        ("running".to_owned(), Some("Checking for and installing Nimbus OS updates in the background…".to_owned()))
+    } else if failed {
+        let res = update_unit.map(|u| u.result.as_str()).filter(|s| !s.is_empty()).unwrap_or("error");
+        ("failed".to_owned(), Some(format!("OS update service failed ({res}). Check journalctl -u nimbus-rauc-update.service.")))
+    } else if reboot_required {
+        ("staged".to_owned(), None)
+    } else {
+        ("idle".to_owned(), None)
+    };
+
+    OsUpdateStatus { available, active_slot, active_version, staged_version, boot_health, reboot_required, updating, update_state, detail }
+}
+
 // ───────────────────────────── settings PIN lock ─────────────────────────────
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PinKdf {
+    #[default]
+    LegacySha256,
+    Pbkdf2Sha256,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(tag = "mode", rename_all = "camelCase")]
@@ -566,7 +849,14 @@ pub enum LockConfig {
     #[serde(rename_all = "camelCase")]
     Profile { profile_id: String },
     #[serde(rename_all = "camelCase")]
-    Caregiver { salt: String, hash: String },
+    Caregiver {
+        salt: String,
+        hash: String,
+        #[serde(default)]
+        kdf: PinKdf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        iterations: Option<u32>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -601,34 +891,74 @@ fn valid_pin(pin: &str) -> bool {
     (4..=8).contains(&pin.len()) && pin.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn hash_pin(salt: &str, pin: &str) -> String {
+fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn hex_decode(hex: &str) -> Option<Vec<u8>> {
+    let (chunks, rem) = hex.as_bytes().as_chunks::<2>();
+    if !rem.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(chunks.len());
+    for pair in chunks {
+        let s = std::str::from_utf8(pair).ok()?;
+        out.push(u8::from_str_radix(s, 16).ok()?);
+    }
+    Some(out)
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b.iter()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn hash_pin_legacy_sha256(salt: &str, pin: &str) -> String {
     let mut ctx = Context::new(&SHA256);
     ctx.update(salt.as_bytes());
     ctx.update(b":");
     ctx.update(pin.as_bytes());
     let mut digest = ctx.finish();
-    for _ in 0..PIN_ROUNDS {
+    for _ in 0..LEGACY_PIN_ROUNDS {
         let mut next = Context::new(&SHA256);
         next.update(digest.as_ref());
         digest = next.finish();
     }
-    digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    hex_encode(digest.as_ref())
 }
 
-fn random_hex(bytes: usize) -> String {
-    let mut buf = vec![0u8; bytes];
-    let rng = SystemRandom::new();
-    if rng.fill(&mut buf).is_err() {
-        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        for (i, b) in buf.iter_mut().enumerate() {
-            *b = (t >> ((i % 16) * 8)) as u8;
+fn hash_pin_pbkdf2(salt: &str, pin: &str, iterations: u32) -> String {
+    let iters = NonZeroU32::new(iterations.max(1)).expect("non-zero iterations");
+    let mut out = [0u8; 32];
+    pbkdf2::derive(PBKDF2_HMAC_SHA256, iters, salt.as_bytes(), pin.as_bytes(), &mut out);
+    hex_encode(&out)
+}
+
+fn verify_pin_hash(kdf: PinKdf, iterations: Option<u32>, salt: &str, expected_hex: &str, pin: &str) -> bool {
+    if !valid_pin(pin) {
+        return false;
+    }
+    match kdf {
+        PinKdf::LegacySha256 => {
+            let computed = hash_pin_legacy_sha256(salt, pin);
+            constant_time_eq(computed.as_bytes(), expected_hex.as_bytes())
+        }
+        PinKdf::Pbkdf2Sha256 => {
+            let Some(expected_bytes) = hex_decode(expected_hex) else {
+                return false;
+            };
+            let Some(iters) = NonZeroU32::new(iterations.unwrap_or(PIN_PBKDF2_ROUNDS)) else {
+                return false;
+            };
+            pbkdf2::verify(PBKDF2_HMAC_SHA256, iters, salt.as_bytes(), pin.as_bytes(), &expected_bytes).is_ok()
         }
     }
-    buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn constant_time_eq(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+fn random_hex(bytes: usize) -> AppResult<String> {
+    let mut buf = vec![0u8; bytes];
+    getrandom::getrandom(&mut buf)
+        .map_err(|e| AppError::new(ErrorCode::Storage, format!("OS random number generator unavailable: {e}")))?;
+    Ok(hex_encode(&buf))
 }
 
 impl KioskLockState {
@@ -643,6 +973,15 @@ impl KioskLockState {
     fn save_config(&self, config: &LockConfig) -> AppResult<()> {
         let bytes = serde_json::to_vec_pretty(config).map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))?;
         private_file::write(&self.path, &bytes).map_err(|e| AppError::new(ErrorCode::Storage, format!("couldn't save kiosk lock: {e}")))
+    }
+
+    /// Enforce server-side that the kiosk Settings PIN lock is either disabled or currently unlocked.
+    pub fn require_unlocked(&self, core: &AppCore) -> AppResult<()> {
+        let view = self.view(core);
+        if view.enabled && !view.unlocked {
+            return Err(AppError::new(ErrorCode::Blocked, "Settings PIN lock is active. Unlock in Settings → System or Extensions first."));
+        }
+        Ok(())
     }
 
     pub fn view(&self, core: &AppCore) -> KioskLockView {
@@ -675,22 +1014,67 @@ impl KioskLockState {
         }
     }
 
-    fn verify_caregiver_pin(inner: &mut LockInner, salt: &str, hash: &str, pin: &str) -> AppResult<()> {
-        if inner.attempts.failures >= MAX_PIN_TRIES {
-            if inner.attempts.last_failure.is_some_and(|t| t.elapsed() < PIN_LOCKOUT) {
-                return Err(AppError::invalid("Too many wrong PINs. Wait half a minute and try again."));
+    async fn verify_caregiver(&self, salt: String, hash: String, kdf: PinKdf, iterations: Option<u32>, pin: &str) -> AppResult<()> {
+        {
+            let mut guard = self.inner.lock().expect("kiosk lock mutex poisoned");
+            if guard.attempts.failures >= MAX_PIN_TRIES {
+                if guard.attempts.last_failure.is_some_and(|t| t.elapsed() < PIN_LOCKOUT) {
+                    return Err(AppError::invalid("Too many wrong PINs. Wait half a minute and try again."));
+                }
+                guard.attempts.failures = 0;
             }
-            inner.attempts.failures = 0;
         }
-        if valid_pin(pin) && constant_time_eq(&hash_pin(salt, pin), hash) {
-            inner.attempts.failures = 0;
-            inner.attempts.last_failure = None;
-            Ok(())
+
+        let pin_owned = pin.to_owned();
+        let salt_check = salt.clone();
+        let hash_check = hash.clone();
+        let matched = tokio::task::spawn_blocking(move || verify_pin_hash(kdf, iterations, &salt_check, &hash_check, &pin_owned))
+            .await
+            .map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))?;
+
+        if !matched {
+            let mut guard = self.inner.lock().expect("kiosk lock mutex poisoned");
+            guard.attempts.failures += 1;
+            guard.attempts.last_failure = Some(Instant::now());
+            return Err(AppError::invalid("That PIN isn't right"));
+        }
+
+        // Transparently upgrade legacy 20k bare SHA-256 PINs to CSPRNG-salted PBKDF2-HMAC-SHA256 (210k).
+        let upgraded = if kdf == PinKdf::LegacySha256 {
+            if let Ok(new_salt) = random_hex(16) {
+                let salt_for_hash = new_salt.clone();
+                let pin_for_hash = pin.to_owned();
+                tokio::task::spawn_blocking(move || hash_pin_pbkdf2(&salt_for_hash, &pin_for_hash, PIN_PBKDF2_ROUNDS)).await.ok().map(
+                    |new_hash| LockConfig::Caregiver {
+                        salt: new_salt,
+                        hash: new_hash,
+                        kdf: PinKdf::Pbkdf2Sha256,
+                        iterations: Some(PIN_PBKDF2_ROUNDS),
+                    },
+                )
+            } else {
+                None
+            }
         } else {
-            inner.attempts.failures += 1;
-            inner.attempts.last_failure = Some(Instant::now());
-            Err(AppError::invalid("That PIN isn't right"))
+            None
+        };
+
+        if let Some(next_cfg) = upgraded
+            && self.save_config(&next_cfg).is_ok()
+        {
+            let mut guard = self.inner.lock().expect("kiosk lock mutex poisoned");
+            if matches!(guard.config, LockConfig::Caregiver { kdf: PinKdf::LegacySha256, .. }) {
+                guard.config = next_cfg;
+            }
+            guard.attempts.failures = 0;
+            guard.attempts.last_failure = None;
+            return Ok(());
         }
+
+        let mut guard = self.inner.lock().expect("kiosk lock mutex poisoned");
+        guard.attempts.failures = 0;
+        guard.attempts.last_failure = None;
+        Ok(())
     }
 
     async fn verify_current(&self, core: &AppCore, pin: Option<&str>) -> AppResult<()> {
@@ -705,10 +1089,9 @@ impl KioskLockState {
                 let pin = pin.ok_or_else(|| AppError::invalid("Enter the current PIN to continue"))?;
                 core.verify_profile_pin(&profile_id, pin).await
             }
-            LockConfig::Caregiver { salt, hash } => {
+            LockConfig::Caregiver { salt, hash, kdf, iterations } => {
                 let pin = pin.ok_or_else(|| AppError::invalid("Enter the current PIN to continue"))?;
-                let mut guard = self.inner.lock().expect("kiosk lock mutex poisoned");
-                Self::verify_caregiver_pin(&mut guard, &salt, &hash, pin)
+                self.verify_caregiver(salt, hash, kdf, iterations, pin).await
             }
         }
     }
@@ -766,12 +1149,12 @@ impl KioskLockState {
                 if !valid_pin(&pin) {
                     return Err(AppError::invalid("A PIN is 4 to 8 digits"));
                 }
-                let salt = random_hex(16);
+                let salt = random_hex(16)?;
                 let salt_for_hash = salt.clone();
-                let hash = tokio::task::spawn_blocking(move || hash_pin(&salt_for_hash, &pin))
+                let hash = tokio::task::spawn_blocking(move || hash_pin_pbkdf2(&salt_for_hash, &pin, PIN_PBKDF2_ROUNDS))
                     .await
                     .map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))?;
-                LockConfig::Caregiver { salt, hash }
+                LockConfig::Caregiver { salt, hash, kdf: PinKdf::Pbkdf2Sha256, iterations: Some(PIN_PBKDF2_ROUNDS) }
             }
             _ => return Err(AppError::invalid("Unknown lock mode")),
         };
@@ -792,7 +1175,17 @@ impl KioskLockState {
 
 #[cfg(target_os = "linux")]
 async fn run_cmd(program: &str, args: &[&str]) -> Result<String, String> {
-    let output = tokio::process::Command::new(program).args(args).output().await.map_err(|e| format!("{program} unavailable: {e}"))?;
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let child = cmd.spawn().map_err(|e| format!("{program} unavailable: {e}"))?;
+    let output = match tokio::time::timeout(CMD_TIMEOUT, child.wait_with_output()).await {
+        Ok(res) => res.map_err(|e| format!("{program} failed: {e}"))?,
+        Err(_) => return Err(format!("{program} timed out after {}s", CMD_TIMEOUT.as_secs())),
+    };
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
@@ -877,16 +1270,16 @@ pub async fn wifi_connect(ssid: &str, password: Option<&str>) -> AppResult<()> {
     #[cfg(target_os = "linux")]
     {
         if let Some(pw) = password.filter(|p| !p.is_empty()) {
-            run_cmd("nmcli", &["dev", "wifi", "connect", ssid, "password", pw])
+            run_cmd("nmcli", &["--", "dev", "wifi", "connect", ssid, "password", pw])
                 .await
                 .map(|_| ())
                 .map_err(|e| AppError::new(ErrorCode::Network, format!("Could not connect to {ssid}: {e}")))
         } else {
             // Try bringing up an existing saved profile first, then fall back to connecting directly (open network).
-            if run_cmd("nmcli", &["connection", "up", "id", ssid]).await.is_ok() {
+            if run_cmd("nmcli", &["--", "connection", "up", "id", ssid]).await.is_ok() {
                 return Ok(());
             }
-            run_cmd("nmcli", &["dev", "wifi", "connect", ssid])
+            run_cmd("nmcli", &["--", "dev", "wifi", "connect", ssid])
                 .await
                 .map(|_| ())
                 .map_err(|e| AppError::new(ErrorCode::Network, format!("Could not connect to {ssid}: {e}")))
@@ -906,7 +1299,7 @@ pub async fn wifi_forget(ssid: &str) -> AppResult<()> {
     }
     #[cfg(target_os = "linux")]
     {
-        run_cmd("nmcli", &["connection", "delete", "id", ssid])
+        run_cmd("nmcli", &["--", "connection", "delete", "id", ssid])
             .await
             .map(|_| ())
             .map_err(|e| AppError::new(ErrorCode::Network, format!("Could not forget {ssid}: {e}")))
@@ -1110,7 +1503,7 @@ pub async fn audio_set_volume(percent: u8) -> AppResult<AudioSystemStatus> {
             return Ok(audio_get_linux().await);
         }
         let pa_arg = format!("{clamped}%");
-        run_cmd("pactl", &["set-sink-volume", "@DEFAULT_SINK@", &pa_arg])
+        run_cmd("pactl", &["set-sink-volume", "--", "@DEFAULT_SINK@", &pa_arg])
             .await
             .map_err(|e| AppError::new(ErrorCode::Player, format!("Could not set volume: {e}")))?;
         Ok(audio_get_linux().await)
@@ -1129,7 +1522,7 @@ pub async fn audio_set_mute(muted: bool) -> AppResult<AudioSystemStatus> {
         if run_cmd("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", flag]).await.is_ok() {
             return Ok(audio_get_linux().await);
         }
-        run_cmd("pactl", &["set-sink-mute", "@DEFAULT_SINK@", flag])
+        run_cmd("pactl", &["set-sink-mute", "--", "@DEFAULT_SINK@", flag])
             .await
             .map_err(|e| AppError::new(ErrorCode::Player, format!("Could not change mute state: {e}")))?;
         Ok(audio_get_linux().await)
@@ -1151,7 +1544,7 @@ pub async fn audio_set_sink(sink_id: &str) -> AppResult<AudioSystemStatus> {
         if id.bytes().all(|b| b.is_ascii_digit()) && run_cmd("wpctl", &["set-default", id]).await.is_ok() {
             return Ok(audio_get_linux().await);
         }
-        run_cmd("pactl", &["set-default-sink", id])
+        run_cmd("pactl", &["set-default-sink", "--", id])
             .await
             .map_err(|e| AppError::new(ErrorCode::Player, format!("Could not switch audio output: {e}")))?;
         Ok(audio_get_linux().await)
@@ -1177,6 +1570,67 @@ pub async fn power_action(core: &AppCore, action: PowerAction) -> AppResult<()> 
     {
         let _ = power_action_systemctl_arg(action);
         Err(AppError::invalid("Power controls are only available on Linux"))
+    }
+}
+
+/// Read-only Nimbus OS RAUC A/B slot status, active/staged versions, boot health, and updater state.
+/// Runs as the unprivileged `nimbus` user over D-Bus (never invokes `sudo`).
+pub async fn os_update_status() -> OsUpdateStatus {
+    #[cfg(target_os = "linux")]
+    {
+        let rauc = async {
+            if let Ok(json_out) = run_cmd("rauc", &["status", "--output-format=json"]).await
+                && let Some(parsed) = parse_rauc_status_json(&json_out)
+            {
+                return Some(parsed);
+            }
+            if let Ok(shell_out) = run_cmd("rauc", &["status", "--output-format=shell"]).await {
+                return parse_rauc_status_shell(&shell_out);
+            }
+            None
+        };
+        let files = tokio::task::spawn_blocking(|| {
+            let ver = std::fs::read_to_string("/etc/nimbus-os/version").ok();
+            let staged = std::fs::read_to_string("/data/rauc/staged-version").ok();
+            let cmdline = std::fs::read_to_string("/proc/cmdline").ok();
+            (ver, staged, cmdline)
+        });
+        let update_unit = run_cmd("systemctl", &["show", "-p", "ActiveState,SubState,Result", "nimbus-rauc-update.service"]);
+        let health_unit = run_cmd("systemctl", &["show", "-p", "ActiveState,SubState,Result", "nimbus-boot-health.service"]);
+
+        let (rauc, files_res, update_res, health_res) = tokio::join!(rauc, files, update_unit, health_unit);
+        let (ver, staged, cmdline) = files_res.unwrap_or((None, None, None));
+        let cmdline_slot = cmdline.as_deref().and_then(parse_cmdline_rauc_slot);
+        let update_state = update_res.ok().map(|o| parse_systemd_unit_show(&o));
+        let health_state = health_res.ok().map(|o| parse_systemd_unit_show(&o));
+
+        assemble_os_update_status(
+            rauc.as_ref(),
+            ver.as_deref(),
+            staged.as_deref(),
+            cmdline_slot.as_deref(),
+            update_state.as_ref(),
+            health_state.as_ref(),
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        OsUpdateStatus::default()
+    }
+}
+
+/// Manually start `nimbus-rauc-update.service` (non-blocking) via systemd + Polkit (no `sudo`).
+pub async fn os_update_trigger() -> AppResult<OsUpdateStatus> {
+    #[cfg(target_os = "linux")]
+    {
+        run_cmd("systemctl", &["start", "--no-block", "nimbus-rauc-update.service"])
+            .await
+            .map_err(|e| AppError::new(ErrorCode::Invalid, format!("Could not start Nimbus OS updater: {e}")))?;
+        Ok(os_update_status().await)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(AppError::invalid("Nimbus OS updates are only available on Linux (Nimbus OS)"))
     }
 }
 
@@ -1481,9 +1935,153 @@ Video
         assert_eq!(prof_lock.mode, "profile");
         assert_eq!(prof_lock.profile_id.as_deref(), Some("default"));
         assert!(!reloaded.relock(&core).unlocked);
+        assert!(reloaded.require_unlocked(&core).is_err(), "server-side gate blocks when locked");
         assert!(reloaded.verify_and_unlock(&core, "9999").await.is_err());
         assert!(reloaded.verify_and_unlock(&core, "1357").await.unwrap().unlocked);
+        assert!(reloaded.require_unlocked(&core).is_ok(), "server-side gate allows when unlocked");
 
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn kiosk_caregiver_pin_uses_pbkdf2_and_migrates_legacy_sha256() {
+        let dir = temp_dir("lock-migrate");
+        let core = nimbus_application::AppCore::start_in_memory(|_| {
+            struct Noop;
+            impl nimbus_playback::Player for Noop {
+                fn prepare(&self, _: nimbus_playback::MediaSource) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn play(&self) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn pause(&self) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn seek(&self, _: i64) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn select_audio_track(&self, _: i64) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn select_subtitle_track(&self, _: Option<i64>) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn set_subtitle_delay(&self, _: i64) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn set_volume(&self, _: f64) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn set_muted(&self, _: bool) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn stop(&self) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn snapshot(&self) -> nimbus_playback::PlayerSnapshot {
+                    nimbus_playback::PlayerSnapshot::default()
+                }
+            }
+            std::sync::Arc::new(Noop)
+        })
+        .await
+        .unwrap();
+
+        // 1. Write a legacy 20k bare SHA-256 kiosk-lock.json (no `kdf` field).
+        let legacy_salt = "00112233445566778899aabbccddeeff";
+        let legacy_hash = hash_pin_legacy_sha256(legacy_salt, "4321");
+        let legacy_json = serde_json::json!({
+            "mode": "caregiver",
+            "salt": legacy_salt,
+            "hash": legacy_hash,
+        });
+        std::fs::write(dir.join(LOCK_FILE), serde_json::to_vec_pretty(&legacy_json).unwrap()).unwrap();
+
+        let lock = KioskLockState::load(&dir);
+        assert!(lock.require_unlocked(&core).is_err());
+        assert!(lock.verify_and_unlock(&core, "9999").await.is_err());
+
+        // 2. Verifying the legacy PIN succeeds and transparently migrates on disk to PBKDF2-HMAC-SHA256.
+        let unlocked = lock.verify_and_unlock(&core, "4321").await.unwrap();
+        assert!(unlocked.unlocked);
+        let saved: LockConfig = serde_json::from_slice(&std::fs::read(dir.join(LOCK_FILE)).unwrap()).unwrap();
+        match saved {
+            LockConfig::Caregiver { salt, kdf, iterations, .. } => {
+                assert_eq!(kdf, PinKdf::Pbkdf2Sha256);
+                assert_eq!(iterations, Some(PIN_PBKDF2_ROUNDS));
+                assert_ne!(salt, legacy_salt, "migration generates a fresh CSPRNG salt");
+                assert_eq!(salt.len(), 32);
+            }
+            other => panic!("expected migrated caregiver config, got {other:?}"),
+        }
+
+        // 3. Reloading the migrated file verifies the same PIN under PBKDF2.
+        let reloaded = KioskLockState::load(&dir);
+        assert!(reloaded.verify_and_unlock(&core, "4321").await.unwrap().unlocked);
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn parses_rauc_status_json_shell_and_assembles_os_update_status() {
+        let json = r#"{
+            "compatible": "nimbus-os-x86_64",
+            "booted": "A",
+            "boot_primary": "rootfs.1",
+            "slots": [
+                {
+                    "rootfs.0": {
+                        "bootname": "A",
+                        "state": "booted",
+                        "boot_status": "good",
+                        "slot_status": { "status": "ok", "bundle": { "version": "0.5.0" } }
+                    }
+                },
+                {
+                    "rootfs.1": {
+                        "bootname": "B",
+                        "state": "inactive",
+                        "boot_status": "good",
+                        "slot_status": { "status": "ok", "bundle": { "version": "0.5.1" } }
+                    }
+                }
+            ]
+        }"#;
+        let parsed = parse_rauc_status_json(json).expect("parses RAUC json");
+        let st = assemble_os_update_status(Some(&parsed), Some("0.5.0\n"), None, Some("A"), None, None);
+        assert!(st.available);
+        assert_eq!(st.active_slot.as_deref(), Some("A"));
+        assert_eq!(st.active_version.as_deref(), Some("0.5.0"));
+        assert_eq!(st.staged_version.as_deref(), Some("0.5.1"));
+        assert_eq!(st.boot_health, "good");
+        assert!(st.reboot_required);
+        assert_eq!(st.update_state, "staged");
+
+        // When active slot A is primary and inactive slot B only holds an older rollback image, reboot is NOT required.
+        let idle_shell = "\
+RAUC_SYSTEM_BOOTED_BOOTNAME='A'
+RAUC_SYSTEM_BOOT_PRIMARY='rootfs.0'
+RAUC_SLOT_NAME_0='rootfs.0'
+RAUC_SLOT_BOOTNAME_0='A'
+RAUC_SLOT_STATE_0='booted'
+RAUC_SLOT_BOOT_STATUS_0='good'
+RAUC_SLOT_BUNDLE_VERSION_0='0.5.1'
+RAUC_SLOT_NAME_1='rootfs.1'
+RAUC_SLOT_BOOTNAME_1='B'
+RAUC_SLOT_STATE_1='inactive'
+RAUC_SLOT_BOOT_STATUS_1='good'
+RAUC_SLOT_BUNDLE_VERSION_1='0.5.0'
+";
+        let parsed_shell = parse_rauc_status_shell(idle_shell).expect("parses RAUC shell");
+        let running = parse_systemd_unit_show("ActiveState=activating\nSubState=start\nResult=success\n");
+        let st_running = assemble_os_update_status(Some(&parsed_shell), Some("0.5.1"), None, None, Some(&running), None);
+        assert!(!st_running.reboot_required);
+        assert_eq!(st_running.staged_version, None);
+        assert!(st_running.updating);
+        assert_eq!(st_running.update_state, "running");
+
+        assert_eq!(parse_cmdline_rauc_slot("quiet splash rauc.slot=B loglevel=3").as_deref(), Some("B"));
+        assert!(!assemble_os_update_status(None, None, None, None, None, None).available);
     }
 }

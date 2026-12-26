@@ -76,14 +76,14 @@ function Welcome({ onInstalled }: { onInstalled: () => void }) {
         <div className={card}>
           <h2 className="text-sm font-medium text-pearl">Official Stremio catalog</h2>
           <p className="mb-2 flex-1 text-[13px] text-muted">Cinemeta adds movie and series catalogs, search and details. It provides metadata only, no streams.</p>
-          <button type="button" className={BTN_PRIMARY_SM} onClick={installCinemeta} disabled={busy}>
+          <button type="button" data-nav className={BTN_PRIMARY_SM} onClick={installCinemeta} disabled={busy}>
             {busy ? 'Installing…' : 'Install Cinemeta'}
           </button>
         </div>
         <div className={card}>
           <h2 className="text-sm font-medium text-pearl">Any extension by URL</h2>
           <p className="mb-2 flex-1 text-[13px] text-muted">Paste a Stremio add-on manifest or a Nimbus provider URL. You'll see what it can do before installing.</p>
-          <Link className={BTN_GLASS_SM} to="/addons">Open Extensions</Link>
+          <Link data-nav className={BTN_GLASS_SM} to="/addons">Open Extensions</Link>
         </div>
         <div className={card}>
           <h2 className="text-sm font-medium text-pearl">Try the test provider</h2>
@@ -91,7 +91,7 @@ function Welcome({ onInstalled }: { onInstalled: () => void }) {
             Run <code className="font-mono text-xs text-mist">cargo run -p nimbus-test-fixtures</code> and add{' '}
             <code className="break-all font-mono text-xs text-mist">http://127.0.0.1:7878/stremio/manifest.json</code>.
           </p>
-          <Link className={BTN_GLASS_SM} to="/addons?url=http%3A%2F%2F127.0.0.1%3A7878%2Fstremio%2Fmanifest.json">Add it</Link>
+          <Link data-nav className={BTN_GLASS_SM} to="/addons?url=http%3A%2F%2F127.0.0.1%3A7878%2Fstremio%2Fmanifest.json">Add it</Link>
         </div>
       </div>
     </div>
@@ -117,12 +117,13 @@ function Customize({ rows, onSaved, onDone }: { rows: CatalogRow[]; onSaved: () 
         </div>
         <button
           type="button"
+          data-nav
           className={BTN_GHOST_SM}
           onClick={() => update({ homeRowOrder: [], homeRowsHidden: [], homeShowFeatured: true, homeShowContinue: true })}
         >
           Reset to default
         </button>
-        <button type="button" className={BTN_PRIMARY_SM} onClick={onDone}>Done</button>
+        <button type="button" data-nav className={BTN_PRIMARY_SM} onClick={onDone}>Done</button>
       </div>
       <div className="mb-5 grid gap-3 sm:grid-cols-2">
         <SwitchRow checked={settings.homeShowFeatured} onChange={(v) => update({ homeShowFeatured: v })}>Featured showcase</SwitchRow>
@@ -137,13 +138,13 @@ function Customize({ rows, onSaved, onDone }: { rows: CatalogRow[]; onSaved: () 
               <span className="min-w-0 flex-1 truncate text-sm text-pearl">
                 {r.title} <span className="text-xs text-muted">{r.providerName} · {typeLabel(r.mediaType, true)}</span>
               </span>
-              <button type="button" className={icon} disabled={i === 0} aria-label={`Move ${r.title} up`} onClick={() => update({ homeRowOrder: moveRow(keys, k, -1) })}>
+              <button type="button" data-nav className={icon} disabled={i === 0} aria-label={`Move ${r.title} up`} onClick={() => update({ homeRowOrder: moveRow(keys, k, -1) })}>
                 <ArrowUp className="h-4 w-4" aria-hidden="true" />
               </button>
-              <button type="button" className={icon} disabled={i === rows.length - 1} aria-label={`Move ${r.title} down`} onClick={() => update({ homeRowOrder: moveRow(keys, k, 1) })}>
+              <button type="button" data-nav className={icon} disabled={i === rows.length - 1} aria-label={`Move ${r.title} down`} onClick={() => update({ homeRowOrder: moveRow(keys, k, 1) })}>
                 <ArrowDown className="h-4 w-4" aria-hidden="true" />
               </button>
-              <button type="button" className={`${BTN_GLASS_SM} w-16`} aria-pressed={!off} aria-label={`${off ? 'Show' : 'Hide'} ${r.title}`} onClick={() => toggle(k)}>
+              <button type="button" data-nav className={`${BTN_GLASS_SM} w-16`} aria-pressed={!off} aria-label={`${off ? 'Show' : 'Hide'} ${r.title}`} onClick={() => toggle(k)}>
                 {off ? 'Show' : 'Hide'}
               </button>
             </li>
@@ -173,7 +174,7 @@ function CatalogSection({ row }: { row: CatalogRow }) {
       actions={
         !row.error &&
         row.items.length > 0 && (
-          <Link className={BTN_GHOST_SM} to={seeAll} aria-label={`See all of ${row.title}`}>
+          <Link data-nav className={BTN_GHOST_SM} to={seeAll} aria-label={`See all of ${row.title}`}>
             See all <ChevronRight className="h-4 w-4" aria-hidden="true" />
           </Link>
         )
@@ -272,7 +273,7 @@ export function HomePage() {
 
       {/* At the end of the rows, where rearranging them is the next thing to want. */}
       <div className="flex justify-center">
-        <button type="button" className={BTN_GLASS_SM} onClick={() => setEditing((v) => !v)} aria-expanded={editing} aria-controls="customize-home">
+        <button type="button" data-nav className={BTN_GLASS_SM} onClick={() => setEditing((v) => !v)} aria-expanded={editing} aria-controls="customize-home">
           <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
           {editing ? 'Close customization' : 'Customize Home'}
         </button>

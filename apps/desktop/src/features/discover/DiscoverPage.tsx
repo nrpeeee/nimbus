@@ -62,7 +62,7 @@ export function DiscoverPage() {
         <Empty
           title="No catalogs yet"
           action={
-            <Link className={BTN_PRIMARY_SM} to="/addons">
+            <Link data-nav className={BTN_PRIMARY_SM} to="/addons">
               Add an extension
             </Link>
           }
@@ -84,6 +84,7 @@ export function DiscoverPage() {
                 <button
                   key={k.kind}
                   type="button"
+                  data-nav
                   aria-pressed={kind === k.kind}
                   onClick={() => pickKind(k.kind)}
                   className={`${SEGMENT} ${kind === k.kind ? SEGMENT_ON : SEGMENT_IDLE}`}

@@ -43,6 +43,8 @@ const DESKTOP_ONLY: &[&str] = &[
     "kiosk_audio_set_mute",
     "kiosk_audio_set_sink",
     "kiosk_power_action",
+    "kiosk_os_update_status",
+    "kiosk_os_update_trigger",
     "kiosk_lock_status",
     "kiosk_lock_verify",
     "kiosk_lock_relock",

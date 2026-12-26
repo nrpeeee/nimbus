@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pickNext, type Box } from './spatialNav'
+import { NAV_TARGETS, isEditableTarget, pickNext, type Box } from './spatialNav'
 
 const box = (left: number, top: number, w = 100, h = 150): Box => ({ left, top, right: left + w, bottom: top + h })
 // Two rows of posters, 120 px apart horizontally, 200 px apart vertically; the second row is scrolled a little.
@@ -35,5 +35,33 @@ describe('pickNext', () => {
   })
   it('returns null with nothing in that direction', () => {
     expect(pickNext(from('b0'), others('b0'), 'down')).toBeNull()
+  })
+})
+
+describe('spatialNav selectors and editable guard', () => {
+  it('uses explicit [data-nav] instead of dead pre-Tailwind class selectors', () => {
+    expect(NAV_TARGETS).toContain('[data-nav]')
+    for (const legacy of ['.poster', '.cw-card', '.hero-actions', '.episode', '.genre-chips', '.load-more']) {
+      expect(NAV_TARGETS).not.toContain(legacy)
+    }
+  })
+
+  it('treats text inputs and sliders as editable, but allows checkbox switches in spatial nav', () => {
+    const fakeEl = (opts: { matchNonInput?: boolean; inputType?: string | null }) =>
+      ({
+        closest: (sel: string) => {
+          if (sel === 'input') {
+            return opts.inputType !== undefined ? { getAttribute: () => opts.inputType } : null
+          }
+          return opts.matchNonInput ? {} : null
+        },
+      }) as unknown as Element
+
+    expect(isEditableTarget(null)).toBe(false)
+    expect(isEditableTarget(fakeEl({ matchNonInput: true }))).toBe(true)
+    expect(isEditableTarget(fakeEl({ inputType: 'text' }))).toBe(true)
+    expect(isEditableTarget(fakeEl({ inputType: 'password' }))).toBe(true)
+    expect(isEditableTarget(fakeEl({ inputType: 'checkbox' }))).toBe(false)
+    expect(isEditableTarget(fakeEl({ inputType: 'radio' }))).toBe(false)
   })
 })

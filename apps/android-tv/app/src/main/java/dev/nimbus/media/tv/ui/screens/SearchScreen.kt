@@ -45,7 +45,11 @@ import dev.nimbus.media.tv.ui.theme.Neon
 import kotlinx.coroutines.launch
 
 @Composable
-fun SearchScreen(core: Core) {
+fun SearchScreen(
+    core: Core,
+    remoteSearch: Pair<Int, String>? = null,
+    onRemoteSearchConsumed: (Int) -> Unit = {},
+) {
     val nav = LocalNav.current
     val scope = rememberCoroutineScope()
     var query by rememberSaveable { mutableStateOf("") }
@@ -55,8 +59,8 @@ fun SearchScreen(core: Core) {
     var searchGen by remember { mutableIntStateOf(0) }
     var recent by remember { mutableStateOf<List<String>>(emptyList()) }
 
-    fun run() {
-        val q = query.trim()
+    fun run(explicitQuery: String = query) {
+        val q = explicitQuery.trim()
         if (q.isEmpty()) return
         val gen = ++searchGen
         result = Load.Loading
@@ -72,8 +76,19 @@ fun SearchScreen(core: Core) {
             if (gen == searchGen) result = next
         }
     }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    LaunchedEffect(Unit) {
+        if (remoteSearch == null) runCatching { focus.requestFocus() }
+    }
     LaunchedEffect(Unit) { attempt { core.searchHistory() }.onSuccess { recent = it } }
+    LaunchedEffect(remoteSearch) {
+        val (seq, incoming) = remoteSearch ?: return@LaunchedEffect
+        val trimmed = incoming.trim()
+        onRemoteSearchConsumed(seq)
+        if (trimmed.isNotEmpty()) {
+            query = trimmed
+            run(trimmed)
+        }
+    }
 
     LazyColumn(
         Modifier.fillMaxSize(),

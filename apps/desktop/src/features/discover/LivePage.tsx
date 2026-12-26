@@ -104,7 +104,7 @@ export function LivePage() {
         <Empty
           icon={<Radio className="h-7 w-7 text-muted" aria-hidden="true" />}
           title="No live channel catalogs"
-          action={<Link className={BTN_PRIMARY_SM} to="/addons">Open Extensions</Link>}
+          action={<Link data-nav className={BTN_PRIMARY_SM} to="/addons">Open Extensions</Link>}
         >
           Install or enable an extension that provides TV or channel catalogs
         </Empty>

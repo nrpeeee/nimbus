@@ -31,7 +31,7 @@ export function SearchPage() {
           icon={<Search className="h-7 w-7 text-muted" aria-hidden="true" />}
           title="Type a title to search"
           action={
-            <button type="button" className={BTN_PRIMARY_SM} onClick={openPalette}>
+            <button type="button" data-nav className={BTN_PRIMARY_SM} onClick={openPalette}>
               Open search <kbd className="font-mono text-[11px]">Ctrl+K</kbd>
             </button>
           }

@@ -52,7 +52,7 @@ export function Choice<T>({ value, options, onChange, label, labelledBy }: {
   return (
     <div role="group" aria-label={label} aria-labelledby={labelledBy} className={`${SEGMENTS} flex-wrap`}>
       {options.map((o) => (
-        <button key={o.label} type="button" aria-pressed={value === o.v} onClick={() => onChange(o.v)} className={`${SEGMENT} ${value === o.v ? SEGMENT_ON : SEGMENT_IDLE}`}>
+        <button key={o.label} type="button" data-nav aria-pressed={value === o.v} onClick={() => onChange(o.v)} className={`${SEGMENT} ${value === o.v ? SEGMENT_ON : SEGMENT_IDLE}`}>
           {o.label}
         </button>
       ))}

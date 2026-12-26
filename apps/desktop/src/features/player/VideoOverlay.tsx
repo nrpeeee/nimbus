@@ -88,16 +88,17 @@ export function VideoOverlay() {
   const hidden = idle && playing && !panel && !menu
 
   const leave = useCallback(async () => {
-    if (fullscreen) await api.fullscreen(false).catch(() => {})
+    if (fullscreen && !kiosk.fromEnv) await api.fullscreen(false).catch(() => {})
     // Leaving the player ends a cast too, or the TV would carry on with nothing to control it.
     await stopCasting(false)
     await api.stop().catch(() => {})
     nav(backHref.current ?? '/', { replace: true })
-  }, [fullscreen, nav])
+  }, [fullscreen, kiosk.fromEnv, nav])
 
   const toggleFullscreen = useCallback(() => {
+    if (kiosk.fromEnv) return
     api.fullscreen().then(setFullscreen).catch(fail)
-  }, [fail])
+  }, [fail, kiosk.fromEnv])
 
   // A pending single-click pause must not fire after the player is gone.
   useEffect(() => () => window.clearTimeout(clickTimer.current), [])
@@ -110,10 +111,10 @@ export function VideoOverlay() {
     volumeKeys: true,
     onInfo: () => setPanel((p) => (p === 'info' ? null : 'info')),
     onNext: next.hasNext ? next.goNext : undefined,
-    onFullscreen: toggleFullscreen,
+    onFullscreen: kiosk.fromEnv ? undefined : toggleFullscreen,
     onEscape: () => {
       if (menu) setMenu(false)
-      else if (fullscreen) api.fullscreen(false).then(setFullscreen).catch(fail)
+      else if (fullscreen && !kiosk.fromEnv) api.fullscreen(false).then(setFullscreen).catch(fail)
       else void leave()
     },
   })
@@ -277,16 +278,18 @@ export function VideoOverlay() {
             </>
           }
           extra={
-            <button
-              type="button"
-              onClick={toggleFullscreen}
-              aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-              aria-pressed={fullscreen}
-              title={fullscreen ? 'Exit fullscreen (F)' : 'Fullscreen (F)'}
-              className={PBTN}
-            >
-              {fullscreen ? <Minimize2 className={PICON} aria-hidden="true" /> : <Maximize2 className={PICON} aria-hidden="true" />}
-            </button>
+            !kiosk.fromEnv && (
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+                aria-pressed={fullscreen}
+                title={fullscreen ? 'Exit fullscreen (F)' : 'Fullscreen (F)'}
+                className={PBTN}
+              >
+                {fullscreen ? <Minimize2 className={PICON} aria-hidden="true" /> : <Maximize2 className={PICON} aria-hidden="true" />}
+              </button>
+            )
           }
         />
       </footer>

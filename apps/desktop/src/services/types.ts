@@ -530,7 +530,7 @@ export interface NetworkSettings {
 
 /** How this copy was installed, which decides how it can be updated. */
 export interface InstallInfo {
-  kind: 'installer' | 'portable' | 'appimage' | 'flatpak' | 'package' | 'other'
+  kind: 'installer' | 'portable' | 'appimage' | 'flatpak' | 'package' | 'nimbusOs' | 'other'
   canSelfUpdate: boolean
 }
 
@@ -711,6 +711,18 @@ export interface KioskSystemStatus {
 }
 
 export type PowerAction = 'sleep' | 'restart' | 'shutdown'
+
+export interface OsUpdateStatus {
+  available: boolean
+  activeSlot?: string | null
+  activeVersion?: string | null
+  stagedVersion?: string | null
+  bootHealth: 'good' | 'verifying' | 'unconfirmed' | 'bad' | 'unknown' | (string & {})
+  rebootRequired: boolean
+  updating: boolean
+  updateState: 'idle' | 'running' | 'staged' | 'failed' | (string & {})
+  detail?: string | null
+}
 
 export type KioskLockMode = 'off' | 'profile' | 'caregiver'
 

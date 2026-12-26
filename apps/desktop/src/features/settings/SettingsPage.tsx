@@ -90,6 +90,7 @@ export function SettingsPage() {
             id={`settings-tab-${t.id}`}
             role="tab"
             type="button"
+            data-nav
             tabIndex={tab === t.id ? 0 : -1}
             aria-selected={tab === t.id}
             aria-controls="settings-panel"
