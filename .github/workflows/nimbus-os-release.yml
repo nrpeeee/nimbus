@@ -128,7 +128,17 @@ jobs:
         run: |
           bundle="$(find "$RUNNER_TEMP/nimbus-os-out" -maxdepth 1 -name '*-amd64.raucb' | head -n 1)"
           test -n "$bundle"
-          rauc info --keyring="$RUNNER_TEMP/rauc-certs/ca.cert.pem" "$bundle"
+          rauc_conf="$RUNNER_TEMP/rauc-certs/verify-system.conf"
+          cat > "$rauc_conf" <<EOF
+          [system]
+          compatible=nimbus-os-x86_64
+          bootloader=noop
+
+          [keyring]
+          path=$RUNNER_TEMP/rauc-certs/ca.cert.pem
+          check-purpose=codesign
+          EOF
+          rauc info --conf="$rauc_conf" --keyring="$RUNNER_TEMP/rauc-certs/ca.cert.pem" "$bundle"
 
       - name: Upload artifacts to GitHub Release
         if: inputs.upload_to_release == true && inputs.release_tag != 'latest'
