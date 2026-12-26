@@ -59,3 +59,5 @@ AGENTS.md
 
 # Copied in by packaging/flatpak/build.sh
 packaging/flatpak/nimbus.deb
+__pycache__/
+*.py[cod]
