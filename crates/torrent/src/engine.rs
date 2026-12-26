@@ -6,7 +6,10 @@ use librqbit::api::TorrentIdOrHash;
 use librqbit::limits::LimitsConfig;
 use librqbit::storage::StorageFactoryExt;
 use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, ManagedTorrent, Session, SessionOptions};
-use nimbus_application::{SwarmStats, TorrentBackend, TorrentProfile, TorrentRequest, TorrentStream};
+use nimbus_application::{
+    AdapterFingerprint, AdapterHealth, SwarmStats, TorrentBackend, TorrentProfile, TorrentRequest, TorrentStream,
+    compare_adapter_fingerprint,
+};
 use std::collections::{HashMap, HashSet};
 use std::io::SeekFrom;
 use std::num::NonZeroU32;
@@ -118,6 +121,7 @@ pub struct TorrentEngine {
     cache_dir: PathBuf,
     upload_bps: Option<u32>,
     bind_device: Option<String>,
+    bound_adapter_fingerprint: Option<AdapterFingerprint>,
     default_cache_budget_bytes: Option<u64>,
     session: Arc<Session>,
     shared: Arc<Shared>,
@@ -275,6 +279,55 @@ fn effective_trackers(trackers: &[String], strip_http_trackers: bool) -> (Vec<St
     (kept, skipped)
 }
 
+fn is_link_local(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => v6.is_unicast_link_local(),
+    }
+}
+
+fn adapter_name_matches(candidate: &str, target: &str) -> bool {
+    if cfg!(windows) { candidate.eq_ignore_ascii_case(target) } else { candidate == target }
+}
+
+fn fingerprint_from_interfaces(name: &str, interfaces: &[network_interface::NetworkInterface]) -> Option<AdapterFingerprint> {
+    let target = name.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let mut if_indices = Vec::new();
+    let mut ips = Vec::new();
+    let mut matched = false;
+    for nic in interfaces {
+        let nic_name = nic.name.trim();
+        if !adapter_name_matches(nic_name, target) {
+            continue;
+        }
+        matched = true;
+        if nic.index != 0 && !if_indices.contains(&nic.index) {
+            if_indices.push(nic.index);
+        }
+        for addr in &nic.addr {
+            let ip = addr.ip();
+            if !ip.is_unspecified() && !is_link_local(ip) && !ips.contains(&ip) {
+                ips.push(ip);
+            }
+        }
+    }
+    if !matched || ips.is_empty() {
+        return None;
+    }
+    if_indices.sort_unstable();
+    ips.sort_unstable();
+    Some(AdapterFingerprint { if_indices, ips })
+}
+
+fn probe_adapter_fingerprint(name: &str) -> Result<Option<AdapterFingerprint>, String> {
+    use network_interface::NetworkInterfaceConfig;
+    let interfaces = network_interface::NetworkInterface::show().map_err(|e| format!("could not list network interfaces: {e}"))?;
+    Ok(fingerprint_from_interfaces(name, &interfaces))
+}
+
 impl TorrentEngine {
     pub async fn start(cfg: TorrentConfig) -> Result<Arc<Self>, String> {
         // Nothing is kept between runs: start from an empty cache.
@@ -295,15 +348,39 @@ impl TorrentEngine {
             Err(e) => return Err(format_session_init_error(cfg.bind_device.as_deref(), &e)),
         };
 
+        let bound_adapter_fingerprint = match cfg.bind_device.as_deref() {
+            Some(name) => {
+                let name_owned = name.to_owned();
+                match tokio::task::spawn_blocking(move || probe_adapter_fingerprint(&name_owned)).await {
+                    Ok(Ok(fp)) => fp,
+                    Ok(Err(e)) => {
+                        tracing::warn!(bind_device = name, error = %e, "could not record bound adapter fingerprint at startup");
+                        None
+                    }
+                    Err(e) => {
+                        tracing::warn!(bind_device = name, error = %e, "adapter fingerprint task failed at startup");
+                        None
+                    }
+                }
+            }
+            None => None,
+        };
+
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|e| format!("torrent server: {e}"))?;
         let port = listener.local_addr().map_err(|e| format!("torrent server: {e}"))?.port();
         let shared = Arc::new(Shared { port, routes: Mutex::new(HashMap::new()) });
         let server_task = tokio::spawn(accept_loop(listener, shared.clone())).abort_handle();
-        tracing::info!(port, bind_device = cfg.bind_device.as_deref().unwrap_or("unbound"), "torrent streaming ready");
+        tracing::info!(
+            port,
+            bind_device = cfg.bind_device.as_deref().unwrap_or("unbound"),
+            adapter_if_indices = ?bound_adapter_fingerprint.as_ref().map(|fp| &fp.if_indices),
+            "torrent streaming ready"
+        );
         Ok(Arc::new(Self {
             cache_dir: cfg.cache_dir,
             upload_bps: cfg.upload_bytes_per_sec,
             bind_device: cfg.bind_device,
+            bound_adapter_fingerprint,
             default_cache_budget_bytes: cfg.default_cache_budget_bytes,
             session,
             shared,
@@ -635,6 +712,19 @@ impl TorrentBackend for TorrentEngine {
             seen_peers: live.snapshot.peer_stats.seen,
             download_bytes_per_sec,
         })
+    }
+
+    fn check_bound_adapter(&self) -> AdapterHealth {
+        let Some(name) = self.bind_device.as_deref() else {
+            return AdapterHealth::Healthy;
+        };
+        match probe_adapter_fingerprint(name) {
+            Ok(current) => compare_adapter_fingerprint(name, self.bound_adapter_fingerprint.as_ref(), current.as_ref()),
+            Err(e) => {
+                tracing::warn!(bind_device = name, error = %e, "could not probe bound adapter health");
+                AdapterHealth::Healthy
+            }
+        }
     }
 
     fn finish_switch<'a>(&'a self) -> BoxFuture<'a, ()> {
@@ -1239,5 +1329,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cache_dir);
         assert!(err.contains("nonexistent_nimbus_vpn_adapter_999"), "unexpected error: {err}");
         assert!(err.contains("torrents are blocked"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn adapter_fingerprint_tracks_if_index_and_active_ips_across_reconnect() {
+        use network_interface::NetworkInterface;
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+        let before = vec![
+            NetworkInterface::new_afinet("Ethernet", Ipv4Addr::new(192, 168, 1, 10), None, None, 4, false),
+            NetworkInterface::new_afinet6("wgpia0", "fe80::1".parse::<Ipv6Addr>().unwrap(), None, None, 42, false),
+            NetworkInterface::new_afinet("wgpia0", Ipv4Addr::new(10, 126, 4, 145), None, None, 42, false),
+        ];
+        let fp_before = fingerprint_from_interfaces("wgpia0", &before).expect("wgpia0 should be active");
+        assert_eq!(fp_before.if_indices, vec![42]);
+        assert_eq!(fp_before.ips, vec![IpAddr::V4(Ipv4Addr::new(10, 126, 4, 145))]);
+
+        // Disconnected (adapter absent or only link-local).
+        let disconnected = vec![
+            NetworkInterface::new_afinet("Ethernet", Ipv4Addr::new(192, 168, 1, 10), None, None, 4, false),
+            NetworkInterface::new_afinet("wgpia0", Ipv4Addr::new(169, 254, 10, 20), None, None, 42, false),
+        ];
+        let fp_down = fingerprint_from_interfaces("wgpia0", &disconnected);
+        assert_eq!(fp_down, None);
+        assert_eq!(
+            compare_adapter_fingerprint("wgpia0", Some(&fp_before), fp_down.as_ref()),
+            AdapterHealth::Disconnected { adapter: "wgpia0".into() }
+        );
+
+        // Reconnected with new if_index and IP.
+        let after = vec![
+            NetworkInterface::new_afinet("Ethernet", Ipv4Addr::new(192, 168, 1, 10), None, None, 4, false),
+            NetworkInterface::new_afinet("wgpia0", Ipv4Addr::new(10, 126, 8, 201), None, None, 47, false),
+        ];
+        let fp_after = fingerprint_from_interfaces("wgpia0", &after).expect("wgpia0 should be active after reconnect");
+        assert_eq!(fp_after.if_indices, vec![47]);
+        assert_eq!(
+            compare_adapter_fingerprint("wgpia0", Some(&fp_before), Some(&fp_after)),
+            AdapterHealth::Changed { adapter: "wgpia0".into() }
+        );
     }
 }

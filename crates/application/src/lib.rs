@@ -48,7 +48,10 @@ pub use settings::{
     resolve_torrent_bind_device, torrent_bind_env_override,
 };
 pub use sync::{LoginView, MemorySecrets, SecretStore, SyncPhase, SyncPlatform, SyncStatusView};
-pub use torrent::{SwarmStats, TorrentBackend, TorrentFactory, TorrentRequest, TorrentStream};
+pub use torrent::{
+    AdapterFingerprint, AdapterHealth, SwarmStats, TorrentBackend, TorrentFactory, TorrentRequest, TorrentStream,
+    compare_adapter_fingerprint,
+};
 pub use updates::{UpdateInfo, is_newer};
 pub use vault::VaultStatusView;
 pub use video::{Choice, VideoChoices};
@@ -365,17 +368,47 @@ impl AppCore {
         self.clear_streams_view(); // a list made before this may have marked torrent sources unplayable
     }
 
-    /// Start the engine now if there is a factory and it isn't running yet. Failures are logged and remembered
-    /// (so disconnected VPN adapter errors surface cleanly instead of claiming torrents aren't supported).
+    async fn probe_backend_adapter(backend: Arc<dyn TorrentBackend>) -> AdapterHealth {
+        tokio::task::spawn_blocking(move || backend.check_bound_adapter()).await.unwrap_or(AdapterHealth::Healthy)
+    }
+
+    /// Start the engine now if there is a factory and it isn't running yet. If an engine is already running
+    /// and its bound network adapter changed (e.g. after a VPN reconnect), cleanly shut down the stale
+    /// engine and restart it on the fresh adapter. If the bound adapter is disconnected, shut down the
+    /// stale engine and fail closed.
     pub(crate) async fn ensure_torrent(&self) {
-        if self.torrent_backend().is_some() {
+        if let Some(backend) = self.torrent_backend()
+            && Self::probe_backend_adapter(backend).await == AdapterHealth::Healthy
+        {
             return;
         }
-        let Some(factory) = self.torrent_factory.read().clone() else { return };
+        let factory = self.torrent_factory.read().clone();
         let _one_at_a_time = self.torrent_start.lock().await;
-        if self.torrent_backend().is_some() {
-            return;
+        if let Some(current) = self.torrent_backend() {
+            match Self::probe_backend_adapter(current).await {
+                AdapterHealth::Healthy => return,
+                AdapterHealth::Disconnected { adapter } => {
+                    tracing::warn!(adapter = %adapter, "bound network adapter disconnected; shutting down stale torrent engine");
+                    let old = self.torrent.write().take();
+                    if let Some(old) = old {
+                        old.shutdown().await;
+                    }
+                    *self.torrent_start_error.write() =
+                        Some(format!("Bound network adapter '{adapter}' is disconnected — torrents are blocked until it reconnects"));
+                    self.clear_streams_view();
+                    return;
+                }
+                AdapterHealth::Changed { adapter } => {
+                    tracing::info!(adapter = %adapter, "bound adapter changed after reconnect; restarting torrent engine");
+                    let old = self.torrent.write().take();
+                    if let Some(old) = old {
+                        old.shutdown().await;
+                    }
+                    *self.torrent_start_error.write() = None;
+                }
+            }
         }
+        let Some(factory) = factory else { return };
         let started = std::time::Instant::now();
         match factory().await {
             Ok(backend) => {
@@ -405,6 +438,31 @@ impl AppCore {
             backend.shutdown().await;
         }
         self.clear_streams_view();
+    }
+
+    /// If the running torrent engine's bound adapter has changed or disconnected (or a prior startup
+    /// error is cached), cleanly reset the engine so the next playback starts fresh immediately.
+    /// Returns `true` if a reset was performed.
+    pub async fn reset_torrent_engine_if_stale(&self) -> bool {
+        let stale = match self.torrent_backend() {
+            Some(backend) => match Self::probe_backend_adapter(backend).await {
+                AdapterHealth::Healthy => false,
+                AdapterHealth::Changed { adapter } => {
+                    tracing::info!(adapter = %adapter, "bound adapter changed on refresh; resetting stale torrent engine");
+                    true
+                }
+                AdapterHealth::Disconnected { adapter } => {
+                    tracing::info!(adapter = %adapter, "bound adapter disconnected on refresh; resetting stale torrent engine");
+                    true
+                }
+            },
+            None => self.torrent_start_error().is_some(),
+        };
+        if stale {
+            self.reset_torrent_engine().await;
+            return true;
+        }
+        false
     }
 
     pub(crate) fn torrent_start_error(&self) -> Option<String> {

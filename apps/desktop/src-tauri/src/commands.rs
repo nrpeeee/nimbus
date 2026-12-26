@@ -234,9 +234,12 @@ pub async fn network_approve_host(core: Core<'_>, lock: KioskLock<'_>, host: Str
 }
 
 /// Active local network adapters on this computer, for Settings → Torrents VPN pinning.
+/// Also clears any stale torrent engine whose bound adapter changed or disconnected.
 #[tauri::command]
-pub async fn network_adapters_list() -> R<Vec<crate::net_adapters::NetworkAdapter>> {
-    off_main_thread(crate::net_adapters::list_adapters).await?.map_err(|e| AppError::new(ErrorCode::Network, e))
+pub async fn network_adapters_list(core: Core<'_>) -> R<Vec<crate::net_adapters::NetworkAdapter>> {
+    let adapters = off_main_thread(crate::net_adapters::list_adapters).await?.map_err(|e| AppError::new(ErrorCode::Network, e))?;
+    core.reset_torrent_engine_if_stale().await;
+    Ok(adapters)
 }
 
 /// Current local per-device torrent network adapter binding setting and env-var override status.

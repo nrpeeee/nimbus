@@ -5,7 +5,46 @@
 
 use crate::TorrentProfile;
 use futures::future::BoxFuture;
+use std::net::IpAddr;
 use std::time::Duration;
+
+/// Lightweight identity snapshot of a bound network adapter at engine startup.
+///
+/// On Windows, WireGuard and other VPN tunnels recreate the interface with a new
+/// `if_index` and/or IP address on disconnect/reconnect. Comparing the startup
+/// fingerprint against live OS state lets `AppCore` detect stale sessions and
+/// automatically restart the torrent engine on the fresh adapter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdapterFingerprint {
+    /// Sorted, deduplicated OS interface indices for the bound adapter.
+    pub if_indices: Vec<u32>,
+    /// Sorted, deduplicated active unicast IPv4/IPv6 addresses for the bound adapter.
+    pub ips: Vec<IpAddr>,
+}
+
+/// Live health of a [`TorrentBackend`]'s bound network adapter compared against its startup fingerprint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdapterHealth {
+    /// Not bound to a specific adapter, or the bound adapter's identity matches startup.
+    Healthy,
+    /// The bound adapter is currently missing or has no active IP addresses.
+    Disconnected { adapter: String },
+    /// The bound adapter is up, but its OS interface index and/or IP addresses changed since startup.
+    Changed { adapter: String },
+}
+
+/// Compare a bound adapter's startup fingerprint against its current live fingerprint.
+pub fn compare_adapter_fingerprint(
+    adapter: &str,
+    recorded: Option<&AdapterFingerprint>,
+    current: Option<&AdapterFingerprint>,
+) -> AdapterHealth {
+    match (recorded, current) {
+        (_, None) => AdapterHealth::Disconnected { adapter: adapter.to_owned() },
+        (Some(old), Some(new)) if old == new => AdapterHealth::Healthy,
+        (Some(_), Some(_)) | (None, Some(_)) => AdapterHealth::Changed { adapter: adapter.to_owned() },
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct TorrentRequest {
@@ -59,6 +98,11 @@ pub trait TorrentBackend: Send + Sync {
     fn swarm_stats(&self) -> Option<SwarmStats> {
         None
     }
+    /// Re-check the bound network adapter (if any) against the identity recorded when the engine started.
+    /// Queries OS network interfaces; callers should run this via `spawn_blocking`.
+    fn check_bound_adapter(&self) -> AdapterHealth {
+        AdapterHealth::Healthy
+    }
     /// The player has switched to the stream the last `open` returned: clean up the one it replaced.
     fn finish_switch<'a>(&'a self) -> BoxFuture<'a, ()> {
         Box::pin(async {})
@@ -69,5 +113,54 @@ pub trait TorrentBackend: Send + Sync {
     /// engine can be lazily re-initialized with new network settings without restarting Nimbus.
     fn shutdown<'a>(&'a self) -> BoxFuture<'a, ()> {
         self.close()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    fn fp(if_indices: &[u32], ips: &[IpAddr]) -> AdapterFingerprint {
+        AdapterFingerprint { if_indices: if_indices.to_vec(), ips: ips.to_vec() }
+    }
+
+    #[test]
+    fn compare_adapter_fingerprint_detects_healthy_changed_and_disconnected() {
+        let ip_a = IpAddr::V4(Ipv4Addr::new(10, 126, 4, 145));
+        let ip_b = IpAddr::V4(Ipv4Addr::new(10, 126, 9, 201));
+        let ip_v6 = IpAddr::V6("fd00::10".parse::<Ipv6Addr>().unwrap());
+
+        let initial = fp(&[42], &[ip_a]);
+
+        // Unchanged index and IP -> Healthy.
+        assert_eq!(compare_adapter_fingerprint("wgpia0", Some(&initial), Some(&fp(&[42], &[ip_a]))), AdapterHealth::Healthy);
+
+        // Windows WireGuard reconnect with new if_index (same IP) -> Changed.
+        assert_eq!(
+            compare_adapter_fingerprint("wgpia0", Some(&initial), Some(&fp(&[47], &[ip_a]))),
+            AdapterHealth::Changed { adapter: "wgpia0".into() }
+        );
+
+        // Reconnect with new IP (same if_index) -> Changed.
+        assert_eq!(
+            compare_adapter_fingerprint("wgpia0", Some(&initial), Some(&fp(&[42], &[ip_b]))),
+            AdapterHealth::Changed { adapter: "wgpia0".into() }
+        );
+
+        // Reconnect with added IPv6 address -> Changed.
+        assert_eq!(
+            compare_adapter_fingerprint("wgpia0", Some(&initial), Some(&fp(&[42], &[ip_a, ip_v6]))),
+            AdapterHealth::Changed { adapter: "wgpia0".into() }
+        );
+
+        // Adapter missing / down -> Disconnected.
+        assert_eq!(compare_adapter_fingerprint("wgpia0", Some(&initial), None), AdapterHealth::Disconnected { adapter: "wgpia0".into() });
+
+        // No recorded startup fingerprint, adapter now active -> Changed (forces fresh bind).
+        assert_eq!(compare_adapter_fingerprint("wgpia0", None, Some(&initial)), AdapterHealth::Changed { adapter: "wgpia0".into() });
+
+        // Neither recorded nor live -> Disconnected.
+        assert_eq!(compare_adapter_fingerprint("wgpia0", None, None), AdapterHealth::Disconnected { adapter: "wgpia0".into() });
     }
 }

@@ -4442,6 +4442,7 @@ dependencies = [
  "futures",
  "librqbit",
  "librqbit-core",
+ "network-interface",
  "nimbus-application",
  "parking_lot 0.12.5",
  "rustix",

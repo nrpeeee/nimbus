@@ -977,4 +977,92 @@ mod tests {
         assert_eq!(st.effective_adapter, None);
         assert!(core.torrent_start_error().is_none());
     }
+
+    #[tokio::test]
+    async fn stale_bound_adapter_auto_restarts_fails_closed_and_resets_on_refresh() {
+        use crate::{AdapterHealth, TorrentBackend, TorrentRequest, TorrentStream};
+        use futures::future::BoxFuture;
+        use std::sync::atomic::{AtomicUsize, Ordering as AOrd};
+
+        struct HealthBackend {
+            id: usize,
+            health: Arc<Mutex<AdapterHealth>>,
+            shutdowns: Arc<AtomicUsize>,
+        }
+        impl TorrentBackend for HealthBackend {
+            fn open<'a>(&'a self, _: TorrentRequest) -> BoxFuture<'a, Result<TorrentStream, String>> {
+                Box::pin(async { Err("unused".into()) })
+            }
+            fn check_bound_adapter(&self) -> AdapterHealth {
+                self.health.lock().clone()
+            }
+            fn close<'a>(&'a self) -> BoxFuture<'a, ()> {
+                Box::pin(async {})
+            }
+            fn shutdown<'a>(&'a self) -> BoxFuture<'a, ()> {
+                let s = self.shutdowns.clone();
+                let _ = self.id;
+                Box::pin(async move {
+                    s.fetch_add(1, AOrd::SeqCst);
+                })
+            }
+        }
+
+        let core = crate::profiles::tests::core().await;
+        let starts = Arc::new(AtomicUsize::new(0));
+        let shutdowns = Arc::new(AtomicUsize::new(0));
+        let health = Arc::new(Mutex::new(AdapterHealth::Healthy));
+
+        let starts_c = starts.clone();
+        let shutdowns_c = shutdowns.clone();
+        let health_c = health.clone();
+        core.set_torrent_factory(Arc::new(move || {
+            let id = starts_c.fetch_add(1, AOrd::SeqCst) + 1;
+            let s = shutdowns_c.clone();
+            let h = health_c.clone();
+            // Fresh engine starts healthy on the new adapter.
+            *h.lock() = AdapterHealth::Healthy;
+            Box::pin(async move { Ok(Arc::new(HealthBackend { id, health: h, shutdowns: s }) as Arc<dyn TorrentBackend>) })
+        }));
+
+        // Initial start.
+        core.ensure_torrent().await;
+        assert_eq!(starts.load(AOrd::SeqCst), 1);
+        assert_eq!(shutdowns.load(AOrd::SeqCst), 0);
+
+        // Healthy adapter: ensure_torrent reuses the engine; Refresh does not reset it.
+        core.ensure_torrent().await;
+        assert_eq!(starts.load(AOrd::SeqCst), 1);
+        assert!(!core.reset_torrent_engine_if_stale().await);
+        assert_eq!(shutdowns.load(AOrd::SeqCst), 0);
+
+        // VPN reconnects with a new if_index/IP -> ensure_torrent shuts down stale engine and restarts.
+        *health.lock() = AdapterHealth::Changed { adapter: "wgpia0".into() };
+        core.ensure_torrent().await;
+        assert_eq!(shutdowns.load(AOrd::SeqCst), 1);
+        assert_eq!(starts.load(AOrd::SeqCst), 2);
+        assert!(core.torrent_backend().is_some());
+        assert!(core.torrent_start_error().is_none());
+
+        // VPN disconnects -> ensure_torrent shuts down stale engine and fails closed.
+        *health.lock() = AdapterHealth::Disconnected { adapter: "wgpia0".into() };
+        core.ensure_torrent().await;
+        assert_eq!(shutdowns.load(AOrd::SeqCst), 2);
+        assert_eq!(starts.load(AOrd::SeqCst), 2);
+        assert!(core.torrent_backend().is_none());
+        let err = core.torrent_start_error().expect("expected fail-closed error");
+        assert!(err.contains("wgpia0") && err.contains("disconnected"), "unexpected error: {err}");
+
+        // Refresh clears the cached start error and returns true.
+        assert!(core.reset_torrent_engine_if_stale().await);
+        assert!(core.torrent_start_error().is_none());
+
+        // Start fresh, then simulate adapter change before clicking Refresh -> Refresh resets the stale engine.
+        core.ensure_torrent().await;
+        assert_eq!(starts.load(AOrd::SeqCst), 3);
+        *health.lock() = AdapterHealth::Changed { adapter: "wgpia0".into() };
+        assert!(core.reset_torrent_engine_if_stale().await);
+        assert_eq!(shutdowns.load(AOrd::SeqCst), 3);
+        assert!(core.torrent_backend().is_none());
+    }
 }
