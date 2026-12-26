@@ -144,6 +144,7 @@ jobs:
         if: inputs.upload_to_release == true && inputs.release_tag != 'latest'
         run: |
           out_dir="$RUNNER_TEMP/nimbus-os-out"
+          sudo chown -R "$(id -u):$(id -g)" "$out_dir"
           for img in "$out_dir"/Nimbus-OS-*-amd64.img; do
             xz -T0 -6 --keep "$img"
             (cd "$out_dir" && sha256sum "$(basename "$img").xz" > "$(basename "$img").xz.sha256")
