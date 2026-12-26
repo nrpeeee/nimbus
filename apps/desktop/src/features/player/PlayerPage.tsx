@@ -55,7 +55,7 @@ export function PlayerPage() {
     <div className="space-y-4 pb-8">
       <section className="relative -mx-6 -mt-6 flex min-h-[260px] items-end overflow-hidden bg-panel">
         {backdrop && <div aria-hidden="true" className="absolute inset-0 scale-110 bg-cover bg-center opacity-50 blur-2xl" style={{ backgroundImage: backdrop }} />}
-        <div aria-hidden="true" className="absolute inset-0 bg-gradient-to-t from-canvas via-canvas/70 to-canvas/20" />
+        <div aria-hidden="true" className="absolute inset-0 bg-linear-to-t from-canvas via-canvas/70 to-canvas/20" />
         <div className="relative flex w-full flex-wrap items-end gap-5 p-6">
           <div className="relative aspect-[2/3] w-28 flex-none overflow-hidden rounded-lg">
             <Art src={np.summary.poster} alt={np.summary.name} seed={np.summary.id} />

@@ -46,7 +46,7 @@ export function WindowControls({ className = '' }: { className?: string }) {
       </button>
       <button
         type="button"
-        className={`${BTN} hover:!bg-[#c42b1c] hover:!text-white`}
+        className={`${BTN} hover:bg-[#c42b1c]! hover:text-white!`}
         onClick={() => void win?.close()}
         aria-label="Close"
         title="Close"

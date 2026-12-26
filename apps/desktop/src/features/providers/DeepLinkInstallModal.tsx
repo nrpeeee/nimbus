@@ -5,6 +5,7 @@ import { artUrl } from '../../services/artwork'
 import { hostOf, typeLabel } from '../../services/format'
 import type { AppError, ProviderManifest, ProviderPreview, ProviderTrust } from '../../services/types'
 import { useToast } from '../../app/state'
+import { useFocusTrap } from '../../components/a11y'
 import { MaskedUrl } from '../../components/Masked'
 import { ErrorNotice, Notice, Spinner } from '../../components/ui'
 import { BTN_GHOST_SM, BTN_GLASS_SM, BTN_PRIMARY_SM, TAG, TAG_ACCENT, TAG_OK, TAG_WARN } from '../../components/glass'
@@ -141,48 +142,82 @@ export function DeepLinkInstallModal() {
 
   if (!activeUrl) return null
 
-  const approve = async () => {
-    const host = error?.host || hostOf(activeUrl)
-    if (!host) return
-    setBusy('approve')
-    try {
-      await api.approveHost(host)
-      toast('ok', `Allowed ${host}`)
-      await fetchPreview(activeUrl)
-    } catch (e) {
-      setError(isAppError(e) ? e : { code: 'invalid', message: String(e) })
-      setBusy(null)
-    }
-  }
+  return (
+    <DeepLinkDialog
+      activeUrl={activeUrl}
+      busy={busy}
+      preview={preview}
+      error={error}
+      onDismiss={dismiss}
+      onRetry={() => void fetchPreview(activeUrl)}
+      onApprove={async () => {
+        const host = error?.host || hostOf(activeUrl)
+        if (!host) return
+        setBusy('approve')
+        try {
+          await api.approveHost(host)
+          toast('ok', `Allowed ${host}`)
+          await fetchPreview(activeUrl)
+        } catch (e) {
+          setError(isAppError(e) ? e : { code: 'invalid', message: String(e) })
+          setBusy(null)
+        }
+      }}
+      onInstall={async () => {
+        if (!preview) return
+        setBusy('install')
+        try {
+          const info = await api.installProvider(preview.manifestUrl)
+          toast('ok', preview.alreadyInstalled ? `${info.manifest.name} configuration updated` : `${info.manifest.name} installed`)
+          dismiss()
+        } catch (e) {
+          setError(isAppError(e) ? e : { code: 'invalid', message: String(e) })
+          setBusy(null)
+        }
+      }}
+    />
+  )
+}
 
-  const install = async () => {
-    if (!preview) return
-    setBusy('install')
-    try {
-      const info = await api.installProvider(preview.manifestUrl)
-      toast('ok', preview.alreadyInstalled ? `${info.manifest.name} configuration updated` : `${info.manifest.name} installed`)
-      dismiss()
-    } catch (e) {
-      setError(isAppError(e) ? e : { code: 'invalid', message: String(e) })
-      setBusy(null)
-    }
-  }
-
+function DeepLinkDialog({
+  activeUrl,
+  busy,
+  preview,
+  error,
+  onDismiss,
+  onRetry,
+  onApprove,
+  onInstall,
+}: {
+  activeUrl: string
+  busy: 'preview' | 'install' | 'approve' | null
+  preview: ProviderPreview | null
+  error: AppError | null
+  onDismiss: () => void
+  onRetry: () => void
+  onApprove: () => Promise<void>
+  onInstall: () => Promise<void>
+}) {
+  const panel = useRef<HTMLDivElement>(null)
+  useFocusTrap(panel)
   const trust = preview ? TRUST[preview.trust] : null
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      data-overlay
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-[2px] animate-fade"
       role="presentation"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget && busy !== 'install') dismiss()
+        if (e.target === e.currentTarget && busy !== 'install') onDismiss()
       }}
     >
       <div
+        ref={panel}
         role="dialog"
         aria-modal="true"
         aria-labelledby="deeplink-addon-title"
-        className="w-full max-w-[480px] space-y-4 rounded-2xl border border-white/15 bg-canvas/95 p-5 shadow-2xl nimbus-glass"
+        data-nav-scope
+        className="w-full max-w-[480px] space-y-4 rounded-[14px] p-5 shadow-float nimbus-glass-elevated animate-pop"
       >
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -193,7 +228,7 @@ export function DeepLinkInstallModal() {
           </div>
           <button
             type="button"
-            onClick={dismiss}
+            onClick={onDismiss}
             disabled={busy === 'install'}
             aria-label="Close"
             className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-muted transition-colors hover:bg-white/[0.06] hover:text-pearl disabled:opacity-40 nimbus-focus"
@@ -215,10 +250,10 @@ export function DeepLinkInstallModal() {
             title="This add-on is on your local network"
             actions={
               <>
-                <button type="button" className={BTN_PRIMARY_SM} onClick={() => void approve()} disabled={busy !== null}>
+                <button type="button" className={BTN_PRIMARY_SM} onClick={() => void onApprove()} disabled={busy !== null}>
                   <ShieldCheck className="h-4 w-4" aria-hidden="true" /> Allow {error.host || hostOf(activeUrl)}
                 </button>
-                <button type="button" className={BTN_GLASS_SM} onClick={dismiss} disabled={busy !== null}>
+                <button type="button" className={BTN_GLASS_SM} onClick={onDismiss} disabled={busy !== null}>
                   Cancel
                 </button>
               </>
@@ -230,10 +265,10 @@ export function DeepLinkInstallModal() {
           <div className="space-y-3">
             <ErrorNotice error={error} />
             <div className="flex justify-end gap-2">
-              <button type="button" className={BTN_GLASS_SM} onClick={() => void fetchPreview(activeUrl)} disabled={busy !== null}>
+              <button type="button" className={BTN_GLASS_SM} onClick={onRetry} disabled={busy !== null}>
                 <RefreshCw className="h-4 w-4" aria-hidden="true" /> Try again
               </button>
-              <button type="button" className={BTN_GHOST_SM} onClick={dismiss}>
+              <button type="button" className={BTN_GHOST_SM} onClick={onDismiss}>
                 Close
               </button>
             </div>
@@ -279,10 +314,10 @@ export function DeepLinkInstallModal() {
             )}
 
             <div className="flex justify-end gap-2 pt-1">
-              <button type="button" className={BTN_GHOST_SM} onClick={dismiss} disabled={busy === 'install'}>
+              <button type="button" className={BTN_GHOST_SM} onClick={onDismiss} disabled={busy === 'install'}>
                 Cancel
               </button>
-              <button type="button" autoFocus className={BTN_PRIMARY_SM} onClick={() => void install()} disabled={busy !== null}>
+              <button type="button" autoFocus className={BTN_PRIMARY_SM} onClick={() => void onInstall()} disabled={busy !== null}>
                 {busy === 'install' ? <Spinner small /> : <Plus className="h-4 w-4" aria-hidden="true" />}
                 {preview.alreadyInstalled ? 'Update / Replace' : 'Install'}
               </button>

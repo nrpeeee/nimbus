@@ -86,7 +86,7 @@ export function ReportDialog({ onClose, onSaved }: { onClose: () => void; onSave
   return createPortal(
     <div
       data-overlay
-      className="fixed inset-0 z-[250] flex items-center justify-center bg-black/70 p-4 animate-fade"
+      className="fixed inset-0 z-[250] flex items-center justify-center bg-black/75 p-4 backdrop-blur-[2px] animate-fade"
       onClick={onClose}
       onDoubleClick={(e) => e.stopPropagation()}
     >

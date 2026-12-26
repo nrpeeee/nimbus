@@ -254,33 +254,35 @@ export function HomePage() {
   const showContinue = data.continueWatching.length > 0
 
   return (
-    <div className={"space-y-8 pb-8"}>
+    <div className="space-y-10 pb-8">
       {featured.length > 0 && <Hero items={featured} favorites={favorites} onToggleFavorite={toggleFavorite} />}
 
-      {showContinue && (
-        <Carousel title="Continue watching">
-          {data.continueWatching.map((e) => (
-            <ContinueCard
-              key={`${e.summary.mediaType}/${e.summary.id}`}
-              entry={e}
-              onHide={() => api.hideFromContinue(e.summary.id).then(home.reload).catch(() => toast('error', 'Could not update'))}
-            />
-          ))}
-        </Carousel>
-      )}
+      <div className="space-y-8">
+        {showContinue && (
+          <Carousel title="Continue watching">
+            {data.continueWatching.map((e) => (
+              <ContinueCard
+                key={`${e.summary.mediaType}/${e.summary.id}`}
+                entry={e}
+                onHide={() => api.hideFromContinue(e.summary.id).then(home.reload).catch(() => toast('error', 'Could not update'))}
+              />
+            ))}
+          </Carousel>
+        )}
 
-      {shown.map((r) => (
-        <CatalogSection key={r.key} row={r} />
-      ))}
+        {shown.map((r) => (
+          <CatalogSection key={r.key} row={r} />
+        ))}
 
-      {/* At the end of the rows, where rearranging them is the next thing to want. */}
-      <div className="flex justify-center">
-        <button type="button" data-nav className={BTN_GLASS_SM} onClick={() => setEditing((v) => !v)} aria-expanded={editing} aria-controls="customize-home">
-          <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
-          {editing ? 'Close customization' : 'Customize Home'}
-        </button>
+        {/* At the end of the rows, where rearranging them is the next thing to want. */}
+        <div className="flex justify-center">
+          <button type="button" data-nav className={BTN_GLASS_SM} onClick={() => setEditing((v) => !v)} aria-expanded={editing} aria-controls="customize-home">
+            <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+            {editing ? 'Close customization' : 'Customize Home'}
+          </button>
+        </div>
+        {editing && <Customize rows={data.rows} onSaved={home.reload} onDone={() => setEditing(false)} />}
       </div>
-      {editing && <Customize rows={data.rows} onSaved={home.reload} onDone={() => setEditing(false)} />}
     </div>
   )
 }

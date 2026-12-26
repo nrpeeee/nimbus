@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { TorrentBindControls, formatAdapterOption } from './TorrentBindSection'
+import { TorrentBindControls, buildAdapterOptions, formatAdapterOption } from './TorrentBindSection'
 import type { NetworkAdapter, TorrentBindStatus } from '../../services/types'
 
 const VPN_ADAPTER: NetworkAdapter = { name: 'wgpia0', ips: ['10.126.4.145'], isLikelyVpn: true }
@@ -37,7 +37,7 @@ describe('TorrentBindControls', () => {
     expect(html).not.toContain('checked=""')
   })
 
-  it('shows adapter dropdown, VPN badge, and Refresh button when enabled', () => {
+  it('shows custom adapter dropdown, VPN badge, and Refresh button when enabled', () => {
     const status: TorrentBindStatus = {
       enabled: true,
       savedAdapter: 'wgpia0',
@@ -56,12 +56,18 @@ describe('TorrentBindControls', () => {
         onRefresh={vi.fn()}
       />,
     )
+    expect(html).not.toContain('<select')
     expect(html).toContain('checked=""')
+    expect(html).toContain('role="combobox"')
     expect(html).toContain('aria-label="Torrent network adapter"')
     expect(html).toContain('wgpia0 — 10.126.4.145 (VPN)')
-    expect(html).toContain('Ethernet — 192.168.1.42')
     expect(html).toContain('>VPN<')
     expect(html).toContain('aria-label="Refresh network adapters"')
+
+    expect(buildAdapterOptions({ selected: 'wgpia0', adapters: SAMPLE_ADAPTERS, adaptersLoaded: true })).toEqual([
+      { value: 'wgpia0', label: 'wgpia0 — 10.126.4.145 (VPN)' },
+      { value: 'Ethernet', label: 'Ethernet — 192.168.1.42' },
+    ])
   })
 
   it('keeps a disconnected saved VPN adapter selected fail-closed without falling back to Ethernet', () => {
@@ -83,9 +89,20 @@ describe('TorrentBindControls', () => {
         onRefresh={vi.fn()}
       />,
     )
-    expect(html).toContain('wgpia0 (Disconnected — torrents blocked)')
-    expect(html).toContain('<option value="wgpia0" selected="">wgpia0 (Disconnected — torrents blocked)</option>')
+    expect(html).toContain('role="combobox"')
+    expect(html).toContain('>wgpia0 (Disconnected — torrents blocked)<')
     expect(html).toContain('aria-label="Refresh network adapters"')
+
+    expect(
+      buildAdapterOptions({
+        selected: 'wgpia0',
+        adapters: [{ name: 'Ethernet', ips: ['192.168.1.42'], isLikelyVpn: false }],
+        adaptersLoaded: true,
+      }),
+    ).toEqual([
+      { value: 'wgpia0', label: 'wgpia0 (Disconnected — torrents blocked)' },
+      { value: 'Ethernet', label: 'Ethernet — 192.168.1.42' },
+    ])
   })
 
   it('shows locked environment variable notice when NIMBUS_TORRENT_BIND is active', () => {

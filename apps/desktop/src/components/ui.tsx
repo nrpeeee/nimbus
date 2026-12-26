@@ -175,7 +175,15 @@ export function SkeletonRow({ count = 8, wide = false, title = true }: { count?:
       {title && <div className={`${SKEL} mb-3 h-6 w-48 rounded-lg`} />}
       <div className="flex gap-4 overflow-hidden">
         {Array.from({ length: count }, (_, i) => (
-          <div key={i} className={`${SKEL} shrink-0 ${wide ? CARD_W.landscape : CARD_W.poster} ${CARD_ASPECT[wide ? 'landscape' : 'poster']}`} />
+          <div key={i} className={`shrink-0 ${wide ? CARD_W.landscape : CARD_W.poster}`}>
+            <div className={`${SKEL} ${CARD_ASPECT[wide ? 'landscape' : 'poster']}`} />
+            {!wide && (
+              <div className="mt-2 space-y-1.5 px-0.5">
+                <div className={`${SKEL} h-3.5 w-4/5 rounded-md`} />
+                <div className={`${SKEL} h-3 w-1/2 rounded-md`} />
+              </div>
+            )}
+          </div>
         ))}
       </div>
     </section>
@@ -188,7 +196,13 @@ export function SkeletonGrid({ count = 15 }: { count?: number }) {
       <LoadingStatus />
       <div className={GRID.poster} aria-hidden="true">
         {Array.from({ length: count }, (_, i) => (
-          <div key={i} className={`${SKEL} aspect-[2/3]`} />
+          <div key={i}>
+            <div className={`${SKEL} aspect-[2/3]`} />
+            <div className="mt-2 space-y-1.5 px-0.5">
+              <div className={`${SKEL} h-3.5 w-4/5 rounded-md`} />
+              <div className={`${SKEL} h-3 w-1/2 rounded-md`} />
+            </div>
+          </div>
         ))}
       </div>
     </div>
@@ -197,9 +211,9 @@ export function SkeletonGrid({ count = 15 }: { count?: number }) {
 
 export function HomeSkeleton() {
   return (
-    <div className="space-y-8">
+    <div className="space-y-10">
       <LoadingStatus />
-      <div className="relative -mx-6 -mt-6 flex min-h-[360px] flex-col justify-end gap-3 overflow-hidden bg-white/[0.02] px-6 pb-8" aria-hidden="true">
+      <div className="relative -mx-6 -mt-6 flex min-h-[380px] flex-col justify-end gap-3 overflow-hidden bg-white/[0.02] px-6 pb-8" aria-hidden="true">
         <div className={`${SKEL} h-4 w-40 rounded-md`} />
         <div className={`${SKEL} h-10 w-[min(420px,70%)] rounded-lg`} />
         <div className={`${SKEL} h-4 w-[min(560px,90%)] rounded-md`} />
@@ -209,8 +223,10 @@ export function HomeSkeleton() {
           <div className={`${SKEL} h-9 w-28 rounded-lg`} />
         </div>
       </div>
-      <SkeletonRow count={4} wide />
-      <SkeletonRow />
+      <div className="space-y-8">
+        <SkeletonRow count={4} wide />
+        <SkeletonRow />
+      </div>
     </div>
   )
 }
@@ -229,8 +245,8 @@ const CARD_ASPECT: Record<CardShape, string> = { poster: 'aspect-[2/3]', landsca
 
 /** Grid columns for a page of cards, by shape. */
 export const GRID: Record<CardShape, string> = {
-  poster: 'grid grid-cols-[repeat(auto-fill,minmax(156px,1fr))] gap-4',
-  square: 'grid grid-cols-[repeat(auto-fill,minmax(156px,1fr))] gap-4',
+  poster: 'grid grid-cols-[repeat(auto-fill,minmax(156px,1fr))] gap-x-4 gap-y-5',
+  square: 'grid grid-cols-[repeat(auto-fill,minmax(156px,1fr))] gap-x-4 gap-y-5',
   landscape: 'grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-4',
 }
 
@@ -249,8 +265,9 @@ export function shapeOf(shape: PosterShape | undefined): CardShape {
 }
 
 /**
- * The media card: artwork with a dark scrim and the title over it. In a row it has a fixed width; in a
- * grid (`fill`) it takes the cell. Opens the title; `href` overrides that (Continue watching resumes playback).
+ * The media card: portrait/square posters show a clean caption footer below the artwork (so titles never collide with
+ * printed poster typography); wide landscape cards (Continue watching) keep the overlay scrim and progress bar on the
+ * still. In a row it has a fixed width; in a grid (`fill`) it takes the cell.
  */
 export function PosterCard({
   item,
@@ -285,49 +302,84 @@ export function PosterCard({
   const live = isLiveType(item.mediaType)
   const wide = s === 'landscape'
   const art = image === undefined ? item.poster : image
+  const to = href ?? titleHref(item.mediaType, item.id, item.providerId)
+  const ariaLabel = label ?? `${item.name}, ${meta}`
   return (
     <div className={`group relative shrink-0 ${fill ? 'w-full' : CARD_W[s]}`}>
-      <Link
-        to={href ?? titleHref(item.mediaType, item.id, item.providerId)}
-        title={item.name}
-        aria-label={label ?? `${item.name}, ${meta}`}
-        data-nav
-        className={`relative block ${CARD_ASPECT[s]} overflow-hidden rounded-xl border border-white/[0.08] bg-white/[0.04] text-left nimbus-focus transition-colors duration-150 hover:border-white/30`}
-      >
-        <Art
-          src={art}
-          alt=""
-          fallback=""
-          seed={`${item.mediaType}/${item.id}`}
-          position={wide ? 'object-[50%_22%]' : 'object-center'}
-        />
-        <div aria-hidden="true" className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent" />
-        {wide && (
+      {wide ? (
+        <Link
+          to={to}
+          title={item.name}
+          aria-label={ariaLabel}
+          data-nav
+          className={`relative block ${CARD_ASPECT[s]} overflow-hidden rounded-xl border border-white/[0.08] bg-white/[0.04] text-left transition-colors duration-150 hover:border-white/30 nimbus-focus`}
+        >
+          <Art
+            src={art}
+            alt=""
+            fallback=""
+            seed={`${item.mediaType}/${item.id}`}
+            position="object-[50%_22%]"
+          />
+          <div aria-hidden="true" className="absolute inset-0 bg-linear-to-t from-black/90 via-black/40 to-transparent" />
           <span
             aria-hidden="true"
             className="absolute left-3 top-3 inline-flex h-8 w-8 items-center justify-center rounded-full bg-pearl text-canvas opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100"
           >
             <Play className="ml-0.5 h-4 w-4 fill-canvas" />
           </span>
-        )}
-        <div className="absolute inset-x-0 bottom-0 p-3">
-          {live && (
-            <span className="mb-1 inline-flex items-center gap-1.5 text-xs font-medium text-live">
-              <Radio className="h-4 w-4" aria-hidden="true" />
-              {typeLabel(item.mediaType)}
-            </span>
-          )}
-          <p className={`text-sm font-medium leading-snug text-pearl ${wide ? 'truncate' : 'line-clamp-2'}`}>
-            {item.name}
-          </p>
-          <p className="mt-0.5 truncate text-xs tabular-nums text-mist">{meta}</p>
-        </div>
-        {progress && progress.durationMs > 0 && (
-          <div aria-hidden="true" className="absolute inset-x-0 bottom-0 h-0.5 bg-white/20">
-            <div className="h-full bg-accent" style={{ width: `${Math.max(4, pct(progress.positionMs, progress.durationMs))}%` }} />
+          <div className="absolute inset-x-0 bottom-0 p-3">
+            {live && (
+              <span className="mb-1 inline-flex items-center gap-1.5 text-xs font-medium text-live">
+                <Radio className="h-4 w-4" aria-hidden="true" />
+                {typeLabel(item.mediaType)}
+              </span>
+            )}
+            <p className="truncate text-sm font-medium leading-snug text-pearl">{item.name}</p>
+            <p className="mt-0.5 truncate text-xs tabular-nums text-mist">{meta}</p>
           </div>
-        )}
-      </Link>
+          {progress && progress.durationMs > 0 && (
+            <div aria-hidden="true" className="absolute inset-x-0 bottom-0 h-0.5 bg-white/20">
+              <div className="h-full bg-accent" style={{ width: `${Math.max(4, pct(progress.positionMs, progress.durationMs))}%` }} />
+            </div>
+          )}
+        </Link>
+      ) : (
+        <Link
+          to={to}
+          title={item.name}
+          aria-label={ariaLabel}
+          data-nav
+          className="block rounded-xl text-left nimbus-focus"
+        >
+          <div className={`relative ${CARD_ASPECT[s]} overflow-hidden rounded-xl border border-white/[0.08] bg-white/[0.04] transition-colors duration-150 group-hover:border-white/30`}>
+            <Art
+              src={art}
+              alt=""
+              fallback=""
+              seed={`${item.mediaType}/${item.id}`}
+              position="object-center"
+            />
+            {progress && progress.durationMs > 0 && (
+              <div aria-hidden="true" className="absolute inset-x-0 bottom-0 h-0.5 bg-white/20">
+                <div className="h-full bg-accent" style={{ width: `${Math.max(4, pct(progress.positionMs, progress.durationMs))}%` }} />
+              </div>
+            )}
+          </div>
+          <div className="px-0.5 pt-2">
+            {live && (
+              <span className="mb-0.5 inline-flex items-center gap-1 text-[11px] font-medium text-live">
+                <Radio className="h-3.5 w-3.5" aria-hidden="true" />
+                {typeLabel(item.mediaType)}
+              </span>
+            )}
+            <p className="line-clamp-2 text-[13px] font-medium leading-snug text-pearl transition-colors group-hover:text-white">
+              {item.name}
+            </p>
+            <p className="mt-0.5 truncate text-xs tabular-nums text-muted">{meta}</p>
+          </div>
+        </Link>
+      )}
       {onRemove && (
         <button
           type="button"

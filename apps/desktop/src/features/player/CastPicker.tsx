@@ -194,7 +194,7 @@ function Controls({ active, fail, controlsProps, onClose, className }: {
         <button type="button" className={PBTN} onClick={() => run(castService.seek(Math.max(0, castPosition(active) - 10)))} aria-label="Back 10 seconds">
           <SkipTenIcon direction="back" />
         </button>
-        <button type="button" className={`${PBTN} h-9 w-9 rounded-full bg-pearl !text-canvas hover:bg-white`} onClick={() => run(playing ? castService.pause() : castService.play())} aria-label={playing ? 'Pause' : 'Play'}>
+        <button type="button" className={`${PBTN} h-9 w-9 rounded-full bg-pearl text-canvas! hover:bg-white!`} onClick={() => run(playing ? castService.pause() : castService.play())} aria-label={playing ? 'Pause' : 'Play'}>
           {playing ? <Pause className="h-5 w-5 fill-current" aria-hidden="true" /> : <Play className="ml-0.5 h-5 w-5 fill-current" aria-hidden="true" />}
         </button>
         <button type="button" className={PBTN} onClick={() => run(castService.seek(castPosition(active) + 10))} aria-label="Forward 10 seconds">

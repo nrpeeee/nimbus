@@ -160,7 +160,8 @@ export function VideoOverlay() {
     setPanel((cur) => (cur === p ? null : p))
   }
   const fade = `transition-[opacity,translate] duration-300 ease-out ${hidden ? 'pointer-events-none opacity-0' : 'opacity-100'}`
-  const panelPos = 'absolute bottom-24 right-4'
+  const panelPos = 'absolute bottom-28 right-4'
+  const floatBottom = `transition-[bottom] duration-300 ease-out ${hidden ? 'bottom-6' : 'bottom-28'}`
   const close = () => setPanel(null)
 
   return (
@@ -177,10 +178,10 @@ export function VideoOverlay() {
       <header
         {...controlsProps}
         data-tauri-drag-region
-        className={`absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-4 bg-gradient-to-b from-black/80 via-black/35 to-transparent px-4 pb-12 pt-1 ${fade} ${hidden ? '-translate-y-3' : ''}`}
+        className={`absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-4 bg-linear-to-b from-black/90 via-black/55 to-transparent px-4 pb-12 pt-1.5 [text-shadow:0_1px_2px_rgba(0,0,0,0.75)] ${fade} ${hidden ? '-translate-y-3' : ''}`}
       >
-        {/* The window buttons' width is kept free on both sides, so the title stays centered. */}
-        <div className={`relative flex flex-1 basis-0 items-center gap-2 ${customFrame && !fullscreen && !kiosk.enabled ? 'pr-[138px]' : ''}`}>
+        {/* Left controls keep full breathing room; only the right cluster reserves space for the Windows frame buttons. */}
+        <div className="relative flex min-w-0 flex-1 basis-0 items-center gap-2">
           <button type="button" onClick={leave} aria-label="Back" title="Back" className={PCIRCLE}>
             <ChevronLeft className="h-5 w-5" aria-hidden="true" />
           </button>
@@ -194,7 +195,7 @@ export function VideoOverlay() {
               aria-haspopup="menu"
               aria-controls="player-nav-menu"
               title="Menu"
-              className={`${PCIRCLE} ${menu ? 'bg-white/[0.14]' : ''}`}
+              className={`${PCIRCLE} ${menu ? 'bg-white/[0.16]' : ''}`}
             >
               <Menu className="h-[18px] w-[18px]" aria-hidden="true" />
             </button>
@@ -204,7 +205,7 @@ export function VideoOverlay() {
 
         <PlayerTitle np={np} />
 
-        <div className={`flex flex-1 basis-0 items-center justify-end gap-3 ${customFrame && !fullscreen && !kiosk.enabled ? 'pr-[138px]' : ''}`}>
+        <div className={`flex min-w-0 flex-1 basis-0 items-center justify-end gap-3 ${customFrame && !fullscreen && !kiosk.enabled ? 'pr-[138px]' : ''}`}>
           {series ? (
             <button type="button" onClick={() => toggle('episodes')} aria-expanded={panel === 'episodes'} className={pill(panel === 'episodes')}>
               <ListVideo className="h-4 w-4" aria-hidden="true" /> Episodes
@@ -245,7 +246,7 @@ export function VideoOverlay() {
       {panel === 'tracks' && <TracksPanel s={s} onClose={close} fail={fail} controlsProps={controlsProps} className={panelPos} />}
       {panel === 'episodes' && <EpisodesPanel np={np} onClose={close} fail={fail} controlsProps={controlsProps} className={panelPos} />}
 
-      {view && <UpNext view={view} suspended={!!panel} className="absolute bottom-24 right-4 z-30" />}
+      {view && <UpNext view={view} suspended={!!panel} className={`absolute right-4 z-30 ${floatBottom}`} />}
       <SkipChapterPill
         chapters={view?.chapters ?? s.chapters}
         positionMs={s.positionMs}
@@ -253,12 +254,12 @@ export function VideoOverlay() {
         next={next}
         fail={fail}
         suspended={!!panel}
-        className="absolute bottom-24 left-4 z-30"
+        className={`absolute left-4 z-30 ${floatBottom}`}
       />
 
       <footer
         {...controlsProps}
-        className={`absolute inset-x-0 bottom-0 z-20 space-y-3 bg-gradient-to-t from-black/90 via-black/60 to-transparent px-4 pb-3 pt-14 ${fade} ${hidden ? 'translate-y-3' : ''}`}
+        className={`absolute inset-x-0 bottom-0 z-20 space-y-3 bg-linear-to-t from-black/95 via-black/70 to-transparent px-4 pb-3 pt-16 [text-shadow:0_1px_2px_rgba(0,0,0,0.75)] ${fade} ${hidden ? 'translate-y-3' : ''}`}
       >
         <ControlBar
           s={s}
@@ -272,7 +273,7 @@ export function VideoOverlay() {
           status={
             <>
               <NetMeter s={s} always={panel === 'info'} />
-              <span className="text-xs text-muted" aria-live="polite">
+              <span className="text-xs text-mist" aria-live="polite">
                 {s.state !== 'playing' && stateLabel(s.state)}
               </span>
             </>

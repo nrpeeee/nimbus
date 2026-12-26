@@ -48,7 +48,7 @@ export function RemoteBar() {
     <div
       role="region"
       aria-label={`Controlling ${remote.deviceName}`}
-      className="fixed bottom-0 left-[var(--rail-w)] right-0 z-50 flex flex-col-reverse border-t border-accent/25 bg-panel animate-rise"
+      className="fixed bottom-0 left-(--rail-w) right-0 z-50 flex flex-col-reverse border-t border-accent/25 bg-panel animate-rise"
     >
       <div className="flex flex-wrap items-center gap-3 px-4 py-2">
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
@@ -96,7 +96,7 @@ export function RemoteBar() {
           </button>
           <button
             type="button"
-            className={`${PBTN} hover:!text-danger`}
+            className={`${PBTN} hover:text-danger!`}
             disabled={busy}
             onClick={() => void run({ kind: 'stop' })}
             aria-label="Stop remote playback"

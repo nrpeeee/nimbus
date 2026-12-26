@@ -95,6 +95,12 @@
     background-color: var(--color-canvas);
     color: var(--color-pearl);
     font-family: var(--font-sans);
+    color-scheme: dark;
+  }
+  select option,
+  select optgroup {
+    background-color: var(--color-panel);
+    color: var(--color-pearl);
   }
   body {
     overflow: hidden;

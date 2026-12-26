@@ -45,7 +45,7 @@ export function NowPlayingBar() {
     <div
       role="region"
       aria-label="Now playing"
-      className="fixed bottom-0 left-[var(--rail-w)] right-0 z-40 flex flex-col-reverse border-t border-white/[0.08] bg-panel animate-rise"
+      className="fixed bottom-0 left-(--rail-w) right-0 z-40 flex flex-col-reverse border-t border-white/[0.08] bg-panel animate-rise"
     >
       <div className="flex items-center gap-4 px-4 py-2">
         <Link to="/player" className="flex min-w-0 flex-1 items-center gap-3 rounded-lg nimbus-focus">
@@ -75,7 +75,7 @@ export function NowPlayingBar() {
           <button type="button" className={PBTN} onClick={() => skip(s, 10_000).catch(fail)} aria-label="Forward 10 seconds">
             <SkipTenIcon direction="forward" />
           </button>
-          <button type="button" className={`${PBTN} hover:!text-danger`} onClick={() => stopPlayback().catch(fail)} aria-label="Stop">
+          <button type="button" className={`${PBTN} hover:text-danger!`} onClick={() => stopPlayback().catch(fail)} aria-label="Stop">
             <Square className="h-4 w-4 fill-current" aria-hidden="true" />
           </button>
         </div>

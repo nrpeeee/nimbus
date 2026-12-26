@@ -8,6 +8,9 @@ import { addTitles } from '../../services/titleIndex'
 export const catalogKey = (x: Pick<DiscoverCatalog, 'providerId'> & { catalog: { id: string; mediaType: MediaType } }) =>
   `${x.providerId}|${x.catalog.id}|${x.catalog.mediaType}`
 
+/** Whether a catalog advertises server-side genre filtering in its manifest. */
+export const supportsServerGenre = (x: DiscoverCatalog | undefined): boolean => (x?.catalog.genres.length ?? 0) > 0
+
 /** Channels and live TV: what the Live page shows and Discover's "Live" filter means. */
 export { isLiveType }
 
@@ -28,7 +31,21 @@ export function useCatalogBrowser(list: DiscoverCatalog[]) {
     return first ? catalogKey(first) : null
   }, [params, list])
   const selected = list.find((x) => catalogKey(x) === selectedKey)
-  const genre = params.get('genre') ?? (selected?.catalog.genreRequired ? selected.catalog.genres[0] ?? null : null)
+  const serverGenre = supportsServerGenre(selected)
+  const paramCatalogMatches =
+    selected != null &&
+    (!params.get('provider') ||
+      `${params.get('provider')}|${params.get('catalog')}|${params.get('type')}` === selectedKey)
+  const rawGenre = paramCatalogMatches ? params.get('genre') : null
+  const genre =
+    rawGenre && (!serverGenre || selected!.catalog.genres.includes(rawGenre))
+      ? rawGenre
+      : selected?.catalog.genreRequired
+        ? selected.catalog.genres[0] ?? null
+        : null
+  // Only forward `genre` to the provider when its manifest declares server-side genre support;
+  // otherwise keep the loaded catalog intact and let the view filter items client-side.
+  const requestGenre = serverGenre ? genre : null
 
   const [items, setItems] = useState<MediaSummary[]>([])
   const [hasMore, setHasMore] = useState(false)
@@ -43,7 +60,13 @@ export function useCatalogBrowser(list: DiscoverCatalog[]) {
     setLoading(true)
     setError(null)
     try {
-      const page = await api.catalogPage({ providerId: selected.providerId, catalogId: selected.catalog.id, mediaType: selected.catalog.mediaType, genre, skip })
+      const page = await api.catalogPage({
+        providerId: selected.providerId,
+        catalogId: selected.catalog.id,
+        mediaType: selected.catalog.mediaType,
+        genre: requestGenre,
+        skip,
+      })
       if (seq !== reqSeq.current) return
       addTitles(page.items)
       setItems((prev) => {
@@ -67,7 +90,7 @@ export function useCatalogBrowser(list: DiscoverCatalog[]) {
     setHasMore(false)
     load(0)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedKey, genre])
+  }, [selectedKey, requestGenre])
 
   /** Change the address's choices; null removes one. */
   const update = (patch: Record<string, string | null>) => {
@@ -79,6 +102,13 @@ export function useCatalogBrowser(list: DiscoverCatalog[]) {
   const select = (x: DiscoverCatalog) =>
     update({ provider: x.providerId, catalog: x.catalog.id, type: x.catalog.mediaType, genre: null })
 
+  const setGenre = (g: string | null) =>
+    update(
+      selected
+        ? { provider: selected.providerId, catalog: selected.catalog.id, type: selected.catalog.mediaType, genre: g }
+        : { genre: g },
+    )
+
   return {
     params,
     update,
@@ -86,7 +116,8 @@ export function useCatalogBrowser(list: DiscoverCatalog[]) {
     selectedKey,
     select,
     genre,
-    setGenre: (g: string | null) => update({ genre: g }),
+    supportsServerGenre: serverGenre,
+    setGenre,
     items,
     hasMore,
     loading,

@@ -72,7 +72,7 @@ export function ColorPicker({ value, onCommit }: { value: string; onCommit: (c: 
     return () => el.removeEventListener('change', done)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-  const ring = 'ring-2 ring-pearl ring-offset-2 ring-offset-panel'
+  const ring = 'outline-2 outline-offset-2 outline-pearl focus-visible:outline-accent'
   return (
     <span role="group" aria-label="Subtitle color" className="flex items-center gap-2">
       {SUBTITLE_COLORS.map((c) => {

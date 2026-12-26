@@ -3,14 +3,50 @@ import { RefreshCw } from 'lucide-react'
 import { useToast } from '../../app/state'
 import { api, isAppError } from '../../services/api'
 import type { NetworkAdapter, TorrentBindStatus } from '../../services/types'
-import { Switch } from '../../components/controls'
+import { CustomSelect, Switch, type SelectOption } from '../../components/controls'
 import { BTN_GLASS_SM } from '../../components/glass'
-import { Row, Select, TAG_ACCENT, TAG_WARN } from './rows'
+import { Row, TAG_ACCENT, TAG_WARN } from './rows'
 
 export function formatAdapterOption(adapter: NetworkAdapter): string {
   const primaryIp = adapter.ips[0]
   const base = primaryIp ? `${adapter.name} — ${primaryIp}` : adapter.name
   return adapter.isLikelyVpn ? `${base} (VPN)` : base
+}
+
+/** Build the adapter dropdown options, preserving a disconnected saved adapter fail-closed. */
+export function buildAdapterOptions({
+  selected,
+  adapters,
+  adaptersLoaded,
+}: {
+  selected: string
+  adapters: NetworkAdapter[]
+  adaptersLoaded: boolean
+}): SelectOption[] {
+  const matched = selected ? adapters.find((a) => a.name === selected) : undefined
+  const disconnected = Boolean(selected) && adaptersLoaded && !matched
+  const options: SelectOption[] = []
+  if (selected && !matched) {
+    options.push({
+      value: selected,
+      label: disconnected ? `${selected} (Disconnected — torrents blocked)` : selected,
+    })
+  }
+  if (!selected) {
+    options.push({
+      value: '',
+      disabled: true,
+      label: adaptersLoaded
+        ? adapters.length === 0
+          ? 'No active adapters found'
+          : 'Select an adapter…'
+        : 'Loading adapters…',
+    })
+  }
+  for (const a of adapters) {
+    options.push({ value: a.name, label: formatAdapterOption(a) })
+  }
+  return options
 }
 
 export function TorrentBindControls({
@@ -132,32 +168,15 @@ export function TorrentBindControls({
         >
           {matched?.isLikelyVpn && <span className={TAG_ACCENT}>VPN</span>}
           {disconnected && <span className={TAG_WARN}>Disconnected</span>}
-          <Select
-            value={selected}
-            onChange={(e) => onSelectAdapter(e.target.value)}
-            disabled={saving || (!selected && adapters.length === 0)}
-            aria-label="Torrent network adapter"
-          >
-            {selected && !matched && (
-              <option value={selected}>
-                {disconnected ? `${selected} (Disconnected — torrents blocked)` : selected}
-              </option>
-            )}
-            {!selected && (
-              <option value="" disabled>
-                {adaptersLoaded
-                  ? adapters.length === 0
-                    ? 'No active adapters found'
-                    : 'Select an adapter…'
-                  : 'Loading adapters…'}
-              </option>
-            )}
-            {adapters.map((a) => (
-              <option key={a.name} value={a.name}>
-                {formatAdapterOption(a)}
-              </option>
-            ))}
-          </Select>
+          <span className="inline-flex max-w-[18rem] items-center">
+            <CustomSelect
+              options={buildAdapterOptions({ selected, adapters, adaptersLoaded })}
+              value={selected}
+              onChange={onSelectAdapter}
+              disabled={saving || (!selected && adapters.length === 0)}
+              aria-label="Torrent network adapter"
+            />
+          </span>
           {refreshBtn}
         </Row>
       )}

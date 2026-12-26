@@ -6,6 +6,7 @@ import { useAsync } from '../../app/state'
 import { typeLabel } from '../../services/format'
 import { Carousel, Empty, ErrorNotice, PosterCard, SkeletonRow, listShape } from '../../components/ui'
 import { BTN_PRIMARY_SM, PAGE_SUB, PAGE_TITLE } from '../../components/glass'
+import { Kbd } from '../../components/controls'
 import { openPalette } from '../../components/CommandPalette'
 import { RecentSearches } from './RecentSearches'
 
@@ -32,7 +33,7 @@ export function SearchPage() {
           title="Type a title to search"
           action={
             <button type="button" data-nav className={BTN_PRIMARY_SM} onClick={openPalette}>
-              Open search <kbd className="font-mono text-[11px]">Ctrl+K</kbd>
+              Open search <Kbd className="border-canvas/20 bg-canvas/10 text-canvas shadow-none">Ctrl+K</Kbd>
             </button>
           }
         >
