@@ -9,6 +9,7 @@ pub mod kiosk;
 mod linux_video;
 #[cfg(windows)]
 mod media_keys;
+mod net_adapters;
 mod private_file;
 mod secrets;
 mod sleep_inhibit;
@@ -17,10 +18,87 @@ mod titlebar;
 
 use nimbus_application::AppCore;
 use nimbus_playback_mpv::{MpvConfig, MpvPlayer};
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
+use tauri_plugin_deep_link::DeepLinkExt;
 
 pub struct Engine(pub Arc<MpvPlayer>);
+
+#[derive(Default)]
+struct DeepLinkQueue {
+    frontend_ready: bool,
+    pending: VecDeque<String>,
+    last_delivered: Option<(String, Instant)>,
+}
+
+/// Buffers `stremio://` deep-link URLs arriving before the webview mounts and deduplicates
+/// back-to-back deliveries from `tauri-plugin-deep-link` and `tauri-plugin-single-instance`.
+#[derive(Default)]
+pub struct PendingDeepLinks(Mutex<DeepLinkQueue>);
+
+impl PendingDeepLinks {
+    /// Record a URL. Returns `true` if the frontend is already ready and should receive an event
+    /// immediately; returns `false` if the URL was queued (or deduplicated).
+    pub fn record_or_should_emit(&self, url: &str) -> bool {
+        let Ok(mut state) = self.0.lock() else { return false };
+        let now = Instant::now();
+        if let Some((prev, at)) = &state.last_delivered
+            && prev == url
+            && now.duration_since(*at) < Duration::from_secs(2)
+        {
+            return false;
+        }
+        state.last_delivered = Some((url.to_owned(), now));
+        if state.frontend_ready {
+            true
+        } else {
+            state.pending.push_back(url.to_owned());
+            false
+        }
+    }
+
+    pub fn take_and_mark_ready(&self) -> Vec<String> {
+        let Ok(mut state) = self.0.lock() else { return Vec::new() };
+        state.frontend_ready = true;
+        state.pending.drain(..).collect()
+    }
+}
+
+fn is_stremio_deep_link(s: &str) -> bool {
+    let trimmed = s.trim();
+    trimmed.len() > 10 && trimmed.is_char_boundary(10) && trimmed[..10].eq_ignore_ascii_case("stremio://")
+}
+
+fn extract_stremio_urls<I, S>(items: I) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    items.into_iter().map(|s| s.as_ref().trim().to_owned()).filter(|s| is_stremio_deep_link(s)).collect()
+}
+
+fn focus_main_window(app: &tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+fn deliver_deep_links(app: &tauri::AppHandle, urls: Vec<String>) {
+    if urls.is_empty() {
+        return;
+    }
+    focus_main_window(app);
+    let pending = app.state::<PendingDeepLinks>();
+    for url in urls {
+        if pending.record_or_should_emit(&url) {
+            let _ = app.emit("nimbus://deep-link", url);
+        }
+    }
+}
 
 /// Set once the window has started closing (see `on_window_event`).
 static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -78,7 +156,16 @@ pub fn run() {
         // SAFETY: as above. GTK reads this when it starts.
         unsafe { std::env::set_var("GDK_GL", mode) };
     }
-    let mut builder = tauri::Builder::default().register_asynchronous_uri_scheme_protocol(artwork::SCHEME, artwork::handle);
+    let mut builder = tauri::Builder::default()
+        // Single-instance MUST be registered first so a second process launched from a `stremio://`
+        // link hands off its argv to the running instance and exits cleanly.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            focus_main_window(app);
+            let urls = extract_stremio_urls(argv.iter().skip(1));
+            deliver_deep_links(app, urls);
+        }))
+        .plugin(tauri_plugin_deep_link::init())
+        .register_asynchronous_uri_scheme_protocol(artwork::SCHEME, artwork::handle);
     // In Nimbus OS appliance mode (NIMBUS_KIOSK=1), updates are delivered exclusively via
     // signed RAUC A/B OS bundles rather than the in-app Tauri updater.
     if !kiosk::is_env_enabled() {
@@ -99,6 +186,33 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            app.manage(PendingDeepLinks::default());
+            // In debug builds on Windows/Linux, register `stremio://` in user scope for local testing.
+            #[cfg(all(any(windows, target_os = "linux"), debug_assertions))]
+            if let Err(e) = app.deep_link().register_all() {
+                tracing::debug!("could not register deep-link schemes in dev mode: {e}");
+            }
+            // Capture any cold-start `stremio://` URL from deep-link plugin or process argv.
+            let mut startup_urls = app
+                .deep_link()
+                .get_current()
+                .ok()
+                .flatten()
+                .map(|urls| extract_stremio_urls(urls.into_iter().map(|u| u.to_string())))
+                .unwrap_or_default();
+            startup_urls.extend(extract_stremio_urls(std::env::args().skip(1)));
+            if !startup_urls.is_empty() {
+                let pending = app.state::<PendingDeepLinks>();
+                for url in startup_urls {
+                    let _ = pending.record_or_should_emit(&url);
+                }
+            }
+            let dl_handle = app.handle().clone();
+            app.deep_link().on_open_url(move |event| {
+                let urls = extract_stremio_urls(event.urls().into_iter().map(|u| u.to_string()));
+                deliver_deep_links(&dl_handle, urls);
+            });
+
             #[cfg(windows)]
             if let Some(hwnd) = app.get_webview_window("main").and_then(|w| w.hwnd().ok()) {
                 titlebar::match_theme(hwnd.0 as isize);
@@ -142,8 +256,12 @@ pub fn run() {
                 // Not started here: the engine runs a lot of threads, so it starts the first time a torrent
                 // source is listed or played with torrents turned on.
                 let cache = data_dir.join("torrent-cache");
+                let weak_core = Arc::downgrade(&core);
                 core.set_torrent_factory(Arc::new(move || {
-                    let config = nimbus_torrent::TorrentConfig::from_env(cache.clone());
+                    let mut config = nimbus_torrent::TorrentConfig::from_env(cache.clone());
+                    if let Some(core) = weak_core.upgrade() {
+                        config.bind_device = core.effective_torrent_bind_device();
+                    }
                     Box::pin(async move {
                         let engine = nimbus_torrent::TorrentEngine::start(config).await.map_err(|e| e.to_string())?;
                         Ok(engine as Arc<dyn nimbus_application::TorrentBackend>)
@@ -333,6 +451,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::app_status,
+            commands::deep_link_take_pending,
             commands::install_info,
             commands::player_engine,
             commands::display_hdr,
@@ -342,6 +461,9 @@ pub fn run() {
             commands::network_get,
             commands::network_set_hosts,
             commands::network_approve_host,
+            commands::network_adapters_list,
+            commands::torrent_bind_get,
+            commands::torrent_bind_set,
             commands::providers_list,
             commands::provider_preview,
             commands::provider_install,

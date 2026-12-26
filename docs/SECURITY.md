@@ -23,7 +23,7 @@ Responses are size-capped while streaming (manifest 512 KB, catalog 4 MB, meta 8
 ### What the policy can't see
 
 - **Tracker DNS later on.** `crates/torrent` filters trackers before opening a torrent and loads a `librqbit` v9 peer IP blocklist (`file://` P2P plaintext list blocking non-public IPv4 and IPv6 ranges: loopback, private, link-local, metadata, multicast, and reserved) with Local Service Discovery (LSD) disabled and magnet trackers passed via `&tr=`. However, the engine resolves tracker hostnames again when it announces; a name that answered with a public address at check time could answer with a private one later.
-- **Peers.** BitTorrent peers come from trackers, the DHT, and other peers. The blocklist filters non-public IP ranges, but peers still see your IP address; turn torrents off (**Settings → Torrents**) if that matters on your network.
+- **Peers.** BitTorrent peers come from trackers, the DHT, and other peers. The blocklist filters non-public IP ranges, but peers still see your IP address; turn torrents off or pin torrents to a VPN adapter (**Settings → Playback → Torrents**, desktop Windows/macOS/Linux, fail-closed if the adapter drops, or `NIMBUS_TORRENT_BIND`). On Windows, because upstream `librqbit` v9 does not bind its `reqwest` HTTP client to an interface, Nimbus strips `http://`/`https://` trackers whenever VPN adapter binding is active so announces stay strictly on bound UDP trackers and DHT.
 
 ## Loopback HTTP/HLS policy proxy (`crates/security/src/proxy.rs`)
 

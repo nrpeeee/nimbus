@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-torrent-bind-set"
+description = "Enables the torrent_bind_set command without any pre-configured scope."
+commands.allow = ["torrent_bind_set"]
+
+[[permission]]
+identifier = "deny-torrent-bind-set"
+description = "Denies the torrent_bind_set command without any pre-configured scope."
+commands.deny = ["torrent_bind_set"]

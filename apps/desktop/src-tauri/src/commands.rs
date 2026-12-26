@@ -25,6 +25,13 @@ pub async fn app_status(core: Core<'_>) -> R<AppStatus> {
     core.status().await
 }
 
+/// Drain any `stremio://` deep-link URLs captured during cold start and mark the frontend ready
+/// to receive live `nimbus://deep-link` events directly.
+#[tauri::command]
+pub fn deep_link_take_pending(pending: State<'_, crate::PendingDeepLinks>) -> Vec<String> {
+    pending.take_and_mark_ready()
+}
+
 /// How this copy of Nimbus was installed, which decides how it can be updated.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -224,6 +231,27 @@ pub async fn network_set_hosts(core: Core<'_>, lock: KioskLock<'_>, hosts: Vec<S
 pub async fn network_approve_host(core: Core<'_>, lock: KioskLock<'_>, host: String) -> R<NetworkSettings> {
     lock.require_unlocked(&core)?;
     core.approve_host(&host).await
+}
+
+/// Active local network adapters on this computer, for Settings → Torrents VPN pinning.
+/// Also clears any stale torrent engine whose bound adapter changed or disconnected.
+#[tauri::command]
+pub async fn network_adapters_list(core: Core<'_>) -> R<Vec<crate::net_adapters::NetworkAdapter>> {
+    let adapters = off_main_thread(crate::net_adapters::list_adapters).await?.map_err(|e| AppError::new(ErrorCode::Network, e))?;
+    core.reset_torrent_engine_if_stale().await;
+    Ok(adapters)
+}
+
+/// Current local per-device torrent network adapter binding setting and env-var override status.
+#[tauri::command]
+pub async fn torrent_bind_get(core: Core<'_>) -> R<TorrentBindStatus> {
+    core.torrent_bind_status().await
+}
+
+/// Update local per-device torrent adapter binding and cleanly reset any running torrent engine.
+#[tauri::command]
+pub async fn torrent_bind_set(core: Core<'_>, enabled: bool, adapter: Option<String>) -> R<TorrentBindStatus> {
+    core.set_torrent_bind(enabled, adapter).await
 }
 
 #[tauri::command]

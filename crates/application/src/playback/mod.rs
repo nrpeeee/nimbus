@@ -566,9 +566,16 @@ impl AppCore {
                     return Err((AppError::new(ErrorCode::Player, "Torrent streaming is turned off in Settings"), false));
                 }
                 self.ensure_torrent().await;
-                let backend = self
-                    .torrent_backend()
-                    .ok_or_else(|| (AppError::new(ErrorCode::Player, "Torrent streaming isn't available in this build"), false))?;
+                let backend = match self.torrent_backend() {
+                    Some(b) => b,
+                    None => {
+                        let err = match self.torrent_start_error() {
+                            Some(reason) => AppError::new(ErrorCode::Blocked, reason),
+                            None => AppError::new(ErrorCode::Player, "Torrent streaming isn't available in this build"),
+                        };
+                        return Err((err, false));
+                    }
+                };
                 // The engine announces to trackers itself, so they go through the same network policy as add-on URLs.
                 let trackers = self.http.allowed_trackers(trackers).await;
                 let fast_fail = settings.auto_switch_source

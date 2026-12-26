@@ -1,0 +1,114 @@
+import { describe, expect, it, vi } from 'vitest'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { TorrentBindControls, formatAdapterOption } from './TorrentBindSection'
+import type { NetworkAdapter, TorrentBindStatus } from '../../services/types'
+
+const VPN_ADAPTER: NetworkAdapter = { name: 'wgpia0', ips: ['10.126.4.145'], isLikelyVpn: true }
+const ETH_ADAPTER: NetworkAdapter = { name: 'Ethernet', ips: ['192.168.1.42'], isLikelyVpn: false }
+const SAMPLE_ADAPTERS: NetworkAdapter[] = [VPN_ADAPTER, ETH_ADAPTER]
+
+describe('TorrentBindControls', () => {
+  it('formats VPN and physical adapter labels cleanly', () => {
+    expect(formatAdapterOption(VPN_ADAPTER)).toBe('wgpia0 — 10.126.4.145 (VPN)')
+    expect(formatAdapterOption(ETH_ADAPTER)).toBe('Ethernet — 192.168.1.42')
+  })
+
+  it('defaults to Off and hides the adapter picker when disabled', () => {
+    const status: TorrentBindStatus = {
+      enabled: false,
+      savedAdapter: null,
+      envOverride: null,
+      effectiveAdapter: null,
+    }
+    const html = renderToStaticMarkup(
+      <TorrentBindControls
+        status={status}
+        adapters={SAMPLE_ADAPTERS}
+        adaptersLoaded={true}
+        loadingAdapters={false}
+        saving={false}
+        onToggle={vi.fn()}
+        onSelectAdapter={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    )
+    expect(html).toContain('Bind torrents to a specific network adapter')
+    expect(html).not.toContain('aria-label="Torrent network adapter"')
+    expect(html).not.toContain('checked=""')
+  })
+
+  it('shows adapter dropdown, VPN badge, and Refresh button when enabled', () => {
+    const status: TorrentBindStatus = {
+      enabled: true,
+      savedAdapter: 'wgpia0',
+      envOverride: null,
+      effectiveAdapter: 'wgpia0',
+    }
+    const html = renderToStaticMarkup(
+      <TorrentBindControls
+        status={status}
+        adapters={SAMPLE_ADAPTERS}
+        adaptersLoaded={true}
+        loadingAdapters={false}
+        saving={false}
+        onToggle={vi.fn()}
+        onSelectAdapter={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    )
+    expect(html).toContain('checked=""')
+    expect(html).toContain('aria-label="Torrent network adapter"')
+    expect(html).toContain('wgpia0 — 10.126.4.145 (VPN)')
+    expect(html).toContain('Ethernet — 192.168.1.42')
+    expect(html).toContain('>VPN<')
+    expect(html).toContain('aria-label="Refresh network adapters"')
+  })
+
+  it('keeps a disconnected saved VPN adapter selected fail-closed without falling back to Ethernet', () => {
+    const status: TorrentBindStatus = {
+      enabled: true,
+      savedAdapter: 'wgpia0',
+      envOverride: null,
+      effectiveAdapter: 'wgpia0',
+    }
+    const html = renderToStaticMarkup(
+      <TorrentBindControls
+        status={status}
+        adapters={[{ name: 'Ethernet', ips: ['192.168.1.42'], isLikelyVpn: false }]}
+        adaptersLoaded={true}
+        loadingAdapters={false}
+        saving={false}
+        onToggle={vi.fn()}
+        onSelectAdapter={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    )
+    expect(html).toContain('wgpia0 (Disconnected — torrents blocked)')
+    expect(html).toContain('<option value="wgpia0" selected="">wgpia0 (Disconnected — torrents blocked)</option>')
+    expect(html).toContain('aria-label="Refresh network adapters"')
+  })
+
+  it('shows locked environment variable notice when NIMBUS_TORRENT_BIND is active', () => {
+    const status: TorrentBindStatus = {
+      enabled: false,
+      savedAdapter: null,
+      envOverride: 'wgpia0',
+      effectiveAdapter: 'wgpia0',
+    }
+    const html = renderToStaticMarkup(
+      <TorrentBindControls
+        status={status}
+        adapters={SAMPLE_ADAPTERS}
+        adaptersLoaded={true}
+        loadingAdapters={false}
+        saving={false}
+        onToggle={vi.fn()}
+        onSelectAdapter={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    )
+    expect(html).toContain('Locked by NIMBUS_TORRENT_BIND')
+    expect(html).toContain('wgpia0 — 10.126.4.145 (VPN)')
+    expect(html).not.toContain('aria-label="Torrent network adapter"')
+  })
+})

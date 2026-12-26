@@ -530,6 +530,21 @@ export interface NetworkSettings {
   approvedHosts: string[]
 }
 
+/** One active local network adapter reported by the desktop shell for torrent VPN pinning. */
+export interface NetworkAdapter {
+  name: string
+  ips: string[]
+  isLikelyVpn: boolean
+}
+
+/** Local per-device torrent network adapter binding status (never synced across devices). */
+export interface TorrentBindStatus {
+  enabled: boolean
+  savedAdapter: string | null
+  envOverride: string | null
+  effectiveAdapter: string | null
+}
+
 /** How this copy was installed, which decides how it can be updated. */
 export interface InstallInfo {
   kind: 'installer' | 'portable' | 'appimage' | 'flatpak' | 'package' | 'nimbusOs' | 'other'

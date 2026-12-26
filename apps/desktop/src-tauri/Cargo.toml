@@ -26,6 +26,8 @@ rsa = { version = "0.9", features = ["sha2"] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+tauri-plugin-deep-link = "2"
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-window-state = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
@@ -44,6 +46,7 @@ tokio = { workspace = true, features = ["process"] }
 futures.workspace = true
 mdns-sd.workspace = true
 if-addrs.workspace = true
+network-interface.workspace = true
 tokio-rustls.workspace = true
 rustls.workspace = true
 prost.workspace = true

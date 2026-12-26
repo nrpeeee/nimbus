@@ -27,6 +27,8 @@ pub async fn dispatch(core: &std::sync::Arc<AppCore>, cmd: &str, a: &Value) -> R
         "network_get" => ok(core.network_settings().await?),
         "network_set_hosts" => ok(core.set_approved_hosts(arg(a, "hosts")?).await?),
         "network_approve_host" => ok(core.approve_host(&arg::<String>(a, "host")?).await?),
+        "torrent_bind_get" => ok(core.torrent_bind_status().await?),
+        "torrent_bind_set" => ok(core.set_torrent_bind(arg(a, "enabled")?, arg(a, "adapter")?).await?),
         "providers_list" => ok(core.list_providers()),
         "provider_preview" => ok(core.preview_provider(&arg::<String>(a, "url")?).await?),
         "provider_install" => ok(core.install_provider(&arg::<String>(a, "url")?).await?),
