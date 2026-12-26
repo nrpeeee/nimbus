@@ -70,7 +70,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
           mmdebstrap debian-archive-keyring gpgv ca-certificates \
           rauc squashfs-tools dosfstools e2fsprogs parted gdisk \
-          grub2-common grub-pc-bin grub-efi-amd64-bin openssl curl jq dpkg-dev
+          grub2-common grub-pc-bin grub-efi-amd64-bin openssl curl jq dpkg-dev xz-utils
 
       - name: Stage RAUC signing secrets outside checkout
         env:
@@ -140,6 +140,16 @@ jobs:
           EOF
           rauc info --conf="$rauc_conf" --keyring="$RUNNER_TEMP/rauc-certs/ca.cert.pem" "$bundle"
 
+      - name: Compress disk image for GitHub Release (2 GiB asset limit)
+        if: inputs.upload_to_release == true && inputs.release_tag != 'latest'
+        run: |
+          out_dir="$RUNNER_TEMP/nimbus-os-out"
+          for img in "$out_dir"/Nimbus-OS-*-amd64.img; do
+            xz -T0 -6 --keep "$img"
+            (cd "$out_dir" && sha256sum "$(basename "$img").xz" > "$(basename "$img").xz.sha256")
+          done
+          ls -lh "$out_dir"
+
       - name: Upload artifacts to GitHub Release
         if: inputs.upload_to_release == true && inputs.release_tag != 'latest'
         env:
@@ -147,7 +157,8 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           gh release upload "$RELEASE_TAG" --clobber \
-            "$RUNNER_TEMP/nimbus-os-out"/Nimbus-OS-*-amd64.img \
+            "$RUNNER_TEMP/nimbus-os-out"/Nimbus-OS-*-amd64.img.xz \
+            "$RUNNER_TEMP/nimbus-os-out"/Nimbus-OS-*-amd64.img.xz.sha256 \
             "$RUNNER_TEMP/nimbus-os-out"/Nimbus-OS-*-amd64.img.sha256 \
             "$RUNNER_TEMP/nimbus-os-out"/Nimbus-OS-*-amd64.raucb \
             "$RUNNER_TEMP/nimbus-os-out"/Nimbus-OS-*-amd64.raucb.sha256
