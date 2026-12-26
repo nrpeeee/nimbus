@@ -376,6 +376,11 @@ mmdebstrap \
 
 log "Applying Nimbus OS overlay, RAUC keyring, and version metadata..."
 cp -a "${SCRIPT_DIR}/overlay/." "${ROOTFS_DIR}/"
+# Normalize file modes so WSL/NTFS checkouts never leave systemd units or configs world-writable/executable.
+find "${ROOTFS_DIR}/etc/systemd" -type f -exec chmod 0644 {} +
+find "${ROOTFS_DIR}/etc/polkit-1" "${ROOTFS_DIR}/etc/udev" -type f -exec chmod 0644 {} + 2>/dev/null || true
+chmod 0644 "${ROOTFS_DIR}/etc/fstab" "${ROOTFS_DIR}/etc/rauc/system.conf" "${ROOTFS_DIR}/etc/default/zramswap" "${ROOTFS_DIR}/etc/nimbus-os/release-signing.pub" 2>/dev/null || true
+find "${ROOTFS_DIR}/usr/local/bin" "${ROOTFS_DIR}/usr/local/sbin" -type f -exec chmod 0755 {} +
 install -m 0644 "$RAUC_KEYRING" "${ROOTFS_DIR}/etc/rauc/ca.cert.pem"
 mkdir -p "${ROOTFS_DIR}/etc/nimbus-os" "${ROOTFS_DIR}/tmp/nimbus-debs"
 printf '%s\n' "$VERSION" > "${ROOTFS_DIR}/etc/nimbus-os/version"

@@ -99,6 +99,9 @@ chmod 0444 /etc/machine-id
 # Remove any apt periodic upgrade config; signed RAUC bundles are the sole update path.
 rm -f /etc/apt/apt.conf.d/20auto-upgrades
 
+# Normalize systemd unit permissions before enabling them (prevents warnings on NTFS/WSL builds).
+find /etc/systemd -type f -exec chmod 0644 {} +
+
 echo "[nimbus-os hook] Enabling system services and A/B health/update units..."
 systemctl enable nimbus-data-init.service || true
 systemctl enable nimbus-boot-health.service || true

@@ -17,7 +17,7 @@ jobs:
             sudo apt-get update && sudo apt-get install -y shellcheck
           fi
 
-      - name: Lint Nimbus OS shell scripts with shellcheck
+      - name: Lint Nimbus OS shell and Python scripts
         run: |
           scripts=(
             packaging/nimbus-os/build-image.sh
@@ -36,6 +36,7 @@ jobs:
             bash -n "$script"
             shellcheck -s bash "$script"
           done
+          python3 -m py_compile packaging/nimbus-os/test-qemu-auto.py
 
       - name: Dry-run Debian 13 A/B builder, QEMU harness, and scripts
         run: |
@@ -62,13 +63,16 @@ jobs:
           grep -q 'Before=.*systemd-journal-flush\.service.*dbus\.service.*NetworkManager\.service' \
             packaging/nimbus-os/overlay/etc/systemd/system/nimbus-data-init.service
 
-          # Verify RAUC + GRUB shared grubenv contract.
+          # Verify RAUC + GRUB shared grubenv contract and boot-counting safeguards.
           grep -qx 'bootloader=grub' packaging/nimbus-os/overlay/etc/rauc/system.conf
           grep -qx 'grubenv=/boot/efi/grub/grubenv' packaging/nimbus-os/overlay/etc/rauc/system.conf
           grep -q 'search --no-floppy --label --set=esp NIMBUS_EFI' packaging/nimbus-os/grub/grub.cfg
           grep -q 'load_env -f "\$prefix/grubenv"' packaging/nimbus-os/grub/grub.cfg
           grep -q 'save_env -f "\$prefix/grubenv"' packaging/nimbus-os/grub/grub.cfg
+          grep -q '\$A_OK.*-a.*\$A_TRY' packaging/nimbus-os/grub/grub.cfg
           grep -q 'configfile "\$prefix/grub.cfg"' packaging/nimbus-os/grub/efi-stub-grub.cfg
+          grep -q 'other_slot_is_ok' packaging/nimbus-os/overlay/usr/local/sbin/nimbus-boot-health
+          grep -q 'rauc status mark-bad' packaging/nimbus-os/overlay/usr/local/sbin/nimbus-boot-health
 
           # Verify kiosk autologin, power policy, and cache pinning under /data.
           grep -q '^ExecStart=-/sbin/agetty --autologin nimbus' \
