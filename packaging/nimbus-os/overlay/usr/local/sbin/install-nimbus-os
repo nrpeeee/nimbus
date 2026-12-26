@@ -1,26 +1,30 @@
 #!/usr/bin/env bash
 # Interactive internal SSD/HDD installer for Nimbus OS A/B (Debian 13 + RAUC + GRUB).
-# Writes a Nimbus OS A/B raw disk image onto the selected internal drive and expands
-# the GPT backup header + /data partition cleanly.
+# Writes a Nimbus OS A/B raw disk image (or clones the booted live Nimbus OS A/B disk
+# when --image is omitted) onto the selected internal drive, expands /data, randomizes
+# target disk/partition/filesystem UUIDs, and rewrites target GRUB, fstab, and RAUC slot
+# PARTUUID bindings so a live USB left plugged in never collides with the internal SSD.
 set -euo pipefail
 
 DRY_RUN=0
 LIST_ONLY=0
 TARGET_DISK=""
 IMAGE_PATH=""
+INSTALL_MODE=""
 
 usage() {
     cat <<'EOF'
 Usage: sudo install-nimbus-os [--list-disks] [--dry-run] [--disk /dev/sdX] [--image /path/to/Nimbus-OS.img] [--help]
 
-Interactive installer that flashes a Nimbus OS Debian 13 A/B image (GPT: BIOS boot,
+Interactive installer that installs Nimbus OS Debian 13 A/B (GPT: BIOS boot,
 shared UEFI/BIOS ESP, rootfs_a, rootfs_b, and persistent /data) onto an internal drive.
 
 Options:
   --list-disks      Print candidate internal disks and exit.
   --dry-run         Validate target selection and print steps without touching disks.
   --disk <device>   Pre-select a target disk (still prompts for confirmation unless --dry-run).
-  --image <path>    Path to Nimbus-OS-*-amd64.img (auto-detected if omitted).
+  --image <path>    Path to Nimbus-OS-*-amd64.img (auto-detects local .img or clones the
+                    currently booted Nimbus OS A/B disk if omitted).
   -h, --help        Show this help message.
 EOF
 }
@@ -36,9 +40,13 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+current_root_part() {
+    findmnt -no SOURCE / 2>/dev/null || true
+}
+
 current_root_disk() {
     local src=""
-    src="$(findmnt -no SOURCE / 2>/dev/null || true)"
+    src="$(current_root_part)"
     if [[ -n "$src" ]]; then
         local pkname
         pkname="$(lsblk -no PKNAME "$src" 2>/dev/null | head -n 1 || true)"
@@ -73,6 +81,82 @@ part_path() {
         printf '%sp%s\n' "$disk" "$num"
     else
         printf '%s%s\n' "$disk" "$num"
+    fi
+}
+
+detect_local_image() {
+    local dir candidate
+    local -a candidates=()
+    shopt -s nullglob
+    for dir in /data/images /data /opt/nimbus-os .; do
+        [[ -d "$dir" ]] || continue
+        for candidate in "${dir}"/Nimbus-OS-*-amd64.img; do
+            [[ -f "$candidate" ]] && candidates+=("$candidate")
+        done
+    done
+    shopt -u nullglob
+    if (( ${#candidates[@]} > 0 )); then
+        printf '%s\n' "${candidates[@]}" | sort -V | tail -n 1
+        return 0
+    fi
+    return 1
+}
+
+can_clone_boot_disk() {
+    local boot_disk="$1"
+    local root_part
+    root_part="$(current_root_part)"
+    [[ -n "$boot_disk" && -b "$boot_disk" && -n "$root_part" && -b "$root_part" ]] || return 1
+    [[ -f /boot/efi/grub/grub.cfg && -f /boot/efi/EFI/BOOT/grub.cfg ]] || return 1
+    return 0
+}
+
+resolve_install_source() {
+    local boot_disk="$1"
+    if [[ -n "$IMAGE_PATH" ]]; then
+        [[ -f "$IMAGE_PATH" ]] || { echo "Specified image not found: ${IMAGE_PATH}" >&2; exit 1; }
+        INSTALL_MODE="image"
+        return 0
+    fi
+    local detected=""
+    detected="$(detect_local_image 2>/dev/null || true)"
+    if [[ -n "$detected" && -f "$detected" ]]; then
+        IMAGE_PATH="$detected"
+        INSTALL_MODE="image"
+        return 0
+    fi
+    if can_clone_boot_disk "$boot_disk"; then
+        INSTALL_MODE="clone-boot-disk"
+        return 0
+    fi
+    echo "Could not auto-detect a Nimbus-OS-*-amd64.img file or a booted Nimbus OS A/B disk. Pass --image <path>." >&2
+    exit 1
+}
+
+rewrite_grub_configs() {
+    local esp_dir="$1"
+    local efi_uuid="$2"
+    local root_a_partuuid="$3"
+    local root_b_partuuid="$4"
+
+    local grub_cfg="${esp_dir}/grub/grub.cfg"
+    local efi_stub="${esp_dir}/EFI/BOOT/grub.cfg"
+
+    for cfg in "$grub_cfg" "$efi_stub"; do
+        [[ -f "$cfg" ]] || continue
+        if ! grep -Fq 'insmod search_fs_uuid' "$cfg"; then
+            sed -i 's|^insmod search_label$|insmod search_label\ninsmod search_fs_uuid|' "$cfg"
+        fi
+        sed -i -E "s#search --no-floppy --(label|fs-uuid) --set=esp [^[:space:]]+#search --no-floppy --fs-uuid --set=esp ${efi_uuid}#g" "$cfg"
+    done
+
+    if [[ -f "$grub_cfg" ]]; then
+        sed -i -E \
+            -e "s#^set ROOT_A_SPEC=\"(PARTLABEL=rootfs_a|PARTUUID=[^\"]+)\"#set ROOT_A_SPEC=\"PARTUUID=${root_a_partuuid}\"#" \
+            -e "s#^set ROOT_B_SPEC=\"(PARTLABEL=rootfs_b|PARTUUID=[^\"]+)\"#set ROOT_B_SPEC=\"PARTUUID=${root_b_partuuid}\"#" \
+            -e "s#root=PARTLABEL=rootfs_a#root=PARTUUID=${root_a_partuuid}#g" \
+            -e "s#root=PARTLABEL=rootfs_b#root=PARTUUID=${root_b_partuuid}#g" \
+            "$grub_cfg"
     fi
 }
 
@@ -118,15 +202,34 @@ if [[ -n "$boot_disk" && "$TARGET_DISK" == "$boot_disk" ]]; then
 fi
 
 if [[ "$DRY_RUN" == "1" ]]; then
-    echo "[dry-run] Would write Nimbus OS A/B image (${IMAGE_PATH:-auto}) to ${TARGET_DISK}."
-    echo "[dry-run] Would relocate backup GPT header (sgdisk -e) and expand partition 5 (/data)."
+    if [[ -n "$IMAGE_PATH" ]]; then
+        source_desc="image ${IMAGE_PATH}"
+    elif detected_img="$(detect_local_image 2>/dev/null || true)" && [[ -n "$detected_img" ]]; then
+        source_desc="auto-detected image ${detected_img}"
+    elif can_clone_boot_disk "$boot_disk"; then
+        source_desc="live boot disk clone (${boot_disk})"
+    else
+        source_desc="auto-detect (no local .img or booted Nimbus OS A/B disk detected)"
+    fi
+    echo "[dry-run] Would install Nimbus OS A/B from ${source_desc} onto ${TARGET_DISK}."
+    echo "[dry-run] Would relocate backup GPT header (sgdisk -e), expand partition 5 (/data), and randomize disk/partition/filesystem UUIDs."
+    echo "[dry-run] Would reinstall BIOS+UEFI GRUB and rewrite target grub.cfg, EFI/BOOT/grub.cfg, /etc/fstab, /etc/rauc/system.conf, and /data/rauc/slot-partuuids to target UUIDs/PARTUUIDs."
     exit 0
 fi
 
 [[ -b "$TARGET_DISK" ]] || { echo "Selected target is not a block device: ${TARGET_DISK}" >&2; exit 1; }
-[[ -n "$IMAGE_PATH" && -f "$IMAGE_PATH" ]] || { echo "Specify a valid A/B disk image with --image <path>." >&2; exit 1; }
+resolve_install_source "$boot_disk"
+
+for cmd in sgdisk parted partprobe blkid tune2fs e2fsck resize2fs mkfs.vfat mkfs.ext4 grub-install grub-editenv; do
+    command -v "$cmd" >/dev/null 2>&1 || { echo "Missing required installer tool: ${cmd}" >&2; exit 1; }
+done
 
 echo "Selected drive: ${TARGET_DISK}"
+if [[ "$INSTALL_MODE" == "image" ]]; then
+    echo "Install source: ${IMAGE_PATH}"
+else
+    echo "Install source: live Nimbus OS A/B disk (${boot_disk})"
+fi
 echo "ALL EXISTING DATA ON ${TARGET_DISK} WILL BE PERMANENTLY ERASED."
 read -r -p "Type YES in capital letters to erase ${TARGET_DISK} and install Nimbus OS A/B: " confirm
 if [[ "$confirm" != "YES" ]]; then
@@ -134,24 +237,171 @@ if [[ "$confirm" != "YES" ]]; then
     exit 0
 fi
 
+WORK_DIR="$(mktemp -d /tmp/nimbus-install.XXXXXX)"
+ESP_MNT="${WORK_DIR}/esp"
+ROOT_MNT="${WORK_DIR}/root"
+DATA_MNT="${WORK_DIR}/data"
+ESP_BACKUP="${WORK_DIR}/esp-backup"
+mkdir -p "$ESP_MNT" "$ROOT_MNT" "$DATA_MNT" "$ESP_BACKUP"
+
+cleanup() {
+    set +e
+    for mp in "$ESP_MNT" "$ROOT_MNT" "$DATA_MNT"; do
+        if mountpoint -q "$mp" 2>/dev/null; then
+            umount -lf "$mp" 2>/dev/null || true
+        fi
+    done
+    rm -rf "$WORK_DIR"
+}
+trap cleanup EXIT
+
 while IFS= read -r part; do
     if [[ -n "$part" ]]; then
         umount -lf "$part" 2>/dev/null || true
     fi
 done < <(lsblk -ln -p -o NAME "$TARGET_DISK" | tail -n +2)
 
-echo "[1/3] Writing Nimbus OS A/B image to ${TARGET_DISK}..."
-dd if="$IMAGE_PATH" of="$TARGET_DISK" bs=4M conv=fsync status=progress
+EFI_PART="$(part_path "$TARGET_DISK" 2)"
+ROOT_A_PART="$(part_path "$TARGET_DISK" 3)"
+ROOT_B_PART="$(part_path "$TARGET_DISK" 4)"
+DATA_PART="$(part_path "$TARGET_DISK" 5)"
 
-echo "[2/3] Repairing backup GPT header and expanding /data partition..."
-sgdisk -e "$TARGET_DISK"
-parted -s "$TARGET_DISK" resizepart 5 100%
+if [[ "$INSTALL_MODE" == "image" ]]; then
+    echo "[1/5] Writing Nimbus OS A/B image to ${TARGET_DISK}..."
+    dd if="$IMAGE_PATH" of="$TARGET_DISK" bs=4M conv=fsync status=progress
+
+    echo "[2/5] Repairing backup GPT header and expanding /data partition..."
+    sgdisk -e "$TARGET_DISK"
+    parted -s "$TARGET_DISK" resizepart 5 100%
+    partprobe "$TARGET_DISK" || true
+    udevadm settle || sleep 2
+
+    # Save the image's GRUB configs before reformatting the target ESP with a fresh FAT UUID.
+    mount -o ro "$EFI_PART" "$ESP_MNT"
+    cp -a "${ESP_MNT}/grub/grub.cfg" "${ESP_BACKUP}/grub.cfg"
+    cp -a "${ESP_MNT}/EFI/BOOT/grub.cfg" "${ESP_BACKUP}/efi-stub-grub.cfg"
+    umount "$ESP_MNT"
+else
+    ACTIVE_ROOT_PART="$(current_root_part)"
+    SLOT_BYTES="$(blockdev --getsize64 "$ACTIVE_ROOT_PART")"
+    SLOT_MIB=$(( (SLOT_BYTES + 1048575) / 1048576 ))
+    (( SLOT_MIB >= 2048 )) || SLOT_MIB=4096
+    ROOT_A_START=515
+    ROOT_A_END=$((ROOT_A_START + SLOT_MIB))
+    ROOT_B_START=$ROOT_A_END
+    ROOT_B_END=$((ROOT_B_START + SLOT_MIB))
+    DATA_START=$ROOT_B_END
+
+    echo "[1/5] Partitioning ${TARGET_DISK} (slot size ${SLOT_MIB} MiB each)..."
+    sgdisk --zap-all "$TARGET_DISK"
+    parted -s "$TARGET_DISK" mklabel gpt
+    parted -s "$TARGET_DISK" mkpart bios_grub 1MiB 3MiB
+    parted -s "$TARGET_DISK" set 1 bios_grub on
+    parted -s "$TARGET_DISK" mkpart NIMBUS_EFI fat32 3MiB 515MiB
+    parted -s "$TARGET_DISK" set 2 esp on
+    parted -s "$TARGET_DISK" mkpart rootfs_a ext4 "${ROOT_A_START}MiB" "${ROOT_A_END}MiB"
+    parted -s "$TARGET_DISK" mkpart rootfs_b ext4 "${ROOT_B_START}MiB" "${ROOT_B_END}MiB"
+    parted -s "$TARGET_DISK" mkpart NIMBUS_DATA ext4 "${DATA_START}MiB" 100%
+    partprobe "$TARGET_DISK" || true
+    udevadm settle || sleep 2
+
+    echo "[2/5] Cloning active read-only rootfs (${ACTIVE_ROOT_PART}) to ${ROOT_A_PART}..."
+    dd if="$ACTIVE_ROOT_PART" of="$ROOT_A_PART" bs=4M conv=fsync status=progress
+    mkfs.ext4 -F -L NIMBUS_ROOT_B "$ROOT_B_PART" >/dev/null
+    mkfs.ext4 -F -L NIMBUS_DATA "$DATA_PART" >/dev/null
+
+    cp -a /boot/efi/grub/grub.cfg "${ESP_BACKUP}/grub.cfg"
+    cp -a /boot/efi/EFI/BOOT/grub.cfg "${ESP_BACKUP}/efi-stub-grub.cfg"
+fi
+
+echo "[3/5] Randomizing target disk, partition, and filesystem UUIDs to prevent USB/SSD collisions..."
+sgdisk -G "$TARGET_DISK"
 partprobe "$TARGET_DISK" || true
 udevadm settle || sleep 2
 
-DATA_PART="$(part_path "$TARGET_DISK" 5)"
 e2fsck -pf "$DATA_PART" >/dev/null 2>&1 || true
-resize2fs "$DATA_PART"
+resize2fs "$DATA_PART" >/dev/null
+for ext_part in "$ROOT_A_PART" "$ROOT_B_PART" "$DATA_PART"; do
+    e2fsck -pf "$ext_part" >/dev/null 2>&1 || true
+    tune2fs -U random "$ext_part" >/dev/null
+done
 
-echo "[3/3] Done! Remove installation media and reboot."
+efi_serial="$(od -An -tx4 -N4 /dev/urandom | tr -d ' \n' | tr '[:lower:]' '[:upper:]')"
+mkfs.vfat -F 32 -i "$efi_serial" -n NIMBUS_EFI "$EFI_PART" >/dev/null
+udevadm settle || sleep 2
+
+EFI_UUID="$(blkid -s UUID -o value "$EFI_PART")"
+EFI_PARTUUID="$(blkid -s PARTUUID -o value "$EFI_PART")"
+ROOT_A_PARTUUID="$(blkid -s PARTUUID -o value "$ROOT_A_PART")"
+ROOT_B_PARTUUID="$(blkid -s PARTUUID -o value "$ROOT_B_PART")"
+DATA_PARTUUID="$(blkid -s PARTUUID -o value "$DATA_PART")"
+
+if [[ -z "$EFI_UUID" || -z "$EFI_PARTUUID" || -z "$ROOT_A_PARTUUID" || -z "$ROOT_B_PARTUUID" || -z "$DATA_PARTUUID" ]]; then
+    echo "ERROR: Failed to read randomized target UUIDs/PARTUUIDs from ${TARGET_DISK}." >&2
+    exit 1
+fi
+
+echo "[4/5] Reinstalling hybrid BIOS+UEFI GRUB and pinning target configs to target UUIDs..."
+mount "$EFI_PART" "$ESP_MNT"
+mkdir -p "${ESP_MNT}/grub" "${ESP_MNT}/EFI/BOOT"
+
+grub-install \
+    --target=i386-pc \
+    --boot-directory="$ESP_MNT" \
+    --modules="part_gpt fat ext2 search search_label search_fs_uuid regexp loadenv normal boot linux" \
+    "$TARGET_DISK"
+
+grub-install \
+    --target=x86_64-efi \
+    --efi-directory="$ESP_MNT" \
+    --boot-directory="$ESP_MNT" \
+    --removable \
+    --no-nvram \
+    --modules="part_gpt fat ext2 search search_label search_fs_uuid regexp loadenv normal boot linux"
+
+cp "${ESP_BACKUP}/grub.cfg" "${ESP_MNT}/grub/grub.cfg"
+cp "${ESP_BACKUP}/efi-stub-grub.cfg" "${ESP_MNT}/EFI/BOOT/grub.cfg"
+rewrite_grub_configs "$ESP_MNT" "$EFI_UUID" "$ROOT_A_PARTUUID" "$ROOT_B_PARTUUID"
+
+rm -f "${ESP_MNT}/grub/grubenv"
+grub-editenv "${ESP_MNT}/grub/grubenv" create
+grub-editenv "${ESP_MNT}/grub/grubenv" set ORDER="A B" A_OK=1 B_OK=0 A_TRY=0 B_TRY=0
+umount "$ESP_MNT"
+
+# Pin target rootfs_a /etc/fstab and /etc/rauc/system.conf to the target disk's PARTUUIDs.
+mount "$ROOT_A_PART" "$ROOT_MNT"
+if [[ -f "${ROOT_MNT}/etc/fstab" ]]; then
+    sed -i -E \
+        -e "s#^(PARTLABEL=NIMBUS_EFI|PARTUUID=[^[:space:]]+)([[:space:]]+/boot/efi[[:space:]])#PARTUUID=${EFI_PARTUUID}\2#" \
+        -e "s#^(PARTLABEL=NIMBUS_DATA|PARTUUID=[^[:space:]]+)([[:space:]]+/data[[:space:]])#PARTUUID=${DATA_PARTUUID}\2#" \
+        "${ROOT_MNT}/etc/fstab"
+fi
+if [[ -f "${ROOT_MNT}/etc/rauc/system.conf" ]]; then
+    awk -v a="$ROOT_A_PARTUUID" -v b="$ROOT_B_PARTUUID" '
+        /^\[slot\.rootfs\.0\]/ { sec="a" }
+        /^\[slot\.rootfs\.1\]/ { sec="b" }
+        /^\[/ && !/^\[slot\.rootfs\.[01]\]/ { sec="" }
+        /^device=/ && sec=="a" { print "device=/dev/disk/by-partuuid/" a; next }
+        /^device=/ && sec=="b" { print "device=/dev/disk/by-partuuid/" b; next }
+        { print }
+    ' "${ROOT_MNT}/etc/rauc/system.conf" > "${ROOT_MNT}/etc/rauc/system.conf.tmp"
+    mv -f "${ROOT_MNT}/etc/rauc/system.conf.tmp" "${ROOT_MNT}/etc/rauc/system.conf"
+    chmod 0644 "${ROOT_MNT}/etc/rauc/system.conf"
+fi
+umount "$ROOT_MNT"
+
+# Persist ONLY the target slot PARTUUIDs under /data/rauc/slot-partuuids so nimbus-data-init
+# renders /run/rauc/system.conf from the active rootfs's /etc/rauc/system.conf across future OTAs.
+mount "$DATA_PART" "$DATA_MNT"
+mkdir -p "${DATA_MNT}/rauc"
+cat > "${DATA_MNT}/rauc/slot-partuuids" <<EOF
+ROOT_A_PARTUUID=${ROOT_A_PARTUUID}
+ROOT_B_PARTUUID=${ROOT_B_PARTUUID}
+EOF
+chown root:root "${DATA_MNT}/rauc/slot-partuuids"
+chmod 0644 "${DATA_MNT}/rauc/slot-partuuids"
+umount "$DATA_MNT"
+
 sync
+echo "[5/5] Done! Installed Nimbus OS A/B onto ${TARGET_DISK} with unique target UUIDs."
+echo "      You may now reboot (safe even if installation media remains plugged in)."

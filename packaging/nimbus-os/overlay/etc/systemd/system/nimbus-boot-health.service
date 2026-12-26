@@ -6,7 +6,7 @@ Wants=dbus.service NetworkManager.service rauc.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/nimbus-boot-health
-TimeoutStartSec=120s
+TimeoutStartSec=210s
 
 [Install]
 WantedBy=multi-user.target

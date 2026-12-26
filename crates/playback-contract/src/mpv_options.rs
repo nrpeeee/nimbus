@@ -58,6 +58,8 @@ pub fn mpv_options(target: &MpvTarget, source: &MediaSource) -> Vec<(String, Str
         MpvTarget::Desktop { headless, embed_window, own_surface, hardware_decoding } => {
             set("idle", "yes");
             set("keep-open", "no");
+            // Sleep/idle inhibition is managed explicitly by the desktop shell across platforms.
+            set("stop-screensaver", "no");
             set("demuxer-max-bytes", &format!("{}MiB", buffer.cache_mib));
             if headless {
                 set("vo", "null");

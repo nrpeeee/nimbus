@@ -2,14 +2,19 @@
 # Boot-health verification for Nimbus OS A/B.
 # Marks the active RAUC slot 'good' ONLY after /data, core services, and
 # (unless headless test mode is active) the kiosk session are verified healthy.
-# If an unconfirmed slot fails health verification, reboots so GRUB falls back
-# to the previous healthy slot.
+# Persists confirmed <slot>:<version> markers on /data/rauc/confirmed-slots so
+# only an unconfirmed post-OTA trial triggers mark-bad + rollback reboot.
 set -euo pipefail
 
 DRY_RUN=0
 if [[ "${1:-}" == "--dry-run" ]]; then
     DRY_RUN=1
 fi
+
+VERSION_FILE="${NIMBUS_OS_VERSION_FILE:-/etc/nimbus-os/version}"
+CONFIRMED_SLOTS_FILE="${NIMBUS_CONFIRMED_SLOTS_FILE:-/data/rauc/confirmed-slots}"
+STAGED_VERSION_FILE="${NIMBUS_STAGED_VERSION_FILE:-/data/rauc/staged-version}"
+HEALTH_FAILURE_REASON=""
 
 log() {
     printf '[nimbus-boot-health] %s\n' "$*"
@@ -31,6 +36,18 @@ current_slot() {
         esac
     done
     return 1
+}
+
+current_version() {
+    if [[ -r "$VERSION_FILE" ]]; then
+        local ver
+        ver="$(tr -d '[:space:]' < "$VERSION_FILE")"
+        if [[ -n "$ver" ]]; then
+            printf '%s\n' "$ver"
+            return 0
+        fi
+    fi
+    printf 'unknown\n'
 }
 
 grubenv_get() {
@@ -64,13 +81,79 @@ other_slot_is_ok() {
     [[ "$(grubenv_get "${other}_OK")" == "1" ]]
 }
 
+is_slot_confirmed() {
+    local slot="$1"
+    local version="$2"
+    [[ -n "$slot" && -n "$version" && -r "$CONFIRMED_SLOTS_FILE" ]] || return 1
+    grep -Fqx "${slot}:${version}" "$CONFIRMED_SLOTS_FILE"
+}
+
+record_confirmed_slot() {
+    local slot="$1"
+    local version="$2"
+    [[ -n "$slot" && -n "$version" ]] || return 0
+    local dir tmp
+    dir="$(dirname "$CONFIRMED_SLOTS_FILE")"
+    mkdir -p "$dir"
+    tmp="$(mktemp "${dir}/.confirmed-slots.XXXXXX")"
+    if [[ -r "$CONFIRMED_SLOTS_FILE" ]]; then
+        grep -Ev "^${slot}:" "$CONFIRMED_SLOTS_FILE" > "$tmp" 2>/dev/null || true
+    fi
+    printf '%s:%s\n' "$slot" "$version" >> "$tmp"
+    chmod 0644 "$tmp"
+    mv -f "$tmp" "$CONFIRMED_SLOTS_FILE"
+    sync
+}
+
+clear_confirmed_slot() {
+    local slot="$1"
+    [[ -n "$slot" && -r "$CONFIRMED_SLOTS_FILE" ]] || return 0
+    local dir tmp
+    dir="$(dirname "$CONFIRMED_SLOTS_FILE")"
+    tmp="$(mktemp "${dir}/.confirmed-slots.XXXXXX")"
+    grep -Ev "^${slot}:" "$CONFIRMED_SLOTS_FILE" > "$tmp" 2>/dev/null || true
+    chmod 0644 "$tmp"
+    mv -f "$tmp" "$CONFIRMED_SLOTS_FILE"
+    sync
+}
+
+# Read process start time (field 22 of /proc/<pid>/stat, field 20 after the closing ')' of comm)
+# so PID comparison across the 10s stability window is immune to crash-loops and PID reuse.
+proc_starttime() {
+    local pid="$1"
+    [[ -n "$pid" && -r "/proc/${pid}/stat" ]] || return 1
+    local stat_line after_comm
+    stat_line="$(cat "/proc/${pid}/stat" 2>/dev/null || true)"
+    [[ -n "$stat_line" ]] || return 1
+    after_comm="${stat_line##*) }"
+    awk '{ print $20 }' <<< "$after_comm"
+}
+
+find_cage_pid() {
+    pgrep -o -x cage 2>/dev/null || true
+}
+
+# /usr/bin/nimbus is a symlink to /usr/bin/nimbus-desktop, so Linux may set /proc/<pid>/comm
+# to either "nimbus-desktop" or "nimbus" depending on how cage invoked it.
+find_app_pid() {
+    pgrep -o -x nimbus-desktop 2>/dev/null || pgrep -o -x nimbus 2>/dev/null || true
+}
+
 fail_health() {
     log "HEALTH CHECK FAILED: $*"
-    local slot
+    local slot version
     slot="$(current_slot 2>/dev/null || true)"
+    version="$(current_version)"
+
+    if [[ -n "$slot" ]] && is_slot_confirmed "$slot" "$version"; then
+        log "Current slot (${slot}:${version}) is already recorded as confirmed in ${CONFIRMED_SLOTS_FILE}; preserving ${slot}_OK=1 and NOT forcing rollback reboot."
+        exit 1
+    fi
+
     if is_slot_unconfirmed "$slot"; then
         if other_slot_is_ok "$slot"; then
-            log "Current slot (${slot}) is unconfirmed (${slot}_TRY=1) and fallback slot is healthy (*_OK=1); marking slot bad and rebooting..."
+            log "Current slot (${slot}:${version}) is an unconfirmed post-OTA trial (${slot}_TRY=1) and fallback slot is healthy (*_OK=1); marking slot bad and rebooting..."
+            clear_confirmed_slot "$slot" || true
             rauc status mark-bad || true
             sync
             systemctl reboot --force || reboot -f
@@ -78,77 +161,142 @@ fail_health() {
             log "Fallback slot is NOT healthy (*_OK!=1); refusing to mark last remaining slot (${slot}) bad or force reboot."
         fi
     else
-        log "Current slot (${slot:-unknown}) is already confirmed (${slot:-?}_TRY!=1); NOT forcing reboot to avoid a reboot loop."
+        log "Current slot (${slot:-unknown}:${version}) is not marked as a trial (${slot:-?}_TRY!=1); NOT forcing reboot to avoid a reboot loop."
     fi
     exit 1
 }
 
-# Support deterministic rollback testing via a marker file baked into a test bundle.
-if [[ -f /etc/nimbus-os/force-health-fail ]]; then
-    fail_health "Intentional health-failure marker present (/etc/nimbus-os/force-health-fail)"
-fi
+run_health_checks() {
+    local service_wait="$1"
+    local kiosk_wait="$2"
+    HEALTH_FAILURE_REASON=""
 
-# 1. Verify /data is mounted read-write and critical bind mounts are active.
-if ! mountpoint -q /data; then
-    fail_health "/data is not mounted"
-fi
-if ! touch /data/.health-write-test 2>/dev/null; then
-    fail_health "/data is not writable"
-fi
-rm -f /data/.health-write-test
-
-for mp in /home/nimbus /etc/NetworkManager/system-connections /var/lib/bluetooth /var/log /boot/efi; do
-    if ! mountpoint -q "$mp"; then
-        fail_health "Required mountpoint is not active: ${mp}"
+    # Support deterministic rollback testing via a marker file baked into a test bundle.
+    if [[ -f /etc/nimbus-os/force-health-fail ]]; then
+        HEALTH_FAILURE_REASON="Intentional health-failure marker present (/etc/nimbus-os/force-health-fail)"
+        return 1
     fi
-done
 
-if [[ ! -f /boot/efi/grub/grubenv ]]; then
-    fail_health "Missing shared GRUB environment file /boot/efi/grub/grubenv"
-fi
+    # 1. Verify /data is mounted read-write and critical bind mounts are active.
+    if ! mountpoint -q /data; then
+        HEALTH_FAILURE_REASON="/data is not mounted"
+        return 1
+    fi
+    if ! touch /data/.health-write-test 2>/dev/null; then
+        HEALTH_FAILURE_REASON="/data is not writable"
+        return 1
+    fi
+    rm -f /data/.health-write-test
 
-# 2. Verify core systemd services are active (wait up to 30s).
-core_services=(dbus.service NetworkManager.service systemd-logind.service rauc.service)
-for svc in "${core_services[@]}"; do
-    ok=0
-    for _ in $(seq 1 30); do
-        if systemctl is-active --quiet "$svc"; then
-            ok=1
-            break
+    local mp
+    for mp in /home/nimbus /etc/NetworkManager/system-connections /var/lib/bluetooth /var/log /boot/efi; do
+        if ! mountpoint -q "$mp"; then
+            HEALTH_FAILURE_REASON="Required mountpoint is not active: ${mp}"
+            return 1
         fi
-        sleep 1
     done
-    if [[ "$ok" != "1" ]]; then
-        fail_health "Core service failed to become active: ${svc}"
-    fi
-done
 
-# 3. Verify kiosk session stability unless running in headless QEMU/CI test mode.
-if ! grep -qw 'nimbus\.headless_test=1' /proc/cmdline 2>/dev/null; then
-    kiosk_ok=0
-    for _ in $(seq 1 30); do
-        if pgrep -x cage >/dev/null 2>&1 || pgrep -x nimbus-desktop >/dev/null 2>&1; then
-            kiosk_ok=1
-            break
+    if [[ ! -f /boot/efi/grub/grubenv ]]; then
+        HEALTH_FAILURE_REASON="Missing shared GRUB environment file /boot/efi/grub/grubenv"
+        return 1
+    fi
+
+    # 2. Verify core systemd services are active.
+    local core_services=(dbus.service NetworkManager.service systemd-logind.service rauc.service)
+    local svc ok
+    for svc in "${core_services[@]}"; do
+        ok=0
+        for _ in $(seq 1 "$service_wait"); do
+            if systemctl is-active --quiet "$svc"; then
+                ok=1
+                break
+            fi
+            sleep 1
+        done
+        if [[ "$ok" != "1" ]]; then
+            HEALTH_FAILURE_REASON="Core service failed to become active: ${svc}"
+            return 1
         fi
-        sleep 1
     done
-    if [[ "$kiosk_ok" != "1" ]]; then
-        fail_health "Kiosk session (cage / nimbus-desktop) did not start within 30s"
+
+    # 3. Verify kiosk session stability unless running in headless QEMU/CI test mode.
+    if ! grep -qw 'nimbus\.headless_test=1' /proc/cmdline 2>/dev/null; then
+        local cage_pid="" app_pid="" cage_start="" app_start=""
+        for _ in $(seq 1 "$kiosk_wait"); do
+            cage_pid="$(find_cage_pid)"
+            app_pid="$(find_app_pid)"
+            if [[ -n "$cage_pid" && -n "$app_pid" ]]; then
+                cage_start="$(proc_starttime "$cage_pid" 2>/dev/null || true)"
+                app_start="$(proc_starttime "$app_pid" 2>/dev/null || true)"
+                if [[ -n "$cage_start" && -n "$app_start" ]]; then
+                    break
+                fi
+            fi
+            sleep 1
+        done
+        if [[ -z "$cage_pid" || -z "$app_pid" || -z "$cage_start" || -z "$app_start" ]]; then
+            HEALTH_FAILURE_REASON="Kiosk session (cage + nimbus-desktop) did not start within ${kiosk_wait}s"
+            return 1
+        fi
+
+        # Confirm the exact same cage and nimbus-desktop processes remain alive across a 10s stability window.
+        sleep 10
+        local cage_pid_after app_pid_after cage_start_after app_start_after
+        cage_pid_after="$(find_cage_pid)"
+        app_pid_after="$(find_app_pid)"
+        cage_start_after="$(proc_starttime "$cage_pid" 2>/dev/null || true)"
+        app_start_after="$(proc_starttime "$app_pid" 2>/dev/null || true)"
+
+        if [[ "$cage_pid" != "$cage_pid_after" || "$cage_start" != "$cage_start_after" ]] || ! kill -0 "$cage_pid" 2>/dev/null; then
+            HEALTH_FAILURE_REASON="Kiosk compositor (cage PID ${cage_pid}) crashed or restarted during 10s stability window"
+            return 1
+        fi
+        if [[ "$app_pid" != "$app_pid_after" || "$app_start" != "$app_start_after" ]] || ! kill -0 "$app_pid" 2>/dev/null; then
+            HEALTH_FAILURE_REASON="Kiosk app (nimbus-desktop PID ${app_pid}) crashed or restarted during 10s stability window"
+            return 1
+        fi
+    else
+        log "Headless test mode active (nimbus.headless_test=1); skipping GUI kiosk check."
     fi
-    # Confirm it stays alive across a brief stability window.
-    sleep 10
-    if ! pgrep -x cage >/dev/null 2>&1 && ! pgrep -x nimbus-desktop >/dev/null 2>&1; then
-        fail_health "Kiosk session crashed during stability window"
+
+    return 0
+}
+
+recover_confirmed_slot() {
+    log "Attempting lightweight recovery for already-confirmed slot before retry..."
+    local svc
+    for svc in dbus.service NetworkManager.service systemd-logind.service rauc.service; do
+        if ! systemctl is-active --quiet "$svc"; then
+            systemctl start "$svc" 2>/dev/null || true
+        fi
+    done
+    sleep 5
+}
+
+slot="$(current_slot 2>/dev/null || true)"
+version="$(current_version)"
+
+if ! run_health_checks 30 30; then
+    if [[ -n "$slot" ]] && is_slot_confirmed "$slot" "$version" && [[ ! -f /etc/nimbus-os/force-health-fail ]]; then
+        log "Initial check failed on confirmed slot (${slot}:${version}): ${HEALTH_FAILURE_REASON}"
+        recover_confirmed_slot
+        if ! run_health_checks 10 15; then
+            fail_health "$HEALTH_FAILURE_REASON"
+        fi
+    else
+        fail_health "$HEALTH_FAILURE_REASON"
     fi
-else
-    log "Headless test mode active (nimbus.headless_test=1); skipping GUI kiosk check."
 fi
 
-# 4. Mark the current RAUC slot good.
+# 4. Mark the current RAUC slot good and record its confirmed <slot>:<version> marker.
 log "All core health checks passed; marking active RAUC slot good..."
 if ! rauc status mark-good; then
     fail_health "rauc status mark-good failed"
 fi
 
-log "Active RAUC slot marked good."
+if [[ -n "$slot" ]]; then
+    record_confirmed_slot "$slot" "$version"
+fi
+rm -f "$STAGED_VERSION_FILE"
+
+log "Active RAUC slot (${slot:-unknown}:${version}) marked good and confirmed."

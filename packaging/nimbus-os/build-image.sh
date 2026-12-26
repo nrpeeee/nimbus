@@ -509,7 +509,7 @@ log "Installing GRUB (i386-pc Legacy BIOS + x86_64-efi UEFI) onto shared ESP..."
 grub-install \
     --target=i386-pc \
     --boot-directory="$ESP_MNT" \
-    --modules="part_gpt fat ext2 search search_label regexp loadenv normal boot linux" \
+    --modules="part_gpt fat ext2 search search_label search_fs_uuid regexp loadenv normal boot linux" \
     "$LOOP_DEV"
 
 grub-install \
@@ -518,11 +518,11 @@ grub-install \
     --boot-directory="$ESP_MNT" \
     --removable \
     --no-nvram \
-    --modules="part_gpt fat ext2 search search_label regexp loadenv normal boot linux"
+    --modules="part_gpt fat ext2 search search_label search_fs_uuid regexp loadenv normal boot linux"
 
 cp "${SCRIPT_DIR}/grub/grub.cfg" "${ESP_MNT}/grub/grub.cfg"
 if [[ "$HEADLESS_TEST" == "1" ]]; then
-    sed -i 's|loglevel=3 |loglevel=3 nimbus.headless_test=1 |g' "${ESP_MNT}/grub/grub.cfg"
+    sed -i 's|quiet splash loglevel=3 |loglevel=3 nimbus.headless_test=1 |g' "${ESP_MNT}/grub/grub.cfg"
 fi
 cp "${SCRIPT_DIR}/grub/efi-stub-grub.cfg" "${ESP_MNT}/EFI/BOOT/grub.cfg"
 
