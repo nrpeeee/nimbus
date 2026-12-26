@@ -313,6 +313,9 @@ pub fn run() {
                         tracing::warn!("Discord didn't answer within {DISCORD_CLOSE_TIMEOUT:?}; closing anyway");
                     }
                     if let Some(cast_state) = window.try_state::<casting::CastState>() {
+                        // Always shut down the media bridge first so FFmpeg remux child processes are killed
+                        // even if closing the remote Cast socket times out.
+                        cast_state.bridge.shutdown().await;
                         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
                             let session = cast_state.active_session.lock().await.take();
                             if let Some(session) = session {

@@ -121,7 +121,7 @@ impl AppCore {
         if let Some(view) = cached {
             // The per-source entries `play` looks up may have been evicted meanwhile.
             self.remember_streams(&target, &view);
-            return Ok(view);
+            return Ok(view.sanitized_for_client());
         }
         let providers = self.enabled_providers();
         let alt_ids = self.known_alternate_ids(&target.id);
@@ -225,9 +225,10 @@ impl AppCore {
         // A complete answer is reused for a minute; one with a failure (or nothing) only briefly, so a
         // deliberate retry a few seconds later asks again.
         let ttl = if view.failures.is_empty() && !view.streams.is_empty() { STREAMS_VIEW_TTL } else { STREAMS_FAILED_TTL };
-        self.streams_view.lock().insert_until(view_key, view.clone(), Instant::now() + ttl);
-        tracing::debug!(id = %raw, count = view.streams.len(), failures = view.failures.len(), "streams resolved");
-        Ok(view)
+        let sanitized = view.sanitized_for_client();
+        self.streams_view.lock().insert_until(view_key, view, Instant::now() + ttl);
+        tracing::debug!(id = %raw, count = sanitized.streams.len(), failures = sanitized.failures.len(), "streams resolved");
+        Ok(sanitized)
     }
 
     /// Remember each source by id so `play` can find it (the UI never hands back a URL).

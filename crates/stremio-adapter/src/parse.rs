@@ -474,6 +474,7 @@ fn parse_subtitle(v: &Value, idx: usize, provider_id: &str) -> Option<SubtitleDe
         label,
         lang,
         provider_id: provider_id.to_owned(),
+        headers: Vec::new(),
     })
 }
 

@@ -1027,6 +1027,7 @@ mod tests {
             lang: "eng".into(),
             label: None,
             provider_id: "p".into(),
+            headers: vec![],
         });
         let eng = s("p", "https://a/2", "1080p", "English");
         let r = rank_streams(vec![with_subs, eng], &prefs);
@@ -1046,6 +1047,7 @@ mod tests {
             lang: "en_US".into(),
             label: None,
             provider_id: "p".into(),
+            headers: vec![],
         });
         let r = rank_streams(vec![pt], &prefs);
         assert_eq!(r[0].quality.source, Some(SourceKind::Web));

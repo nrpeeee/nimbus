@@ -115,6 +115,7 @@ async fn load_on(
                         headers,
                         transcode_video_to_h264: request.transcode_video_to_h264,
                         start_position_secs: request.start_position_secs,
+                        local: media.torrent,
                     })
                     .await?;
                 *state.active_remux.lock().await =

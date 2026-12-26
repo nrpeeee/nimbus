@@ -72,7 +72,10 @@ fn trust_for(protocol: ProviderProtocol, manifest_url: &str, policy: &nimbus_sec
 
 impl AppCore {
     pub(crate) fn reload_providers(&self) -> AppResult<()> {
-        let rows = self.store.lock().providers()?;
+        let (rows, device_id) = {
+            let st = self.store.lock();
+            (st.providers()?, st.device_id()?)
+        };
         let secrets = self.sync_platform_secrets();
         let mut list = Vec::new();
         for r in rows {
@@ -114,7 +117,8 @@ impl AppCore {
                         tracing::warn!(provider = %r.provider_id, "missing Jellyfin user id; reconnect required");
                         continue;
                     }
-                    JellyfinProvider::from_cached(self.http.clone(), &r.manifest_url, token, user_id, manifest).map(|p| Arc::new(p) as _)
+                    JellyfinProvider::from_cached(self.http.clone(), &r.manifest_url, token, user_id, &device_id, manifest)
+                        .map(|p| Arc::new(p) as _)
                 }
             };
             let provider =
@@ -209,13 +213,13 @@ impl AppCore {
         self.save_provider(&p, manifest_url, true).await
     }
 
-    async fn authenticate_jellyfin(&self, creds: &JellyfinCredentials) -> AppResult<JellyfinAuth> {
+    async fn authenticate_jellyfin(&self, creds: &JellyfinCredentials, device_id: &str) -> AppResult<JellyfinAuth> {
         let api_key = creds.api_key.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let username = creds.username.as_deref().map(str::trim).filter(|s| !s.is_empty());
         if let Some(key) = api_key {
-            Ok(authenticate_with_api_key(&self.http, &creds.server_url, key).await?)
+            Ok(authenticate_with_api_key(&self.http, &creds.server_url, key, device_id).await?)
         } else if let Some(user) = username {
-            Ok(authenticate_by_name(&self.http, &creds.server_url, user, creds.password.as_deref().unwrap_or("")).await?)
+            Ok(authenticate_by_name(&self.http, &creds.server_url, user, creds.password.as_deref().unwrap_or(""), device_id).await?)
         } else {
             Err(AppError::invalid("Provide either an API key or a username and password"))
         }
@@ -223,9 +227,10 @@ impl AppCore {
 
     /// Test connectivity and credentials against a Jellyfin server without persisting the token or provider.
     pub async fn provider_test_jellyfin(&self, creds: JellyfinCredentials) -> AppResult<ProviderPreview> {
-        let auth = self.authenticate_jellyfin(&creds).await?;
+        let device_id = self.db(|s| s.device_id()).await?;
+        let auth = self.authenticate_jellyfin(&creds, &device_id).await?;
         let base_url = auth.base_url.to_string();
-        let p = JellyfinProvider::connect(self.http.clone(), auth).await?;
+        let p = JellyfinProvider::connect(self.http.clone(), auth, &device_id).await?;
         let id = p.provider_id().to_owned();
         let already_installed = self.providers.read().iter().any(|i| i.provider.provider_id() == id);
         Ok(ProviderPreview { manifest: p.manifest().clone(), manifest_url: base_url, trust: ProviderTrust::Personal, already_installed })
@@ -236,11 +241,12 @@ impl AppCore {
     pub async fn provider_add_jellyfin(&self, creds: JellyfinCredentials) -> AppResult<ProviderInfo> {
         let secrets =
             self.sync_platform_secrets().ok_or_else(|| AppError::invalid("Secure credential storage isn't available in this build"))?;
-        let auth = self.authenticate_jellyfin(&creds).await?;
+        let device_id = self.db(|s| s.device_id()).await?;
+        let auth = self.authenticate_jellyfin(&creds, &device_id).await?;
         let token = auth.access_token.clone();
         let user_id = auth.user_id.clone();
         let base_url = auth.base_url.to_string();
-        let p = JellyfinProvider::connect(self.http.clone(), auth).await?;
+        let p = JellyfinProvider::connect(self.http.clone(), auth, &device_id).await?;
         let provider_id = p.provider_id().to_owned();
         let secret_key = provider_secret_key(&provider_id);
         let meta_key = jellyfin_meta_key(&provider_id);
@@ -296,13 +302,14 @@ impl AppCore {
                 .map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))?
                 .map_err(|e| AppError::new(ErrorCode::Storage, e))?
                 .ok_or_else(|| AppError::not_found("Jellyfin API token is missing; reconnect the server"))?;
-            match authenticate_with_api_key(&self.http, &existing.manifest_url, &token).await {
+            let device_id = self.db(|s| s.device_id()).await?;
+            match authenticate_with_api_key(&self.http, &existing.manifest_url, &token, &device_id).await {
                 Ok(auth) => {
                     let base_url = auth.base_url.to_string();
                     let user_id = auth.user_id.clone();
                     let meta_key = jellyfin_meta_key(provider_id);
                     let _ = self.db(move |st| st.set_pref(&meta_key, &JellyfinMeta { user_id }, false)).await;
-                    JellyfinProvider::connect(self.http.clone(), auth)
+                    JellyfinProvider::connect(self.http.clone(), auth, &device_id)
                         .await
                         .map(|p| (Arc::new(p) as Arc<dyn MediaProvider>, base_url))
                         .map_err(AppError::from)
@@ -427,7 +434,25 @@ mod tests {
                     } else if first.starts_with("GET /Users/u1/Views ") {
                         r#"{"Items":[{"Id":"mov","Name":"Movies","CollectionType":"movies"}],"TotalRecordCount":1}"#
                     } else if first.contains("AnyProviderIdEquals=") && first.contains("Imdb.tt0133093") {
-                        r#"{"Items":[{"Id":"jf-m1","Name":"The Matrix","Type":"Movie","ProviderIds":{"Imdb":"tt0133093","Tmdb":"603"},"MediaSources":[{"Id":"ms1","Container":"mkv","Size":10737418240,"MediaStreams":[{"Index":0,"Type":"Video","Codec":"hevc","Width":1920,"Height":1080}]}]}],"TotalRecordCount":1}"#
+                        r#"{"Items":[{"Id":"jf-m1","Name":"The Matrix","Type":"Movie","ProviderIds":{"Imdb":"tt0133093","Tmdb":"603"},"MediaSources":[{"Id":"ms1","Container":"mkv","Size":10737418240,"MediaStreams":[{"Index":0,"Type":"Video","Codec":"hevc","Width":1920,"Height":1080},{"Index":1,"Type":"Subtitle","Codec":"subrip","Language":"eng","IsExternal":true,"IsTextSubtitleStream":true},{"Index":2,"Type":"Subtitle","Codec":"subrip","Language":"fra","IsExternal":true,"IsTextSubtitleStream":true,"DeliveryUrl":"https://thirdparty.example/sub.srt"}]}]}],"TotalRecordCount":1}"#
+                    } else if first.starts_with("GET /Videos/jf-m1/stream") {
+                        if req.contains("Token=\"super-secret-jellyfin-api-token-99999\"") {
+                            let _ = socket.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Type: video/x-matroska\r\nContent-Length: 4\r\nConnection: close\r\n\r\nDATA").await;
+                        } else {
+                            let _ = socket.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                        }
+                        return;
+                    } else if first.starts_with("GET /Videos/jf-m1/ms1/Subtitles/1/0/Stream.srt") {
+                        if req.contains("Token=\"super-secret-jellyfin-api-token-99999\"") {
+                            let _ = socket
+                                .write_all(
+                                    b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 6\r\nConnection: close\r\n\r\nSUBSRT",
+                                )
+                                .await;
+                        } else {
+                            let _ = socket.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                        }
+                        return;
                     } else {
                         let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
                         return;
@@ -503,6 +528,15 @@ mod tests {
         assert_eq!(view.streams.len(), 1);
         assert_eq!(view.streams[0].stream.provider_id, info.manifest.id);
         assert!(view.streams[0].reasons.iter().any(|r| r.contains("personal media server (direct play)")), "{:?}", view.streams[0].reasons);
+        // IPC StreamsView MUST strip auth headers and never contain the API secret anywhere.
+        let view_json = serde_json::to_string(&view).unwrap();
+        assert!(!view_json.contains(secret_token), "StreamsView IPC leaked Jellyfin token: {view_json}");
+        assert!(view.streams[0].stream.headers.is_empty(), "StreamDescriptor.headers must be stripped in StreamsView");
+        assert!(view.streams[0].stream.subtitles.iter().all(|s| s.headers.is_empty()));
+
+        // Approved LAN Jellyfin server still streams and proxies same-origin subtitles normally via headers.
+        let played = core.play(&view.streams[0].id, true).await.unwrap();
+        assert!(played.now_playing.is_some());
 
         // Removing the provider purges the token from SecretStore.
         core.remove_provider(&info.manifest.id).await.unwrap();

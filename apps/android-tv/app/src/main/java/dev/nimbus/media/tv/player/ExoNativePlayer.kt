@@ -90,6 +90,14 @@ class ExoNativePlayer(context: Context) : TvPlayer {
     /** Optional surface reference for API 31+ `Surface.setFrameRate`. */
     fun attachVideoSurface(surface: Surface?) {
         videoSurface = surface?.let(::WeakReference)
+        if (surface != null && source?.tuning?.matchFrameRate == true) {
+            val p = _player.value
+            if (p != null && p.playbackState == Player.STATE_READY) {
+                maybeMatchFrameRate(p)
+            } else {
+                frameRateMatcher.reapplyOnSurface(surface, hostWindow?.get())
+            }
+        }
     }
 
     private fun maybeMatchFrameRate(p: ExoPlayer) {
@@ -194,16 +202,20 @@ class ExoNativePlayer(context: Context) : TvPlayer {
             val http = DefaultHttpDataSource.Factory()
                 .setConnectTimeoutMs(timeoutMs)
                 .setReadTimeoutMs(timeoutMs)
+                .setAllowCrossProtocolRedirects(false)
                 .setUserAgent(headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: defaultUserAgent)
             // The video's headers can hold a login, which its subtitles' hosts must not get.
             val videoHeaders = headers.filterKeys { !it.equals("User-Agent", true) }
-            val subtitleUris = src.subtitles.mapTo(HashSet()) { Uri.parse(it.url) }
+            // External subtitles must arrive via the core's loopback StreamProxy (never direct external URLs).
+            val safeSubtitles = src.subtitles.filter { isLoopbackProxyUrl(it.url) }
+            val safeSrc = if (safeSubtitles.size == src.subtitles.size) src else src.copy(subtitles = safeSubtitles)
+            val subtitleUris = safeSrc.subtitles.mapTo(HashSet()) { Uri.parse(it.url) }
             val source = ResolvingDataSource.Factory(http) { spec ->
                 if (spec.uri in subtitleUris) spec else spec.withAdditionalHeaders(videoHeaders)
             }
             p.setMediaSource(
-                DefaultMediaSourceFactory(source).createMediaSource(mediaItem(src)),
-                src.startMs ?: 0L,
+                DefaultMediaSourceFactory(source).createMediaSource(mediaItem(safeSrc)),
+                safeSrc.startMs ?: 0L,
             )
             p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
                 .clearOverrides()
@@ -478,6 +490,13 @@ class ExoNativePlayer(context: Context) : TvPlayer {
 
     companion object {
         private val urlPattern = Regex("""\b(?:[a-z][a-z0-9+.-]*://|magnet:)\S+""", RegexOption.IGNORE_CASE)
+
+        /** Only loopback StreamProxy capability URLs may be handed to Media3 for external subtitles. */
+        internal fun isLoopbackProxyUrl(raw: String): Boolean {
+            val uri = runCatching { Uri.parse(raw) }.getOrNull() ?: return false
+            val host = uri.host?.lowercase() ?: return false
+            return uri.scheme.equals("http", ignoreCase = true) && (host == "127.0.0.1" || host == "localhost")
+        }
 
         /** A message safe to show and store: error codes, never URLs (they can carry tokens). */
         fun describe(e: PlaybackException): String {

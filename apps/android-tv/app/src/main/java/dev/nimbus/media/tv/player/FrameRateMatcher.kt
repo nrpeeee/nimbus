@@ -21,31 +21,51 @@ import kotlin.math.abs
  */
 class FrameRateMatcher {
     private val main = Handler(Looper.getMainLooper())
+    private val lock = Any()
     private var savedModeId: Int? = null
     private var appliedSurface: Surface? = null
     private var appliedFps: Float = 0f
+    private var pendingFps: Float = 0f
+    private var generation: Long = 0L
 
     fun apply(fps: Float, surface: Surface?, window: Window?) {
         if (!fps.isFinite() || fps < 10f || fps > 240f) return
         val snapped = canonicalFps(fps)
-        if (abs(appliedFps - snapped) < 0.05f && (surface === appliedSurface || savedModeId != null)) return
+        val gen: Long = synchronized(lock) {
+            pendingFps = snapped
+            if (abs(appliedFps - snapped) < 0.05f && (surface === appliedSurface || savedModeId != null)) {
+                return
+            }
+            ++generation
+        }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && surface != null && surface.isValid) {
-            runCatching {
-                surface.setFrameRate(
-                    snapped,
-                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
-                    Surface.CHANGE_FRAME_RATE_ALWAYS,
-                )
-                appliedSurface = surface
-                appliedFps = snapped
-                Log.d(TAG, "Surface.setFrameRate($snapped Hz, FIXED_SOURCE, ALWAYS)")
-            }.onFailure { Log.w(TAG, "Surface.setFrameRate failed", it) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (surface != null && surface.isValid) {
+                runCatching {
+                    surface.setFrameRate(
+                        snapped,
+                        Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                        Surface.CHANGE_FRAME_RATE_ALWAYS,
+                    )
+                    synchronized(lock) {
+                        if (generation == gen) {
+                            appliedSurface = surface
+                            appliedFps = snapped
+                        }
+                    }
+                    Log.d(TAG, "Surface.setFrameRate($snapped Hz, FIXED_SOURCE, ALWAYS)")
+                }.onFailure { Log.w(TAG, "Surface.setFrameRate failed", it) }
+            }
+            // If `surface` is null or not yet valid (e.g. FILE_LOADED arrived before surfaceCreated),
+            // `pendingFps` stays recorded so `reapplyOnSurface()` applies it once the surface attaches.
             return
         }
 
         if (window == null) return
         main.post {
+            synchronized(lock) {
+                if (generation != gen) return@post
+            }
             runCatching {
                 val display = windowDisplay(window) ?: return@runCatching
                 val current = display.mode
@@ -55,19 +75,41 @@ class FrameRateMatcher {
                 val targetId = pickDisplayModeId(snapped, current.physicalWidth, current.physicalHeight, candidates)
                     ?: return@runCatching
                 if (targetId == current.modeId) return@runCatching
-                if (savedModeId == null) savedModeId = window.attributes.preferredDisplayModeId
-                val lp = window.attributes
-                lp.preferredDisplayModeId = targetId
-                window.attributes = lp
-                appliedFps = snapped
-                Log.d(TAG, "Set preferredDisplayModeId=$targetId for $snapped fps (saved=${savedModeId})")
+                synchronized(lock) {
+                    if (generation != gen) return@runCatching
+                    if (savedModeId == null) savedModeId = window.attributes.preferredDisplayModeId
+                    val lp = window.attributes
+                    lp.preferredDisplayModeId = targetId
+                    window.attributes = lp
+                    appliedFps = snapped
+                    Log.d(TAG, "Set preferredDisplayModeId=$targetId for $snapped fps (saved=$savedModeId)")
+                }
             }.onFailure { Log.w(TAG, "preferredDisplayModeId switch failed", it) }
         }
     }
 
+    /** Re-apply the last requested frame rate when a `Surface` attaches after `FILE_LOADED` / `STATE_READY`. */
+    fun reapplyOnSurface(surface: Surface?, window: Window?) {
+        val fps = synchronized(lock) { pendingFps }
+        if (fps > 0f) apply(fps, surface, window)
+    }
+
     fun restore(surface: Surface?, window: Window?) {
-        val prevSurface = appliedSurface ?: surface
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && prevSurface != null && prevSurface.isValid && appliedFps > 0f) {
+        val prevSurface: Surface?
+        val hadAppliedFps: Boolean
+        val modeToRestore: Int?
+        synchronized(lock) {
+            generation++
+            prevSurface = appliedSurface ?: surface
+            hadAppliedFps = appliedFps > 0f
+            modeToRestore = savedModeId
+            appliedSurface = null
+            appliedFps = 0f
+            pendingFps = 0f
+            savedModeId = null
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && prevSurface != null && prevSurface.isValid && hadAppliedFps) {
             runCatching {
                 prevSurface.setFrameRate(
                     0f,
@@ -76,12 +118,8 @@ class FrameRateMatcher {
                 )
             }
         }
-        appliedSurface = null
-        appliedFps = 0f
 
-        val modeToRestore = savedModeId ?: return
-        savedModeId = null
-        if (window == null) return
+        if (modeToRestore == null || window == null) return
         main.post {
             runCatching {
                 val lp = window.attributes
@@ -91,6 +129,8 @@ class FrameRateMatcher {
             }.onFailure { Log.w(TAG, "Failed to restore preferredDisplayModeId", it) }
         }
     }
+
+    internal fun pendingFpsForTest(): Float = synchronized(lock) { pendingFps }
 
     @Suppress("DEPRECATION")
     private fun windowDisplay(window: Window): Display? =

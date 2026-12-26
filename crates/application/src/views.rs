@@ -145,6 +145,40 @@ pub struct StreamsView {
     pub extra_subtitles: Vec<SubtitleDescriptor>,
 }
 
+impl StreamsView {
+    /// Strip auth headers and URL secrets before sending a `StreamsView` across IPC to the webview or TV UI.
+    /// Playback looks up the unredacted descriptor internally from `AppCore::streams` by stream id.
+    pub fn sanitized_for_client(&self) -> Self {
+        let streams = self
+            .streams
+            .iter()
+            .cloned()
+            .map(|mut r| {
+                r.stream.headers.clear();
+                if let nimbus_domain::StreamSource::Url { ref mut url } = r.stream.source {
+                    *url = nimbus_security::redact_url(url);
+                }
+                for sub in &mut r.stream.subtitles {
+                    sub.headers.clear();
+                    sub.url = nimbus_security::redact_url(&sub.url);
+                }
+                r
+            })
+            .collect();
+        let extra_subtitles = self
+            .extra_subtitles
+            .iter()
+            .cloned()
+            .map(|mut sub| {
+                sub.headers.clear();
+                sub.url = nimbus_security::redact_url(&sub.url);
+                sub
+            })
+            .collect();
+        Self { streams, failures: self.failures.clone(), extra_subtitles }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NowPlayingInfo {

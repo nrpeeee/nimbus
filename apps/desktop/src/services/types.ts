@@ -217,6 +217,7 @@ export interface SubtitleDescriptor {
   lang: string
   label?: string | null
   providerId: string
+  headers?: { name: string; value: string }[]
 }
 
 export interface StreamDescriptor {

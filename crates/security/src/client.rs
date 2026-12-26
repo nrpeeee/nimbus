@@ -84,7 +84,8 @@ impl SafeHttpClient {
             match total {
                 Some(t) => b.timeout(t),
                 // A stalled connection still ends: no data for this long.
-                None => b.read_timeout(Duration::from_secs(30)),
+                // Disable transparent gzip on stream relays so HTTP byte ranges and Content-Length stay exact.
+                None => b.no_gzip().read_timeout(Duration::from_secs(30)),
             }
             .build()
             .expect("reqwest client builds with static configuration")
@@ -133,25 +134,27 @@ impl SafeHttpClient {
         range: Option<&str>,
         if_range: Option<&str>,
     ) -> Result<(Url, reqwest::Response), SecurityError> {
-        let (url, resp, _) = self.open_stream_inner(raw, headers, range, if_range, false).await?;
+        let (url, resp, _) = self.open_stream_inner(reqwest::Method::GET, raw, headers, range, if_range, false).await?;
         Ok((url, resp))
     }
 
-    /// Like [`Self::open_stream`], but returns non-2xx upstream HTTP responses intact (e.g. `416`, `404`) along with
-    /// the post-redirect filtered request headers so the loopback policy proxy can faithfully relay status codes and
-    /// derive headers for rewritten HLS child resources.
+    /// Like [`Self::open_stream`], but forwards `method` (`GET` or `HEAD`) and returns non-2xx upstream HTTP responses
+    /// intact (e.g. `416`, `404`) along with the post-redirect filtered request headers so the loopback policy proxy can
+    /// faithfully relay status codes and derive headers for rewritten HLS child resources.
     pub(crate) async fn open_stream_raw(
         &self,
+        method: reqwest::Method,
         raw: &str,
         headers: &[(String, String)],
         range: Option<&str>,
         if_range: Option<&str>,
     ) -> Result<(Url, reqwest::Response, HeaderMap), SecurityError> {
-        self.open_stream_inner(raw, headers, range, if_range, true).await
+        self.open_stream_inner(method, raw, headers, range, if_range, true).await
     }
 
     async fn open_stream_inner(
         &self,
+        method: reqwest::Method,
         raw: &str,
         headers: &[(String, String)],
         range: Option<&str>,
@@ -171,7 +174,7 @@ impl SafeHttpClient {
         if let Some(r) = if_range {
             map.insert(reqwest::header::IF_RANGE, HeaderValue::from_str(r).map_err(|_| SecurityError::InvalidHeader("if-range".into()))?);
         }
-        self.send_following_on(&self.stream, raw, map, None, allow_non_2xx).await
+        self.send_following_on(&self.stream, method, raw, map, None, allow_non_2xx).await
     }
 
     pub async fn get_json<T: DeserializeOwned>(&self, raw: &str, max_bytes: usize) -> Result<(Url, T), SecurityError> {
@@ -308,12 +311,13 @@ impl SafeHttpClient {
         headers: HeaderMap,
         timeout: Option<Duration>,
     ) -> Result<(Url, reqwest::Response, HeaderMap), SecurityError> {
-        self.send_following_on(&self.inner, raw, headers, timeout, false).await
+        self.send_following_on(&self.inner, reqwest::Method::GET, raw, headers, timeout, false).await
     }
 
     async fn send_following_on(
         &self,
         client: &reqwest::Client,
+        method: reqwest::Method,
         raw: &str,
         mut headers: HeaderMap,
         timeout: Option<Duration>,
@@ -323,8 +327,8 @@ impl SafeHttpClient {
         let mut url = policy.check_url(raw)?;
         let began = std::time::Instant::now();
         for _ in 0..=MAX_REDIRECTS {
-            tracing::debug!(url = %redact_url(url.as_str()), "GET");
-            let mut request = client.get(url.clone()).headers(headers.clone());
+            tracing::debug!(%method, url = %redact_url(url.as_str()), "upstream request");
+            let mut request = client.request(method.clone(), url.clone()).headers(headers.clone());
             if let Some(total) = timeout {
                 // What is left of the whole budget, not a fresh allowance for every hop.
                 let left = total.checked_sub(began.elapsed()).filter(|d| !d.is_zero());

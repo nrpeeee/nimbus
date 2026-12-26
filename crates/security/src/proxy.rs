@@ -33,6 +33,8 @@ use url::Url;
 pub const MAX_HEAD: usize = 16 * 1024;
 /// Maximum HLS playlist size buffered and rewritten in memory (2 MiB).
 pub const MAX_HLS_PLAYLIST_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum leading bytes peeked to sniff `#EXTM3U` / `<MPD` magic bytes before streaming.
+const MANIFEST_SNIFF_BYTES: usize = 1024;
 /// Maximum concurrent proxy connections (covers video + parallel HLS segment fetches).
 const MAX_CONNECTIONS: usize = 16;
 /// Maximum rewritten child resources cached per session (FIFO eviction bounds memory for live TV).
@@ -122,13 +124,13 @@ impl ChildTable {
         Self { by_token: HashMap::new(), by_url: HashMap::new(), order: VecDeque::new() }
     }
 
-    fn insert(&mut self, url_key: Option<String>, target: ResourceTarget) -> String {
+    fn insert(&mut self, url_key: Option<String>, target: ResourceTarget) -> Result<String, SecurityError> {
         if let Some(ref k) = url_key
             && let Some(existing) = self.by_url.get(k)
         {
-            return existing.clone();
+            return Ok(existing.clone());
         }
-        let token = new_capability_token();
+        let token = new_capability_token()?;
         while self.by_token.len() >= MAX_RESOURCES_PER_SESSION
             && let Some((old_tok, old_url)) = self.order.pop_front()
         {
@@ -142,7 +144,7 @@ impl ChildTable {
             self.by_url.insert(k.clone(), token.clone());
         }
         self.order.push_back((token.clone(), url_key));
-        token
+        Ok(token)
     }
 }
 
@@ -155,10 +157,16 @@ struct Shared {
 }
 
 impl Shared {
-    fn register_child(&self, session: &SessionState, url_key: Option<String>, target: ResourceTarget, leaf: &str) -> String {
-        let child_token = session.resources.lock().unwrap_or_else(|e| e.into_inner()).insert(url_key, target);
+    fn register_child(
+        &self,
+        session: &SessionState,
+        url_key: Option<String>,
+        target: ResourceTarget,
+        leaf: &str,
+    ) -> Result<String, SecurityError> {
+        let child_token = session.resources.lock().unwrap_or_else(|e| e.into_inner()).insert(url_key, target)?;
         let session_token = self.token_for_session(session.id).unwrap_or_default();
-        format!("http://127.0.0.1:{}/s/{session_token}/r/{child_token}/{leaf}", self.port)
+        Ok(format!("http://127.0.0.1:{}/s/{session_token}/r/{child_token}/{leaf}", self.port))
     }
 
     fn token_for_session(&self, id: u64) -> Option<String> {
@@ -211,7 +219,7 @@ impl StreamProxy {
             return Err(SecurityError::SchemeNotAllowed(url.scheme().to_owned()));
         }
         let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
-        let token = new_capability_token();
+        let token = new_capability_token()?;
         let leaf = safe_name(url.path());
         let state = Arc::new(SessionState {
             id,
@@ -253,15 +261,15 @@ impl StreamProxy {
 }
 
 /// Generate a 128-bit cryptographically random capability token (32 lowercase hex digits).
-pub fn new_capability_token() -> String {
+pub fn new_capability_token() -> Result<String, SecurityError> {
     let mut bytes = [0u8; 16];
-    let _ = getrandom::getrandom(&mut bytes);
+    getrandom::getrandom(&mut bytes).map_err(|e| SecurityError::Random(e.to_string()))?;
     let mut out = String::with_capacity(32);
     for b in bytes {
         out.push(hex_digit(b >> 4));
         out.push(hex_digit(b & 0x0f));
     }
-    out
+    Ok(out)
 }
 
 fn hex_digit(n: u8) -> char {
@@ -370,18 +378,128 @@ fn headers_for_child(parent_url: &Url, child_url: &Url, parent_headers: &HeaderM
         .collect()
 }
 
-fn is_hls_response(url: &Url, content_type: Option<&str>) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ManifestKind {
+    None,
+    Hls,
+    Dash,
+}
+
+fn is_hls_hint(url: &Url, content_type: Option<&str>) -> bool {
     if let Some(ct) = content_type {
         let lower = ct.to_ascii_lowercase();
         if lower.contains("mpegurl") {
             return true;
         }
     }
-    url.path().to_ascii_lowercase().ends_with(".m3u8")
+    let path = url.path().to_ascii_lowercase();
+    path.ends_with(".m3u8") || path.ends_with(".m3u")
+}
+
+fn is_dash_hint(url: &Url, content_type: Option<&str>) -> bool {
+    if let Some(ct) = content_type {
+        let lower = ct.to_ascii_lowercase();
+        if lower.contains("dash+xml") {
+            return true;
+        }
+    }
+    url.path().to_ascii_lowercase().ends_with(".mpd")
+}
+
+fn strip_bom_and_ws(buf: &[u8]) -> &[u8] {
+    let mut s = buf.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(buf);
+    while let Some((&b, rest)) = s.split_first() {
+        if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+            s = rest;
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+/// Returns `true` if `slice` contains an `<MPD` (or namespaced `<...:MPD`) opening tag.
+fn contains_mpd_tag(slice: &[u8]) -> bool {
+    let mut i = 0;
+    while i < slice.len() {
+        if slice[i] == b'<' {
+            let mut j = i + 1;
+            // Allow optional XML namespace prefix (e.g. `<mpd:MPD ...>`).
+            let mut tag_start = j;
+            while j < slice.len() && (slice[j].is_ascii_alphanumeric() || matches!(slice[j], b'_' | b'-' | b'.')) {
+                j += 1;
+            }
+            if j < slice.len() && slice[j] == b':' {
+                tag_start = j + 1;
+            }
+            if let Some(tag) = slice.get(tag_start..tag_start + 3)
+                && tag.eq_ignore_ascii_case(b"mpd")
+            {
+                let after = slice.get(tag_start + 3).copied();
+                if matches!(after, Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')) {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Sniff `#EXTM3U` (HLS) or `<MPD` (DASH, including after `<?xml ...?>` / comments) from leading bytes.
+fn sniff_manifest(buf: &[u8]) -> ManifestKind {
+    let s = strip_bom_and_ws(buf);
+    if s.get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"#extm3u")) {
+        return ManifestKind::Hls;
+    }
+    if s.starts_with(b"<") && contains_mpd_tag(s) {
+        return ManifestKind::Dash;
+    }
+    ManifestKind::None
+}
+
+/// Whether `buf` could still turn into an `#EXTM3U` or `<MPD` manifest once more leading bytes arrive.
+/// Returns `false` immediately on the first chunk for binary media (MP4/MKV/TS) and non-manifest text.
+fn could_still_be_manifest(buf: &[u8]) -> bool {
+    if buf.len() >= MANIFEST_SNIFF_BYTES {
+        return false;
+    }
+    if buf == [0xEF] || buf == [0xEF, 0xBB] {
+        return true;
+    }
+    let s = strip_bom_and_ws(buf);
+    if s.is_empty() {
+        return true;
+    }
+    if s.len() < 7 && b"#extm3u"[..s.len()].eq_ignore_ascii_case(s) {
+        return true;
+    }
+    if s.starts_with(b"<") {
+        // Could be `<MPD...`, `<?xml ...?>\n<MPD...`, or `<!-- ... -->\n<MPD...`.
+        if s.len() < 5
+            && (b"<?xml"[..s.len()].eq_ignore_ascii_case(s)
+                || b"<mpd"[..s.len().min(4)].eq_ignore_ascii_case(&s[..s.len().min(4)])
+                || b"<!--"[..s.len().min(4)].eq_ignore_ascii_case(&s[..s.len().min(4)]))
+        {
+            return true;
+        }
+        if s.get(..5).is_some_and(|p| p.eq_ignore_ascii_case(b"<?xml"))
+            || s.get(..4).is_some_and(|p| p == b"<!--")
+            || s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case(b"<mpd"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn strip_prefix_ignore_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then(|| &s[prefix.len()..])
 }
 
 /// Rewrite an HLS playlist body so every variant playlist, segment, `#EXT-X-KEY` URI,
-/// `#EXT-X-MAP` URI, and other tag `URI="..."` attribute points to a scoped loopback capability URL.
+/// `#EXT-X-MAP` URI, `#EXT-X-PREFETCH:` URI, and other tag `URI="..."` attribute points to a scoped loopback capability URL.
 pub fn rewrite_hls_playlist(body: &str, base_url: &Url, mut rewrite_uri: impl FnMut(&str, &Url) -> String) -> String {
     let mut out = String::with_capacity(body.len() + 256);
     for raw_line in body.lines() {
@@ -392,7 +510,10 @@ pub fn rewrite_hls_playlist(body: &str, base_url: &Url, mut rewrite_uri: impl Fn
             continue;
         }
         if trimmed.starts_with('#') {
-            if trimmed.contains("URI=\"") {
+            if let Some(prefetch_uri) = strip_prefix_ignore_ascii_case(trimmed, "#EXT-X-PREFETCH:") {
+                out.push_str("#EXT-X-PREFETCH:");
+                out.push_str(&rewrite_uri(prefetch_uri.trim(), base_url));
+            } else if trimmed.contains("URI=\"") {
                 out.push_str(&rewrite_tag_uris(line, base_url, &mut rewrite_uri));
             } else {
                 out.push_str(line);
@@ -426,7 +547,13 @@ fn rewrite_tag_uris(line: &str, base_url: &Url, rewrite_uri: &mut impl FnMut(&st
     result
 }
 
-fn map_child_uri(shared: &Shared, session: &SessionState, base_url: &Url, parent_headers: &HeaderMap, raw_uri: &str) -> String {
+fn map_child_uri(
+    shared: &Shared,
+    session: &SessionState,
+    base_url: &Url,
+    parent_headers: &HeaderMap,
+    raw_uri: &str,
+) -> Result<String, SecurityError> {
     let resolved = match base_url.join(raw_uri.trim()) {
         Ok(u) => u,
         Err(_) => return shared.register_child(session, None, ResourceTarget::Blocked("invalid URI in playlist"), "blocked"),
@@ -539,97 +666,157 @@ async fn serve(shared: Arc<Shared>, mut sock: TcpStream) -> std::io::Result<()> 
         }
     };
 
-    let (final_url, resp, sent_headers) =
-        match shared.http.open_stream_raw(upstream.url.as_str(), &upstream.headers, req.range.as_deref(), req.if_range.as_deref()).await {
-            Ok(r) => r,
-            Err(
-                SecurityError::DestinationBlocked { .. }
-                | SecurityError::HostBlocked(_)
-                | SecurityError::SchemeNotAllowed(_)
-                | SecurityError::CredentialsInUrl,
-            ) => {
-                return reply(&mut sock, "403 Forbidden", "").await;
-            }
-            Err(SecurityError::Timeout { .. }) => {
-                return reply(&mut sock, "504 Gateway Timeout", "").await;
-            }
-            Err(e) => {
-                tracing::debug!(error = %e, "stream proxy upstream request failed");
-                return reply(&mut sock, "502 Bad Gateway", "").await;
-            }
-        };
+    let upstream_method = if req.method == "HEAD" { reqwest::Method::HEAD } else { reqwest::Method::GET };
+    let (final_url, resp, sent_headers) = match shared
+        .http
+        .open_stream_raw(upstream_method, upstream.url.as_str(), &upstream.headers, req.range.as_deref(), req.if_range.as_deref())
+        .await
+    {
+        Ok(r) => r,
+        Err(
+            SecurityError::DestinationBlocked { .. }
+            | SecurityError::HostBlocked(_)
+            | SecurityError::SchemeNotAllowed(_)
+            | SecurityError::CredentialsInUrl,
+        ) => {
+            return reply(&mut sock, "403 Forbidden", "").await;
+        }
+        Err(SecurityError::Timeout { .. }) => {
+            return reply(&mut sock, "504 Gateway Timeout", "").await;
+        }
+        Err(e) => {
+            tracing::debug!(error = %e, "stream proxy upstream request failed");
+            return reply(&mut sock, "502 Bad Gateway", "").await;
+        }
+    };
 
     let status = resp.status();
     let content_type = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let content_length = resp.content_length();
+    let relay_head = build_relay_head(status, resp.headers());
 
-    // Rewrite HLS playlists so players never resolve variant/segment/key/map URLs directly.
-    if status.is_success() && is_hls_response(&final_url, content_type.as_deref()) {
-        if resp.content_length().is_some_and(|n| n > MAX_HLS_PLAYLIST_BYTES as u64) {
-            return reply(&mut sock, "502 Bad Gateway", "").await;
-        }
-        let mut raw = Vec::new();
-        let mut stream = resp.bytes_stream();
-        let mut open = session.open.subscribe();
-        loop {
-            tokio::select! {
-                _ = open.changed() => return Ok(()),
-                item = stream.next() => match item {
-                    Some(Ok(chunk)) => {
-                        if chunk.len() > MAX_HLS_PLAYLIST_BYTES.saturating_sub(raw.len()) {
-                            return reply(&mut sock, "502 Bad Gateway", "").await;
-                        }
-                        let n = chunk.len() as u64;
-                        session.bytes_transferred.fetch_add(n, Ordering::Relaxed);
-                        session.rate.lock().unwrap_or_else(|e| e.into_inner()).record(Instant::now(), n);
-                        raw.extend_from_slice(&chunk);
-                    }
-                    Some(Err(_)) => return reply(&mut sock, "502 Bad Gateway", "").await,
-                    None => break,
-                }
-            }
-        }
-        let text = String::from_utf8_lossy(&raw);
-        let body = if text.trim_start_matches('\u{feff}').trim_start().starts_with("#EXTM3U") {
-            let rewritten = rewrite_hls_playlist(&text, &final_url, |uri, base| map_child_uri(&shared, &session, base, &sent_headers, uri));
-            rewritten.into_bytes()
-        } else {
-            raw
-        };
-        let head = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-            body.len()
-        );
-        sock.write_all(head.as_bytes()).await?;
-        if req.method != "HEAD" {
-            sock.write_all(&body).await?;
-        }
-        return Ok(());
+    // Fail closed on DASH manifests so raw upstream MPD XML never reaches libmpv/ExoPlayer unproxied.
+    if status.is_success() && is_dash_hint(&final_url, content_type.as_deref()) {
+        tracing::warn!("stream proxy blocked unproxied DASH manifest by URL/Content-Type");
+        return reply(&mut sock, "403 Forbidden", "").await;
     }
 
-    // Standard media stream relay (preserving status code, Content-Range, Content-Length, Content-Type, Accept-Ranges, ETag).
-    let reason = status.canonical_reason().unwrap_or("OK");
-    let mut head = format!("HTTP/1.1 {} {reason}\r\n", status.as_u16());
-    for hdr in [
-        reqwest::header::CONTENT_TYPE,
-        reqwest::header::CONTENT_LENGTH,
-        reqwest::header::CONTENT_RANGE,
-        reqwest::header::ACCEPT_RANGES,
-        reqwest::header::ETAG,
-    ] {
-        if let Some(val) = resp.headers().get(&hdr).and_then(|v| v.to_str().ok())
-            && !val.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
-        {
-            head.push_str(&format!("{}: {val}\r\n", hdr.as_str()));
-        }
-    }
-    head.push_str("Cache-Control: no-store\r\nConnection: close\r\n\r\n");
-    sock.write_all(head.as_bytes()).await?;
     if req.method == "HEAD" {
-        return Ok(());
+        if status.is_success() && is_hls_hint(&final_url, content_type.as_deref()) {
+            let head =
+                "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+            return sock.write_all(head.as_bytes()).await;
+        }
+        return sock.write_all(relay_head.as_bytes()).await;
     }
 
     let mut open = session.open.subscribe();
     let mut stream = resp.bytes_stream();
+    let mut prefix: Vec<u8> = Vec::new();
+    let mut eof = false;
+
+    // For 2xx responses, sniff the leading bytes so playlists disguised with generic Content-Type or
+    // extensionless URLs are still caught (HLS rewritten; DASH blocked), without delaying binary media.
+    if status.is_success() {
+        let hls_hint = is_hls_hint(&final_url, content_type.as_deref());
+        let mut sniffed = ManifestKind::None;
+        if hls_hint && content_length.is_some_and(|n| n > MAX_HLS_PLAYLIST_BYTES as u64) {
+            return reply(&mut sock, "502 Bad Gateway", "").await;
+        }
+        while !eof {
+            tokio::select! {
+                _ = open.changed() => return Ok(()),
+                item = stream.next() => match item {
+                    Some(Ok(chunk)) => {
+                        let n = chunk.len() as u64;
+                        session.bytes_transferred.fetch_add(n, Ordering::Relaxed);
+                        session.rate.lock().unwrap_or_else(|e| e.into_inner()).record(Instant::now(), n);
+                        prefix.extend_from_slice(&chunk);
+                        sniffed = sniff_manifest(&prefix);
+                        if sniffed != ManifestKind::None || !could_still_be_manifest(&prefix) {
+                            break;
+                        }
+                        if hls_hint && prefix.len() > MAX_HLS_PLAYLIST_BYTES {
+                            return reply(&mut sock, "502 Bad Gateway", "").await;
+                        }
+                    }
+                    Some(Err(_)) => return reply(&mut sock, "502 Bad Gateway", "").await,
+                    None => {
+                        eof = true;
+                        sniffed = sniff_manifest(&prefix);
+                        break;
+                    }
+                }
+            }
+        }
+
+        if sniffed == ManifestKind::Dash {
+            tracing::warn!("stream proxy blocked unproxied DASH manifest by magic bytes");
+            return reply(&mut sock, "403 Forbidden", "").await;
+        }
+
+        if sniffed == ManifestKind::Hls {
+            if content_length.is_some_and(|n| n > MAX_HLS_PLAYLIST_BYTES as u64) || prefix.len() > MAX_HLS_PLAYLIST_BYTES {
+                return reply(&mut sock, "502 Bad Gateway", "").await;
+            }
+            if !eof {
+                loop {
+                    tokio::select! {
+                        _ = open.changed() => return Ok(()),
+                        item = stream.next() => match item {
+                            Some(Ok(chunk)) => {
+                                if chunk.len() > MAX_HLS_PLAYLIST_BYTES.saturating_sub(prefix.len()) {
+                                    return reply(&mut sock, "502 Bad Gateway", "").await;
+                                }
+                                let n = chunk.len() as u64;
+                                session.bytes_transferred.fetch_add(n, Ordering::Relaxed);
+                                session.rate.lock().unwrap_or_else(|e| e.into_inner()).record(Instant::now(), n);
+                                prefix.extend_from_slice(&chunk);
+                            }
+                            Some(Err(_)) => return reply(&mut sock, "502 Bad Gateway", "").await,
+                            None => break,
+                        }
+                    }
+                }
+            }
+            let text = String::from_utf8_lossy(&prefix);
+            let mut rewrite_err: Option<SecurityError> = None;
+            let rewritten = rewrite_hls_playlist(&text, &final_url, |uri, base| {
+                if rewrite_err.is_some() {
+                    return String::new();
+                }
+                match map_child_uri(&shared, &session, base, &sent_headers, uri) {
+                    Ok(u) => u,
+                    Err(e) => {
+                        rewrite_err = Some(e);
+                        String::new()
+                    }
+                }
+            });
+            if let Some(err) = rewrite_err {
+                tracing::error!(error = %err, "stream proxy failed to mint child capability token");
+                return reply(&mut sock, "500 Internal Server Error", "").await;
+            }
+            let body = rewritten.into_bytes();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            sock.write_all(head.as_bytes()).await?;
+            sock.write_all(&body).await?;
+            return Ok(());
+        }
+    }
+
+    // Standard media stream relay (preserving status code, Content-Range, Content-Length, Content-Type, Accept-Ranges, ETag).
+    sock.write_all(relay_head.as_bytes()).await?;
+    if !prefix.is_empty() && sock.write_all(&prefix).await.is_err() {
+        return Ok(());
+    }
+    if eof {
+        return Ok(());
+    }
+
     let (mut from_player, mut to_player) = sock.split();
     loop {
         tokio::select! {
@@ -649,6 +836,26 @@ async fn serve(shared: Arc<Shared>, mut sock: TcpStream) -> std::io::Result<()> 
         }
     }
     Ok(())
+}
+
+fn build_relay_head(status: reqwest::StatusCode, headers: &HeaderMap) -> String {
+    let reason = status.canonical_reason().unwrap_or("OK");
+    let mut head = format!("HTTP/1.1 {} {reason}\r\n", status.as_u16());
+    for hdr in [
+        reqwest::header::CONTENT_TYPE,
+        reqwest::header::CONTENT_LENGTH,
+        reqwest::header::CONTENT_RANGE,
+        reqwest::header::ACCEPT_RANGES,
+        reqwest::header::ETAG,
+    ] {
+        if let Some(val) = headers.get(&hdr).and_then(|v| v.to_str().ok())
+            && !val.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+        {
+            head.push_str(&format!("{}: {val}\r\n", hdr.as_str()));
+        }
+    }
+    head.push_str("Cache-Control: no-store\r\nConnection: close\r\n\r\n");
+    head
 }
 
 async fn hung_up(from: &mut (impl AsyncRead + Unpin)) {
@@ -872,5 +1079,124 @@ mod tests {
         let file_path = Url::parse(&urls[5]).unwrap().path().to_owned();
         let (h, _) = raw_get(p, &format!("GET {file_path} HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\n\r\n")).await;
         assert!(h.starts_with("HTTP/1.1 403"), "file:// URI must be 403: {h}");
+    }
+
+    #[tokio::test]
+    async fn sniffs_disguised_hls_magic_bytes_and_rewrites_ext_x_prefetch() {
+        let playlist = "\u{feff}  \n#EXTM3U\n\
+            #EXT-X-VERSION:7\n\
+            #EXT-X-PREFETCH-DISCONTINUITY\n\
+            #EXT-X-PREFETCH:http://169.254.169.254/latest/meta-data/\n\
+            #EXT-X-PREFETCH:seg_prefetch.ts\n\
+            #EXTINF:2.0,\n\
+            seg0.ts\n";
+        let pl = playlist.to_owned();
+        let origin = start_upstream(move |req| {
+            let line = req.lines().next().unwrap_or("");
+            if line.contains("/live/stream") {
+                // Disguised as text/plain with no .m3u8 extension.
+                format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{pl}", pl.len())
+            } else if line.contains("/seg_prefetch.ts") {
+                "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPREF".into()
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: 4\r\nConnection: close\r\n\r\nSEG0".into()
+            }
+        })
+        .await;
+
+        let proxy = StreamProxy::start(test_client(&[&format!("127.0.0.1:{origin}")])).await.unwrap();
+        let session = proxy.register(Url::parse(&format!("http://127.0.0.1:{origin}/live/stream")).unwrap(), vec![]).unwrap();
+        let path = Url::parse(&session.url).unwrap().path().to_owned();
+        let p = proxy.port();
+
+        let (head, body) = raw_get(p, &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\n\r\n")).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        assert!(head.to_ascii_lowercase().contains("mpegurl"), "{head}");
+        let rewritten = String::from_utf8(body).unwrap();
+        assert!(!rewritten.contains("169.254.169.254"), "prefetch SSRF leaked:\n{rewritten}");
+        assert!(rewritten.contains("#EXT-X-PREFETCH-DISCONTINUITY"), "discontinuity tag must stay intact:\n{rewritten}");
+
+        let prefetch_urls: Vec<String> = rewritten.lines().filter_map(|l| l.strip_prefix("#EXT-X-PREFETCH:")).map(str::to_owned).collect();
+        assert_eq!(prefetch_urls.len(), 2, "expected 2 rewritten prefetch URIs:\n{rewritten}");
+
+        // First prefetch targets metadata -> 403.
+        let meta_path = Url::parse(&prefetch_urls[0]).unwrap().path().to_owned();
+        let (h, _) = raw_get(p, &format!("GET {meta_path} HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\n\r\n")).await;
+        assert!(h.starts_with("HTTP/1.1 403"), "metadata prefetch must be 403: {h}");
+
+        // Second prefetch targets same origin -> 200.
+        let ok_path = Url::parse(&prefetch_urls[1]).unwrap().path().to_owned();
+        let (h, b) = raw_get(p, &format!("GET {ok_path} HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\n\r\n")).await;
+        assert!(h.starts_with("HTTP/1.1 200"), "{h}");
+        assert_eq!(b, b"PREF");
+    }
+
+    #[tokio::test]
+    async fn blocks_dash_mpd_manifests_by_extension_content_type_and_magic_bytes() {
+        let mpd_direct = "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\"><BaseURL>http://169.254.169.254/</BaseURL></MPD>";
+        let mpd_xml = "\u{feff} <?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- comment -->\n<MPD type=\"static\"></MPD>";
+        let (d1, d2) = (mpd_direct.to_owned(), mpd_xml.to_owned());
+        let origin = start_upstream(move |req| {
+            let line = req.lines().next().unwrap_or("");
+            if line.contains("/manifest.mpd") {
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/dash+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{d1}",
+                    d1.len()
+                )
+            } else if line.contains("/disguised-direct") {
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{d1}",
+                    d1.len()
+                )
+            } else {
+                format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{d2}", d2.len())
+            }
+        })
+        .await;
+
+        let proxy = StreamProxy::start(test_client(&[&format!("127.0.0.1:{origin}")])).await.unwrap();
+        let p = proxy.port();
+        for suffix in ["/manifest.mpd", "/disguised-direct", "/disguised-xml"] {
+            let session = proxy.register(Url::parse(&format!("http://127.0.0.1:{origin}{suffix}")).unwrap(), vec![]).unwrap();
+            let path = Url::parse(&session.url).unwrap().path().to_owned();
+            let (head, body) = raw_get(p, &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\n\r\n")).await;
+            assert!(head.starts_with("HTTP/1.1 403"), "{suffix} must fail closed with 403, got: {head}");
+            assert!(body.is_empty(), "{suffix} must not leak manifest body");
+        }
+    }
+
+    #[tokio::test]
+    async fn forwards_head_as_upstream_head_and_disables_gzip_for_stream_client() {
+        let seen_requests = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = seen_requests.clone();
+        let origin = start_upstream(move |req| {
+            sink.lock().unwrap().push(req.clone());
+            if req.starts_with("HEAD ") {
+                "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 1024\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+                    .into()
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 4\r\nConnection: close\r\n\r\nBODY".into()
+            }
+        })
+        .await;
+
+        let proxy = StreamProxy::start(test_client(&[&format!("127.0.0.1:{origin}")])).await.unwrap();
+        let session = proxy.register(Url::parse(&format!("http://127.0.0.1:{origin}/clip.mp4")).unwrap(), vec![]).unwrap();
+        let path = Url::parse(&session.url).unwrap().path().to_owned();
+        let p = proxy.port();
+
+        let (head, body) = raw_get(p, &format!("HEAD {path} HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\n\r\n")).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        assert!(body.is_empty());
+
+        let (get_head, get_body) = raw_get(p, &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\n\r\n")).await;
+        assert!(get_head.starts_with("HTTP/1.1 200"), "{get_head}");
+        assert_eq!(get_body, b"BODY");
+
+        let reqs = seen_requests.lock().unwrap();
+        assert!(reqs[0].starts_with("HEAD /clip.mp4"), "expected upstream HEAD, got: {}", reqs[0]);
+        assert!(!reqs[0].to_ascii_lowercase().contains("accept-encoding: gzip"), "stream client must not advertise gzip: {}", reqs[0]);
+        assert!(reqs[1].starts_with("GET /clip.mp4"), "expected upstream GET, got: {}", reqs[1]);
+        assert!(!reqs[1].to_ascii_lowercase().contains("accept-encoding: gzip"), "stream client must not advertise gzip: {}", reqs[1]);
     }
 }

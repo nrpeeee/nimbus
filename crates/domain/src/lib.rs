@@ -368,6 +368,9 @@ pub struct SubtitleDescriptor {
     pub lang: String,
     pub label: Option<String>,
     pub provider_id: String,
+    /// Optional validated request headers (e.g. same-origin Jellyfin auth). Stripped before IPC to UI.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<HttpHeader>,
 }
 
 // ───────────────────────────── library ─────────────────────────────

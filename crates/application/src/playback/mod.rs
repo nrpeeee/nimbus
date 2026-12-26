@@ -247,31 +247,39 @@ fn stream_label(r: &RankedStream) -> String {
 const SEEK_ARRIVES_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 const SEEK_NEAR_MS: i64 = 3000;
 
-/// Automatically revokes a newly registered stream proxy session if `play_inner` returns early before committing it.
+/// Automatically revokes newly registered stream proxy sessions if `play_inner` returns early before committing them.
 struct ProxySessionGuard<'a> {
     core: &'a AppCore,
-    id: Option<u64>,
+    video_id: Option<u64>,
+    subtitle_ids: Vec<u64>,
 }
 
 impl<'a> ProxySessionGuard<'a> {
     fn none(core: &'a AppCore) -> Self {
-        Self { core, id: None }
+        Self { core, video_id: None, subtitle_ids: Vec::new() }
     }
 
     fn set(&mut self, id: u64) {
-        if let Some(old) = self.id.replace(id) {
+        if let Some(old) = self.video_id.replace(id) {
             self.core.revoke_proxy_session(old);
         }
     }
 
-    fn take(&mut self) -> Option<u64> {
-        self.id.take()
+    fn add_subtitle(&mut self, id: u64) {
+        self.subtitle_ids.push(id);
+    }
+
+    fn take(&mut self) -> (Option<u64>, Vec<u64>) {
+        (self.video_id.take(), std::mem::take(&mut self.subtitle_ids))
     }
 }
 
 impl Drop for ProxySessionGuard<'_> {
     fn drop(&mut self) {
-        if let Some(id) = self.id.take() {
+        if let Some(id) = self.video_id.take() {
+            self.core.revoke_proxy_session(id);
+        }
+        for id in self.subtitle_ids.drain(..) {
             self.core.revoke_proxy_session(id);
         }
     }
@@ -611,26 +619,40 @@ impl AppCore {
                 // Label the track with where it came from, so several subtitles
                 // in one language can be told apart.
                 title: s.label.clone().or_else(|| provider_names.get(&s.provider_id).cloned()),
+                headers: s.headers.clone(),
             })
             .collect();
         // Usually they are fetched once the video is on its way, so that no subtitle host can hold it up.
         let mut subtitles_later = Vec::new();
         if self.player.adds_subtitles_while_playing() {
             subtitles_later = std::mem::take(&mut subtitles);
-        } else {
-            // This player fetches them itself. They get the same treatment as the video: every redirect hop and DNS answer
-            // is checked here, and the player is handed the final address, so it never follows an unvalidated redirect
-            // itself. Ones that fail are dropped (a missing subtitle must never block playback).
+        } else if !subtitles.is_empty() {
+            // This player fetches them itself (e.g. Media3 ExoPlayer). Resolve redirects through SafeHttpClient and
+            // proxy every external subtitle through StreamProxy so the player never opens raw upstream URLs or sends
+            // credentials directly. Ones that fail are dropped (a missing subtitle must never block playback).
+            let proxy = self.ensure_stream_proxy().await.map_err(|e| (e, false))?;
             let http = &self.http;
-            let checks = join_all(subtitles.into_iter().map(|s| async move {
-                let r = http.resolve_playback(&s.url, &[], Some(std::time::Duration::from_secs(8))).await.ok()?;
-                Some(ExternalSubtitle { url: r.url.to_string(), ..s })
+            let checks = join_all(subtitles.into_iter().map(|s| {
+                let proxy = proxy.clone();
+                async move {
+                    let sub_headers: Vec<(String, String)> = s.headers.iter().map(|h| (h.name.clone(), h.value.clone())).collect();
+                    let r = http.resolve_playback(&s.url, &sub_headers, Some(std::time::Duration::from_secs(8))).await.ok()?;
+                    let session = proxy.register(r.url, r.headers).ok()?;
+                    Some((session.id, ExternalSubtitle { url: session.url, headers: Vec::new(), ..s }))
+                }
             }));
-            subtitles = tokio::select! {
+            let proxied: Vec<(u64, ExternalSubtitle)> = tokio::select! {
                 r = checks => r.into_iter().flatten().collect(),
                 // The check further down gives way (and closes the torrent, if there is one).
                 _ = self.superseded(generation) => Vec::new(),
             };
+            subtitles = proxied
+                .into_iter()
+                .map(|(sid, sub)| {
+                    proxy_guard.add_subtitle(sid);
+                    sub
+                })
+                .collect();
         }
 
         let summary = if target.id.namespace() == DIRECT_NAMESPACE {
@@ -719,8 +741,8 @@ impl AppCore {
         self.forget_subtitle_language();
         self.reset_speed_samples();
         self.compat_reset();
-        let committed_proxy_id = proxy_guard.take();
-        self.replace_active_proxy_session(committed_proxy_id);
+        let (committed_proxy_id, committed_sub_proxy_ids) = proxy_guard.take();
+        self.replace_active_proxy_sessions(committed_proxy_id, committed_sub_proxy_ids);
         let is_torrent = matches!(ranked.stream.source, StreamSource::Torrent { .. });
         let player = self.player.clone();
         let volume = *self.session_volume.lock();

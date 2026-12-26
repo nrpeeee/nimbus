@@ -80,7 +80,7 @@ class KeystoreSecrets internal constructor(private val prefs: SharedPreferences,
 
     private fun forget(key: String, why: String): String? {
         Log.w("Nimbus", "stored secret unreadable: $why")
-        prefs.edit().remove(key).apply()
+        prefs.edit().remove(key).commit()
         return null
     }
 
@@ -90,8 +90,9 @@ class KeystoreSecrets internal constructor(private val prefs: SharedPreferences,
         try {
             cipher.init(Cipher.ENCRYPT_MODE, keys.existing() ?: keys.create())
         } catch (e: GeneralSecurityException) {
-            // Replacing the key loses whatever it encrypted, so only when that is lost already or there is nothing.
-            if (e !is KeyPermanentlyInvalidatedException && prefs.contains(key)) throw e
+            // Replacing the shared alias invalidates every other secret in prefs, so only regenerate on a
+            // non-invalidation error when no secrets are stored yet.
+            if (e !is KeyPermanentlyInvalidatedException && prefs.all.isNotEmpty()) throw e
             cipher.init(Cipher.ENCRYPT_MODE, keys.create())
         }
         val out = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
@@ -103,7 +104,7 @@ class KeystoreSecrets internal constructor(private val prefs: SharedPreferences,
 
     @Synchronized
     override fun delete(key: String) {
-        prefs.edit().remove(key).apply()
+        prefs.edit().remove(key).commit()
     }
 
     private companion object {
