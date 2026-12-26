@@ -2,6 +2,15 @@
 
 Notable changes per release. Dates are when the tag was created. Versions follow [Semantic Versioning](https://semver.org/); while Nimbus is 0.x, any release may change behavior.
 
+## 0.6.1 (Dec 26, 2026)
+
+### Added
+- **Windows torrent VPN adapter binding & automatic reconnect recovery:** Added kernel-level Windows socket interface pinning (`IP_UNICAST_IF` / `IPV6_UNICAST_IF`) in `librqbit`, a **Settings → Playback** network adapter picker with fail-closed behavior and `NIMBUS_TORRENT_BIND` override support, and automatic `TorrentEngine` restart (or fail-closed shutdown) when a bound VPN adapter changes `if_index`/IP or disconnects.
+- **One-click `stremio://` deep-link installation:** Registered the `stremio://` URL scheme in Nimbus Desktop with an in-app confirmation modal for reviewing and installing add-ons from external links.
+
+### Fixed
+- **Stremio manifest URL preservation:** Preserved special symbols, encoded path segments, and query parameters in Stremio add-on manifest URLs during normalization and requests.
+
 ## Unreleased
 
 ### Security
