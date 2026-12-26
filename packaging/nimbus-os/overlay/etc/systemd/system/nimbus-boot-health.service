@@ -1,0 +1,12 @@
+[Unit]
+Description=Nimbus OS A/B boot health verification and RAUC mark-good
+After=local-fs.target nimbus-data-init.service dbus.service NetworkManager.service systemd-logind.service seatd.service rauc.service getty@tty1.service
+Wants=dbus.service NetworkManager.service rauc.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nimbus-boot-health
+TimeoutStartSec=120s
+
+[Install]
+WantedBy=multi-user.target

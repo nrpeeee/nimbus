@@ -1,6 +1,5 @@
 [Unit]
-Description=Run Nimbus OS security and app updates quietly once a day
-ConditionPathExists=!/run/live/medium
+Description=Check for signed Nimbus OS A/B RAUC updates once a day
 
 [Timer]
 OnCalendar=*-*-* 04:00:00

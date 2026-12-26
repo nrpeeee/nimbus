@@ -1,11 +1,9 @@
-# Nimbus OS — Debian 12 (bookworm) package list for broad old-laptop hardware support
-# Archive areas enabled by build-iso.sh: main contrib non-free non-free-firmware
+# Nimbus OS — Debian 13 (trixie) A/B image package list for broad old-laptop hardware support
+# Archive areas enabled by build-image.sh: main contrib non-free non-free-firmware
 
-# Kernel and live-boot infrastructure
+# Kernel, initramfs, and core systemd runtime (no live-boot or unattended-upgrades)
 linux-image-amd64
-live-boot
-live-config
-live-config-systemd
+initramfs-tools
 systemd-sysv
 dbus
 dbus-user-session
@@ -14,11 +12,17 @@ sudo
 acpid
 zram-tools
 
+# A/B image update engine (signed .raucb bundles)
+rauc
+squashfs-tools
+
 # Broad old-laptop firmware (Intel, Realtek, Broadcom, Atheros Wi-Fi, AMD/Intel GPU, audio, CPU microcode)
 firmware-linux
 firmware-linux-nonfree
 firmware-misc-nonfree
 firmware-amd-graphics
+firmware-intel-graphics
+firmware-mediatek
 firmware-iwlwifi
 firmware-realtek
 firmware-brcm80211
@@ -46,7 +50,7 @@ plymouth-themes
 # Nimbus Desktop runtime libraries (matches .deb Depends)
 libmpv2
 libwebkit2gtk-4.1-0
-libgtk-3-0
+libgtk-3-0t64
 libayatana-appindicator3-1
 librsvg2-2
 fonts-dejavu-core
@@ -71,21 +75,14 @@ ca-certificates
 curl
 jq
 
-# Automatic security updates and release signature verification
-unattended-upgrades
-apt-listchanges
-minisign
-
-# Internal SSD/HDD installer & bootloader tools (UEFI + Legacy BIOS)
+# Disk, filesystem, and hybrid BIOS + UEFI GRUB tools (for grub-editenv and install-nimbus-os)
 parted
 gdisk
 dosfstools
 e2fsprogs
-rsync
 util-linux
 grub2-common
 grub-pc-bin
 grub-efi-amd64-bin
 efibootmgr
-squashfs-tools
-whiptail
+rauc-service

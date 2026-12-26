@@ -1,0 +1,128 @@
+name: nimbus-os-release
+
+# Builds the signed Debian 13 (trixie) Nimbus OS A/B disk image (.img) and RAUC
+# update bundle (.raucb) using production RAUC signing secrets.
+#
+# Run manually (Actions -> nimbus-os-release -> Run workflow) to test the
+# secrets and build artifacts, or call from release.yml once secrets are set:
+#
+# Repository secrets (Settings -> Secrets and variables -> Actions):
+#   RAUC_CERT_PEM     contents of the RAUC code-signing certificate (PEM)
+#   RAUC_KEY_PEM      contents of the RAUC code-signing private key (PEM)
+#   RAUC_CA_CERT_PEM  contents of the RAUC CA certificate / keyring (PEM)
+on:
+  workflow_call:
+    inputs:
+      release_tag:
+        description: "GitHub release tag to pull the amd64 .deb from (e.g. v0.5.0)"
+        required: true
+        type: string
+      slot_size_gib:
+        description: "Size of each A/B root slot in GiB"
+        required: false
+        default: "4"
+        type: string
+      upload_to_release:
+        description: "Upload built .img, .raucb, and .sha256 assets to the GitHub Release"
+        required: false
+        default: true
+        type: boolean
+    secrets:
+      RAUC_CERT_PEM: { required: true }
+      RAUC_KEY_PEM: { required: true }
+      RAUC_CA_CERT_PEM: { required: true }
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "GitHub release tag or 'latest' to pull the amd64 .deb from"
+        required: false
+        default: "latest"
+        type: string
+      slot_size_gib:
+        description: "Size of each A/B root slot in GiB"
+        required: false
+        default: "4"
+        type: string
+      upload_to_release:
+        description: "Upload built artifacts to the release tag (requires exact tag, not 'latest')"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  NIMBUS_SKIP_BUMP: "1"
+
+jobs:
+  build-ab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nimbus OS A/B build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mmdebstrap rauc squashfs-tools dosfstools e2fsprogs parted gdisk \
+            grub2-common grub-pc-bin grub-efi-amd64-bin openssl curl jq dpkg-dev
+
+      - name: Stage RAUC signing secrets outside checkout
+        env:
+          CERT_PEM: ${{ secrets.RAUC_CERT_PEM }}
+          KEY_PEM: ${{ secrets.RAUC_KEY_PEM }}
+          CA_PEM: ${{ secrets.RAUC_CA_CERT_PEM }}
+        run: |
+          if [ -z "$CERT_PEM" ] || [ -z "$KEY_PEM" ] || [ -z "$CA_PEM" ]; then
+            echo "::error::Add RAUC_CERT_PEM, RAUC_KEY_PEM, and RAUC_CA_CERT_PEM repository secrets first."
+            exit 1
+          fi
+          cert_dir="$RUNNER_TEMP/rauc-certs"
+          mkdir -p "$cert_dir"
+          chmod 0700 "$cert_dir"
+          printf '%s\n' "$CERT_PEM" > "$cert_dir/release.cert.pem"
+          printf '%s\n' "$KEY_PEM" > "$cert_dir/release.key.pem"
+          printf '%s\n' "$CA_PEM" > "$cert_dir/ca.cert.pem"
+          chmod 0644 "$cert_dir/release.cert.pem" "$cert_dir/ca.cert.pem"
+          chmod 0600 "$cert_dir/release.key.pem"
+
+      - name: Build signed Nimbus OS A/B image and RAUC bundle
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || 'latest' }}
+          SLOT_SIZE_GIB: ${{ inputs.slot_size_gib || '4' }}
+        run: |
+          cert_dir="$RUNNER_TEMP/rauc-certs"
+          sudo packaging/nimbus-os/build-image.sh \
+            --repo "$GITHUB_REPOSITORY" \
+            --release-tag "$RELEASE_TAG" \
+            --slot-size-gib "$SLOT_SIZE_GIB" \
+            --cert "$cert_dir/release.cert.pem" \
+            --key "$cert_dir/release.key.pem" \
+            --keyring "$cert_dir/ca.cert.pem" \
+            --out-dir "$RUNNER_TEMP/nimbus-os-out"
+
+      - name: Verify RAUC bundle signature against CA keyring
+        run: |
+          bundle="$(find "$RUNNER_TEMP/nimbus-os-out" -maxdepth 1 -name '*-amd64.raucb' | head -n 1)"
+          test -n "$bundle"
+          rauc info --keyring="$RUNNER_TEMP/rauc-certs/ca.cert.pem" "$bundle"
+
+      - name: Upload artifacts to GitHub Release
+        if: inputs.upload_to_release == true && inputs.release_tag != 'latest'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          gh release upload "$RELEASE_TAG" --clobber \
+            "$RUNNER_TEMP/nimbus-os-out"/Nimbus-OS-*-amd64.img \
+            "$RUNNER_TEMP/nimbus-os-out"/Nimbus-OS-*-amd64.img.sha256 \
+            "$RUNNER_TEMP/nimbus-os-out"/Nimbus-OS-*-amd64.raucb \
+            "$RUNNER_TEMP/nimbus-os-out"/Nimbus-OS-*-amd64.raucb.sha256
+
+      - name: Remove temporary signing keys
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/rauc-certs"

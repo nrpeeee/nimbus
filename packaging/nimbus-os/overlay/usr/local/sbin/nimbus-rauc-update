@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Quiet background A/B updater for Nimbus OS:
+# Checks GitHub Releases for a newer signed RAUC bundle (.raucb) and installs it
+# into the inactive A/B root slot. Never invokes apt or dpkg.
+set -euo pipefail
+
+REPO="${NIMBUS_OS_REPO:-nrpeeee/nimbus}"
+VERSION_FILE="${NIMBUS_OS_VERSION_FILE:-/etc/nimbus-os/version}"
+STAGING_DIR="/data/rauc"
+DRY_RUN=0
+
+usage() {
+    cat <<'EOF'
+Usage: nimbus-rauc-update [--dry-run] [--repo owner/repo] [--help]
+
+Checks GitHub Releases for a newer signed Nimbus OS RAUC bundle (.raucb) and
+installs it into the inactive A/B slot via `rauc install`.
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        --repo)
+            REPO="${2:-}"
+            shift 2
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+log() {
+    printf '[nimbus-rauc-update] %s\n' "$*"
+}
+
+if [[ "$DRY_RUN" == "1" ]]; then
+    log "Dry-run mode enabled (repo=${REPO}, version_file=${VERSION_FILE}). Configuration valid."
+    exit 0
+fi
+
+if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
+    echo "nimbus-rauc-update must be run as root." >&2
+    exit 1
+fi
+
+if command -v nm-online >/dev/null 2>&1; then
+    if ! nm-online -q -t 15; then
+        log "Network offline; skipping update."
+        exit 0
+    fi
+fi
+
+installed_version="0.0.0"
+if [[ -r "$VERSION_FILE" ]]; then
+    installed_version="$(tr -d '[:space:]' < "$VERSION_FILE")"
+fi
+log "Installed Nimbus OS version: ${installed_version}"
+
+api_url="https://api.github.com/repos/${REPO}/releases/latest"
+release_json="$(curl -fsSL --retry 3 --max-time 30 -H 'Accept: application/vnd.github+json' "$api_url" 2>/dev/null || true)"
+if [[ -z "$release_json" ]]; then
+    log "Could not reach GitHub Releases API; skipping update."
+    exit 0
+fi
+
+tag_name="$(jq -r '.tag_name // empty' <<< "$release_json")"
+latest_version="${tag_name#v}"
+bundle_name="$(jq -r '.assets[] | select(.name | test("-amd64\\.raucb$")) | .name' <<< "$release_json" | head -n 1)"
+bundle_url="$(jq -r '.assets[] | select(.name | test("-amd64\\.raucb$")) | .browser_download_url' <<< "$release_json" | head -n 1)"
+
+if [[ -z "$latest_version" || -z "$bundle_name" || -z "$bundle_url" ]]; then
+    log "No amd64 .raucb bundle found in latest release (${tag_name:-unknown})."
+    exit 0
+fi
+
+if ! dpkg --compare-versions "$latest_version" gt "$installed_version"; then
+    log "Nimbus OS is already up to date (${installed_version} >= ${latest_version})."
+    exit 0
+fi
+
+mkdir -p "$STAGING_DIR"
+bundle_path="${STAGING_DIR}/${bundle_name}"
+trap 'rm -f "$bundle_path"' EXIT
+
+log "Downloading signed RAUC bundle ${bundle_name}..."
+curl -fsSL --retry 3 --max-time 900 -o "$bundle_path" "$bundle_url"
+
+log "Installing ${bundle_name} into inactive A/B slot via RAUC..."
+rauc install "$bundle_path"
+rm -f "$bundle_path"
+
+log "RAUC bundle ${latest_version} installed into inactive slot. It will activate on next reboot."

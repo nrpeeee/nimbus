@@ -13,6 +13,15 @@ export LIBVA_MESSAGING_LEVEL=0
 # Avoid WebKitGTK DMABUF black-window issues on Linux/Wayland & virtual/legacy GPUs.
 export WEBKIT_DISABLE_DMABUF_RENDERER=1
 
+# Pin Tauri, WebKitGTK, and Mesa shader caches under persistent /data/home/nimbus/.cache
+# so the read-only A/B rootfs is never written to and caches survive slot switches.
+export XDG_CACHE_HOME="/data/home/nimbus/.cache"
+export XDG_DATA_HOME="/data/home/nimbus/.local/share"
+export XDG_CONFIG_HOME="/data/home/nimbus/.config"
+export XDG_STATE_HOME="/data/home/nimbus/.local/state"
+export MESA_SHADER_CACHE_DIR="${XDG_CACHE_HOME}/mesa_shader_cache"
+mkdir -p "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$MESA_SHADER_CACHE_DIR" 2>/dev/null || true
+
 # Ensure runtime directory exists for PipeWire and Wayland sockets.
 if [[ -z "${XDG_RUNTIME_DIR:-}" ]]; then
     XDG_RUNTIME_DIR="/run/user/$(id -u)"
@@ -23,7 +32,7 @@ if [[ ! -d "$XDG_RUNTIME_DIR" ]]; then
     chmod 0700 "$XDG_RUNTIME_DIR" 2>/dev/null || true
 fi
 
-LOG_DIR="${HOME}/.local/share/nimbus"
+LOG_DIR="${XDG_DATA_HOME}/nimbus"
 mkdir -p "$LOG_DIR"
 LOG_FILE="${LOG_DIR}/kiosk-session.log"
 
@@ -72,7 +81,7 @@ if [[ "${WLR_RENDERER:-}" == "pixman" ]]; then
     USE_PIXMAN=1
 fi
 
-log "Starting Nimbus OS kiosk session (binary=${NIMBUS_BIN}, NIMBUS_KIOSK=${NIMBUS_KIOSK}, LIBSEAT_BACKEND=${LIBSEAT_BACKEND:-auto}, XDG_VTNR=${XDG_VTNR:-unset}, groups=$(id -Gn 2>/dev/null || true))"
+log "Starting Nimbus OS kiosk session (binary=${NIMBUS_BIN}, NIMBUS_KIOSK=${NIMBUS_KIOSK}, XDG_CACHE_HOME=${XDG_CACHE_HOME}, LIBSEAT_BACKEND=${LIBSEAT_BACKEND:-auto}, XDG_VTNR=${XDG_VTNR:-unset}, groups=$(id -Gn 2>/dev/null || true))"
 
 # Automatic restart loop: if Nimbus ever exits or crashes, wait briefly and relaunch.
 # If hardware EGL/DRM initialization fails quickly (e.g., QEMU -vga std/virtio or pre-2012 GPUs),

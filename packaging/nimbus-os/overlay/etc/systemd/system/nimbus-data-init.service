@@ -1,0 +1,16 @@
+[Unit]
+Description=Initialize /data persistent state and bind mounts for Nimbus OS A/B
+DefaultDependencies=no
+Requires=data.mount
+After=data.mount systemd-remount-fs.service
+# Ordered before local-fs.target, journal flush (avoids block-device cycle with early journald),
+# dbus, NetworkManager, bluetooth, seatd, rauc, and TTY1 kiosk autologin.
+Before=local-fs.target systemd-journal-flush.service dbus.socket dbus.service NetworkManager.service bluetooth.service seatd.service rauc.service getty@tty1.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/nimbus-data-init
+
+[Install]
+WantedBy=local-fs.target
