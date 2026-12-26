@@ -22,7 +22,7 @@ if [[ -f /etc/pam.d/login ]] && ! grep -q 'pam_succeed_if\.so user = nimbus' /et
     chmod 0644 /etc/pam.d/login
 fi
 
-for grp in video audio render input netdev bluetooth plugdev seat _seatd; do
+for grp in sudo video audio render input netdev bluetooth plugdev seat _seatd; do
     if getent group "$grp" >/dev/null 2>&1; then
         usermod -aG "$grp" nimbus
     fi

@@ -13,6 +13,7 @@ OVMF_VARS=""
 MEMORY_MIB=2048
 CPUS=2
 HTTP_PORT=18080
+AUTO_MODE=0
 DRY_RUN=0
 
 usage() {
@@ -33,6 +34,7 @@ Options:
   --memory <MiB>            VM RAM in MiB (default: 2048).
   --cpus <N>                VM vCPU count (default: 2).
   --port <port>             Host HTTP port for serving test bundles (default: 18080).
+  --auto                    Run Phases 1-3 non-interactively via test-qemu-auto.py.
   --dry-run                 Validate options and print QEMU commands + 3-phase checklist without running QEMU.
   -h, --help                Show this help text.
 EOF
@@ -49,6 +51,7 @@ while [[ $# -gt 0 ]]; do
         --memory) MEMORY_MIB="${2:-}"; shift 2 ;;
         --cpus) CPUS="${2:-}"; shift 2 ;;
         --port) HTTP_PORT="${2:-}"; shift 2 ;;
+        --auto) AUTO_MODE=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
@@ -129,11 +132,30 @@ EOF
 detect_ovmf
 
 if [[ "$DRY_RUN" == "1" ]]; then
-    echo "[test-qemu] Dry-run OK (mode=${MODE}, memory=${MEMORY_MIB}MiB, cpus=${CPUS}, port=${HTTP_PORT})"
+    echo "[test-qemu] Dry-run OK (mode=${MODE}, auto=${AUTO_MODE}, memory=${MEMORY_MIB}MiB, cpus=${CPUS}, port=${HTTP_PORT})"
     echo "[test-qemu] OVMF_CODE=${OVMF_CODE:-<auto-detect on Linux host>}"
     echo "[test-qemu] OVMF_VARS=${OVMF_VARS:-<auto-detect on Linux host>}"
     print_checklist "${MODE^^}"
     exit 0
+fi
+
+if [[ "$AUTO_MODE" == "1" ]]; then
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    command -v python3 >/dev/null 2>&1 || { echo "ERROR: python3 is required for --auto mode." >&2; exit 1; }
+    [[ -n "$IMAGE_PATH" && -f "$IMAGE_PATH" ]] || { echo "ERROR: --image <path> is required for --auto mode." >&2; exit 1; }
+    [[ -n "$GOOD_BUNDLE" && -f "$GOOD_BUNDLE" ]] || { echo "ERROR: --good-bundle <path> is required for --auto mode." >&2; exit 1; }
+    [[ -n "$BAD_BUNDLE" && -f "$BAD_BUNDLE" ]] || { echo "ERROR: --bad-bundle <path> is required for --auto mode." >&2; exit 1; }
+    auto_args=(
+        --mode "$MODE"
+        --image "$IMAGE_PATH"
+        --good-bundle "$GOOD_BUNDLE"
+        --bad-bundle "$BAD_BUNDLE"
+        --memory "$MEMORY_MIB"
+        --cpus "$CPUS"
+    )
+    [[ -n "$OVMF_CODE" ]] && auto_args+=(--ovmf-code "$OVMF_CODE")
+    [[ -n "$OVMF_VARS" ]] && auto_args+=(--ovmf-vars "$OVMF_VARS")
+    exec python3 "${SCRIPT_DIR}/test-qemu-auto.py" "${auto_args[@]}"
 fi
 
 command -v qemu-system-x86_64 >/dev/null 2>&1 || {

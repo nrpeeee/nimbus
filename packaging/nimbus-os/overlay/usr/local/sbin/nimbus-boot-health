@@ -33,25 +33,52 @@ current_slot() {
     return 1
 }
 
-is_slot_unconfirmed() {
-    local slot
-    slot="$(current_slot 2>/dev/null || true)"
-    [[ -n "$slot" ]] || return 1
-    local ok_val=""
+grubenv_get() {
+    local key="$1"
     if command -v grub-editenv >/dev/null 2>&1 && [[ -r /boot/efi/grub/grubenv ]]; then
-        ok_val="$(grub-editenv /boot/efi/grub/grubenv list 2>/dev/null | awk -F= -v k="${slot}_OK" '$1 == k { print $2; exit }')"
+        grub-editenv /boot/efi/grub/grubenv list 2>/dev/null | awk -F= -v k="$key" '$1 == k { print $2; exit }'
     fi
-    [[ "$ok_val" != "1" ]]
+}
+
+other_slot_name() {
+    case "$1" in
+        A) printf 'B\n' ;;
+        B) printf 'A\n' ;;
+        *) return 1 ;;
+    esac
+}
+
+# Under RAUC's GRUB backend, GRUB sets <SLOT>_TRY=1 on every boot of a slot
+# and `rauc status mark-good` resets <SLOT>_TRY=0.
+is_slot_unconfirmed() {
+    local slot="$1"
+    [[ -n "$slot" ]] || return 1
+    [[ "$(grubenv_get "${slot}_TRY")" == "1" ]]
+}
+
+other_slot_is_ok() {
+    local slot="$1"
+    local other
+    other="$(other_slot_name "$slot" 2>/dev/null || true)"
+    [[ -n "$other" ]] || return 1
+    [[ "$(grubenv_get "${other}_OK")" == "1" ]]
 }
 
 fail_health() {
     log "HEALTH CHECK FAILED: $*"
-    if is_slot_unconfirmed; then
-        log "Current slot is unconfirmed; rebooting to trigger GRUB A/B fallback..."
-        sync
-        systemctl reboot --force || reboot -f
+    local slot
+    slot="$(current_slot 2>/dev/null || true)"
+    if is_slot_unconfirmed "$slot"; then
+        if other_slot_is_ok "$slot"; then
+            log "Current slot (${slot}) is unconfirmed (${slot}_TRY=1) and fallback slot is healthy (*_OK=1); marking slot bad and rebooting..."
+            rauc status mark-bad || true
+            sync
+            systemctl reboot --force || reboot -f
+        else
+            log "Fallback slot is NOT healthy (*_OK!=1); refusing to mark last remaining slot (${slot}) bad or force reboot."
+        fi
     else
-        log "Current slot is already marked good; NOT forcing reboot to avoid a reboot loop."
+        log "Current slot (${slot:-unknown}) is already confirmed (${slot:-?}_TRY!=1); NOT forcing reboot to avoid a reboot loop."
     fi
     exit 1
 }
