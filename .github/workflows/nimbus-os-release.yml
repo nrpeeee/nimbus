@@ -96,7 +96,7 @@ jobs:
           SLOT_SIZE_GIB: ${{ inputs.slot_size_gib || '4' }}
         run: |
           cert_dir="$RUNNER_TEMP/rauc-certs"
-          sudo packaging/nimbus-os/build-image.sh \
+          sudo bash packaging/nimbus-os/build-image.sh \
             --repo "$GITHUB_REPOSITORY" \
             --release-tag "$RELEASE_TAG" \
             --slot-size-gib "$SLOT_SIZE_GIB" \
