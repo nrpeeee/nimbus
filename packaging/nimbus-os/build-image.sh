@@ -367,6 +367,7 @@ log "Bootstrapping Debian 13 (${SUITE}) rootfs with mmdebstrap..."
 mmdebstrap \
     --variant=minbase \
     --arch=amd64 \
+    --keyring=/usr/share/keyrings/debian-archive-keyring.gpg \
     --components="main,contrib,non-free,non-free-firmware" \
     --include="$PKGS" \
     --aptopt='APT::Install-Recommends "false"' \
