@@ -68,6 +68,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
+          mmdebstrap debian-archive-keyring gpgv ca-certificates \
+          rauc squashfs-tools dosfstools e2fsprogs parted gdisk \
+          grub2-common grub-pc-bin grub-efi-amd64-bin openssl curl jq dpkg-dev
+
+      - name: Install Nimbus OS A/B build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
             mmdebstrap rauc squashfs-tools dosfstools e2fsprogs parted gdisk \
             grub2-common grub-pc-bin grub-efi-amd64-bin openssl curl jq dpkg-dev
 
