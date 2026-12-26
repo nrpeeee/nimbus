@@ -8,18 +8,18 @@ import { seek, setMuted, setVolume, skip } from './controls'
 
 /** Square transport button; `on` marks a panel that is open or a mode that is active. */
 export const PBTN =
-  'flex h-9 w-9 flex-none cursor-pointer items-center justify-center rounded-lg text-pearl transition-colors hover:bg-white/[0.08] nimbus-focus disabled:cursor-not-allowed disabled:opacity-35'
-export const PBTN_ON = 'bg-white/[0.12]'
+  'flex h-9 w-9 flex-none cursor-pointer items-center justify-center rounded-lg text-pearl transition-colors hover:bg-white/[0.12] nimbus-focus disabled:cursor-not-allowed disabled:opacity-35'
+export const PBTN_ON = 'bg-white/[0.16]'
 export const PICON = 'h-[18px] w-[18px]'
 
 /** Button for the header over the video (Back, Menu). */
 export const PCIRCLE =
-  'flex h-8 w-8 flex-none cursor-pointer items-center justify-center rounded-lg text-pearl transition-colors hover:bg-white/[0.12] nimbus-focus'
+  'flex h-8 w-8 flex-none cursor-pointer items-center justify-center rounded-lg text-pearl transition-colors hover:bg-white/[0.14] nimbus-focus'
 
 /** The header's toggle button (Episodes / Sources). */
 export const pill = (on: boolean) =>
-  `inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg border px-3 text-[13px] font-medium transition-colors nimbus-focus ${
-    on ? 'border-white/20 bg-white/20 text-pearl' : 'border-white/[0.1] bg-black/40 text-pearl hover:bg-white/[0.12]'
+  `inline-flex h-8 shrink-0 cursor-pointer items-center gap-2 rounded-lg border px-3 text-[13px] font-medium transition-colors nimbus-focus ${
+    on ? 'border-white/25 bg-white/20 text-pearl' : 'text-pearl nimbus-glass-art hover:border-white/20 hover:bg-white/[0.14]'
   }`
 
 export function trackName(t: Track) {
@@ -285,7 +285,7 @@ export function Panel({ title, onClose, children, label, className = '', ...rest
       aria-label={label}
       data-nav-scope
       {...rest}
-      className={`z-30 max-h-[55vh] w-80 space-y-2 overflow-y-auto rounded-xl p-4 shadow-float nimbus-glass-elevated no-scrollbar animate-pop sm:w-96 ${className}`}
+      className={`z-30 max-h-[min(55vh,calc(100vh-12rem))] w-80 space-y-2 overflow-y-auto rounded-xl p-4 shadow-float nimbus-glass-elevated no-scrollbar animate-pop sm:w-96 ${className}`}
     >
       <div className="flex items-center justify-between border-b border-white/[0.08] pb-2">
         <h2 className="text-sm font-medium text-pearl">{title}</h2>

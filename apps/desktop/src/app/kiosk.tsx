@@ -207,5 +207,5 @@ export function KioskProvider({ children }: { children: ReactNode }) {
     [enabled, fromEnv, previewEnabled, systemControlsSupported, status, lock, setPreviewEnabled, refreshStatus, unlockWithPin, relock, configureLock, refreshLock],
   )
 
-  return <KioskContext.Provider value={value}>{children}</KioskContext.Provider>
+  return <KioskContext value={value}>{children}</KioskContext>
 }

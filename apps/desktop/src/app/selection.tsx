@@ -27,7 +27,7 @@ export function SelectionProvider({ children }: { children: ReactNode }) {
   const close = useCallback(() => setOpen(false), [])
   const select = useCallback((m: MediaSummary | null) => (setSelected(m), m === null && setOpen(false)), [])
   const value = useMemo(() => ({ hero, setHero, selected, open, inspect, close, select }), [hero, selected, open, inspect, close, select])
-  return <SelectionContext.Provider value={value}>{children}</SelectionContext.Provider>
+  return <SelectionContext value={value}>{children}</SelectionContext>
 }
 
 /** Pages that use the full-bleed stage layout. */

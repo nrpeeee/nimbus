@@ -6,7 +6,7 @@ import { useToast } from '../../app/state'
 import { Avatar, useProfiles } from '../../app/profiles'
 import { BTN_GHOST_SM, BTN_GLASS_SM, BTN_PRIMARY_SM } from '../../components/glass'
 import { Switch, TextField } from '../../components/controls'
-import { BTN_DANGER_SM, TAG, TAG_ACCENT } from './rows'
+import { BTN_DANGER_SM, Group, Row, TAG, TAG_ACCENT } from './rows'
 
 const COLORS = ['#6E8BFF', '#F59E0B', '#FB7185', '#34D399', '#60A5FA', '#2DD4BF', '#F472B6', '#A3E635']
 
@@ -23,7 +23,7 @@ function Swatches({ value, onPick }: { value: string; onPick: (c: string) => voi
             aria-pressed={on}
             onClick={() => onPick(c)}
             style={{ background: c }}
-            className={`h-6 w-6 cursor-pointer rounded-full nimbus-focus ${on ? 'ring-2 ring-pearl ring-offset-2 ring-offset-panel' : ''}`}
+            className={`h-6 w-6 cursor-pointer rounded-full nimbus-focus ${on ? 'outline-2 outline-offset-2 outline-pearl focus-visible:outline-accent' : ''}`}
           />
         )
       })}
@@ -99,35 +99,34 @@ export function ProfilesSection() {
   }
 
   return (
-    <section aria-labelledby="profiles-title" className="rounded-xl p-4 nimbus-glass">
-      <h2 id="profiles-title" className="text-sm font-medium text-pearl">Profiles</h2>
-      <p className="mt-1.5 max-w-3xl text-xs leading-relaxed text-muted">
-        Each profile has its own saved titles, watch history and settings, so everyone gets their own Continue watching row. Extensions are shared. When you
-        sign in to sync, every profile and its library follow your account to your other devices. PINs stay on the device where you set them. A PIN keeps
-        someone from opening a profile by accident; it isn't strong security.
-      </p>
-
-      <ul className="mt-4 divide-y divide-white/[0.06] overflow-hidden rounded-lg border border-white/[0.08]">
+    <Group
+      id="profiles"
+      title="Profiles"
+      intro="Each profile has its own saved titles, watch history and settings, so everyone gets their own Continue watching row. Extensions are shared. When you sign in to sync, every profile and its library follow your account to your other devices. PINs stay on the device where you set them. A PIN keeps someone from opening a profile by accident; it isn't strong security."
+    >
+      <ul className="divide-y divide-white/[0.06]">
         {view.profiles.map((p) => {
           const active = p.id === view.activeId
           const pinOpen = pinAction?.id === p.id
           return (
-            <li key={p.id} className="px-3 py-2">
-              <div className="flex flex-wrap items-center gap-3">
-                <Avatar profile={p} size={32} />
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2 text-[13px] font-medium text-pearl">
-                    {p.name}
-                    {active && <span className={TAG_ACCENT}>In use</span>}
-                    {p.hasPin && (
-                      <span className={TAG}>
-                        <Lock className="h-3 w-3" aria-hidden="true" /> PIN
-                      </span>
-                    )}
+            <li key={p.id} className="px-4 py-3">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                <div className="flex min-w-0 flex-1 items-center gap-3">
+                  <Avatar profile={p} size={32} />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2 text-[13px] font-medium text-pearl">
+                      <span className="truncate">{p.name}</span>
+                      {active && <span className={TAG_ACCENT}>In use</span>}
+                      {p.hasPin && (
+                        <span className={TAG}>
+                          <Lock className="h-3 w-3" aria-hidden="true" /> PIN
+                        </span>
+                      )}
+                    </div>
+                    <span className="block text-xs text-muted">{p.isDefault ? 'Main profile' : 'Own library and settings'}</span>
                   </div>
-                  <span className="text-xs text-muted">{p.isDefault ? 'Main profile' : 'Own library and settings'}</span>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex shrink-0 flex-wrap items-center gap-2 pl-11 sm:justify-end sm:pl-0">
                   <button type="button" className={BTN_GLASS_SM} aria-expanded={editing === p.id} onClick={() => (editing === p.id ? setEditing(null) : beginEdit(p))}>
                     Edit
                   </button>
@@ -206,45 +205,55 @@ export function ProfilesSection() {
         })}
       </ul>
 
-      {view.profiles.length < 8 ? (
-        <form className="mt-4 space-y-3" onSubmit={(e) => (e.preventDefault(), addName.trim() && add())}>
-          <div>
-            <h3 className="text-[13px] font-medium text-pearl">Add a profile</h3>
-            <p className="mt-0.5 text-xs text-muted">It starts with a copy of the main profile's settings. A PIN is optional.</p>
-          </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <TextField placeholder="Name" value={addName} maxLength={24} onChange={(e) => setAddName(e.target.value)} aria-label="New profile name" className="w-40" />
-            <Swatches value={addColor} onPick={setAddColor} />
-            <TextField
-              type="password"
-              inputMode="numeric"
-              autoComplete="off"
-              placeholder="PIN (optional)"
-              value={addPin}
-              onChange={(e) => setAddPin(digits(e.target.value))}
-              aria-label="PIN for the new profile"
-              className="w-36"
-            />
-            <button className={BTN_PRIMARY_SM} disabled={busy || !addName.trim() || (addPin.length > 0 && addPin.length < 4)}>
-              <Plus className="h-4 w-4" aria-hidden="true" /> Add
-            </button>
-          </div>
-        </form>
-      ) : (
-        <p className="mt-5 text-xs text-muted">Up to 8 profiles</p>
-      )}
+      <div className="px-4 py-3.5">
+        {view.profiles.length < 8 ? (
+          <form className="space-y-3" onSubmit={(e) => (e.preventDefault(), addName.trim() && add())}>
+            <div>
+              <h3 className="text-[13px] font-medium text-pearl">Add a profile</h3>
+              <p className="mt-0.5 text-xs text-muted">It starts with a copy of the main profile's settings. A PIN is optional.</p>
+            </div>
+            <div className="flex flex-wrap items-end gap-x-4 gap-y-3">
+              <div className="flex flex-col gap-1">
+                <label htmlFor="new-profile-name" className="text-[11px] font-medium text-muted">Name</label>
+                <TextField id="new-profile-name" placeholder="Name" value={addName} maxLength={24} onChange={(e) => setAddName(e.target.value)} className="w-44" />
+              </div>
+              <div className="flex flex-col gap-1">
+                <span className="text-[11px] font-medium text-muted">Color</span>
+                <div className="flex h-8 items-center">
+                  <Swatches value={addColor} onPick={setAddColor} />
+                </div>
+              </div>
+              <div className="flex flex-col gap-1">
+                <label htmlFor="new-profile-pin" className="text-[11px] font-medium text-muted">PIN (optional)</label>
+                <TextField
+                  id="new-profile-pin"
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  placeholder="4–8 digits"
+                  value={addPin}
+                  onChange={(e) => setAddPin(digits(e.target.value))}
+                  className="w-36"
+                />
+              </div>
+              <button className={BTN_PRIMARY_SM} disabled={busy || !addName.trim() || (addPin.length > 0 && addPin.length < 4)}>
+                <Plus className="h-4 w-4" aria-hidden="true" /> Add
+              </button>
+            </div>
+          </form>
+        ) : (
+          <p className="text-xs text-muted">Up to 8 profiles</p>
+        )}
+      </div>
 
       {view.profiles.length > 1 && (
-        <div className="mt-5 flex items-center justify-between gap-6 border-t border-white/[0.06] pt-4">
-          <div>
-            <p className="text-[13px] font-medium text-pearl">Ask who's watching when Nimbus starts</p>
-            <p className="mt-0.5 text-xs text-muted">
-              Off: Nimbus opens straight to whoever used it last (unless that profile has a PIN). You can always switch from the rail.
-            </p>
-          </div>
+        <Row
+          label="Ask who's watching when Nimbus starts"
+          help="Off: Nimbus opens straight to whoever used it last (unless that profile has a PIN). You can always switch from the rail."
+        >
           <Switch checked={view.askAtLaunch} onChange={(v) => run(() => api.setAskAtLaunch(v))} label="Ask who's watching at start-up" />
-        </div>
+        </Row>
       )}
-    </section>
+    </Group>
   )
 }

@@ -107,8 +107,8 @@ function Toasts({ children }: { children: ReactNode }) {
     return () => pending.forEach((t) => window.clearTimeout(t))
   }, [])
   return (
-    <ToastCtx.Provider value={push}>
-      <DismissCtx.Provider value={dismiss}>
+    <ToastCtx value={push}>
+      <DismissCtx value={dismiss}>
       {children}
       {/* Present from the start: a live region added together with its content is often not announced. */}
       <div aria-live="polite" className="pointer-events-none fixed right-4 top-14 z-[300] flex w-[min(24rem,calc(100vw-3rem))] flex-col items-end gap-2">
@@ -135,8 +135,8 @@ function Toasts({ children }: { children: ReactNode }) {
           )
         })}
       </div>
-      </DismissCtx.Provider>
-    </ToastCtx.Provider>
+      </DismissCtx>
+    </ToastCtx>
   )
 }
 
@@ -198,7 +198,7 @@ function SettingsProvider({ children }: { children: ReactNode }) {
       .catch(() => {})
   })
   const value = useMemo(() => ({ settings, save }), [settings, save])
-  return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>
+  return <SettingsContext value={value}>{children}</SettingsContext>
 }
 
 // ───────── player ─────────
@@ -311,11 +311,11 @@ function PlayerProvider({ children }: { children: ReactNode }) {
   const state = view?.snapshot.state ?? null
   const session = useMemo(() => ({ loaded, nowPlaying, state }), [loaded, nowPlaying, state])
   return (
-    <PlayerActionsContext.Provider value={actions}>
-      <PlaybackSessionContext.Provider value={session}>
-        <PlayerContext.Provider value={value}>{children}</PlayerContext.Provider>
-      </PlaybackSessionContext.Provider>
-    </PlayerActionsContext.Provider>
+    <PlayerActionsContext value={actions}>
+      <PlaybackSessionContext value={session}>
+        <PlayerContext value={value}>{children}</PlayerContext>
+      </PlaybackSessionContext>
+    </PlayerActionsContext>
   )
 }
 

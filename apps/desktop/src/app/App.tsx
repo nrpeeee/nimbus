@@ -175,14 +175,14 @@ function Shell() {
     <div className="relative h-full bg-canvas text-pearl">
       <SkipLink target="content" />
       <NavRail engine={engine.data} />
-      <main className="flex h-full min-h-0 flex-col bg-canvas pl-[var(--rail-w)]">
+      <main className="flex h-full min-h-0 flex-col bg-canvas pl-(--rail-w)">
         <TopActions overlay={overlayTop} />
         <div
           ref={content}
           id="content"
           tabIndex={-1}
           className={`relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden scroll-smooth px-6 pb-20 pt-6 focus:outline-none ${
-            home ? 'bg-[linear-gradient(180deg,var(--bg-tint)_0,var(--bg-tint)_360px,var(--color-canvas)_760px)] bg-local' : ''
+            home ? 'bg-[linear-gradient(180deg,var(--bg-tint)_0,var(--bg-tint)_440px,var(--color-canvas)_820px)] bg-local' : ''
           }`}
         >
           <RouteBoundary resetKey={page.pathname}>

@@ -184,8 +184,29 @@ describe('DisplayAudioCard', () => {
     expect(html).toContain('aria-label="System volume"')
     expect(html).toContain('60%')
     expect(html).toContain('Mute')
+    expect(html).not.toContain('<select')
+    expect(html).toContain('role="combobox"')
+    expect(html).toContain('aria-labelledby="kiosk-audio-sink-label"')
     expect(html).toContain('Built-in Speakers')
-    expect(html).toContain('Bluetooth Headphones')
+
+    const btHtml = renderToStaticMarkup(
+      <DisplayAudioCard
+        brightness={brightness}
+        audio={{
+          ...audio,
+          sinks: [
+            { id: '47', name: 'Built-in Speakers', isDefault: false },
+            { id: '53', name: 'Bluetooth Headphones', isDefault: true },
+          ],
+        }}
+        supported={true}
+        onSetBrightness={noop}
+        onSetVolume={noop}
+        onToggleMute={noop}
+        onSelectSink={noop}
+      />,
+    )
+    expect(btHtml).toContain('Bluetooth Headphones')
   })
 
   it('shows clean Unavailable fallback when backlight is absent', () => {

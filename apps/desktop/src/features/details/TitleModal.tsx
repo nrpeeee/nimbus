@@ -39,7 +39,7 @@ export function TitleModal() {
   return (
     <div
       data-overlay
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 animate-fade sm:p-6"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-[2px] animate-fade sm:p-6"
       onMouseDown={(e) => e.target === e.currentTarget && close()}
     >
       <div
@@ -249,7 +249,7 @@ function TitleBody() {
       {/* Backdrop header */}
       <div className="relative h-64 overflow-hidden">
         <Art src={d.background ?? d.poster} alt="" fallback="" seed={`${d.mediaType}/${d.id}`} position="object-[50%_22%]" />
-        <div aria-hidden="true" className="absolute inset-0 bg-gradient-to-t from-panel via-panel/55 to-transparent" />
+        <div aria-hidden="true" className="absolute inset-0 bg-linear-to-t from-panel via-panel/55 to-transparent" />
         <div className="absolute inset-x-0 bottom-0 px-6 pb-4">
           <div className="mb-1 flex flex-wrap items-center gap-2 text-[13px] text-mist">
             {live ? (

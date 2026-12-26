@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Bookmark, Check, Info, Pause, Play, Radio } from 'lucide-react'
+import { Bookmark, Check, Info, Play, Radio } from 'lucide-react'
 import { isLiveType, playHref, titleHref, typeLabel } from '../../services/format'
 import type { MediaSummary } from '../../services/types'
 import { detailsKey, getDetails, useDetails } from '../../services/detailsCache'
@@ -112,8 +112,6 @@ export function Hero({
 
   // ── rotation
   const reduced = usePrefersReducedMotion()
-  const [userPaused, setUserPaused] = useState(reduced)
-  useEffect(() => setUserPaused(reduced), [reduced])
   const [engaged, setEngaged] = useState(false) // pointer over it or focus inside it
   const [inView, setInView] = useState(true)
   const [pageVisible, setPageVisible] = useState(() => document.visibilityState !== 'hidden')
@@ -131,7 +129,7 @@ export function Hero({
     return () => document.removeEventListener('visibilitychange', h)
   }, [])
   const overlayOpen = useOverlayOpen()
-  const running = count > 1 && !userPaused && !engaged && inView && pageVisible && !overlayOpen
+  const running = count > 1 && !reduced && !engaged && inView && pageVisible && !overlayOpen
 
   // A pause keeps the time already spent on the current title, so the selector's progress and the switch stay in step.
   const remaining = useRef(ROTATE_MS)
@@ -167,7 +165,7 @@ export function Hero({
       ref={section}
       aria-roledescription="carousel"
       aria-label="Featured"
-      className="relative isolate -mx-6 -mt-6 overflow-hidden bg-canvas"
+      className="relative isolate -mx-6 -mt-6 overflow-hidden bg-(--bg-tint)"
       onMouseEnter={() => setEngaged(true)}
       onMouseLeave={() => setEngaged(false)}
       onFocus={() => setEngaged(true)}
@@ -190,23 +188,24 @@ export function Hero({
           )
         })}
         {/* Scrims for the text, in the page's ambient tint so the wash has no seams */}
-        <div className="absolute inset-0 bg-gradient-to-r from-[var(--bg-tint)] via-[color-mix(in_srgb,var(--bg-tint)_75%,transparent)] to-transparent" />
-        <div className="absolute inset-0 bg-gradient-to-t from-[var(--bg-tint)] via-[color-mix(in_srgb,var(--bg-tint)_30%,transparent)] to-transparent" />
+        <div className="absolute inset-0 bg-linear-to-r from-(--bg-tint) via-[color-mix(in_srgb,var(--bg-tint)_78%,transparent)] to-transparent" />
+        <div className="absolute inset-0 bg-linear-to-t from-(--bg-tint) via-[color-mix(in_srgb,var(--bg-tint)_35%,transparent)] to-transparent" />
       </div>
 
-      <div
-        key={key}
-        role="group"
-        aria-roledescription="slide"
-        aria-label={count > 1 ? `${at + 1} of ${count}: ${item.name}` : item.name}
-        className={`relative flex min-h-[360px] max-w-2xl flex-col justify-end px-6 pb-8 pt-12 ${
-          key !== firstKey.current
-            ? 'animate-enter'
-            : enter
+      <div className="relative flex min-h-[380px] flex-col justify-end gap-6 px-6 pb-8 pt-12 md:flex-row md:items-end md:justify-between">
+        <div
+          key={key}
+          role="group"
+          aria-roledescription="slide"
+          aria-label={count > 1 ? `${at + 1} of ${count}: ${item.name}` : item.name}
+          className={`min-w-0 max-w-2xl flex-1 ${
+            key !== firstKey.current
               ? 'animate-enter'
-              : ''
-        }`}
-      >
+              : enter
+                ? 'animate-enter'
+                : ''
+          }`}
+        >
         <div className="mb-2 flex flex-wrap items-center gap-2 text-[13px]">
           {live ? (
             <span className="inline-flex items-center gap-2 text-live">
@@ -252,49 +251,7 @@ export function Hero({
           </button>
         </div>
       </div>
-
-      {/* Selector (bottom right): which featured title, how long until the next, and pause */}
-      {count > 1 && (
-        <div role="group" aria-label="Featured titles" className="absolute bottom-8 right-6 z-20 flex h-9 items-center gap-1 rounded-lg px-2 nimbus-glass-art">
-          {items.map((it, i) => {
-            const on = i === at
-            return (
-              <button
-                key={detailsKey(it)}
-                type="button"
-                aria-label={`${i + 1} of ${count}: ${it.name}`}
-                aria-current={on ? 'true' : undefined}
-                onClick={() => setIndex(i)}
-                data-nav
-                className="group/dot flex h-6 cursor-pointer items-center rounded-full px-0.5 nimbus-focus"
-              >
-                <span
-                  aria-hidden="true"
-                  className={`relative block h-1.5 overflow-hidden rounded-full transition-colors duration-150 ${on ? 'w-7 bg-white/25' : 'w-1.5 bg-white/30 group-hover/dot:bg-white/60'}`}
-                >
-                  {on && (
-                    <span
-                      key={at}
-                      className="absolute inset-0 origin-left bg-pearl animate-[nimbus-fill_linear_forwards]"
-                      style={{ animationDuration: `${ROTATE_MS}ms`, animationPlayState: running ? 'running' : 'paused' }}
-                    />
-                  )}
-                </span>
-              </button>
-            )
-          })}
-          <button
-            type="button"
-            data-nav
-            aria-label={userPaused ? 'Resume rotating featured titles' : 'Pause rotating featured titles'}
-            aria-pressed={userPaused}
-            onClick={() => setUserPaused((p) => !p)}
-            className="ml-1 flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-muted transition-colors hover:bg-white/10 hover:text-pearl nimbus-focus"
-          >
-            {userPaused ? <Play className="h-3 w-3 fill-current" aria-hidden="true" /> : <Pause className="h-3 w-3 fill-current" aria-hidden="true" />}
-          </button>
-        </div>
-      )}
+      </div>
     </section>
   )
 }

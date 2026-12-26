@@ -212,7 +212,7 @@ export function ProfileGate({ children }: { children: ReactNode }) {
   // At launch nothing is drawn behind the picker. Opened by choice it only covers the app, so Cancel returns to the
   // same page as it was; `inert` keeps focus and clicks out of what is underneath.
   return (
-    <ProfilesContext.Provider value={value}>
+    <ProfilesContext value={value}>
       {!view?.needsChoice && (
         <div className="contents" inert={picking}>
           <Fragment key={epoch}>{children}</Fragment>
@@ -221,6 +221,6 @@ export function ProfileGate({ children }: { children: ReactNode }) {
       {view && (view.needsChoice || picking) && (
         <ProfilePicker view={view} onChosen={() => void load().finally(() => setPicking(false))} onCancel={view.needsChoice ? undefined : () => setPicking(false)} />
       )}
-    </ProfilesContext.Provider>
+    </ProfilesContext>
   )
 }

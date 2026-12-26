@@ -10,6 +10,7 @@ import { usePlaybackSession } from '../app/state'
 import { useKiosk } from '../app/kiosk'
 import { useProfiles } from '../app/profiles'
 import { useFocusTrap } from './a11y'
+import { Kbd } from './controls'
 import { Art, Spinner } from './ui'
 import { SEGMENT, SEGMENT_IDLE, SEGMENT_ON } from './glass'
 import {
@@ -338,7 +339,7 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
   return (
     <div
       data-overlay
-      className="fixed inset-0 z-[60] flex items-start justify-center bg-black/70 px-4 pt-[max(3rem,10vh)] animate-fade"
+      className="fixed inset-0 z-[60] flex items-start justify-center bg-black/75 px-4 pt-[max(3rem,10vh)] backdrop-blur-[2px] animate-fade"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
     >
       <div
@@ -391,8 +392,12 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
               </button>
             ))}
           </div>
-          <span className="hidden font-mono text-[11px] text-muted sm:inline" aria-hidden="true">
-            ↑↓ move · Enter open · Esc close
+          <span className="hidden shrink-0 items-center gap-1.5 text-[11px] text-muted sm:inline-flex" aria-hidden="true">
+            <Kbd>↑↓</Kbd> move
+            <span className="text-white/25">·</span>
+            <Kbd>Enter</Kbd> open
+            <span className="text-white/25">·</span>
+            <Kbd>Esc</Kbd> close
           </span>
         </div>
 
@@ -423,7 +428,11 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
                       <Art src={it.thumb.poster} alt="" fallback="" seed={`${it.thumb.mediaType}/${it.thumb.id}`} position="object-[50%_22%]" />
                     </span>
                   ) : (
-                    <span className="flex h-7 w-12 shrink-0 items-center justify-center text-muted">
+                    <span
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors ${
+                        on ? 'border-white/15 bg-white/[0.08] text-pearl' : 'border-white/[0.06] bg-white/[0.04] text-muted'
+                      }`}
+                    >
                       {it.icon}
                     </span>
                   )}

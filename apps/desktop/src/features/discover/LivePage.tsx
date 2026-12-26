@@ -28,7 +28,7 @@ function ChannelCard({ item }: { item: MediaSummary }) {
     <article className="flex flex-col overflow-hidden rounded-xl nimbus-glass">
       <div className="relative aspect-video overflow-hidden bg-white/[0.02]">
         <Art src={item.poster} alt="" fallback={item.name} seed={`${item.mediaType}/${item.id}`} fit={item.posterShape === 'landscape' ? 'cover' : 'contain'} />
-        <div aria-hidden="true" className="absolute inset-0 bg-gradient-to-t from-canvas/90 via-transparent to-transparent" />
+        <div aria-hidden="true" className="absolute inset-0 bg-linear-to-t from-canvas/90 via-transparent to-transparent" />
         <span className="absolute bottom-3 left-4 inline-flex items-center gap-1.5 text-xs font-medium text-live">
           <Radio className="h-4 w-4" aria-hidden="true" />
           {typeLabel(item.mediaType)}

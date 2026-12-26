@@ -5,7 +5,7 @@
  */
 
 const BASE =
-  'inline-flex cursor-pointer items-center justify-center whitespace-nowrap transition-[color,background-color,border-color,transform] duration-150 nimbus-focus disabled:cursor-not-allowed disabled:opacity-50'
+  'inline-flex cursor-pointer select-none items-center justify-center whitespace-nowrap transition-[color,background-color,border-color,transform] duration-150 nimbus-focus disabled:cursor-not-allowed disabled:opacity-50'
 
 /** The main action ("Play", "Install"). */
 export const BTN_PRIMARY = `${BASE} h-9 gap-2 rounded-lg bg-pearl px-4 text-sm font-medium text-canvas hover:bg-white active:scale-[0.98]`
@@ -29,7 +29,7 @@ export const CHIP_IDLE = 'border-white/[0.08] text-muted hover:border-white/15 h
 export const CHIP_ON = 'border-white/20 bg-active text-pearl'
 
 /** Segmented control: the track and its options. */
-export const SEGMENTS = 'flex items-center gap-0.5 rounded-lg border border-white/[0.08] bg-well p-px'
+export const SEGMENTS = 'flex select-none items-center gap-0.5 rounded-lg border border-white/[0.08] bg-well p-px'
 export const SEGMENT = `${BASE} h-7 rounded-md px-3 text-xs font-medium`
 export const SEGMENT_IDLE = 'text-muted hover:text-pearl'
 export const SEGMENT_ON = 'bg-active text-pearl shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
