@@ -9,9 +9,9 @@ if ! id -u nimbus >/dev/null 2>&1; then
     useradd -m -s /bin/bash -c "Nimbus Kiosk" nimbus
 fi
 
-# Set default password (nimbus/nimbus) for Ctrl+Alt+F2 recovery login and
-# allow passwordless autologin ONLY on tty1 via PAM so tty2+ still require a password.
-echo "nimbus:nimbus" | chpasswd
+# Lock the 'nimbus' account password so it cannot log in via password on TTY2+/serial,
+# while allowing passwordless autologin ONLY on tty1 via PAM for the kiosk session.
+passwd -l nimbus
 if [[ -f /etc/pam.d/login ]] && ! grep -q 'pam_succeed_if\.so user = nimbus' /etc/pam.d/login; then
     {
         echo "auth [success=ignore default=1] pam_succeed_if.so tty in tty1:/dev/tty1 quiet"
@@ -22,7 +22,11 @@ if [[ -f /etc/pam.d/login ]] && ! grep -q 'pam_succeed_if\.so user = nimbus' /et
     chmod 0644 /etc/pam.d/login
 fi
 
-for grp in sudo video audio render input netdev bluetooth plugdev seat _seatd; do
+# Never grant sudo privileges to the unprivileged kiosk user.
+gpasswd -d nimbus sudo >/dev/null 2>&1 || true
+
+# Grant only the minimal device groups required for Wayland kiosk, audio, backlight, Wi-Fi, and Bluetooth.
+for grp in video render audio input netdev bluetooth _seatd seat; do
     if getent group "$grp" >/dev/null 2>&1; then
         usermod -aG "$grp" nimbus
     fi

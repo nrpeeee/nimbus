@@ -69,3 +69,28 @@ bind_mount "${DATA_ROOT}/var/lib/bluetooth" "/var/lib/bluetooth"
 bind_mount "${DATA_ROOT}/var/lib/systemd" "/var/lib/systemd"
 bind_mount "${DATA_ROOT}/var/lib/alsa" "/var/lib/alsa"
 bind_mount "${DATA_ROOT}/var/log" "/var/log"
+
+# If install-nimbus-os recorded target disk slot PARTUUIDs, render /run/rauc/system.conf
+# from the active rootfs's /etc/rauc/system.conf (preserving any OTA config updates) and
+# read-only bind-mount it over /etc/rauc/system.conf before rauc.service starts.
+SLOT_PARTUUIDS_FILE="${DATA_ROOT}/rauc/slot-partuuids"
+if [[ -r "$SLOT_PARTUUIDS_FILE" && -r /etc/rauc/system.conf ]] && ! mountpoint -q /etc/rauc/system.conf; then
+    root_a_partuuid="$(awk -F= '$1 == "ROOT_A_PARTUUID" { print $2; exit }' "$SLOT_PARTUUIDS_FILE" | tr -d '[:space:]')"
+    root_b_partuuid="$(awk -F= '$1 == "ROOT_B_PARTUUID" { print $2; exit }' "$SLOT_PARTUUIDS_FILE" | tr -d '[:space:]')"
+    uuid_re='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+    if [[ "$root_a_partuuid" =~ $uuid_re && "$root_b_partuuid" =~ $uuid_re ]]; then
+        mkdir -p /run/rauc
+        awk -v a="$root_a_partuuid" -v b="$root_b_partuuid" '
+            /^\[slot\.rootfs\.0\]/ { sec="a" }
+            /^\[slot\.rootfs\.1\]/ { sec="b" }
+            /^\[/ && !/^\[slot\.rootfs\.[01]\]/ { sec="" }
+            /^device=/ && sec=="a" { print "device=/dev/disk/by-partuuid/" a; next }
+            /^device=/ && sec=="b" { print "device=/dev/disk/by-partuuid/" b; next }
+            { print }
+        ' /etc/rauc/system.conf > /run/rauc/system.conf
+        chown root:root /run/rauc/system.conf
+        chmod 0644 /run/rauc/system.conf
+        mount --bind /run/rauc/system.conf /etc/rauc/system.conf
+        mount -o remount,bind,ro /etc/rauc/system.conf
+    fi
+fi

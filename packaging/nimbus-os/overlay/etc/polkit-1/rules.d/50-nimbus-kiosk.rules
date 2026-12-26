@@ -1,24 +1,26 @@
-// Allow the dedicated unprivileged `nimbus` kiosk user to manage Wi-Fi, Bluetooth,
-// and power actions (sleep, restart, shut down) from Settings -> System without
-// prompting for a root password.
+// Allow the dedicated unprivileged `nimbus` kiosk user (only on a local active session)
+// to manage Wi-Fi, hold playback idle/sleep inhibitors, and trigger kiosk power actions
+// (sleep, restart, shut down) without root credentials.
 
 polkit.addRule(function(action, subject) {
-    if (subject.user !== "nimbus") {
+    if (subject.user !== "nimbus" || !subject.local || !subject.active) {
         return polkit.Result.NOT_HANDLED;
     }
 
-    var allowedPrefixes = [
-        "org.freedesktop.NetworkManager.",
-        "org.freedesktop.login1.suspend",
-        "org.freedesktop.login1.reboot",
-        "org.freedesktop.login1.power-off",
-        "org.freedesktop.login1.hibernate"
-    ];
+    var allowedActions = {
+        "org.freedesktop.NetworkManager.network-control": true,
+        "org.freedesktop.NetworkManager.wifi.scan": true,
+        "org.freedesktop.NetworkManager.settings.modify.own": true,
+        "org.freedesktop.NetworkManager.settings.modify.system": true,
+        "org.freedesktop.login1.inhibit-block-idle": true,
+        "org.freedesktop.login1.inhibit-block-sleep": true,
+        "org.freedesktop.login1.suspend": true,
+        "org.freedesktop.login1.reboot": true,
+        "org.freedesktop.login1.power-off": true
+    };
 
-    for (var i = 0; i < allowedPrefixes.length; i++) {
-        if (action.id.indexOf(allowedPrefixes[i]) === 0) {
-            return polkit.Result.YES;
-        }
+    if (allowedActions[action.id]) {
+        return polkit.Result.YES;
     }
 
     return polkit.Result.NOT_HANDLED;

@@ -60,6 +60,7 @@ mod tests {
         assert_eq!(get("ytdl"), vec!["no"]);
         assert_eq!(get("config"), vec!["no"]);
         assert_eq!(get("load-scripts"), vec!["no"]);
+        assert_eq!(get("stop-screensaver"), vec!["no"]);
         assert!(get("demuxer-lavf-o")[0].contains("protocol_whitelist") && !get("demuxer-lavf-o")[0].contains("file"));
         assert_eq!(get("start"), vec!["65.500"]);
         assert_eq!(get("user-agent"), vec!["UA"]);
@@ -284,6 +285,6 @@ mod tests {
         assert_eq!((get("scale"), get("deinterlace")), (vec!["bilinear"], vec!["yes"]));
         assert_eq!((get("demuxer-max-bytes"), get("keep-open")), (vec!["48MiB"], vec!["yes"]));
         assert_eq!(get("sub-font"), vec!["Roboto"]);
-        assert!(get("audio-device").is_empty() && get("title").is_empty());
+        assert!(get("audio-device").is_empty() && get("title").is_empty() && get("stop-screensaver").is_empty());
     }
 }

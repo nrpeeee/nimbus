@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Quiet background A/B updater for Nimbus OS:
 # Checks GitHub Releases for a newer signed RAUC bundle (.raucb) and installs it
-# into the inactive A/B root slot. Never invokes apt or dpkg.
+# into the inactive A/B root slot. Skips already-staged versions awaiting reboot
+# and strictly sanitizes asset filenames before writing to /data/rauc.
+# Never invokes apt or dpkg to install packages.
 set -euo pipefail
 
 REPO="${NIMBUS_OS_REPO:-nrpeeee/nimbus}"
 VERSION_FILE="${NIMBUS_OS_VERSION_FILE:-/etc/nimbus-os/version}"
-STAGING_DIR="/data/rauc"
+STAGING_DIR="${NIMBUS_STAGING_DIR:-/data/rauc}"
+STAGED_VERSION_FILE="${NIMBUS_STAGED_VERSION_FILE:-${STAGING_DIR}/staged-version}"
 DRY_RUN=0
 
 usage() {
@@ -44,6 +47,97 @@ log() {
     printf '[nimbus-rauc-update] %s\n' "$*"
 }
 
+is_valid_version() {
+    local v="$1"
+    [[ "$v" =~ ^[0-9][0-9A-Za-z.+~-]*$ ]]
+}
+
+# Sanitize a release asset filename: reject path separators, traversal (".."),
+# leading dots/dashes, or any unexpected characters outside [A-Za-z0-9._-].
+sanitize_bundle_name() {
+    local raw="$1"
+    local base
+    base="$(basename -- "$raw")"
+    if [[ -z "$raw" || "$base" != "$raw" || "$base" == *".."* ]]; then
+        return 1
+    fi
+    if ! [[ "$base" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*-amd64\.raucb$ ]]; then
+        return 1
+    fi
+    printf '%s\n' "$base"
+}
+
+# Parse `rauc status --output-format=shell` safely (without eval) to read the
+# inactive slot's already-installed bundle version, ignoring slots marked bad.
+read_inactive_rauc_version() {
+    command -v rauc >/dev/null 2>&1 || return 0
+    local status_out
+    status_out="$(rauc status --output-format=shell 2>/dev/null || true)"
+    [[ -n "$status_out" ]] || return 0
+
+    awk -F= '
+        function unquote(s) {
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
+            if ((substr(s, 1, 1) == "\x27" && substr(s, length(s), 1) == "\x27") ||
+                (substr(s, 1, 1) == "\"" && substr(s, length(s), 1) == "\"")) {
+                s = substr(s, 2, length(s) - 2)
+            }
+            return s
+        }
+        /^RAUC_SLOT_STATE_[0-9]+=/ {
+            idx = substr($1, 17); state[idx] = unquote(substr($0, index($0, "=") + 1))
+        }
+        /^RAUC_SLOT_BUNDLE_VERSION_[0-9]+=/ {
+            idx = substr($1, 26); ver[idx] = unquote(substr($0, index($0, "=") + 1))
+        }
+        /^RAUC_SLOT_BOOT_STATUS_[0-9]+=/ {
+            idx = substr($1, 23); boot_st[idx] = unquote(substr($0, index($0, "=") + 1))
+        }
+        /^RAUC_SLOT_STATUS_[0-9]+=/ {
+            idx = substr($1, 18); slot_st[idx] = unquote(substr($0, index($0, "=") + 1))
+        }
+        END {
+            for (idx in state) {
+                if (state[idx] == "inactive" && ver[idx] != "" && boot_st[idx] != "bad" && (slot_st[idx] == "" || slot_st[idx] == "ok")) {
+                    print ver[idx]
+                    exit
+                }
+            }
+        }
+    ' <<< "$status_out"
+}
+
+read_staged_version() {
+    local rauc_ver="" marker_ver="" best=""
+    rauc_ver="$(read_inactive_rauc_version 2>/dev/null || true)"
+    if [[ -n "$rauc_ver" ]] && is_valid_version "$rauc_ver"; then
+        best="$rauc_ver"
+    fi
+    if [[ -r "$STAGED_VERSION_FILE" ]]; then
+        marker_ver="$(tr -d '[:space:]' < "$STAGED_VERSION_FILE")"
+        if [[ -n "$marker_ver" ]] && is_valid_version "$marker_ver"; then
+            if [[ -z "$best" ]] || dpkg --compare-versions "$marker_ver" gt "$best"; then
+                best="$marker_ver"
+            fi
+        fi
+    fi
+    if [[ -n "$best" ]]; then
+        printf '%s\n' "$best"
+    fi
+}
+
+write_staged_version() {
+    local version="$1"
+    local dir tmp
+    dir="$(dirname "$STAGED_VERSION_FILE")"
+    mkdir -p "$dir"
+    tmp="$(mktemp "${dir}/.staged-version.XXXXXX")"
+    printf '%s\n' "$version" > "$tmp"
+    chmod 0644 "$tmp"
+    mv -f "$tmp" "$STAGED_VERSION_FILE"
+    sync
+}
+
 if [[ "$DRY_RUN" == "1" ]]; then
     log "Dry-run mode enabled (repo=${REPO}, version_file=${VERSION_FILE}). Configuration valid."
     exit 0
@@ -76,16 +170,37 @@ fi
 
 tag_name="$(jq -r '.tag_name // empty' <<< "$release_json")"
 latest_version="${tag_name#v}"
-bundle_name="$(jq -r '.assets[] | select(.name | test("-amd64\\.raucb$")) | .name' <<< "$release_json" | head -n 1)"
+raw_bundle_name="$(jq -r '.assets[] | select(.name | test("-amd64\\.raucb$")) | .name' <<< "$release_json" | head -n 1)"
 bundle_url="$(jq -r '.assets[] | select(.name | test("-amd64\\.raucb$")) | .browser_download_url' <<< "$release_json" | head -n 1)"
 
-if [[ -z "$latest_version" || -z "$bundle_name" || -z "$bundle_url" ]]; then
+if [[ -z "$latest_version" || -z "$raw_bundle_name" || -z "$bundle_url" ]]; then
     log "No amd64 .raucb bundle found in latest release (${tag_name:-unknown})."
     exit 0
 fi
 
+if ! is_valid_version "$latest_version"; then
+    log "Rejecting unexpected release version format: ${latest_version}"
+    exit 1
+fi
+
+if ! [[ "$bundle_url" =~ ^https:// ]]; then
+    log "Rejecting non-HTTPS bundle URL: ${bundle_url}"
+    exit 1
+fi
+
+if ! bundle_name="$(sanitize_bundle_name "$raw_bundle_name")"; then
+    log "Rejecting unsafe bundle filename from release metadata: ${raw_bundle_name}"
+    exit 1
+fi
+
 if ! dpkg --compare-versions "$latest_version" gt "$installed_version"; then
     log "Nimbus OS is already up to date (${installed_version} >= ${latest_version})."
+    exit 0
+fi
+
+staged_version="$(read_staged_version || true)"
+if [[ -n "$staged_version" ]] && ! dpkg --compare-versions "$latest_version" gt "$staged_version"; then
+    log "Nimbus OS ${latest_version} is already staged in the inactive slot (${staged_version}, awaiting reboot); skipping redundant download."
     exit 0
 fi
 
@@ -99,5 +214,6 @@ curl -fsSL --retry 3 --max-time 900 -o "$bundle_path" "$bundle_url"
 log "Installing ${bundle_name} into inactive A/B slot via RAUC..."
 rauc install "$bundle_path"
 rm -f "$bundle_path"
+write_staged_version "$latest_version"
 
 log "RAUC bundle ${latest_version} installed into inactive slot. It will activate on next reboot."

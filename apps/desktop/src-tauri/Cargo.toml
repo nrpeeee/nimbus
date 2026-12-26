@@ -71,6 +71,7 @@ keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust"]
 # In-window video: the webview goes over a GTK GL area that mpv draws into (same versions Tauri already uses).
 gtk = "0.18"
 libc = "0.2"
+zbus = "4"
 
 [lints]
 workspace = true

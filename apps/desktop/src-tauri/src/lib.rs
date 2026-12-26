@@ -11,6 +11,7 @@ mod linux_video;
 mod media_keys;
 mod private_file;
 mod secrets;
+mod sleep_inhibit;
 #[cfg(windows)]
 mod titlebar;
 
@@ -225,7 +226,9 @@ pub fn run() {
             #[cfg(windows)]
             let media_core = core.clone();
 
-            // Forward core events to the frontend.
+            // Forward core events to the frontend and hold a sleep/idle inhibitor while playing or buffering.
+            let sleep_inhibitor = Arc::new(sleep_inhibit::SleepInhibitor::new());
+            let event_inhibitor = sleep_inhibitor.clone();
             let mut rx = core.subscribe();
             let handle = app.handle().clone();
             let event_core = core.clone();
@@ -241,6 +244,17 @@ pub fn run() {
                         }
                         Err(_) => break,
                     };
+                    match &ev {
+                        nimbus_application::AppEvent::Player { event: nimbus_playback::PlayerEvent::StateChanged { state } } => {
+                            event_inhibitor.sync(*state).await;
+                        }
+                        nimbus_application::AppEvent::Player {
+                            event: nimbus_playback::PlayerEvent::Error { .. } | nimbus_playback::PlayerEvent::Closed,
+                        } => {
+                            event_inhibitor.release();
+                        }
+                        _ => {}
+                    }
                     #[cfg(windows)]
                     if let (Some(m), nimbus_application::AppEvent::Player { event: nimbus_playback::PlayerEvent::StateChanged { .. } }) =
                         (media.as_mut(), &ev)
@@ -249,11 +263,13 @@ pub fn run() {
                     }
                     let _ = handle.emit("nimbus://event", ev);
                 }
+                event_inhibitor.release();
             });
 
             app.manage(core);
             app.manage(Engine(engine));
             app.manage(cast_state);
+            app.manage(sleep_inhibitor);
             app.manage(kiosk::KioskLockState::load(&data_dir));
             Ok(())
         })
@@ -267,11 +283,17 @@ pub fn run() {
                 api.prevent_close();
                 let _ = window.hide();
                 let core = window.state::<Arc<AppCore>>().inner().clone();
+                if let Some(inhibitor) = window.try_state::<Arc<sleep_inhibit::SleepInhibitor>>() {
+                    inhibitor.release();
+                }
                 let window = window.clone();
                 tauri::async_runtime::spawn(async move {
                     core.connect_shutdown();
                     if tokio::time::timeout(CLOSE_TIMEOUT, core.stop()).await.is_err() {
                         tracing::warn!("stopping playback took longer than {CLOSE_TIMEOUT:?}; closing anyway");
+                    }
+                    if let Some(inhibitor) = window.try_state::<Arc<sleep_inhibit::SleepInhibitor>>() {
+                        inhibitor.release();
                     }
                     if tokio::time::timeout(DISCORD_CLOSE_TIMEOUT, core.shutdown_discord()).await.is_err() {
                         tracing::warn!("Discord didn't answer within {DISCORD_CLOSE_TIMEOUT:?}; closing anyway");
