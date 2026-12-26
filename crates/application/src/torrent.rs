@@ -65,4 +65,9 @@ pub trait TorrentBackend: Send + Sync {
     }
     /// Stop everything (the playing torrent and any not yet cleaned up) and delete the data.
     fn close<'a>(&'a self) -> BoxFuture<'a, ()>;
+    /// Stop all torrents and completely shut down the underlying engine/session so a fresh
+    /// engine can be lazily re-initialized with new network settings without restarting Nimbus.
+    fn shutdown<'a>(&'a self) -> BoxFuture<'a, ()> {
+        self.close()
+    }
 }

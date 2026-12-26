@@ -5,6 +5,7 @@ import { Switch } from '../../components/controls'
 import { LangEditor, RangeField } from './controls'
 import { Choice, Group, Row } from './rows'
 import { AUDIO_FORMATS, BITRATE_LIMITS, CODECS, HDR_CHOICES, ON_OFF, RESOLUTIONS, TORRENT_PROFILES } from './choices'
+import { TorrentBindSection } from './TorrentBindSection'
 
 export function PlaybackTab({ settings, update }: {
   settings: Settings
@@ -64,9 +65,12 @@ export function PlaybackTab({ settings, update }: {
               <Switch checked={settings.torrentEnabled} onChange={(v) => update({ torrentEnabled: v })} label="Play torrent sources" />
             </Row>
             {settings.torrentEnabled && (
-              <Row label="Torrent speed" help={TORRENT_PROFILES.find((p) => p.v === settings.torrentProfile)?.help}>
-                <Choice label="Torrent speed" value={settings.torrentProfile} options={TORRENT_PROFILES} onChange={(v) => update({ torrentProfile: v })} />
-              </Row>
+              <>
+                <Row label="Torrent speed" help={TORRENT_PROFILES.find((p) => p.v === settings.torrentProfile)?.help}>
+                  <Choice label="Torrent speed" value={settings.torrentProfile} options={TORRENT_PROFILES} onChange={(v) => update({ torrentProfile: v })} />
+                </Row>
+                <TorrentBindSection />
+              </>
             )}
           </>
         )}

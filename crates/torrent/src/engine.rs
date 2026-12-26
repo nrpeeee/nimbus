@@ -44,19 +44,38 @@ pub struct TorrentConfig {
 }
 
 impl TorrentConfig {
+    /// Resolve the effective network adapter binding with precedence:
+    /// `NIMBUS_TORRENT_BIND` (non-empty) > saved UI adapter (when enabled) > `None`.
+    pub fn resolve_bind_device(env_override: Option<&str>, saved_enabled: bool, saved_adapter: Option<&str>) -> Option<String> {
+        if let Some(env) = env_override.map(str::trim).filter(|v| !v.is_empty()) {
+            return Some(env.to_owned());
+        }
+        if saved_enabled {
+            return saved_adapter.map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
+        }
+        None
+    }
+
     /// 256 KiB/s upload, no interface binding. Override with `NIMBUS_TORRENT_UPLOAD_KBPS`
     /// (0 turns uploading off as far as the protocol allows), `NIMBUS_TORRENT_BIND`,
     /// and `NIMBUS_TORRENT_CACHE_MB` (0 = full file).
     pub fn from_env(cache_dir: PathBuf) -> Self {
+        Self::from_env_with_saved(cache_dir, false, None)
+    }
+
+    /// Same as [`Self::from_env`], applying a saved per-device adapter when `NIMBUS_TORRENT_BIND` is unset.
+    pub fn from_env_with_saved(cache_dir: PathBuf, saved_enabled: bool, saved_adapter: Option<&str>) -> Self {
         let kbps: u32 = std::env::var("NIMBUS_TORRENT_UPLOAD_KBPS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(256);
         let default_cache_budget_bytes = std::env::var("NIMBUS_TORRENT_CACHE_MB")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
             .map(|mb| if mb == 0 { 0 } else { mb.saturating_mul(1024 * 1024) });
+        let env_bind = std::env::var("NIMBUS_TORRENT_BIND").ok();
+        let bind_device = Self::resolve_bind_device(env_bind.as_deref(), saved_enabled, saved_adapter);
         Self {
             cache_dir,
             upload_bytes_per_sec: Some(kbps.saturating_mul(1024).max(1024)),
-            bind_device: std::env::var("NIMBUS_TORRENT_BIND").ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()),
+            bind_device,
             enable_dht: std::env::var("NIMBUS_TORRENT_DHT").map(|v| v.trim() != "0").unwrap_or(true),
             dht_persistence: std::env::var("NIMBUS_TORRENT_DHT_PERSIST").map(|v| v.trim() != "0").unwrap_or(true),
             default_cache_budget_bytes,
@@ -98,6 +117,7 @@ struct Shared {
 pub struct TorrentEngine {
     cache_dir: PathBuf,
     upload_bps: Option<u32>,
+    bind_device: Option<String>,
     default_cache_budget_bytes: Option<u64>,
     session: Arc<Session>,
     shared: Arc<Shared>,
@@ -180,52 +200,110 @@ fn write_peer_blocklist(cache_dir: &std::path::Path, include_ipv6: bool) -> Resu
     url::Url::from_file_path(&abs).map(|u| u.to_string()).map_err(|()| format!("can't form file:// URL for blocklist {}", abs.display()))
 }
 
+/// Ensure UPnP port forwarding is explicitly disabled whenever `bind_device` is configured so
+/// `librqbit` never sends SSDP multicast probes to the local router.
+fn enforce_bound_listener_options(bind_device: Option<&str>, listen: &mut Option<librqbit::ListenerOptions>) {
+    if bind_device.is_some()
+        && let Some(l) = listen.as_mut()
+    {
+        l.enable_upnp_port_forwarding = false;
+    }
+}
+
+fn build_session_options(cfg: &TorrentConfig, blocklist_url: String) -> SessionOptions {
+    let mut opts = SessionOptions {
+        bind_device_name: cfg.bind_device.clone(),
+        ratelimits: LimitsConfig { upload_bps: cfg.upload_bytes_per_sec.and_then(NonZeroU32::new), download_bps: None },
+        // How many disk jobs may run at once (it starts no threads). Every open stream holds one of these for as long
+        // as it lives, so the default of 8 would leave none for writing downloaded pieces, and playback would hang.
+        runtime_worker_threads: Some(MAX_CONNECTIONS + 8),
+        blocklist_url: Some(blocklist_url),
+        // Disable LAN peer discovery multicast so private-network hosts are not probed.
+        disable_local_service_discovery: true,
+        // Outbound-only by default (no listener, no UPnP port forwarding).
+        listen: None,
+        ..Default::default()
+    };
+    enforce_bound_listener_options(cfg.bind_device.as_deref(), &mut opts.listen);
+    if cfg.enable_dht {
+        opts.dht = Some(librqbit::DhtSessionConfig { persistence: cfg.dht_persistence.then(Default::default), ..Default::default() });
+    } else {
+        opts.dht = None;
+    }
+    opts
+}
+
+/// Only treat errors originating from loading the peer blocklist as eligible for the IPv4-only blocklist retry.
+/// Bind-device and socket initialization errors must fail fast so missing/disconnected VPN adapters never retry.
+fn is_blocklist_error(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| cause.to_string().to_ascii_lowercase().contains("error reading blocklist"))
+}
+
+fn format_session_init_error(bind_device: Option<&str>, err: &anyhow::Error) -> String {
+    if let Some(dev) = bind_device {
+        let is_bind_err = err.chain().any(|cause| {
+            let msg = cause.to_string().to_ascii_lowercase();
+            msg.contains("bind device") || msg.contains("binddevice")
+        });
+        if is_bind_err {
+            return format!("VPN adapter '{dev}' is unavailable or disconnected — torrents are blocked until it reconnects ({err:#})");
+        }
+    }
+    format!("torrent engine: {err:#}")
+}
+
+/// Filter tracker URLs before handing them to `librqbit`.
+///
+/// Upstream `librqbit` v9.1.0 binds its `reqwest` HTTP(S) tracker client via `.interface(bd)` on Linux/macOS,
+/// but explicitly skips interface binding on Windows (`#[cfg(not(windows))]`). When adapter binding is active
+/// on Windows, drop `http://`/`https://` trackers so announces cannot leak outside the pinned VPN interface;
+/// `udp://` trackers and DHT remain bound via our vendored `BindDevice` (`IP_UNICAST_IF` / `IPV6_UNICAST_IF`).
+fn effective_trackers(trackers: &[String], strip_http_trackers: bool) -> (Vec<String>, usize) {
+    if !strip_http_trackers {
+        return (trackers.to_vec(), 0);
+    }
+    let mut kept = Vec::with_capacity(trackers.len());
+    let mut skipped = 0usize;
+    for tr in trackers {
+        let lower = tr.trim().to_ascii_lowercase();
+        if lower.starts_with("http://") || lower.starts_with("https://") {
+            skipped += 1;
+        } else {
+            kept.push(tr.clone());
+        }
+    }
+    (kept, skipped)
+}
+
 impl TorrentEngine {
     pub async fn start(cfg: TorrentConfig) -> Result<Arc<Self>, String> {
         // Nothing is kept between runs: start from an empty cache.
         let _ = std::fs::remove_dir_all(&cfg.cache_dir);
         std::fs::create_dir_all(&cfg.cache_dir).map_err(|e| format!("can't create the torrent cache: {e}"))?;
 
-        let build_opts = |blocklist_url: String| {
-            let mut opts = SessionOptions {
-                bind_device_name: cfg.bind_device.clone(),
-                ratelimits: LimitsConfig { upload_bps: cfg.upload_bytes_per_sec.and_then(NonZeroU32::new), download_bps: None },
-                // How many disk jobs may run at once (it starts no threads). Every open stream holds one of these for as long
-                // as it lives, so the default of 8 would leave none for writing downloaded pieces, and playback would hang.
-                runtime_worker_threads: Some(MAX_CONNECTIONS + 8),
-                blocklist_url: Some(blocklist_url),
-                // Disable LAN peer discovery multicast so private-network hosts are not probed.
-                disable_local_service_discovery: true,
-                ..Default::default()
-            };
-            if cfg.enable_dht {
-                opts.dht =
-                    Some(librqbit::DhtSessionConfig { persistence: cfg.dht_persistence.then(Default::default), ..Default::default() });
-            } else {
-                opts.dht = None;
-            }
-            opts
-        };
-
         let blocklist_url = write_peer_blocklist(&cfg.cache_dir, true)?;
-        let session = match Session::new_with_opts(cfg.cache_dir.clone(), build_opts(blocklist_url)).await {
+        let session = match Session::new_with_opts(cfg.cache_dir.clone(), build_session_options(&cfg, blocklist_url)).await {
             Ok(s) => s,
-            Err(e) => {
-                // Fall back to IPv4-only blocklist if upstream parser ever rejects an IPv6 range line.
+            Err(e) if is_blocklist_error(&e) => {
+                // Fall back to IPv4-only blocklist only when the upstream blocklist parser rejects an IPv6 range line.
                 tracing::warn!(error = %e, "torrent session init with IPv4+IPv6 blocklist failed; retrying with IPv4-only blocklist");
                 let v4_url = write_peer_blocklist(&cfg.cache_dir, false)?;
-                Session::new_with_opts(cfg.cache_dir.clone(), build_opts(v4_url)).await.map_err(|e| format!("torrent engine: {e}"))?
+                Session::new_with_opts(cfg.cache_dir.clone(), build_session_options(&cfg, v4_url))
+                    .await
+                    .map_err(|e| format_session_init_error(cfg.bind_device.as_deref(), &e))?
             }
+            Err(e) => return Err(format_session_init_error(cfg.bind_device.as_deref(), &e)),
         };
 
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|e| format!("torrent server: {e}"))?;
         let port = listener.local_addr().map_err(|e| format!("torrent server: {e}"))?.port();
         let shared = Arc::new(Shared { port, routes: Mutex::new(HashMap::new()) });
         let server_task = tokio::spawn(accept_loop(listener, shared.clone())).abort_handle();
-        tracing::info!(port, "torrent streaming ready");
+        tracing::info!(port, bind_device = cfg.bind_device.as_deref().unwrap_or("unbound"), "torrent streaming ready");
         Ok(Arc::new(Self {
             cache_dir: cfg.cache_dir,
             upload_bps: cfg.upload_bytes_per_sec,
+            bind_device: cfg.bind_device,
             default_cache_budget_bytes: cfg.default_cache_budget_bytes,
             session,
             shared,
@@ -280,24 +358,40 @@ impl TorrentEngine {
             self.teardown_active(a).await;
         }
         let deadline = tokio::time::Instant::now() + req.open_timeout.unwrap_or(OPEN_TIMEOUT);
+        let strip_http = cfg!(windows) && self.bind_device.is_some();
+        let (safe_trackers, skipped_http) = effective_trackers(&req.trackers, strip_http);
+        if skipped_http > 0 {
+            tracing::info!(
+                skipped_http,
+                kept = safe_trackers.len(),
+                bind_device = self.bind_device.as_deref().unwrap_or(""),
+                "skipped HTTP/HTTPS tracker(s) while VPN adapter binding is active on Windows (librqbit reqwest does not bind Windows interfaces); using bound UDP trackers and DHT"
+            );
+        }
+        let mut effective_req = req;
+        effective_req.trackers = safe_trackers;
         // `librqbit` v9 reads magnet trackers from `&tr=` query pairs (not `AddTorrentOptions::trackers`).
         let mut magnet_url = url::Url::parse(&format!("magnet:?xt=urn:btih:{norm_hash}")).expect("valid magnet URI");
-        for tr in &req.trackers {
+        for tr in &effective_req.trackers {
             magnet_url.query_pairs_mut().append_pair("tr", tr);
         }
         let magnet: String = magnet_url.into();
-        let effective_budget = req.cache_budget_bytes.or(self.default_cache_budget_bytes);
-        let storage_factory =
-            AdaptiveStorageFactory::new(self.cache_dir.clone(), norm_hash.clone(), req.file_idx.map(|i| i as usize), effective_budget);
+        let effective_budget = effective_req.cache_budget_bytes.or(self.default_cache_budget_bytes);
+        let storage_factory = AdaptiveStorageFactory::new(
+            self.cache_dir.clone(),
+            norm_hash.clone(),
+            effective_req.file_idx.map(|i| i as usize),
+            effective_budget,
+        );
         let opts = AddTorrentOptions {
             overwrite: true,
-            only_files: req.file_idx.map(|i| vec![i as usize]),
-            trackers: (!req.trackers.is_empty()).then(|| req.trackers.clone()),
+            only_files: effective_req.file_idx.map(|i| vec![i as usize]),
+            trackers: (!effective_req.trackers.is_empty()).then(|| effective_req.trackers.clone()),
             // The speed profile: how many peers, and how fast, for this torrent.
-            peer_limit: Some(req.profile.peer_limit()),
+            peer_limit: Some(effective_req.profile.peer_limit()),
             ratelimits: LimitsConfig {
                 upload_bps: self.upload_bps.and_then(NonZeroU32::new),
-                download_bps: req.profile.download_bytes_per_sec().and_then(NonZeroU32::new),
+                download_bps: effective_req.profile.download_bytes_per_sec().and_then(NonZeroU32::new),
             },
             storage_factory: Some(storage_factory.clone().boxed()),
             ..Default::default()
@@ -323,7 +417,7 @@ impl TorrentEngine {
         let started = tokio::select! {
             biased;
             stale = self.superseded(ticket) => stale,
-            r = self.start_stream(&handle, id_cell.clone(), Some(storage_factory), &req, deadline) => r,
+            r = self.start_stream(&handle, id_cell.clone(), Some(storage_factory), &effective_req, deadline) => r,
         };
         match started {
             Ok((stream, token, route)) => {
@@ -511,6 +605,11 @@ impl TorrentEngine {
             self.delete_torrent(id).await;
         }
     }
+    async fn shutdown_inner(&self) {
+        self.close_inner().await;
+        self.server_task.abort();
+        self.session.stop().await;
+    }
 }
 
 impl TorrentBackend for TorrentEngine {
@@ -544,6 +643,10 @@ impl TorrentBackend for TorrentEngine {
 
     fn close<'a>(&'a self) -> BoxFuture<'a, ()> {
         Box::pin(self.close_inner())
+    }
+
+    fn shutdown<'a>(&'a self) -> BoxFuture<'a, ()> {
+        Box::pin(self.shutdown_inner())
     }
 }
 
@@ -1055,5 +1158,86 @@ mod tests {
             let ip: std::net::IpAddr = allowed.parse().unwrap();
             assert!(!engine.session.blocklist.has(ip), "expected public IP {allowed} to remain allowed");
         }
+    }
+
+    #[test]
+    fn bind_device_resolution_prefers_env_over_saved_and_respects_toggle() {
+        assert_eq!(TorrentConfig::resolve_bind_device(Some("wg0"), true, Some("wgpia0")), Some("wg0".into()));
+        assert_eq!(TorrentConfig::resolve_bind_device(Some("  wg0  "), false, None), Some("wg0".into()));
+        assert_eq!(TorrentConfig::resolve_bind_device(Some("   "), true, Some("wgpia0")), Some("wgpia0".into()));
+        assert_eq!(TorrentConfig::resolve_bind_device(None, true, Some(" wgpia0 ")), Some("wgpia0".into()));
+        assert_eq!(TorrentConfig::resolve_bind_device(None, false, Some("wgpia0")), None);
+        assert_eq!(TorrentConfig::resolve_bind_device(None, true, Some("   ")), None);
+        assert_eq!(TorrentConfig::resolve_bind_device(None, false, None), None);
+    }
+
+    #[test]
+    fn bound_session_options_disable_upnp_and_lsd() {
+        let cfg = TorrentConfig {
+            cache_dir: std::env::temp_dir(),
+            upload_bytes_per_sec: Some(128 * 1024),
+            bind_device: Some("wgpia0".into()),
+            enable_dht: true,
+            dht_persistence: false,
+            default_cache_budget_bytes: None,
+        };
+        let opts = build_session_options(&cfg, "file:///tmp/blocklist.txt".into());
+        assert_eq!(opts.bind_device_name.as_deref(), Some("wgpia0"));
+        assert!(opts.disable_local_service_discovery);
+        assert!(opts.listen.is_none());
+
+        let mut listen = Some(librqbit::ListenerOptions { enable_upnp_port_forwarding: true, ..Default::default() });
+        enforce_bound_listener_options(Some("wgpia0"), &mut listen);
+        assert!(!listen.unwrap().enable_upnp_port_forwarding);
+    }
+
+    #[test]
+    fn blocklist_error_detection_separates_blocklist_from_bind_errors() {
+        let blocklist_err = anyhow::anyhow!("bad line").context("error reading blocklist from file:///tmp/p2p.txt");
+        assert!(is_blocklist_error(&blocklist_err));
+
+        let bind_err = anyhow::anyhow!("invalid bind device: not found").context("error creating bind device wgpia0");
+        assert!(!is_blocklist_error(&bind_err));
+        let formatted = format_session_init_error(Some("wgpia0"), &bind_err);
+        assert!(formatted.contains("wgpia0"), "unexpected message: {formatted}");
+        assert!(formatted.contains("disconnected") || formatted.contains("unavailable"), "unexpected message: {formatted}");
+    }
+
+    #[test]
+    fn effective_trackers_strips_http_trackers_when_requested_and_keeps_udp() {
+        let trackers = vec![
+            "udp://tracker.opentrackr.org:1337/announce".into(),
+            "http://tracker.example.com/announce".into(),
+            "HTTPS://secure.example.com/announce".into(),
+            "UDP://open.stealth.si:80/announce".into(),
+        ];
+        let (kept_stripped, skipped) = effective_trackers(&trackers, true);
+        assert_eq!(skipped, 2);
+        assert_eq!(kept_stripped, vec!["udp://tracker.opentrackr.org:1337/announce", "UDP://open.stealth.si:80/announce"]);
+
+        let (kept_all, skipped_none) = effective_trackers(&trackers, false);
+        assert_eq!(skipped_none, 0);
+        assert_eq!(kept_all.len(), 4);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn start_fails_fast_when_bind_device_is_missing() {
+        let cache_dir = std::env::temp_dir().join(format!("nimbus-torrent-missing-bind-{}", uuid::Uuid::new_v4().simple()));
+        let err = match TorrentEngine::start(TorrentConfig {
+            cache_dir: cache_dir.clone(),
+            upload_bytes_per_sec: None,
+            bind_device: Some("nonexistent_nimbus_vpn_adapter_999".into()),
+            enable_dht: false,
+            dht_persistence: false,
+            default_cache_budget_bytes: None,
+        })
+        .await
+        {
+            Ok(_) => panic!("expected bind failure for nonexistent adapter"),
+            Err(e) => e,
+        };
+        let _ = std::fs::remove_dir_all(&cache_dir);
+        assert!(err.contains("nonexistent_nimbus_vpn_adapter_999"), "unexpected error: {err}");
+        assert!(err.contains("torrents are blocked"), "unexpected error: {err}");
     }
 }

@@ -185,20 +185,30 @@ impl AppCore {
         ranking.runtime_minutes = self.details.lock().get(&target.id).and_then(|m| m.runtime.as_deref().and_then(runtime_minutes));
         let mut ranked = rank_streams(all, &ranking);
 
-        // Refuse destinations the network policy blocks before the user clicks.
+        // Refuse destinations the network policy blocks before the user clicks, and surface torrent engine
+        // startup errors (such as a disconnected VPN adapter) instead of a generic unsupported message.
         let policy = self.policy.read().map(|p| p.clone()).unwrap_or_default();
+        let torrent_err = if settings.torrent_enabled && !ranking.capabilities.torrent { self.torrent_start_error() } else { None };
         for r in ranked.iter_mut() {
-            if let StreamSource::Url { url } = &r.stream.source
-                && let Err(e) = policy.check_url(url)
-            {
-                let e = AppError::from(e);
-                r.playable = false;
-                r.unsupported_reason = Some(match e.code {
-                    ErrorCode::LocalNeedsApproval => {
-                        format!("On a local address ({}); allow it under Settings → Network to play", e.host.unwrap_or_default())
+            match &r.stream.source {
+                StreamSource::Url { url } => {
+                    if let Err(e) = policy.check_url(url) {
+                        let e = AppError::from(e);
+                        r.playable = false;
+                        r.unsupported_reason = Some(match e.code {
+                            ErrorCode::LocalNeedsApproval => {
+                                format!("On a local address ({}); allow it under Settings → Network to play", e.host.unwrap_or_default())
+                            }
+                            _ => format!("Blocked: {}", e.message),
+                        });
                     }
-                    _ => format!("Blocked: {}", e.message),
-                });
+                }
+                StreamSource::Torrent { .. } if !r.playable => {
+                    if let Some(reason) = &torrent_err {
+                        r.unsupported_reason = Some(reason.clone());
+                    }
+                }
+                _ => {}
             }
         }
         ranked.sort_by_key(|r| std::cmp::Reverse(r.playable)); // stable: keeps score order within each group
@@ -222,9 +232,13 @@ impl AppCore {
 
         let view = StreamsView { streams: ranked, failures, extra_subtitles };
         self.remember_streams(&target, &view);
-        // A complete answer is reused for a minute; one with a failure (or nothing) only briefly, so a
-        // deliberate retry a few seconds later asks again.
-        let ttl = if view.failures.is_empty() && !view.streams.is_empty() { STREAMS_VIEW_TTL } else { STREAMS_FAILED_TTL };
+        // A complete answer is reused for a minute; one with a failure, a blocked torrent engine
+        // (e.g., disconnected VPN), or nothing only briefly so reconnecting retries promptly.
+        let ttl = if view.failures.is_empty() && !view.streams.is_empty() && torrent_err.is_none() {
+            STREAMS_VIEW_TTL
+        } else {
+            STREAMS_FAILED_TTL
+        };
         let sanitized = view.sanitized_for_client();
         self.streams_view.lock().insert_until(view_key, view, Instant::now() + ttl);
         tracing::debug!(id = %raw, count = sanitized.streams.len(), failures = sanitized.failures.len(), "streams resolved");

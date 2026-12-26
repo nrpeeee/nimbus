@@ -130,6 +130,13 @@ export const api = {
   network: () => call<T.NetworkSettings>('network_get'),
   setApprovedHosts: (hosts: string[]) => call<T.NetworkSettings>('network_set_hosts', { hosts }),
   approveHost: (host: string) => call<T.NetworkSettings>('network_approve_host', { host }),
+  /** Active local network adapters on this machine (desktop only, for torrent VPN pinning). */
+  networkAdapters: () => call<T.NetworkAdapter[]>('network_adapters_list'),
+  /** Current local per-device torrent adapter binding setting and env override state. */
+  torrentBind: () => call<T.TorrentBindStatus>('torrent_bind_get'),
+  /** Update local per-device torrent adapter binding and reset any running torrent engine. */
+  setTorrentBind: (enabled: boolean, adapter: string | null) =>
+    call<T.TorrentBindStatus>('torrent_bind_set', { enabled, adapter }),
 
   providers: () => call<T.ProviderInfo[]>('providers_list'),
   previewProvider: (url: string) => call<T.ProviderPreview>('provider_preview', { url }),

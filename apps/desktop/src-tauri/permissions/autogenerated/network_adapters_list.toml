@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-network-adapters-list"
+description = "Enables the network_adapters_list command without any pre-configured scope."
+commands.allow = ["network_adapters_list"]
+
+[[permission]]
+identifier = "deny-network-adapters-list"
+description = "Denies the network_adapters_list command without any pre-configured scope."
+commands.deny = ["network_adapters_list"]

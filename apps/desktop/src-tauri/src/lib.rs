@@ -9,6 +9,7 @@ pub mod kiosk;
 mod linux_video;
 #[cfg(windows)]
 mod media_keys;
+mod net_adapters;
 mod private_file;
 mod secrets;
 mod sleep_inhibit;
@@ -142,8 +143,12 @@ pub fn run() {
                 // Not started here: the engine runs a lot of threads, so it starts the first time a torrent
                 // source is listed or played with torrents turned on.
                 let cache = data_dir.join("torrent-cache");
+                let weak_core = Arc::downgrade(&core);
                 core.set_torrent_factory(Arc::new(move || {
-                    let config = nimbus_torrent::TorrentConfig::from_env(cache.clone());
+                    let mut config = nimbus_torrent::TorrentConfig::from_env(cache.clone());
+                    if let Some(core) = weak_core.upgrade() {
+                        config.bind_device = core.effective_torrent_bind_device();
+                    }
                     Box::pin(async move {
                         let engine = nimbus_torrent::TorrentEngine::start(config).await.map_err(|e| e.to_string())?;
                         Ok(engine as Arc<dyn nimbus_application::TorrentBackend>)
@@ -342,6 +347,9 @@ pub fn run() {
             commands::network_get,
             commands::network_set_hosts,
             commands::network_approve_host,
+            commands::network_adapters_list,
+            commands::torrent_bind_get,
+            commands::torrent_bind_set,
             commands::providers_list,
             commands::provider_preview,
             commands::provider_install,

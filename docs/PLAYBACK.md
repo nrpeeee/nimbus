@@ -69,7 +69,7 @@ macOS still uses mpv's own window.
 
 ## Torrent streaming (desktop and Android TV)
 
-Extensions that return an info hash (plus `fileIdx` and a `sources` tracker list) can play. The desktop build includes the engine by default (`torrent` feature); build without it with `pnpm tauri build --no-default-features`. The Android TV FFI registers the same engine against the app's private `torrent-cache` directory. Settings → Torrents has a switch (per device, never synced) and a speed profile:
+Extensions that return an info hash (plus `fileIdx` and a `sources` tracker list) can play. The desktop build includes the engine by default (`torrent` feature); build without it with `pnpm tauri build --no-default-features`. The Android TV FFI registers the same engine against the app's private `torrent-cache` directory. Settings → Torrents (under the Playback tab on desktop) has a switch (per device, never synced), a speed profile, and on desktop a **Bind torrents to a specific network adapter** VPN-pinning picker:
 
 | Profile | Peers | Download cap |
 |---|---|---|
@@ -82,7 +82,7 @@ Extensions that return an info hash (plus `fileIdx` and a `sources` tracker list
 cargo test -p nimbus-torrent --features engine
 ```
 
-- **The engine starts on first use, not at launch.** The desktop and Android TV shells hand the core a factory; the engine (a lot of threads and memory) starts the first time a torrent source is listed or played with torrents turned on, once per run. Turning torrents off stops them being offered and closes the open torrent, but an engine that is already running stays until you quit.
+- **The engine starts on first use, not at launch.** The desktop and Android TV shells hand the core a factory; the engine (a lot of threads and memory) starts the first time a torrent source is listed or played with torrents turned on, once per run. Turning torrents off stops them being offered and closes the open torrent, while changing the desktop network adapter binding in Settings cleanly shuts down the running engine so the next torrent playback lazily re-initializes on the new adapter without restarting Nimbus.
 - `crates/torrent` runs a BitTorrent session ([librqbit](https://crates.io/crates/librqbit), pure Rust, rustls) and serves **one file of one torrent** over HTTP on `127.0.0.1` with range requests, so mpv plays and seeks it like any URL. Seeking re-prioritizes the pieces being fetched.
 - Without the feature the crate is only its HTTP helpers, nothing is linked, and torrent sources stay listed as "Torrent streams aren't supported". The core talks to the engine through `TorrentBackend` (`crates/application/src/torrent.rs`).
 - The server answers only `GET`/`HEAD` to the exact `Host` it listens on, with a random 128-bit token in the path, and refuses requests that carry browser headers (`Origin`, `Sec-Fetch-*`), so a web page can't reach it. The network policy for extension URLs doesn't apply to it; it is our own address.
@@ -92,7 +92,12 @@ cargo test -p nimbus-torrent --features engine
   - **Auto (default):** Uses a sliding-window ring buffer (default `1536 MiB` / `1.5 GiB` budget) automatically when free disk space is tight.
   - **Full file (`0`):** Disables bounded ring storage.
   - **Explicit budget (`512 MiB`–`64 GiB`):** Pins head/tail metadata pieces and keeps a rolling playhead window within the configured budget so the ring file never grows past it.
-- Peers see your IP. `librqbit` v9 loads a peer IP blocklist (`file://`) filtering non-public IPv4/IPv6 ranges with LSD disabled. Upload is capped at 256 KiB/s while watching (`NIMBUS_TORRENT_UPLOAD_KBPS`) and stops when playback stops. To keep traffic on one network adapter (a VPN), set `NIMBUS_TORRENT_BIND` to its name; the engine then uses only that interface.
+- Peers see your IP. `librqbit` v9 loads a peer IP blocklist (`file://`) filtering non-public IPv4/IPv6 ranges with LSD disabled. Upload is capped at 256 KiB/s while watching (`NIMBUS_TORRENT_UPLOAD_KBPS`) and stops when playback stops.
+- **VPN / network adapter binding (Desktop: Windows, macOS, Linux):** Under **Settings → Playback → Torrents**, toggle **Bind torrents to a specific network adapter** (Off by default, stored per device and never synced) and choose an active interface (VPN interfaces such as `wgpia0`, `wg0`, `utun4`, `tun0`, `Mullvad`, `ProtonVPN`, `Tailscale` sort to the top with a `VPN` badge).
+  - **Kernel-level socket pinning:** Uses `SO_BINDTODEVICE` on Linux, `IP_BOUND_IF` / `IPV6_BOUND_IF` on macOS, and a vendored `librqbit-dualstack-sockets` patch (`vendor/librqbit-dualstack-sockets/`) setting Winsock `IP_UNICAST_IF` (network byte order) and `IPV6_UNICAST_IF` (host byte order, plus `IP_UNICAST_IF` on dual-stack sockets) on Windows.
+  - **Fail-closed behavior:** If the saved adapter disconnects, Nimbus keeps it selected with a `Disconnected — torrents blocked` warning instead of falling back to Ethernet/Wi-Fi, and torrent initialization fails fast until the VPN reconnects. UPnP port forwarding and LSD are disabled when bound.
+  - **Windows HTTP/HTTPS trackers:** Upstream `librqbit` 9.1.0 binds its `reqwest` HTTP tracker client via `.interface()` on Linux and macOS, but skips interface binding on Windows. To prevent silent HTTP tracker IP leaks when VPN binding is active on Windows, Nimbus skips `http://`/`https://` trackers while bound and announces exclusively over bound `udp://` trackers and DHT.
+  - **Environment override:** Setting a non-empty `NIMBUS_TORRENT_BIND` overrides and locks the saved UI adapter (`NIMBUS_TORRENT_BIND` > saved desktop setting > unbound). Android / Android TV hides this picker because Android routes VPN traffic through the OS `VpnService` API.
 - Both desktop and Android TV support the device-local torrent switch, speed profile, and compatibility settings in **Settings**.
 
 ## Tests

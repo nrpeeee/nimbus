@@ -16,6 +16,8 @@ const DESKTOP_ONLY: &[&str] = &[
     "window_fullscreen",
     "diagnostics_open",
     "sync_open_login_page",
+    // Desktop-only network adapter enumeration for torrent VPN pinning (Android routes VPNs through OS VpnService).
+    "network_adapters_list",
     // Casting talks to Chromecasts on the local network from the desktop shell.
     "start_cast_discovery",
     "stop_cast_discovery",

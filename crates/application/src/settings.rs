@@ -11,6 +11,10 @@ use std::sync::atomic::Ordering;
 pub(crate) const SETTINGS_KEY: &str = "settings";
 /// Local-only: approved hosts are about this machine's network, so they never sync.
 pub(crate) const NETWORK_KEY: &str = "network";
+/// Local-only, device-wide: VPN/network adapter pinning for torrent traffic. Never synced across devices.
+pub(crate) const TORRENT_BIND_KEY: &str = "torrent_bind";
+/// Environment variable that overrides the saved torrent network adapter binding when non-empty.
+pub const TORRENT_BIND_ENV_VAR: &str = "NIMBUS_TORRENT_BIND";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -465,6 +469,66 @@ pub(crate) fn stored_sync_fields(s: &Store) -> nimbus_local_store::Result<Vec<(S
     Ok(fields)
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TorrentBindConfig {
+    /// Whether binding torrents to a specific network adapter is turned on. Off by default.
+    pub enabled: bool,
+    /// Saved network interface alias/name (e.g., `wgpia0`, `utun4`, `wg0`).
+    /// Preserved even if currently disconnected so Nimbus fails closed instead of falling back.
+    pub adapter: Option<String>,
+}
+
+/// Current torrent adapter binding state returned to Settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TorrentBindStatus {
+    /// Saved UI toggle (Off by default).
+    pub enabled: bool,
+    /// Saved adapter name (preserved even when disconnected or toggled off).
+    pub saved_adapter: Option<String>,
+    /// Active `NIMBUS_TORRENT_BIND` environment variable override, if set and non-empty.
+    pub env_override: Option<String>,
+    /// Effective network adapter name applied to the torrent engine (`env_override` > saved enabled adapter > `None`).
+    pub effective_adapter: Option<String>,
+}
+
+/// Read `NIMBUS_TORRENT_BIND` if set and non-empty (trimmed).
+pub fn torrent_bind_env_override() -> Option<String> {
+    std::env::var(TORRENT_BIND_ENV_VAR).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
+/// Resolve the effective torrent bind device from environment override and saved per-device config.
+///
+/// Precedence:
+/// 1. Non-empty `NIMBUS_TORRENT_BIND` environment variable.
+/// 2. Saved adapter name when `saved.enabled` is true.
+/// 3. `None` (unbound).
+pub fn resolve_torrent_bind_device(env_override: Option<&str>, saved: &TorrentBindConfig) -> Option<String> {
+    if let Some(env) = env_override.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(env.to_owned());
+    }
+    if saved.enabled {
+        return saved.adapter.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    }
+    None
+}
+
+fn normalize_bind_adapter(raw: Option<String>) -> AppResult<Option<String>> {
+    let Some(raw) = raw else { return Ok(None) };
+    if raw.chars().any(|c| c.is_control()) {
+        return Err(AppError::invalid("Network adapter name is invalid"));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > 256 {
+        return Err(AppError::invalid("Network adapter name is invalid"));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NetworkSettings {
@@ -568,6 +632,42 @@ impl AppCore {
             ns.approved_hosts.push(host.to_owned());
         }
         self.set_approved_hosts(ns.approved_hosts).await
+    }
+
+    /// Resolve the effective torrent network adapter name synchronously (`NIMBUS_TORRENT_BIND` > saved enabled > `None`).
+    pub fn effective_torrent_bind_device(&self) -> Option<String> {
+        let saved = self.torrent_bind.read().clone();
+        resolve_torrent_bind_device(torrent_bind_env_override().as_deref(), &saved)
+    }
+
+    /// Current local per-device torrent adapter binding state (never synced across devices).
+    pub async fn torrent_bind_status(&self) -> AppResult<TorrentBindStatus> {
+        let saved: TorrentBindConfig = self.db(|s| s.get_pref::<TorrentBindConfig>(TORRENT_BIND_KEY)).await?.unwrap_or_default();
+        *self.torrent_bind.write() = saved.clone();
+        let env_override = torrent_bind_env_override();
+        let effective_adapter = resolve_torrent_bind_device(env_override.as_deref(), &saved);
+        Ok(TorrentBindStatus { enabled: saved.enabled, saved_adapter: saved.adapter, env_override, effective_adapter })
+    }
+
+    /// Update the local per-device torrent network adapter binding (never synced) and cleanly shut down
+    /// any running torrent engine so the next playback lazily starts on the new adapter.
+    pub async fn set_torrent_bind(&self, enabled: bool, adapter: Option<String>) -> AppResult<TorrentBindStatus> {
+        let env_override = torrent_bind_env_override();
+        if env_override.is_some() {
+            return Err(AppError::invalid(format!("Torrent adapter binding is locked by the {TORRENT_BIND_ENV_VAR} environment variable")));
+        }
+        let adapter = normalize_bind_adapter(adapter)?;
+        let next = TorrentBindConfig { enabled, adapter };
+        let prev = self.torrent_bind.read().clone();
+        let to_store = next.clone();
+        // Local-only (`sync = false`) in the main device database so it never leaves this machine or varies per profile.
+        self.db(move |s| s.set_pref(TORRENT_BIND_KEY, &to_store, false)).await?;
+        *self.torrent_bind.write() = next.clone();
+        if prev != next || self.torrent_start_error().is_some() {
+            self.reset_torrent_engine().await;
+        }
+        let effective_adapter = resolve_torrent_bind_device(None, &next);
+        Ok(TorrentBindStatus { enabled: next.enabled, saved_adapter: next.adapter, env_override: None, effective_adapter })
     }
 }
 
@@ -775,5 +875,106 @@ mod tests {
         assert!(!s.autoplay_next);
         core.set_settings(Settings { watched_percent: 70, ..s }).await.unwrap();
         assert_eq!(core.settings().await.unwrap().watched_percent, 70);
+    }
+
+    #[test]
+    fn torrent_bind_precedence_and_validation() {
+        let saved_on = TorrentBindConfig { enabled: true, adapter: Some("wgpia0".into()) };
+        let saved_off = TorrentBindConfig { enabled: false, adapter: Some("wgpia0".into()) };
+        assert_eq!(resolve_torrent_bind_device(Some("wg0"), &saved_on), Some("wg0".into()));
+        assert_eq!(resolve_torrent_bind_device(Some("  wg0  "), &saved_off), Some("wg0".into()));
+        assert_eq!(resolve_torrent_bind_device(Some("  "), &saved_on), Some("wgpia0".into()));
+        assert_eq!(resolve_torrent_bind_device(None, &saved_on), Some("wgpia0".into()));
+        assert_eq!(resolve_torrent_bind_device(None, &saved_off), None);
+        assert!(normalize_bind_adapter(Some("wgpia0\n".into())).is_err());
+        assert!(normalize_bind_adapter(Some("x".repeat(300))).is_err());
+        assert_eq!(normalize_bind_adapter(Some("  utun4  ".into())).unwrap(), Some("utun4".into()));
+        assert_eq!(normalize_bind_adapter(Some("   ".into())).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn torrent_bind_persists_locally_never_syncs_and_resets_running_engine() {
+        use crate::{TorrentBackend, TorrentRequest, TorrentStream};
+        use futures::future::BoxFuture;
+        use std::sync::atomic::{AtomicUsize, Ordering as AOrd};
+
+        struct CountingBackend {
+            shutdowns: Arc<AtomicUsize>,
+        }
+        impl TorrentBackend for CountingBackend {
+            fn open<'a>(&'a self, _: TorrentRequest) -> BoxFuture<'a, Result<TorrentStream, String>> {
+                Box::pin(async { Err("unused".into()) })
+            }
+            fn close<'a>(&'a self) -> BoxFuture<'a, ()> {
+                Box::pin(async {})
+            }
+            fn shutdown<'a>(&'a self) -> BoxFuture<'a, ()> {
+                let s = self.shutdowns.clone();
+                Box::pin(async move {
+                    s.fetch_add(1, AOrd::SeqCst);
+                })
+            }
+        }
+
+        let core = crate::profiles::tests::core().await;
+        // Skip assertions that depend on unset env var if test runner has NIMBUS_TORRENT_BIND set.
+        if torrent_bind_env_override().is_some() {
+            return;
+        }
+        let shutdowns = Arc::new(AtomicUsize::new(0));
+        let seen_adapters: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let weak_core = Arc::downgrade(&core);
+        let s_clone = shutdowns.clone();
+        let a_clone = seen_adapters.clone();
+        core.set_torrent_factory(Arc::new(move || {
+            let bind = weak_core.upgrade().and_then(|c| c.effective_torrent_bind_device());
+            a_clone.lock().push(bind.clone());
+            let s = s_clone.clone();
+            Box::pin(async move {
+                if bind.as_deref() == Some("disconnected_vpn0") {
+                    return Err("VPN adapter 'disconnected_vpn0' is unavailable or disconnected".into());
+                }
+                Ok(Arc::new(CountingBackend { shutdowns: s }) as Arc<dyn TorrentBackend>)
+            })
+        }));
+
+        // Default is Off (unbound).
+        let st = core.torrent_bind_status().await.unwrap();
+        assert!(!st.enabled);
+        assert_eq!(st.saved_adapter, None);
+        assert_eq!(st.effective_adapter, None);
+
+        // Start unbound engine lazily.
+        core.ensure_torrent().await;
+        assert!(core.torrent_backend().is_some());
+        assert_eq!(*seen_adapters.lock(), vec![None]);
+
+        // Enabling VPN binding persists locally (zero sync outbox entries) and shuts down the old engine.
+        let st = core.set_torrent_bind(true, Some("wgpia0".into())).await.unwrap();
+        assert!(st.enabled);
+        assert_eq!(st.saved_adapter.as_deref(), Some("wgpia0"));
+        assert_eq!(st.effective_adapter.as_deref(), Some("wgpia0"));
+        assert_eq!(shutdowns.load(AOrd::SeqCst), 1);
+        assert!(core.torrent_backend().is_none());
+        assert!(core.store.lock().pending_outbox(10).unwrap().is_empty(), "torrent_bind must never sync");
+
+        // Next lazy start picks up the new adapter.
+        core.ensure_torrent().await;
+        assert!(core.torrent_backend().is_some());
+        assert_eq!(*seen_adapters.lock(), vec![None, Some("wgpia0".into())]);
+
+        // Switching to a disconnected adapter shuts down the old engine and surfaces a fail-closed error.
+        core.set_torrent_bind(true, Some("disconnected_vpn0".into())).await.unwrap();
+        assert_eq!(shutdowns.load(AOrd::SeqCst), 2);
+        core.ensure_torrent().await;
+        assert!(core.torrent_backend().is_none());
+        assert!(core.torrent_start_error().is_some_and(|e| e.contains("disconnected_vpn0")));
+
+        // Toggling binding off remembers the adapter while unbinding and clearing the start error.
+        let st = core.set_torrent_bind(false, Some("disconnected_vpn0".into())).await.unwrap();
+        assert!(!st.enabled);
+        assert_eq!(st.saved_adapter.as_deref(), Some("disconnected_vpn0"));
+        assert_eq!(st.effective_adapter, None);
+        assert!(core.torrent_start_error().is_none());
     }
 }

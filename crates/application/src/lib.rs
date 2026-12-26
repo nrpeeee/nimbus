@@ -43,7 +43,10 @@ pub use error::{AppError, AppResult, ErrorCode};
 pub use nimbus_playback::AudioChainCapabilities;
 pub use nimbus_sync_protocol::{ConnectTarget, HandoffRequest, RemoteAction, RemotePlaybackStatus, TrackKindArg};
 pub use profiles::{ProfileView, ProfilesView};
-pub use settings::{NetworkSettings, Settings, Theme, TorrentProfile};
+pub use settings::{
+    NetworkSettings, Settings, TORRENT_BIND_ENV_VAR, Theme, TorrentBindConfig, TorrentBindStatus, TorrentProfile,
+    resolve_torrent_bind_device, torrent_bind_env_override,
+};
 pub use sync::{LoginView, MemorySecrets, SecretStore, SyncPhase, SyncPlatform, SyncStatusView};
 pub use torrent::{SwarmStats, TorrentBackend, TorrentFactory, TorrentRequest, TorrentStream};
 pub use updates::{UpdateInfo, is_newer};
@@ -166,6 +169,10 @@ pub struct AppCore {
     /// How to start the engine the first time a torrent source is needed (and torrents are turned on).
     pub(crate) torrent_factory: RwLock<Option<TorrentFactory>>,
     pub(crate) torrent_start: tokio::sync::Mutex<()>,
+    /// Last startup error from the torrent factory (for example a disconnected VPN adapter), cleared on success or reset.
+    pub(crate) torrent_start_error: RwLock<Option<String>>,
+    /// Device-local torrent adapter binding preference loaded from the main DB (never synced).
+    pub(crate) torrent_bind: RwLock<TorrentBindConfig>,
     /// Loopback HTTP/HLS policy proxy for `StreamSource::Url` playback (lazily started on first HTTP play).
     pub(crate) stream_proxy: tokio::sync::Mutex<Option<Arc<nimbus_security::StreamProxy>>>,
     /// Non-blocking handle to the started stream proxy for throughput metering and session revocation.
@@ -231,6 +238,7 @@ impl AppCore {
 
     async fn with_store(store: Store, data_dir: PathBuf, make_player: impl FnOnce(EventSink) -> Arc<dyn Player>) -> AppResult<Arc<Self>> {
         let network: NetworkSettings = store.get_pref(settings::NETWORK_KEY)?.unwrap_or_default();
+        let torrent_bind: TorrentBindConfig = store.get_pref(settings::TORRENT_BIND_KEY)?.unwrap_or_default();
         let remember_delay = Settings::load(&store)?.is_some_and(|s| s.remember_subtitle_delay);
         let policy = NetworkPolicy::from_strings(&network.approved_hosts).0.shared();
         let http = SafeHttpClient::new(policy.clone());
@@ -267,6 +275,8 @@ impl AppCore {
             torrent: RwLock::new(None),
             torrent_factory: RwLock::new(None),
             torrent_start: tokio::sync::Mutex::new(()),
+            torrent_start_error: RwLock::new(None),
+            torrent_bind: RwLock::new(torrent_bind),
             stream_proxy: tokio::sync::Mutex::new(None),
             stream_proxy_ref: RwLock::new(None),
             active_proxy_session: Mutex::new(None),
@@ -337,6 +347,7 @@ impl AppCore {
 
     /// Let torrent sources play through `backend`.
     pub fn set_torrent_backend(&self, backend: Arc<dyn TorrentBackend>) {
+        *self.torrent_start_error.write() = None;
         {
             let mut t = self.torrent.write();
             *t = Some(backend);
@@ -354,8 +365,8 @@ impl AppCore {
         self.clear_streams_view(); // a list made before this may have marked torrent sources unplayable
     }
 
-    /// Start the engine now if there is a factory and it isn't running yet. Failures are logged, and torrent
-    /// sources then stay unplayable.
+    /// Start the engine now if there is a factory and it isn't running yet. Failures are logged and remembered
+    /// (so disconnected VPN adapter errors surface cleanly instead of claiming torrents aren't supported).
     pub(crate) async fn ensure_torrent(&self) {
         if self.torrent_backend().is_some() {
             return;
@@ -371,8 +382,33 @@ impl AppCore {
                 tracing::info!(ms = started.elapsed().as_millis() as u64, "torrent engine started on first use");
                 self.set_torrent_backend(backend);
             }
-            Err(e) => tracing::warn!("torrent streaming unavailable: {e}"),
+            Err(e) => {
+                tracing::warn!("torrent streaming unavailable: {e}");
+                *self.torrent_start_error.write() = Some(e);
+            }
         }
+    }
+
+    /// Cleanly shut down the running torrent engine (if initialized) and clear any cached startup error so the
+    /// next torrent lookup or playback lazily starts a fresh engine with the latest network adapter configuration.
+    pub async fn reset_torrent_engine(&self) {
+        // Lock order: `play_lock` (taken by `stop`) is always outer to `torrent_start`.
+        let playing_torrent = self.now_playing.lock().as_ref().is_some_and(|n| n.cast.torrent);
+        if playing_torrent {
+            let _ = self.stop().await;
+        }
+        let _one_at_a_time = self.torrent_start.lock().await;
+        *self.torrent_start_error.write() = None;
+        let old = self.torrent.write().take();
+        if let Some(backend) = old {
+            tracing::info!("shutting down torrent engine to apply updated network binding");
+            backend.shutdown().await;
+        }
+        self.clear_streams_view();
+    }
+
+    pub(crate) fn torrent_start_error(&self) -> Option<String> {
+        self.torrent_start_error.read().clone()
     }
 
     pub(crate) fn torrent_backend(&self) -> Option<Arc<dyn TorrentBackend>> {
