@@ -376,6 +376,11 @@ impl AppCore {
         self.torrent.read().clone()
     }
 
+    /// Whether torrent streaming is available in this build (either already running or lazily startable via factory).
+    pub(crate) fn torrent_active(&self) -> bool {
+        self.torrent_backend().is_some() || self.torrent_factory.read().is_some()
+    }
+
     /// Stop streaming and delete the torrent's data (a no-op without an engine).
     pub(crate) async fn close_torrent(&self) {
         if let Some(b) = self.torrent_backend() {
@@ -537,7 +542,7 @@ impl AppCore {
             data_dir: self.data_dir.display().to_string(),
             device_id,
             outbox_pending,
-            torrent_available: self.torrent_backend().is_some() || self.torrent_factory.read().is_some(),
+            torrent_available: self.torrent_active(),
         })
     }
 }

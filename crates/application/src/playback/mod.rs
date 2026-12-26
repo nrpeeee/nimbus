@@ -132,6 +132,35 @@ pub(crate) struct NowPlaying {
 /// The id namespace of a link or magnet played straight from the palette.
 const DIRECT_NAMESPACE: &str = "direct";
 
+/// Normalize a BitTorrent v1 info hash (40 ASCII hex chars or 32 RFC 4648 base32 chars)
+/// to 40 lowercase hex characters.
+fn normalize_btih(s: &str) -> Option<String> {
+    match s.len() {
+        40 if s.bytes().all(|b| b.is_ascii_hexdigit()) => Some(s.to_ascii_lowercase()),
+        32 => {
+            use std::fmt::Write;
+            let (mut bits, mut n) = (0u64, 0u32);
+            let mut out = String::with_capacity(40);
+            for b in s.bytes() {
+                let v = match b {
+                    b'A'..=b'Z' => b - b'A',
+                    b'a'..=b'z' => b - b'a',
+                    b'2'..=b'7' => b - b'2' + 26,
+                    _ => return None,
+                };
+                bits = (bits << 5) | u64::from(v);
+                n += 5;
+                if n >= 8 {
+                    n -= 8;
+                    let _ = write!(&mut out, "{:02x}", (bits >> n) & 0xff);
+                }
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
 /// Turn what was pasted into a source: an http(s) link, or a magnet with a valid info hash. Returns a name to show.
 fn parse_direct(raw: &str) -> AppResult<(nimbus_domain::StreamDescriptor, String)> {
     let bad = || AppError::invalid("Paste a web link (http or https) or a magnet link");
@@ -150,22 +179,16 @@ fn parse_direct(raw: &str) -> AppResult<(nimbus_domain::StreamDescriptor, String
             let mut dn = None;
             for (k, v) in u.query_pairs() {
                 match k.as_ref() {
-                    "xt" if hash.is_none() => hash = v.strip_prefix("urn:btih:").map(str::to_owned),
+                    "xt" if hash.is_none() => {
+                        hash = v.get(..9).filter(|p| p.eq_ignore_ascii_case("urn:btih:")).map(|_| v[9..].to_owned());
+                    }
                     "tr" if trackers.len() < 20 => trackers.push(v.into_owned()),
                     "dn" if dn.is_none() => dn = Some(v.into_owned()),
                     _ => {}
                 }
             }
-            let hash = hash.ok_or_else(bad)?;
-            let hex = hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit());
-            let b32 = hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_alphanumeric());
-            if !hex && !b32 {
-                return Err(bad());
-            }
-            (
-                StreamSource::Torrent { info_hash: hash.to_ascii_lowercase(), file_idx: None, trackers },
-                dn.unwrap_or_else(|| "Magnet link".into()),
-            )
+            let hash = hash.as_deref().and_then(normalize_btih).ok_or_else(bad)?;
+            (StreamSource::Torrent { info_hash: hash, file_idx: None, trackers }, dn.unwrap_or_else(|| "Magnet link".into()))
         }
         _ => return Err(bad()),
     };
@@ -531,13 +554,13 @@ impl AppCore {
                 (session.url, Vec::new(), resolved.url.to_string(), kept)
             }
             StreamSource::Torrent { info_hash, file_idx, trackers } => {
+                if !settings.torrent_enabled {
+                    return Err((AppError::new(ErrorCode::Player, "Torrent streaming is turned off in Settings"), false));
+                }
                 self.ensure_torrent().await;
                 let backend = self
                     .torrent_backend()
                     .ok_or_else(|| (AppError::new(ErrorCode::Player, "Torrent streaming isn't available in this build"), false))?;
-                if !settings.torrent_enabled {
-                    return Err((AppError::new(ErrorCode::Player, "Torrent streaming is turned off in Settings"), false));
-                }
                 // The engine announces to trackers itself, so they go through the same network policy as add-on URLs.
                 let trackers = self.http.allowed_trackers(trackers).await;
                 let fast_fail = settings.auto_switch_source
@@ -749,7 +772,9 @@ impl AppCore {
         let source = source.trim();
         let (descriptor, name) = parse_direct(source)?;
         let settings = self.settings().await?;
-        let ranked = nimbus_stream_resolver::rank_streams(vec![descriptor], &settings.ranking())
+        let mut ranking = settings.ranking();
+        ranking.capabilities.torrent = self.torrent_active();
+        let ranked = nimbus_stream_resolver::rank_streams(vec![descriptor], &ranking)
             .into_iter()
             .next()
             .ok_or_else(|| AppError::invalid("That can't be played"))?;
@@ -1131,8 +1156,75 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(name, "Some Film");
-        for bad in ["file:///etc/passwd", "javascript:alert(1)", "ftp://x/y", "magnet:?xt=urn:btih:zz", "magnet:?dn=x", "not a url", ""] {
+        for bad in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "ftp://x/y",
+            "magnet:?xt=urn:btih:zz",
+            "magnet:?xt=urn:btih:ABCDEFGHIJKLMNOPQRSTUVWXYZ234561", // '1' is not valid RFC 4648 base32
+            "magnet:?dn=x",
+            "not a url",
+            "",
+        ] {
             assert!(parse_direct(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn parse_direct_normalizes_base32_btih_to_40_char_lowercase_hex() {
+        use super::parse_direct;
+        use nimbus_domain::StreamSource;
+
+        let (d_zero, _) = parse_direct("magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&dn=Zero").unwrap();
+        assert!(matches!(d_zero.source, StreamSource::Torrent { ref info_hash, .. } if info_hash == &"0".repeat(40)));
+
+        let (d_ff, _) = parse_direct("magnet:?xt=URN:BTIH:77777777777777777777777777777777").unwrap();
+        assert!(matches!(d_ff.source, StreamSource::Torrent { ref info_hash, .. } if info_hash == &"f".repeat(40)));
+
+        let (d_upper, _) = parse_direct("magnet:?xt=urn:btih:ABCDEFGHIJKLMNOPQRSTUVWXYZ234567").unwrap();
+        let (d_lower, _) = parse_direct("magnet:?xt=urn:btih:abcdefghijklmnopqrstuvwxyz234567").unwrap();
+        match (d_upper.source, d_lower.source) {
+            (StreamSource::Torrent { info_hash: h1, .. }, StreamSource::Torrent { info_hash: h2, .. }) => {
+                assert_eq!(h1, "00443214c74254b635cf84653a56d7c675be77df");
+                assert_eq!(h1, h2);
+            }
+            other => panic!("expected torrent sources, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn play_direct_starts_base32_magnet_when_torrent_backend_or_factory_is_registered() {
+        use crate::{TorrentBackend, TorrentRequest, TorrentStream};
+        use futures::future::BoxFuture;
+        use parking_lot::Mutex;
+        use std::sync::Arc;
+
+        struct RecordingTorrent {
+            opened_hashes: Mutex<Vec<String>>,
+        }
+
+        impl TorrentBackend for RecordingTorrent {
+            fn open<'a>(&'a self, req: TorrentRequest) -> BoxFuture<'a, Result<TorrentStream, String>> {
+                self.opened_hashes.lock().push(req.info_hash);
+                Box::pin(async { Ok(TorrentStream { url: "http://127.0.0.1:42000/t/direct/video.mkv".into(), title: None }) })
+            }
+            fn close<'a>(&'a self) -> BoxFuture<'a, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let core = crate::profiles::tests::core().await;
+        let recorder = Arc::new(RecordingTorrent { opened_hashes: Mutex::new(Vec::new()) });
+        let rec_for_factory = recorder.clone();
+        // Register via lazy factory (mirroring desktop startup before first torrent use).
+        core.set_torrent_factory(Arc::new(move || {
+            let b = rec_for_factory.clone() as Arc<dyn TorrentBackend>;
+            Box::pin(async move { Ok(b) })
+        }));
+
+        let magnet = "magnet:?xt=urn:btih:ABCDEFGHIJKLMNOPQRSTUVWXYZ234567&dn=Direct+Base32";
+        let view = core.play_direct(magnet).await.expect("base32 magnet should be playable");
+        assert!(view.now_playing.is_some());
+        assert_eq!(*recorder.opened_hashes.lock(), vec!["00443214c74254b635cf84653a56d7c675be77df".to_owned()]);
     }
 }

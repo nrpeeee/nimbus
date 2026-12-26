@@ -117,6 +117,15 @@ pub fn display_hdr() -> Option<DisplayHdr> {
 /// Standard cinema/TV refresh rates considered when matching display output to content FPS.
 pub const STANDARD_REFRESH_RATES: &[f64] = &[23.976, 24.0, 25.0, 50.0, 59.94, 60.0];
 
+/// Exact refresh-rate matching tolerance (in Hz). Tight enough that 60 Hz vs 59.94 Hz (`0.06 Hz`)
+/// and 24 Hz vs 23.976 Hz (`0.024 Hz`) do not falsely match, so fractional switches actually trigger.
+pub const REFRESH_MATCH_TOLERANCE_HZ: f64 = 0.005;
+
+/// Whether automatic fullscreen display refresh-rate switching is implemented on this platform.
+pub const fn refresh_rate_matching_supported() -> bool {
+    cfg!(windows)
+}
+
 /// A display mode's refresh rate candidate reported by the OS.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RefreshCandidate {
@@ -165,9 +174,7 @@ pub fn pick_best_refresh_candidate(content_fps: f64, candidates: &[RefreshCandid
         for mult in 1u32..=5 {
             let ideal = target * f64::from(mult);
             let err = (c.exact_hz - ideal).abs();
-            // Tolerance scales slightly with rate (e.g. ~0.08 Hz at 24 Hz, ~0.18 Hz at 120 Hz).
-            let tol = (ideal * 0.0015).max(0.08);
-            if err <= tol {
+            if err <= REFRESH_MATCH_TOLERANCE_HZ {
                 let better = match best {
                     None => true,
                     Some((bm, be, _)) => mult < bm || (mult == bm && err < be),
@@ -459,5 +466,36 @@ mod tests {
         assert_eq!(pick_best_refresh_candidate(60.0, &modes).map(|c| c.dm_frequency), Some(60));
         assert!(is_refresh_matched(23.976, 24_000.0 / 1_001.0));
         assert!(!is_refresh_matched(23.976, 60.0));
+    }
+
+    #[test]
+    fn fractional_tolerance_distinguishes_ntsc_and_integer_refresh_rates() {
+        // 60 Hz must NOT count as matching 59.94 fps (and vice versa), so 60 -> 59.94 switches trigger.
+        assert!(!is_refresh_matched(59.94, 60.0));
+        assert!(!is_refresh_matched(60.0, effective_hz_from_dm(59)));
+        assert!(is_refresh_matched(59.94, effective_hz_from_dm(59)));
+        assert!(is_refresh_matched(60.0, 60.0));
+
+        // 24 Hz must NOT count as matching 23.976 fps (and vice versa), so 24 -> 23.976 switches trigger.
+        assert!(!is_refresh_matched(23.976, 24.0));
+        assert!(!is_refresh_matched(24.0, effective_hz_from_dm(23)));
+        assert!(is_refresh_matched(23.976, effective_hz_from_dm(23)));
+        assert!(is_refresh_matched(24.0, 24.0));
+
+        // 5x multiple: 119.88 Hz matches 23.976 fps, while 120.0 Hz does not.
+        assert!(is_refresh_matched(23.976, effective_hz_from_dm(119)));
+        assert!(!is_refresh_matched(23.976, 120.0));
+
+        // Boundary check around <= 0.005 Hz.
+        assert!(is_refresh_matched(60.0, 60.004));
+        assert!(!is_refresh_matched(60.0, 60.006));
+
+        // Monitors supporting only integer rates must not falsely claim a fractional match.
+        let integer_only = [RefreshCandidate { dm_frequency: 24, exact_hz: 24.0 }, RefreshCandidate { dm_frequency: 60, exact_hz: 60.0 }];
+        assert_eq!(pick_best_refresh_candidate(23.976, &integer_only), None);
+        assert_eq!(pick_best_refresh_candidate(59.94, &integer_only), None);
+        assert_eq!(pick_best_refresh_candidate(24.0, &integer_only).map(|c| c.dm_frequency), Some(24));
+        assert_eq!(pick_best_refresh_candidate(60.0, &integer_only).map(|c| c.dm_frequency), Some(60));
+        assert_eq!(refresh_rate_matching_supported(), cfg!(windows));
     }
 }

@@ -303,8 +303,13 @@ async fn shutdown_signal() {
     }
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    // On Unix, set `LC_NUMERIC=C` once on the main thread before spawning Tokio worker threads.
+    nimbus_playback_mpv::init_c_numeric_locale();
+    tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("build tokio runtime").block_on(async_main());
+}
+
+async fn async_main() {
     let CliArgs { port, data, headless } = match parse_args() {
         Ok(Some(cfg)) => cfg,
         Ok(None) => {

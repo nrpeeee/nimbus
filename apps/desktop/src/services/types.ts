@@ -474,6 +474,7 @@ export interface VideoChoices {
   renderers: Choice[]
   graphicsApis: Choice[]
   toneMappings: Choice[]
+  refreshRateMatchingSupported: boolean
 }
 
 export type AudioProcessing = 'off' | 'normalize' | 'night'

@@ -18,6 +18,7 @@ pub(super) struct DisplayContext {
     pub embed: Option<i64>,
     pub fullscreen: Arc<AtomicBool>,
     pub match_frame_rate: Arc<AtomicBool>,
+    pub display_lock: Arc<Mutex<()>>,
 }
 
 pub(super) fn event_loop(
@@ -29,17 +30,15 @@ pub(super) fn event_loop(
     source: MediaSource,
     display_ctx: DisplayContext,
 ) {
-    let DisplayContext { embed, fullscreen, match_frame_rate } = display_ctx;
+    let DisplayContext { embed, fullscreen, match_frame_rate, display_lock } = display_ctx;
     // Ensures the display refresh rate is always restored when the event thread exits (including panics).
-    struct RestoreOnExit(Arc<Requests>);
+    struct RestoreOnExit(Arc<Mutex<()>>, Arc<Requests>);
     impl Drop for RestoreOnExit {
         fn drop(&mut self) {
-            if let Some(mut guard) = self.0.refresh_guard.lock().take() {
-                guard.restore();
-            }
+            restore_refresh_guard(&self.0, &self.1);
         }
     }
-    let _restore_guard = RestoreOnExit(requests.clone());
+    let _restore_guard = RestoreOnExit(display_lock.clone(), requests.clone());
     let started = Instant::now();
     let session = source.session;
     let sink = move |e: PlayerEvent| sink(session, e);
@@ -127,12 +126,7 @@ pub(super) fn event_loop(
                 loaded = true;
                 if let Some(fps) = positive(get_string(&lib, h, "container-fps")) {
                     *requests.content_fps.lock() = Some(fps);
-                    if (source.tuning.match_frame_rate || match_frame_rate.load(Ordering::SeqCst)) && fullscreen.load(Ordering::SeqCst) {
-                        let mut slot = requests.refresh_guard.lock();
-                        if slot.is_none() {
-                            *slot = display::RefreshRateGuard::enter(embed, fps);
-                        }
-                    }
+                    reconcile_refresh_rate(&display_lock, &requests, &fullscreen, &match_frame_rate, embed);
                 }
                 set_state(if paused { PlaybackState::Paused } else { PlaybackState::Playing });
             }
@@ -162,6 +156,13 @@ pub(super) fn event_loop(
                 }
                 // SAFETY: END_FILE events carry an mpv_event_end_file.
                 let data = unsafe { &*(ev.data as *const mpv_event_end_file) };
+                if matches!(
+                    data.reason,
+                    MPV_END_FILE_REASON_EOF | MPV_END_FILE_REASON_ERROR | MPV_END_FILE_REASON_STOP | MPV_END_FILE_REASON_QUIT
+                ) {
+                    *requests.content_fps.lock() = None;
+                    reconcile_refresh_rate(&display_lock, &requests, &fullscreen, &match_frame_rate, embed);
+                }
                 match data.reason {
                     MPV_END_FILE_REASON_EOF => set_state(PlaybackState::Ended),
                     MPV_END_FILE_REASON_ERROR => {

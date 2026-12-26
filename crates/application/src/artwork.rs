@@ -190,6 +190,38 @@ impl ArtworkCache {
 
 type InflightArtwork = watch::Receiver<Option<Result<Artwork, AppError>>>;
 
+/// Cleans up the leader's `inflight` entry on normal completion, panic, or future cancellation.
+/// Always removes the map entry *before* dropping/notifying `tx` so woken followers and retries
+/// never see a dead `watch::Receiver`.
+struct InflightGuard<'a> {
+    inflight: &'a Mutex<HashMap<String, InflightArtwork>>,
+    url: String,
+    tx: Option<watch::Sender<Option<AppResult<Artwork>>>>,
+}
+
+impl InflightGuard<'_> {
+    fn complete(mut self, result: &AppResult<Artwork>) {
+        self.inflight.lock().remove(&self.url);
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Some(result.clone()));
+        }
+    }
+}
+
+impl Drop for InflightGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            self.inflight.lock().remove(&self.url);
+            drop(tx);
+        }
+    }
+}
+
+enum InflightSlot<'a> {
+    Join(InflightArtwork),
+    Leader(InflightGuard<'a>),
+}
+
 /// Bounded artwork cache plus in-flight request deduplication, shared between foreground UI fetches and background
 /// prefetching.
 pub(crate) struct ArtworkStore {
@@ -220,29 +252,29 @@ impl ArtworkStore {
         }
 
         // Join an in-flight request for the same URL rather than fetching twice.
-        let mut join_rx = None;
-        let tx = {
+        let slot = {
             let mut inflight = self.inflight.lock();
             if let Some(rx) = inflight.get(url) {
-                join_rx = Some(rx.clone());
-                None
+                InflightSlot::Join(rx.clone())
             } else {
                 let (tx, rx) = watch::channel(None);
                 inflight.insert(url.to_owned(), rx);
-                Some(tx)
+                InflightSlot::Leader(InflightGuard { inflight: &self.inflight, url: url.to_owned(), tx: Some(tx) })
             }
         };
 
-        if let Some(mut rx) = join_rx {
-            if let Ok(done) = rx.wait_for(Option::is_some).await
-                && let Some(res) = done.as_ref()
-            {
-                return res.clone();
+        let guard = match slot {
+            InflightSlot::Join(mut rx) => {
+                if let Ok(done) = rx.wait_for(Option::is_some).await
+                    && let Some(res) = done.as_ref()
+                {
+                    return res.clone();
+                }
+                return Err(AppError::new(ErrorCode::Network, "Artwork fetch was cancelled"));
             }
-            return Err(AppError::new(ErrorCode::Network, "Artwork fetch was cancelled"));
-        }
+            InflightSlot::Leader(guard) => guard,
+        };
 
-        let tx = tx.expect("leader holds sender");
         let result = fetch_image_once(http, url, max_bytes).await;
         match &result {
             Ok(art) => {
@@ -253,8 +285,7 @@ impl ArtworkStore {
             }
             Err(_) => {}
         }
-        self.inflight.lock().remove(url);
-        let _ = tx.send(Some(result.clone()));
+        guard.complete(&result);
         result
     }
 }
@@ -319,5 +350,71 @@ mod tests {
         assert!(!cache.recently_failed("https://img.test/404.jpg"));
         cache.note_failed("https://img.test/404.jpg".into());
         assert!(cache.recently_failed("https://img.test/404.jpg"));
+    }
+
+    #[tokio::test]
+    async fn cancelled_fetch_does_not_poison_url_for_subsequent_fetches() {
+        use nimbus_security::NetworkPolicy;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio::sync::Notify;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let first_connected = Arc::new(Notify::new());
+        let release_first = Arc::new(Notify::new());
+
+        let fc = first_connected.clone();
+        let rf = release_first.clone();
+        let server = tokio::spawn(async move {
+            // Request 1: accept and hold open until cancelled so the leader future is dropped mid-flight.
+            let (mut s1, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 512];
+            let _ = s1.read(&mut buf).await;
+            fc.notify_one();
+            // Request 2: serve a valid PNG immediately once the client retries.
+            let (mut s2, _) = listener.accept().await.unwrap();
+            let _ = s2.read(&mut buf).await;
+            let body = b"\x89PNG";
+            let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            s2.write_all(resp.as_bytes()).await.unwrap();
+            s2.write_all(body).await.unwrap();
+            rf.notified().await;
+            drop(s1);
+        });
+
+        let policy = NetworkPolicy::from_strings(&[addr.to_string()]).0.shared();
+        let http = SafeHttpClient::new(policy);
+        let store = Arc::new(ArtworkStore::default());
+        let url = format!("http://{addr}/poster.png");
+
+        // Start leader fetch and wait until it has registered in `inflight` and hit the server.
+        let s_leader = store.clone();
+        let h_leader = http.clone();
+        let u_leader = url.clone();
+        let leader = tokio::spawn(async move { s_leader.fetch(&h_leader, &u_leader, MAX_ARTWORK_BYTES, false).await });
+        first_connected.notified().await;
+        assert!(store.inflight.lock().contains_key(&url));
+
+        // Join a follower onto the same in-flight URL, then cancel (abort) the leader.
+        let s_follower = store.clone();
+        let h_follower = http.clone();
+        let u_follower = url.clone();
+        let follower = tokio::spawn(async move { s_follower.fetch(&h_follower, &u_follower, MAX_ARTWORK_BYTES, false).await });
+        tokio::task::yield_now().await;
+        leader.abort();
+        let _ = leader.await;
+
+        let follower_err = follower.await.unwrap().expect_err("follower must see cancellation error");
+        assert_eq!(follower_err.code, ErrorCode::Network);
+        assert!(!store.inflight.lock().contains_key(&url), "Drop guard must remove cancelled URL from inflight");
+
+        // Subsequent fetch for the same URL must succeed cleanly instead of returning a poisoned cancellation error.
+        let art = store.fetch(&http, &url, MAX_ARTWORK_BYTES, false).await.expect("retry after cancellation must succeed");
+        assert_eq!(art.content_type, "image/png");
+        assert_eq!(art.bytes, b"\x89PNG");
+
+        release_first.notify_one();
+        server.await.unwrap();
     }
 }
