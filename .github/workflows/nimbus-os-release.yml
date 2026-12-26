@@ -91,15 +91,33 @@ jobs:
           chmod 0644 "$cert_dir/release.cert.pem" "$cert_dir/ca.cert.pem"
           chmod 0600 "$cert_dir/release.key.pem"
 
+      - name: Download Nimbus amd64 .deb from GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || 'latest' }}
+        run: |
+          deb_dir="$RUNNER_TEMP/nimbus-deb"
+          rm -rf "$deb_dir"
+          mkdir -p "$deb_dir"
+          if [ "$RELEASE_TAG" = "latest" ]; then
+            gh release download --repo "$GITHUB_REPOSITORY" --pattern '*_amd64.deb' --dir "$deb_dir"
+          else
+            gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern '*_amd64.deb' --dir "$deb_dir"
+          fi
+          deb_path="$(find "$deb_dir" -maxdepth 1 -name '*_amd64.deb' | head -n 1)"
+          if [ -z "$deb_path" ]; then
+            echo "::error::No amd64 .deb asset found in release ${RELEASE_TAG} of ${GITHUB_REPOSITORY}."
+            exit 1
+          fi
+          echo "DEB_PATH=$deb_path" >> "$GITHUB_ENV"
+
       - name: Build signed Nimbus OS A/B image and RAUC bundle
         env:
-          RELEASE_TAG: ${{ inputs.release_tag || 'latest' }}
           SLOT_SIZE_GIB: ${{ inputs.slot_size_gib || '4' }}
         run: |
           cert_dir="$RUNNER_TEMP/rauc-certs"
           sudo bash packaging/nimbus-os/build-image.sh \
-            --repo "$GITHUB_REPOSITORY" \
-            --release-tag "$RELEASE_TAG" \
+            --deb "$DEB_PATH" \
             --slot-size-gib "$SLOT_SIZE_GIB" \
             --cert "$cert_dir/release.cert.pem" \
             --key "$cert_dir/release.key.pem" \

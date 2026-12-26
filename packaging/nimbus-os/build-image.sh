@@ -251,17 +251,41 @@ fetch_release_deb() {
     fi
 
     log "Querying GitHub Releases (${api_url})..." >&2
-    local json tag_name deb_url deb_name
-    json="$(curl -fsSL --retry 3 -H 'Accept: application/vnd.github+json' "$api_url")"
+    local token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+    local -a curl_headers=(
+        -H 'Accept: application/vnd.github+json'
+        -H 'X-GitHub-Api-Version: 2022-11-28'
+    )
+    if [[ -n "$token" ]]; then
+        curl_headers+=(-H "Authorization: Bearer ${token}")
+    fi
+
+    local json tag_name deb_url deb_api_url deb_name
+    if ! json="$(curl -fsSL --retry 3 "${curl_headers[@]}" "$api_url")"; then
+        fail "Failed to query GitHub Releases (${api_url}). Set GH_TOKEN/GITHUB_TOKEN to avoid API rate limits, or pass --deb <path>."
+    fi
     tag_name="$(jq -r '.tag_name // empty' <<< "$json")"
     deb_url="$(jq -r '.assets[] | select(.name | test("_amd64\\.deb$")) | .browser_download_url' <<< "$json" | head -n 1)"
+    deb_api_url="$(jq -r '.assets[] | select(.name | test("_amd64\\.deb$")) | .url' <<< "$json" | head -n 1)"
     deb_name="$(jq -r '.assets[] | select(.name | test("_amd64\\.deb$")) | .name' <<< "$json" | head -n 1)"
 
     [[ -n "$deb_url" ]] || fail "No amd64 .deb asset found in release ${tag_name:-$RELEASE_TAG} of ${REPO}"
 
     local out_file="${dest_dir}/${deb_name}"
     log "Downloading ${deb_name}..." >&2
-    curl -fsSL --retry 3 -o "$out_file" "$deb_url"
+    if [[ -n "$token" && -n "$deb_api_url" ]]; then
+        if ! curl -fsSL --retry 3 \
+            -H 'Accept: application/octet-stream' \
+            -H 'X-GitHub-Api-Version: 2022-11-28' \
+            -H "Authorization: Bearer ${token}" \
+            -o "$out_file" "$deb_api_url"; then
+            fail "Failed to download ${deb_name} from ${deb_api_url}"
+        fi
+    else
+        if ! curl -fsSL --retry 3 -o "$out_file" "$deb_url"; then
+            fail "Failed to download ${deb_name} from ${deb_url}"
+        fi
+    fi
     printf '%s\n' "$out_file"
 }
 
