@@ -285,6 +285,7 @@ export function Hero({
           })}
           <button
             type="button"
+            data-nav
             aria-label={userPaused ? 'Resume rotating featured titles' : 'Pause rotating featured titles'}
             aria-pressed={userPaused}
             onClick={() => setUserPaused((p) => !p)}

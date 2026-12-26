@@ -1,10 +1,28 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useLocation } from 'react-router-dom'
 import { api } from '../services/api'
-import type { KioskConfig, KioskLockMode, KioskLockView, KioskSystemStatus } from '../services/types'
-import { useAppEvents } from './state'
+import type { KioskConfig, KioskLockMode, KioskLockView, KioskSystemStatus, PlaybackState } from '../services/types'
+import { useAppEvents, usePlaybackSession } from './state'
 
 const PREVIEW_STORAGE_KEY = 'nimbus.kiosk'
 const STATUS_POLL_MS = 10_000
+
+/**
+ * Poll kiosk hardware/network status only when kiosk mode is active on a supported platform,
+ * and pause polling during active media playback unless the user is viewing Settings.
+ */
+export function shouldPollKioskStatus(params: {
+  enabled: boolean
+  systemControlsSupported: boolean
+  playbackState: PlaybackState | null
+  pathname: string
+}): boolean {
+  if (!params.enabled || !params.systemControlsSupported) return false
+  const playbackActive =
+    params.playbackState === 'playing' || params.playbackState === 'buffering' || params.playbackState === 'resolving'
+  if (playbackActive && params.pathname !== '/settings') return false
+  return true
+}
 
 /** Read the local dev/preview flag that lets testers preview Appliance Mode without setting `NIMBUS_KIOSK=1`. */
 export function readKioskPreview(): boolean {
@@ -77,6 +95,8 @@ const KioskContext = createContext<KioskContextValue>({
 export const useKiosk = () => useContext(KioskContext)
 
 export function KioskProvider({ children }: { children: ReactNode }) {
+  const loc = useLocation()
+  const { state: playbackState } = usePlaybackSession()
   const [config, setConfig] = useState<KioskConfig | null>(null)
   const [previewEnabled, setPreviewState] = useState<boolean>(readKioskPreview)
   const [status, setStatus] = useState<KioskSystemStatus | null>(null)
@@ -122,18 +142,26 @@ export function KioskProvider({ children }: { children: ReactNode }) {
   }, [enabled])
 
   const refreshStatus = useCallback(() => {
+    if (!systemControlsSupported) return
     api
       .kioskSystemStatus()
       .then(setStatus)
       .catch(() => {})
-  }, [])
+  }, [systemControlsSupported])
+
+  const shouldPoll = shouldPollKioskStatus({
+    enabled,
+    systemControlsSupported,
+    playbackState,
+    pathname: loc.pathname,
+  })
 
   useEffect(() => {
-    if (!enabled) return
+    if (!shouldPoll) return
     refreshStatus()
     const id = window.setInterval(refreshStatus, STATUS_POLL_MS)
     return () => window.clearInterval(id)
-  }, [enabled, refreshStatus])
+  }, [shouldPoll, refreshStatus])
 
   const setPreviewEnabled = useCallback((next: boolean) => {
     writeKioskPreview(next)

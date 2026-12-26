@@ -435,6 +435,8 @@ pub fn run() {
             commands::kiosk_audio_set_mute,
             commands::kiosk_audio_set_sink,
             commands::kiosk_power_action,
+            commands::kiosk_os_update_status,
+            commands::kiosk_os_update_trigger,
             commands::kiosk_lock_status,
             commands::kiosk_lock_verify,
             commands::kiosk_lock_relock,

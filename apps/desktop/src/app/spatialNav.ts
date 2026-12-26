@@ -42,27 +42,26 @@ export function pickNext<T>(from: Box, candidates: { box: Box; item: T }[], dir:
   return band[0]?.item ?? null
 }
 
-/** What arrow keys move between inside the page: cards, the main action buttons, episodes, chips. */
-const NAV_TARGETS = [
-  '[data-nav]', // a view that wants arrow-key navigation marks its own controls
-  '.poster',
-  '.cw-card',
-  '.hero-actions .btn',
-  '.hero-dots button',
-  '.home-tools .btn',
-  '.section-title .btn',
-  '.details-actions .btn',
-  '.season-tabs button',
-  '.episode',
-  '.genre-chips .chip',
-  '.history-item',
-  '.load-more .btn',
-].join(', ')
+/**
+ * Explicit spatial navigation targets marked with `data-nav` across Home, Discover, Details,
+ * Library, Settings, NavRail, and Player overlays.
+ */
+export const NAV_TARGETS = '[data-nav]:not([disabled]):not([aria-disabled="true"])'
 
 const KEYS: Record<string, Dir> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' }
 
-function editable(el: Element | null) {
-  return !!el?.closest('input, textarea, select, [contenteditable="true"], [role="slider"], [role="combobox"]')
+/**
+ * True when arrow keys belong to text editing, select dropdowns, or sliders.
+ * Switch/checkbox inputs (`type="checkbox"`, `type="radio"`, `type="button"`, `type="submit"`) are NOT text editors
+ * and participate in spatial navigation.
+ */
+export function isEditableTarget(el: Element | null): boolean {
+  if (!el) return false
+  if (el.closest('textarea, select, [contenteditable="true"], [role="slider"], [role="combobox"]')) return true
+  const input = el.closest('input')
+  if (!input) return false
+  const t = (input.getAttribute('type') ?? 'text').toLowerCase()
+  return t !== 'checkbox' && t !== 'radio' && t !== 'button' && t !== 'submit'
 }
 
 /** The element with its box, or null when it isn't on screen. Measured once; layout reads are the costly part. */
@@ -72,10 +71,55 @@ function measureVisible(el: HTMLElement): { el: HTMLElement; box: Box } | null {
   return box.width > 0 && box.height > 0 ? { el, box } : null
 }
 
+function measureTargets(root: ParentNode): { el: HTMLElement; box: Box }[] {
+  return Array.from(root.querySelectorAll<HTMLElement>(NAV_TARGETS))
+    .map(measureVisible)
+    .filter((x): x is { el: HTMLElement; box: Box } => x !== null)
+}
+
+function pickNearestInView(container: HTMLElement, items: { el: HTMLElement; box: Box }[], refY?: number): HTMLElement | null {
+  if (items.length === 0) return null
+  const view = container.getBoundingClientRect()
+  const visible = items.filter(
+    ({ box: r }) => r.bottom > view.top && r.top < view.bottom && r.right > view.left && r.left < view.right,
+  )
+  const pool = visible.length > 0 ? visible : items
+  if (refY != null) {
+    return pool.slice().sort((a, b) => Math.abs(cy(a.box) - refY) - Math.abs(cy(b.box) - refY) || a.box.left - b.box.left)[0]?.el ?? null
+  }
+  return pool.slice().sort((a, b) => a.box.top - b.box.top || a.box.left - b.box.left)[0]?.el ?? null
+}
+
 /**
- * Arrow keys move focus between the page's cards and buttons by where they are on screen, so the app works from a
- * keyboard or a remote on a TV-connected PC; Backspace goes back. Keys are left alone while typing, inside dialogs,
- * on tab lists (they have their own arrow keys) and on the player page (arrows seek there).
+ * Resolve the active spatial-navigation container, or null if spatial navigation should yield
+ * (e.g. inside CommandPalette / ReportDialog, or on `/player` when no `[data-nav-scope]` overlay is open).
+ */
+export function resolveNavScope(doc: Document, pathname: string): { scope: HTMLElement; isModal: boolean } | null {
+  const overlays = Array.from(doc.querySelectorAll<HTMLElement>('[data-overlay]'))
+  if (overlays.length > 0) {
+    const topOverlay = overlays[overlays.length - 1]
+    if (!topOverlay) return null
+    const scoped = topOverlay.matches('[data-nav-scope]')
+      ? topOverlay
+      : topOverlay.querySelector<HTMLElement>('[data-nav-scope]')
+    return scoped ? { scope: scoped, isModal: true } : null
+  }
+
+  if (pathname === '/player') {
+    const playerScopes = Array.from(doc.querySelectorAll<HTMLElement>('[data-nav-scope]'))
+    const topScope = playerScopes[playerScopes.length - 1]
+    return topScope ? { scope: topScope, isModal: true } : null
+  }
+
+  const content = doc.getElementById('content')
+  return content ? { scope: content, isModal: false } : null
+}
+
+/**
+ * Arrow keys move focus between `[data-nav]` cards, buttons, rows, and controls by where they are on screen,
+ * so the app works from a keyboard or a remote on a TV-connected PC; Backspace goes back. Keys are left alone while
+ * typing, inside non-scoped dialogs (CommandPalette, ReportDialog), on horizontal tab lists (they have their own
+ * arrow keys), and on the player page when no overlay panel is open (arrows seek/adjust volume there).
  */
 export function useSpatialNav() {
   const nav = useNavigate()
@@ -83,13 +127,15 @@ export function useSpatialNav() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return
-      if (loc.pathname === '/player') return
       const active = document.activeElement
-      if (editable(active) || active?.closest('[role="dialog"], [data-overlay]')) return
-      if (document.querySelector('[data-overlay]')) return
+      if (isEditableTarget(active)) return
+
+      const resolved = resolveNavScope(document, loc.pathname)
+      if (!resolved) return
+      const { scope, isModal } = resolved
 
       if (e.key === 'Backspace' && !e.shiftKey) {
-        if (loc.pathname !== '/') {
+        if (loc.pathname !== '/' && loc.pathname !== '/player') {
           e.preventDefault()
           nav(-1)
         }
@@ -97,30 +143,52 @@ export function useSpatialNav() {
       }
       const dir = KEYS[e.key]
       if (!dir || e.shiftKey) return
-      const content = document.getElementById('content')
-      if (!content) return
-      const measured = Array.from(content.querySelectorAll<HTMLElement>(NAV_TARGETS))
-        .map(measureVisible)
-        .filter((x): x is { el: HTMLElement; box: Box } => x !== null)
+
+      const rail = isModal ? null : document.querySelector<HTMLElement>('[data-nav-rail]')
+      const current = active instanceof HTMLElement ? active.closest<HTMLElement>(NAV_TARGETS) : null
+      const inRail = !!(rail && current && rail.contains(current))
+
+      if (inRail && rail) {
+        const railItems = measureTargets(rail)
+        const from = current.getBoundingClientRect()
+        let target: HTMLElement | null = null
+        if (dir === 'up' || dir === 'down') {
+          const candidates = railItems.filter(({ el }) => el !== current).map(({ el, box }) => ({ box, item: el }))
+          target = pickNext(from, candidates, dir)
+        } else if (dir === 'right') {
+          const contentItems = measureTargets(scope)
+          target = pickNearestInView(scope, contentItems, cy(from))
+        }
+        if (!target) return
+        e.preventDefault()
+        target.focus({ preventScroll: true })
+        const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+        target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: reduce ? 'auto' : 'smooth' })
+        return
+      }
+
+      const measured = measureTargets(scope)
       if (measured.length === 0) return
 
-      const current = active instanceof HTMLElement ? active.closest<HTMLElement>(NAV_TARGETS) : null
       let target: HTMLElement | null = null
-      if (!current || !content.contains(current)) {
-        // Nothing in the page has focus yet: the first arrow press picks the top-left item on screen.
-        if (active && active !== document.body && active !== content) return
-        const view = content.getBoundingClientRect()
-        target =
-          measured
-            .filter(({ box: r }) => r.bottom > view.top && r.top < view.bottom && r.right > view.left && r.left < view.right)
-            .sort((a, b) => a.box.top - b.box.top || a.box.left - b.box.left)[0]?.el ?? null
+      if (!current || !scope.contains(current)) {
+        // Nothing in the active scope has focus yet: the first arrow press picks the top-left item on screen.
+        if (!isModal && active && active !== document.body && active !== scope) return
+        target = pickNearestInView(scope, measured)
       } else {
         // Tabs move with left/right themselves (onTabKeys); a vertical list uses up/down, so left/right leave it.
         const vertical = current.closest('[role="tablist"]')?.getAttribute('aria-orientation') === 'vertical'
         if (current.getAttribute('role') === 'tab' && !vertical && (dir === 'left' || dir === 'right')) return
         const from = current.getBoundingClientRect()
-        const candidates = measured.filter(({ el }) => el !== current && !current.contains(el)).map(({ el, box }) => ({ box, item: el }))
+        const candidates = measured
+          .filter(({ el }) => el !== current && !current.contains(el))
+          .map(({ el, box }) => ({ box, item: el }))
         target = pickNext(from, candidates, dir)
+        // Pressing Left at the left edge of main content jumps cleanly to the NavRail.
+        if (!target && dir === 'left' && rail) {
+          const railItems = measureTargets(rail)
+          target = pickNearestInView(rail, railItems, cy(from))
+        }
       }
       if (!target) return
       e.preventDefault()

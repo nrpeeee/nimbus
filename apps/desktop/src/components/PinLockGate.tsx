@@ -69,6 +69,7 @@ export function PinLockGateView({
           />
           <button
             type="button"
+            data-nav
             onClick={onToggleShowPin}
             aria-label={showPin ? 'Hide PIN' : 'Show PIN'}
             aria-pressed={showPin}
@@ -84,7 +85,7 @@ export function PinLockGateView({
           </p>
         )}
 
-        <button type="submit" className={`${BTN_PRIMARY_SM} h-10 w-full text-sm`} disabled={busy || pin.length < 4}>
+        <button type="submit" data-nav className={`${BTN_PRIMARY_SM} h-10 w-full text-sm`} disabled={busy || pin.length < 4}>
           <ShieldCheck className="h-4 w-4" aria-hidden="true" />
           {busy ? 'Checking…' : `Unlock ${area}`}
         </button>

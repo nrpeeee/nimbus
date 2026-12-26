@@ -83,11 +83,13 @@ export const NavRail = memo(function NavRail({ engine }: { engine: EngineStatus 
 
   return (
     <aside
+      data-nav-rail
       aria-label="Primary navigation"
       className="fixed inset-y-0 left-0 z-40 flex w-[var(--rail-w)] flex-col items-center justify-between border-r border-white/[0.08] bg-well pb-2 pt-1"
     >
       <button
         type="button"
+        data-nav
         onClick={() => nav('/')}
         aria-label="Nimbus home"
         className="group relative flex h-8 w-10 cursor-pointer items-center justify-center rounded-lg transition-colors hover:bg-white/[0.06] nimbus-focus"
@@ -101,6 +103,7 @@ export const NavRail = memo(function NavRail({ engine }: { engine: EngineStatus 
             key={item.to}
             to={item.to}
             end={item.end}
+            data-nav
             aria-label={`${item.label}${hint(item.to)}`}
             className={({ isActive }) => `${ITEM} ${isActive ? ITEM_ACTIVE : ITEM_IDLE}`}
           >
@@ -118,6 +121,7 @@ export const NavRail = memo(function NavRail({ engine }: { engine: EngineStatus 
       <div className="flex flex-col items-center gap-1">
         <button
           type="button"
+          data-nav
           onClick={openPalette}
           aria-label="Search"
           aria-haspopup="dialog"
@@ -131,7 +135,7 @@ export const NavRail = memo(function NavRail({ engine }: { engine: EngineStatus 
         </button>
 
         {active && view && view.profiles.length > 1 && (
-          <button type="button" onClick={openPicker} aria-label={`${active.name}, switch profile`} className={`${ITEM} ${ITEM_IDLE}`}>
+          <button type="button" data-nav onClick={openPicker} aria-label={`${active.name}, switch profile`} className={`${ITEM} ${ITEM_IDLE}`}>
             <Avatar profile={active} size={24} />
             <Tip>Switch profile</Tip>
           </button>
@@ -139,6 +143,7 @@ export const NavRail = memo(function NavRail({ engine }: { engine: EngineStatus 
 
         <NavLink
           to="/settings"
+          data-nav
           aria-label={`Settings. ${playerNote}`}
           className={({ isActive }) => `${ITEM} ${isActive ? ITEM_ACTIVE : ITEM_IDLE}`}
         >

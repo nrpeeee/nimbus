@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-kiosk-os-update-trigger"
+description = "Enables the kiosk_os_update_trigger command without any pre-configured scope."
+commands.allow = ["kiosk_os_update_trigger"]
+
+[[permission]]
+identifier = "deny-kiosk-os-update-trigger"
+description = "Denies the kiosk_os_update_trigger command without any pre-configured scope."
+commands.deny = ["kiosk_os_update_trigger"]

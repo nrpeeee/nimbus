@@ -55,7 +55,7 @@ export function ErrorNotice({ error, onRetry }: { error: AppError; onRetry?: () 
       title="Couldn't load this"
       actions={
         onRetry && (
-          <button type="button" className={BTN_GLASS_SM} onClick={onRetry}>
+          <button type="button" data-nav className={BTN_GLASS_SM} onClick={onRetry}>
             <RefreshCw className="h-4 w-4" aria-hidden="true" />
             Try again
           </button>

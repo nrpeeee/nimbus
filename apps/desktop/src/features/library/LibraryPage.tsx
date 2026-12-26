@@ -63,7 +63,7 @@ function ProgressRow({ entry, onHide }: { entry: WatchEntry; onHide: () => void 
         {image === undefined ? <div className="absolute inset-0 bg-white/[0.05]" /> : <Art src={image} alt="" fallback="" seed={`${s.mediaType}/${s.id}`} position="object-[50%_22%]" />}
       </Link>
       <div className="min-w-0 flex-1">
-        <Link to={href} className="block truncate rounded text-sm font-medium text-pearl hover:underline nimbus-focus">
+        <Link to={href} data-nav className="block truncate rounded text-sm font-medium text-pearl hover:underline nimbus-focus">
           {s.name}
         </Link>
         <p className="mt-0.5 truncate text-xs tabular-nums text-muted">{[episode, left].filter(Boolean).join(' · ') || ' '}</p>
@@ -71,11 +71,12 @@ function ProgressRow({ entry, onHide }: { entry: WatchEntry; onHide: () => void 
           <div className="h-full bg-accent" style={{ width: `${pct(p.positionMs, p.durationMs)}%` }} />
         </div>
       </div>
-      <button type="button" onClick={onHide} aria-label={`Remove ${s.name} from Continue watching`} title="Remove from Continue watching" className={ICON_BTN}>
+      <button type="button" data-nav onClick={onHide} aria-label={`Remove ${s.name} from Continue watching`} title="Remove from Continue watching" className={ICON_BTN}>
         <X className="h-4 w-4" aria-hidden="true" />
       </button>
       <Link
         to={playHref(href)}
+        data-nav
         aria-label={`Resume ${s.name}${left ? `, ${left}` : ''}`}
         className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-pearl text-canvas transition-colors hover:bg-white nimbus-focus"
       >
@@ -128,7 +129,7 @@ export function LibraryPage() {
           <SearchField value={text} onChange={setText} label="Filter by name" placeholder="Filter by name" className="w-56" />
           <Segmented label="Kind" value={kind} onChange={setKind} options={[['all', 'All'], ['movie', 'Movies'], ['series', 'Series']] as const} />
           {(text.trim() !== '' || kind !== 'all' || status !== 'all') && (
-            <button type="button" className={BTN_GHOST_SM} onClick={() => (setText(''), setKind('all'), setStatus('all'))}>
+            <button type="button" data-nav className={BTN_GHOST_SM} onClick={() => (setText(''), setKind('all'), setStatus('all'))}>
               Clear filters
             </button>
           )}
@@ -248,6 +249,7 @@ export function LibraryPage() {
                     <div className="flex shrink-0 items-center gap-1">
                       <button
                         type="button"
+                        data-nav
                         className={ICON_BTN}
                         title={`Correct where ${what} was left`}
                         aria-label={`Correct where ${what} was left`}
@@ -262,6 +264,7 @@ export function LibraryPage() {
                       </button>
                       <button
                         type="button"
+                        data-nav
                         className={ICON_BTN}
                         title={e.progress.completed ? `Mark ${what} as not watched` : `Mark ${what} as watched`}
                         aria-label={e.progress.completed ? `Mark ${what} as not watched` : `Mark ${what} as watched`}
@@ -276,6 +279,7 @@ export function LibraryPage() {
                       </button>
                       <button
                         type="button"
+                        data-nav
                         className={`${ICON_BTN} hover:text-danger`}
                         title={`Remove ${what} from history`}
                         aria-label={`Remove ${what} from history`}

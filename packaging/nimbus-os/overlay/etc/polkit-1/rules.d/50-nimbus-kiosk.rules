@@ -1,6 +1,6 @@
 // Allow the dedicated unprivileged `nimbus` kiosk user (only on a local active session)
-// to manage Wi-Fi, hold playback idle/sleep inhibitors, and trigger kiosk power actions
-// (sleep, restart, shut down) without root credentials.
+// to manage Wi-Fi, hold playback idle/sleep inhibitors, start the signed RAUC OS updater
+// service, and trigger kiosk power actions (sleep, restart, shut down) without root credentials.
 
 polkit.addRule(function(action, subject) {
     if (subject.user !== "nimbus" || !subject.local || !subject.active) {
@@ -20,6 +20,12 @@ polkit.addRule(function(action, subject) {
     };
 
     if (allowedActions[action.id]) {
+        return polkit.Result.YES;
+    }
+
+    if (action.id === "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("unit") === "nimbus-rauc-update.service" &&
+        action.lookup("verb") === "start") {
         return polkit.Result.YES;
     }
 

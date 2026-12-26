@@ -10,6 +10,7 @@ use std::sync::Arc;
 use tauri::State;
 
 type Core<'a> = State<'a, Arc<AppCore>>;
+type KioskLock<'a> = State<'a, crate::kiosk::KioskLockState>;
 type R<T> = Result<T, AppError>;
 
 /// Run work that can block (a call into libmpv, which waits while mpv is busy opening a slow stream; a Windows display
@@ -101,6 +102,9 @@ pub async fn cast_stop(state: tauri::State<'_, crate::casting::CastState>) -> Re
 
 #[tauri::command]
 pub fn install_info() -> InstallInfo {
+    if crate::kiosk::is_env_enabled() {
+        return InstallInfo { kind: "nimbusOs", can_self_update: false };
+    }
     detect_install()
 }
 
@@ -164,14 +168,21 @@ pub async fn display_hdr() -> R<Option<nimbus_playback_mpv::display::DisplayHdr>
     off_main_thread(nimbus_playback_mpv::display::display_hdr).await
 }
 
+fn resolve_fullscreen_target(kiosk_enabled: bool, requested: Option<bool>, current: bool) -> bool {
+    if kiosk_enabled {
+        return true;
+    }
+    requested.unwrap_or(!current)
+}
+
 /// Enter or leave fullscreen; returns the new state.
+/// When `NIMBUS_KIOSK=1`, un-fullscreen requests are ignored so the appliance stays borderless fullscreen.
 #[tauri::command]
 pub fn window_fullscreen(window: tauri::WebviewWindow, engine: State<'_, Engine>, fullscreen: Option<bool>) -> Result<bool, AppError> {
     let err = |e: tauri::Error| AppError::new(ErrorCode::Invalid, e.to_string());
-    let target = match fullscreen {
-        Some(f) => f,
-        None => !window.is_fullscreen().map_err(err)?,
-    };
+    let kiosk = crate::kiosk::is_env_enabled();
+    let current = if kiosk { true } else { window.is_fullscreen().map_err(err)? };
+    let target = resolve_fullscreen_target(kiosk, fullscreen, current);
     window.set_fullscreen(target).map_err(err)?;
     engine.0.set_fullscreen(target);
     Ok(target)
@@ -196,12 +207,14 @@ pub async fn network_get(core: Core<'_>) -> R<NetworkSettings> {
 }
 
 #[tauri::command]
-pub async fn network_set_hosts(core: Core<'_>, hosts: Vec<String>) -> R<NetworkSettings> {
+pub async fn network_set_hosts(core: Core<'_>, lock: KioskLock<'_>, hosts: Vec<String>) -> R<NetworkSettings> {
+    lock.require_unlocked(&core)?;
     core.set_approved_hosts(hosts).await
 }
 
 #[tauri::command]
-pub async fn network_approve_host(core: Core<'_>, host: String) -> R<NetworkSettings> {
+pub async fn network_approve_host(core: Core<'_>, lock: KioskLock<'_>, host: String) -> R<NetworkSettings> {
+    lock.require_unlocked(&core)?;
     core.approve_host(&host).await
 }
 
@@ -216,7 +229,8 @@ pub async fn provider_preview(core: Core<'_>, url: String) -> R<ProviderPreview>
 }
 
 #[tauri::command]
-pub async fn provider_install(core: Core<'_>, url: String) -> R<ProviderInfo> {
+pub async fn provider_install(core: Core<'_>, lock: KioskLock<'_>, url: String) -> R<ProviderInfo> {
+    lock.require_unlocked(&core)?;
     core.install_provider(&url).await
 }
 
@@ -226,27 +240,32 @@ pub async fn provider_test_jellyfin(core: Core<'_>, credentials: JellyfinCredent
 }
 
 #[tauri::command]
-pub async fn provider_add_jellyfin(core: Core<'_>, credentials: JellyfinCredentials) -> R<ProviderInfo> {
+pub async fn provider_add_jellyfin(core: Core<'_>, lock: KioskLock<'_>, credentials: JellyfinCredentials) -> R<ProviderInfo> {
+    lock.require_unlocked(&core)?;
     core.provider_add_jellyfin(credentials).await
 }
 
 #[tauri::command]
-pub async fn provider_remove(core: Core<'_>, id: String) -> R<()> {
+pub async fn provider_remove(core: Core<'_>, lock: KioskLock<'_>, id: String) -> R<()> {
+    lock.require_unlocked(&core)?;
     core.remove_provider(&id).await
 }
 
 #[tauri::command]
-pub async fn provider_set_enabled(core: Core<'_>, id: String, enabled: bool) -> R<()> {
+pub async fn provider_set_enabled(core: Core<'_>, lock: KioskLock<'_>, id: String, enabled: bool) -> R<()> {
+    lock.require_unlocked(&core)?;
     core.set_provider_enabled(&id, enabled).await
 }
 
 #[tauri::command]
-pub async fn provider_move(core: Core<'_>, id: String, up: bool) -> R<()> {
+pub async fn provider_move(core: Core<'_>, lock: KioskLock<'_>, id: String, up: bool) -> R<()> {
+    lock.require_unlocked(&core)?;
     core.move_provider(&id, up).await
 }
 
 #[tauri::command]
-pub async fn provider_refresh(core: Core<'_>, id: String) -> R<ProviderInfo> {
+pub async fn provider_refresh(core: Core<'_>, lock: KioskLock<'_>, id: String) -> R<ProviderInfo> {
+    lock.require_unlocked(&core)?;
     core.refresh_provider(&id).await
 }
 
@@ -410,7 +429,8 @@ pub async fn sync_status(core: Core<'_>) -> R<SyncStatusView> {
 }
 
 #[tauri::command]
-pub async fn sync_set_server(core: Core<'_>, url: String) -> R<SyncStatusView> {
+pub async fn sync_set_server(core: Core<'_>, lock: KioskLock<'_>, url: String) -> R<SyncStatusView> {
+    lock.require_unlocked(&core)?;
     core.sync_set_server(&url).await
 }
 
@@ -418,7 +438,8 @@ pub async fn sync_set_server(core: Core<'_>, url: String) -> R<SyncStatusView> {
 /// listens on a loopback port for the result); `device` returns a code to
 /// approve on another device.
 #[tauri::command]
-pub async fn sync_sign_in(core: Core<'_>, method: String) -> R<LoginView> {
+pub async fn sync_sign_in(core: Core<'_>, lock: KioskLock<'_>, method: String) -> R<LoginView> {
+    lock.require_unlocked(&core)?;
     let view = core.inner().sync_sign_in(&method).await?;
     if let LoginView::Browser { url } = &view {
         // The URL comes from the identity provider's validated discovery document.
@@ -434,7 +455,8 @@ pub async fn sync_sign_in(core: Core<'_>, method: String) -> R<LoginView> {
 }
 
 #[tauri::command]
-pub async fn sync_cancel_sign_in(core: Core<'_>) -> R<SyncStatusView> {
+pub async fn sync_cancel_sign_in(core: Core<'_>, lock: KioskLock<'_>) -> R<SyncStatusView> {
+    lock.require_unlocked(&core)?;
     core.sync_cancel_sign_in();
     core.sync_status().await
 }
@@ -527,22 +549,26 @@ pub fn vault_generate_pairing_key(core: Core<'_>) -> R<String> {
 }
 
 #[tauri::command]
-pub async fn vault_enable(core: Core<'_>, passphrase: String) -> R<VaultStatusView> {
+pub async fn vault_enable(core: Core<'_>, lock: KioskLock<'_>, passphrase: String) -> R<VaultStatusView> {
+    lock.require_unlocked(&core)?;
     core.vault_enable(&passphrase).await
 }
 
 #[tauri::command]
-pub async fn vault_unlock(core: Core<'_>, passphrase: String) -> R<VaultStatusView> {
+pub async fn vault_unlock(core: Core<'_>, lock: KioskLock<'_>, passphrase: String) -> R<VaultStatusView> {
+    lock.require_unlocked(&core)?;
     core.vault_unlock(&passphrase).await
 }
 
 #[tauri::command]
-pub async fn vault_disable(core: Core<'_>) -> R<VaultStatusView> {
+pub async fn vault_disable(core: Core<'_>, lock: KioskLock<'_>) -> R<VaultStatusView> {
+    lock.require_unlocked(&core)?;
     core.vault_disable().await
 }
 
 #[tauri::command]
-pub async fn vault_sync_now(core: Core<'_>) -> R<VaultStatusView> {
+pub async fn vault_sync_now(core: Core<'_>, lock: KioskLock<'_>) -> R<VaultStatusView> {
+    lock.require_unlocked(&core)?;
     core.vault_sync_now().await
 }
 
@@ -552,7 +578,8 @@ pub async fn sync_now(core: Core<'_>) -> R<SyncStatusView> {
 }
 
 #[tauri::command]
-pub async fn sync_sign_out(core: Core<'_>) -> R<SyncStatusView> {
+pub async fn sync_sign_out(core: Core<'_>, lock: KioskLock<'_>) -> R<SyncStatusView> {
+    lock.require_unlocked(&core)?;
     core.sync_sign_out().await
 }
 
@@ -562,13 +589,15 @@ pub async fn sync_devices(core: Core<'_>) -> R<Vec<nimbus_sync_protocol::DeviceI
 }
 
 #[tauri::command]
-pub async fn sync_revoke_device(core: Core<'_>, id: String) -> R<()> {
+pub async fn sync_revoke_device(core: Core<'_>, lock: KioskLock<'_>, id: String) -> R<()> {
+    lock.require_unlocked(&core)?;
     let id = id.parse().map_err(|_| AppError::invalid("bad device id"))?;
     core.sync_revoke_device(id).await
 }
 
 #[tauri::command]
-pub async fn sync_delete_cloud_data(core: Core<'_>) -> R<SyncStatusView> {
+pub async fn sync_delete_cloud_data(core: Core<'_>, lock: KioskLock<'_>) -> R<SyncStatusView> {
+    lock.require_unlocked(&core)?;
     core.sync_delete_cloud_data().await
 }
 
@@ -620,7 +649,8 @@ pub async fn profile_ask_at_launch(core: Core<'_>, ask: bool) -> R<ProfilesView>
 
 /// The installed add-ons as backup text.
 #[tauri::command]
-pub async fn addons_backup(core: Core<'_>) -> R<String> {
+pub async fn addons_backup(core: Core<'_>, lock: KioskLock<'_>) -> R<String> {
+    lock.require_unlocked(&core)?;
     Ok(core.addons_backup())
 }
 
@@ -769,12 +799,14 @@ pub async fn kiosk_wifi_scan() -> R<Vec<crate::kiosk::WifiNetwork>> {
 }
 
 #[tauri::command]
-pub async fn kiosk_wifi_connect(ssid: String, password: Option<String>) -> R<()> {
+pub async fn kiosk_wifi_connect(core: Core<'_>, lock: KioskLock<'_>, ssid: String, password: Option<String>) -> R<()> {
+    lock.require_unlocked(&core)?;
     crate::kiosk::wifi_connect(&ssid, password.as_deref()).await
 }
 
 #[tauri::command]
-pub async fn kiosk_wifi_forget(ssid: String) -> R<()> {
+pub async fn kiosk_wifi_forget(core: Core<'_>, lock: KioskLock<'_>, ssid: String) -> R<()> {
+    lock.require_unlocked(&core)?;
     crate::kiosk::wifi_forget(&ssid).await
 }
 
@@ -784,17 +816,20 @@ pub async fn kiosk_bluetooth_list(scan: bool) -> R<Vec<crate::kiosk::BluetoothDe
 }
 
 #[tauri::command]
-pub async fn kiosk_bluetooth_connect(address: String) -> R<()> {
+pub async fn kiosk_bluetooth_connect(core: Core<'_>, lock: KioskLock<'_>, address: String) -> R<()> {
+    lock.require_unlocked(&core)?;
     crate::kiosk::bluetooth_connect(&address).await
 }
 
 #[tauri::command]
-pub async fn kiosk_bluetooth_disconnect(address: String) -> R<()> {
+pub async fn kiosk_bluetooth_disconnect(core: Core<'_>, lock: KioskLock<'_>, address: String) -> R<()> {
+    lock.require_unlocked(&core)?;
     crate::kiosk::bluetooth_disconnect(&address).await
 }
 
 #[tauri::command]
-pub async fn kiosk_bluetooth_remove(address: String) -> R<()> {
+pub async fn kiosk_bluetooth_remove(core: Core<'_>, lock: KioskLock<'_>, address: String) -> R<()> {
+    lock.require_unlocked(&core)?;
     crate::kiosk::bluetooth_remove(&address).await
 }
 
@@ -804,7 +839,8 @@ pub async fn kiosk_brightness_get() -> R<crate::kiosk::BrightnessInfo> {
 }
 
 #[tauri::command]
-pub async fn kiosk_brightness_set(percent: u8) -> R<crate::kiosk::BrightnessInfo> {
+pub async fn kiosk_brightness_set(core: Core<'_>, lock: KioskLock<'_>, percent: u8) -> R<crate::kiosk::BrightnessInfo> {
+    lock.require_unlocked(&core)?;
     crate::kiosk::brightness_set(percent).await
 }
 
@@ -814,23 +850,38 @@ pub async fn kiosk_audio_get() -> R<crate::kiosk::AudioSystemStatus> {
 }
 
 #[tauri::command]
-pub async fn kiosk_audio_set_volume(percent: u8) -> R<crate::kiosk::AudioSystemStatus> {
+pub async fn kiosk_audio_set_volume(core: Core<'_>, lock: KioskLock<'_>, percent: u8) -> R<crate::kiosk::AudioSystemStatus> {
+    lock.require_unlocked(&core)?;
     crate::kiosk::audio_set_volume(percent).await
 }
 
 #[tauri::command]
-pub async fn kiosk_audio_set_mute(muted: bool) -> R<crate::kiosk::AudioSystemStatus> {
+pub async fn kiosk_audio_set_mute(core: Core<'_>, lock: KioskLock<'_>, muted: bool) -> R<crate::kiosk::AudioSystemStatus> {
+    lock.require_unlocked(&core)?;
     crate::kiosk::audio_set_mute(muted).await
 }
 
 #[tauri::command]
-pub async fn kiosk_audio_set_sink(sink_id: String) -> R<crate::kiosk::AudioSystemStatus> {
+pub async fn kiosk_audio_set_sink(core: Core<'_>, lock: KioskLock<'_>, sink_id: String) -> R<crate::kiosk::AudioSystemStatus> {
+    lock.require_unlocked(&core)?;
     crate::kiosk::audio_set_sink(&sink_id).await
 }
 
 #[tauri::command]
-pub async fn kiosk_power_action(core: Core<'_>, action: crate::kiosk::PowerAction) -> R<()> {
+pub async fn kiosk_power_action(core: Core<'_>, lock: KioskLock<'_>, action: crate::kiosk::PowerAction) -> R<()> {
+    lock.require_unlocked(&core)?;
     crate::kiosk::power_action(&core, action).await
+}
+
+#[tauri::command]
+pub async fn kiosk_os_update_status() -> R<crate::kiosk::OsUpdateStatus> {
+    Ok(crate::kiosk::os_update_status().await)
+}
+
+#[tauri::command]
+pub async fn kiosk_os_update_trigger(core: Core<'_>, lock: KioskLock<'_>) -> R<crate::kiosk::OsUpdateStatus> {
+    lock.require_unlocked(&core)?;
+    crate::kiosk::os_update_trigger().await
 }
 
 #[tauri::command]
@@ -872,7 +923,8 @@ pub async fn connect_status(core: Core<'_>) -> R<ConnectStatusView> {
 }
 
 #[tauri::command]
-pub async fn connect_set_enabled(core: Core<'_>, enabled: bool) -> R<ConnectStatusView> {
+pub async fn connect_set_enabled(core: Core<'_>, lock: KioskLock<'_>, enabled: bool) -> R<ConnectStatusView> {
+    lock.require_unlocked(&core)?;
     core.inner().connect_set_enabled(enabled).await
 }
 
@@ -882,17 +934,20 @@ pub async fn connect_devices(core: Core<'_>) -> R<Vec<ConnectTarget>> {
 }
 
 #[tauri::command]
-pub async fn connect_pair_start(core: Core<'_>) -> R<PairingSessionView> {
+pub async fn connect_pair_start(core: Core<'_>, lock: KioskLock<'_>) -> R<PairingSessionView> {
+    lock.require_unlocked(&core)?;
     core.connect_pair_start().await
 }
 
 #[tauri::command]
-pub async fn connect_pair_confirm(core: Core<'_>, device_id: uuid::Uuid, code: String) -> R<PairedDeviceView> {
+pub async fn connect_pair_confirm(core: Core<'_>, lock: KioskLock<'_>, device_id: uuid::Uuid, code: String) -> R<PairedDeviceView> {
+    lock.require_unlocked(&core)?;
     core.inner().connect_pair_confirm(device_id, code).await
 }
 
 #[tauri::command]
-pub async fn connect_unpair(core: Core<'_>, device_id: uuid::Uuid) -> R<()> {
+pub async fn connect_unpair(core: Core<'_>, lock: KioskLock<'_>, device_id: uuid::Uuid) -> R<()> {
+    lock.require_unlocked(&core)?;
     core.connect_unpair(device_id).await
 }
 
@@ -919,4 +974,19 @@ pub fn connect_dismiss_pending_handoff(core: Core<'_>) {
 #[tauri::command]
 pub fn connect_clear_remote(core: Core<'_>) {
     core.connect_clear_remote();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_fullscreen_target;
+
+    #[test]
+    fn kiosk_mode_ignores_unfullscreen_requests() {
+        assert!(resolve_fullscreen_target(true, Some(false), true));
+        assert!(resolve_fullscreen_target(true, None, true));
+        assert!(resolve_fullscreen_target(true, Some(true), false));
+        assert!(!resolve_fullscreen_target(false, Some(false), true));
+        assert!(!resolve_fullscreen_target(false, None, true));
+        assert!(resolve_fullscreen_target(false, None, false));
+    }
 }

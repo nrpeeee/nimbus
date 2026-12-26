@@ -1,8 +1,10 @@
 import { Plus, Trash2 } from 'lucide-react'
 import { useAsync, useToast } from '../../app/state'
+import { useKiosk } from '../../app/kiosk'
 import { api, isAppError } from '../../services/api'
 import { hostOf } from '../../services/format'
 import { Masked } from '../../components/Masked'
+import { PinLockGate } from '../../components/PinLockGate'
 import { TextField } from '../../components/controls'
 import { BTN_GLASS_SM } from '../../components/glass'
 import { SyncSection } from './SyncSection'
@@ -40,7 +42,7 @@ function ConnectSection() {
   return (
     <Group title="Nimbus Connect">
       <Row label="Local & remote handoff" help="Discover nearby Nimbus screens over encrypted LAN mTLS (works offline) or via your sync server. Raw stream URLs are never sent.">
-        <button type="button" className={BTN_GLASS_SM} onClick={() => void toggle()}>
+        <button type="button" data-nav className={BTN_GLASS_SM} onClick={() => void toggle()}>
           {s.enabled ? 'Turn off' : 'Turn on'}
         </button>
       </Row>
@@ -52,7 +54,7 @@ function ConnectSection() {
                 {s.pairing.code}
               </span>
             )}
-            <button type="button" className={BTN_GLASS_SM} onClick={() => void startPair()}>
+            <button type="button" data-nav className={BTN_GLASS_SM} onClick={() => void startPair()}>
               {s.pairing ? 'New code' : 'Show code'}
             </button>
           </div>
@@ -68,6 +70,7 @@ function ConnectSection() {
                 </span>
                 <button
                   type="button"
+                  data-nav
                   onClick={() => void unpair(d.deviceId)}
                   aria-label={`Unpair ${d.deviceName}`}
                   className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-muted transition-colors hover:bg-white/[0.08] hover:text-danger nimbus-focus"
@@ -89,7 +92,13 @@ export function NetworkTab({ host, setHost }: {
   setHost: (h: string) => void
 }) {
   const toast = useToast()
-  const network = useAsync(() => api.network(), [])
+  const kiosk = useKiosk()
+  const locked = Boolean(kiosk.lock?.enabled && !kiosk.lock.unlocked)
+  const network = useAsync(() => (locked ? Promise.resolve(null) : api.network()), [locked])
+
+  if (locked) {
+    return <PinLockGate area="Sync & network" />
+  }
   // `added`: the change came from the add box, so empty it. Removing a host leaves what is being typed alone.
   const setHosts = async (hosts: string[], added = false) => {
     try {
@@ -123,7 +132,7 @@ export function NetworkTab({ host, setHost }: {
         <Row top label="Allowed local hosts" help="Extensions and sources on loopback or private addresses are blocked unless listed here. Cloud metadata addresses are always blocked.">
           <form className="flex items-center gap-2" onSubmit={(e) => (e.preventDefault(), addHost())}>
             <TextField value={host} onChange={(e) => setHost(e.target.value)} placeholder="192.168.1.20:8096" aria-label="Host to allow" disabled={!network.data} className="w-48" />
-            <button className={BTN_GLASS_SM} disabled={!network.data || !host.trim()}>
+            <button data-nav className={BTN_GLASS_SM} disabled={!network.data || !host.trim()}>
               <Plus className="h-4 w-4" aria-hidden="true" /> Allow
             </button>
           </form>
@@ -137,6 +146,7 @@ export function NetworkTab({ host, setHost }: {
                   <Masked value={h} />
                   <button
                     type="button"
+                    data-nav
                     onClick={() => setHosts(network.data!.approvedHosts.filter((x) => x !== h))}
                     aria-label="Remove this host"
                     className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-muted transition-colors hover:bg-white/[0.08] hover:text-danger nimbus-focus"

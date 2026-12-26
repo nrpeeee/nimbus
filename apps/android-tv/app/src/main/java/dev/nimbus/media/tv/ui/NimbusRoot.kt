@@ -43,14 +43,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
@@ -236,6 +245,9 @@ fun NimbusRoot(
     var pendingUnlock by remember { mutableStateOf<CoreEvent.ProfileUnlockRequired?>(null) }
     var unlockPin by remember { mutableStateOf("") }
     var unlockError by remember { mutableStateOf<String?>(null) }
+    var unlockBusy by remember { mutableStateOf(false) }
+    var remoteSearchSeq by remember { mutableStateOf(0) }
+    var pendingRemoteSearch by remember { mutableStateOf<Pair<Int, String>?>(null) }
     suspend fun refreshLiveAvailability() {
         attempt { core.discoverCatalogs().any { isLiveMediaType(it.catalog.mediaType) } }
             .onSuccess { hasLiveCatalogs = it }
@@ -249,13 +261,19 @@ fun NimbusRoot(
                 CoreEvent.ProvidersChanged, CoreEvent.SettingsChanged -> refreshLiveAvailability()
                 is CoreEvent.Notice -> nav.toast(it.message)
                 is CoreEvent.RemoteSearch -> {
-                    nav.top(Screen.Top.Search)
-                    nav.toast("Remote search: ${it.query}")
+                    val q = it.query.trim()
+                    if (q.isNotEmpty()) {
+                        remoteSearchSeq++
+                        pendingRemoteSearch = remoteSearchSeq to q
+                        nav.top(Screen.Top.Search)
+                        nav.toast("Remote search: $q")
+                    }
                 }
                 is CoreEvent.ProfileUnlockRequired -> {
                     pendingUnlock = it
                     unlockPin = ""
                     unlockError = null
+                    unlockBusy = false
                 }
                 is CoreEvent.State -> {
                     if (it.state == "buffering" && nav.current !is Screen.Player) {
@@ -299,7 +317,13 @@ fun NimbusRoot(
                 is Screen.Top -> TopLevel(s, nav, activeProfile, hasLiveCatalogs, { picking = true }) {
                     when (s) {
                         Screen.Top.Home -> HomeScreen(core)
-                        Screen.Top.Search -> SearchScreen(core)
+                        Screen.Top.Search -> SearchScreen(
+                            core = core,
+                            remoteSearch = pendingRemoteSearch,
+                            onRemoteSearchConsumed = { seq ->
+                                if (pendingRemoteSearch?.first == seq) pendingRemoteSearch = null
+                            },
+                        )
                         Screen.Top.Live -> LiveScreen(core)
                         Screen.Top.Library -> LibraryScreen(core)
                         Screen.Top.Addons -> AddonsScreen(core)
@@ -319,46 +343,132 @@ fun NimbusRoot(
             pendingUnlock?.let { req ->
                 val c = Neon.c
                 val targetName = pv?.profiles?.firstOrNull { p -> p.id == req.profileId }?.name ?: "Locked profile"
-                Box(
-                    Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        Modifier.width(420.dp).clip(RoundedCornerShape(18.dp)).background(c.surface).border(1.dp, c.border, RoundedCornerShape(18.dp)).padding(28.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        Text("Unlock $targetName", style = MaterialTheme.typography.headlineSmall, color = c.text)
-                        Text(
-                            "${req.fromDeviceName} sent a video to this PIN-locked profile. Enter the PIN to play it.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = c.muted,
-                        )
-                        dev.nimbus.media.tv.ui.components.TvTextField(
-                            value = unlockPin,
-                            onValueChange = { unlockPin = it.filter(Char::isDigit).take(8) },
-                            placeholder = "PIN",
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        unlockError?.let { Text(it, color = c.danger, style = MaterialTheme.typography.bodySmall) }
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            dev.nimbus.media.tv.ui.components.NeonButton("Unlock & Play", {
-                                scope.launch {
-                                    attempt { core.connectAcceptPendingHandoff(unlockPin) }
-                                        .onSuccess {
-                                            pendingUnlock = null
-                                            unlockPin = ""
-                                            unlockError = null
-                                            nav.open(Screen.Player)
-                                        }
-                                        .onFailure { unlockError = it.message ?: "Wrong PIN" }
+                val firstDigitFocus = remember { FocusRequester() }
+                fun dismissUnlock() {
+                    scope.launch { attempt { core.connectDismissPendingHandoff() } }
+                    pendingUnlock = null
+                    unlockPin = ""
+                    unlockError = null
+                    unlockBusy = false
+                }
+                fun submitUnlock() {
+                    if (unlockPin.length < 4 || unlockBusy) return
+                    unlockBusy = true
+                    unlockError = null
+                    scope.launch {
+                        try {
+                            attempt { core.connectAcceptPendingHandoff(unlockPin) }
+                                .onSuccess {
+                                    pendingUnlock = null
+                                    unlockPin = ""
+                                    unlockError = null
+                                    nav.open(Screen.Player)
                                 }
-                            }, primary = true)
-                            dev.nimbus.media.tv.ui.components.NeonButton("Cancel", {
-                                scope.launch { attempt { core.connectDismissPendingHandoff() } }
-                                pendingUnlock = null
-                                unlockPin = ""
-                                unlockError = null
-                            })
+                                .onFailure {
+                                    unlockError = it.message ?: "Wrong PIN"
+                                    unlockPin = ""
+                                }
+                        } finally {
+                            unlockBusy = false
+                        }
+                    }
+                }
+                fun appendDigit(d: Char) {
+                    if (unlockPin.length < 8) {
+                        unlockPin += d
+                        unlockError = null
+                    }
+                }
+                Dialog(
+                    onDismissRequest = ::dismissUnlock,
+                    properties = DialogProperties(usePlatformDefaultWidth = false),
+                ) {
+                    LaunchedEffect(req) { runCatching { firstDigitFocus.requestFocus() } }
+                    Box(
+                        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)).onPreviewKeyEvent { e ->
+                            if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            when (e.key) {
+                                Key.Zero, Key.NumPad0 -> { appendDigit('0'); true }
+                                Key.One, Key.NumPad1 -> { appendDigit('1'); true }
+                                Key.Two, Key.NumPad2 -> { appendDigit('2'); true }
+                                Key.Three, Key.NumPad3 -> { appendDigit('3'); true }
+                                Key.Four, Key.NumPad4 -> { appendDigit('4'); true }
+                                Key.Five, Key.NumPad5 -> { appendDigit('5'); true }
+                                Key.Six, Key.NumPad6 -> { appendDigit('6'); true }
+                                Key.Seven, Key.NumPad7 -> { appendDigit('7'); true }
+                                Key.Eight, Key.NumPad8 -> { appendDigit('8'); true }
+                                Key.Nine, Key.NumPad9 -> { appendDigit('9'); true }
+                                Key.Backspace, Key.Delete -> {
+                                    if (unlockPin.isNotEmpty()) unlockPin = unlockPin.dropLast(1)
+                                    true
+                                }
+                                else -> false
+                            }
+                        },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            Modifier.width(440.dp).clip(RoundedCornerShape(18.dp)).background(c.surface).border(1.dp, c.border, RoundedCornerShape(18.dp)).padding(28.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text("Unlock $targetName", style = MaterialTheme.typography.headlineSmall, color = c.text)
+                            Text(
+                                "${req.fromDeviceName} sent a video to this PIN-locked profile. Enter the PIN to play it.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = c.muted,
+                            )
+                            Box(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.surface2).border(1.dp, c.border, RoundedCornerShape(12.dp)).padding(vertical = 12.dp, horizontal = 16.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    if (unlockPin.isEmpty()) "Enter 4–8 digit PIN" else "• ".repeat(unlockPin.length).trim(),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = if (unlockPin.isEmpty()) c.muted else c.text,
+                                )
+                            }
+                            unlockError?.let { Text(it, color = c.danger, style = MaterialTheme.typography.bodySmall) }
+                            val keypadRows = listOf(
+                                listOf("1", "2", "3"),
+                                listOf("4", "5", "6"),
+                                listOf("7", "8", "9"),
+                                listOf("⌫", "0", "Clear"),
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                keypadRows.forEachIndexed { rowIdx, keys ->
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        keys.forEachIndexed { colIdx, label ->
+                                            val mod = if (rowIdx == 0 && colIdx == 0) {
+                                                Modifier.width(104.dp).focusRequester(firstDigitFocus)
+                                            } else {
+                                                Modifier.width(104.dp)
+                                            }
+                                            dev.nimbus.media.tv.ui.components.NeonButton(
+                                                text = label,
+                                                onClick = {
+                                                    when (label) {
+                                                        "⌫" -> if (unlockPin.isNotEmpty()) unlockPin = unlockPin.dropLast(1)
+                                                        "Clear" -> { unlockPin = ""; unlockError = null }
+                                                        else -> appendDigit(label[0])
+                                                    }
+                                                },
+                                                modifier = mod,
+                                                enabled = !unlockBusy,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                dev.nimbus.media.tv.ui.components.NeonButton(
+                                    text = if (unlockBusy) "Unlocking…" else "Unlock & Play",
+                                    onClick = ::submitUnlock,
+                                    primary = true,
+                                    enabled = unlockPin.length >= 4 && !unlockBusy,
+                                )
+                                dev.nimbus.media.tv.ui.components.NeonButton("Cancel", ::dismissUnlock, enabled = !unlockBusy)
+                            }
                         }
                     }
                 }

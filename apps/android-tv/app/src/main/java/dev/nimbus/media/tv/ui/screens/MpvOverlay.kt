@@ -12,6 +12,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +23,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,6 +50,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -135,6 +140,7 @@ fun MpvOverlay(
     var dismissedChapterKey by remember { mutableStateOf<String?>(null) }
     var skipPillExpiredFor by remember { mutableStateOf<String?>(null) }
     var channelDrawerOpen by remember { mutableStateOf(false) }
+    var drawerWasOpen by remember { mutableStateOf(false) }
     val skipFocus = remember { FocusRequester() }
     val subDelay by player.subDelayMs.collectAsStateWithLifecycle()
     val audioDelay by player.audioDelayMs.collectAsStateWithLifecycle()
@@ -251,18 +257,27 @@ fun MpvOverlay(
         runCatching { videoFocus.requestFocus() }
     }
 
+    // Restore focus cleanly to the video surface once the channel drawer closes and videoFocus is focusable again.
+    LaunchedEffect(channelDrawerOpen) {
+        if (channelDrawerOpen) {
+            drawerWasOpen = true
+        } else if (drawerWasOpen) {
+            drawerWasOpen = false
+            if (!panelOpen) runCatching { videoFocus.requestFocus() }
+        }
+    }
+
     // Back from the source list goes to the audio and subtitle choices; the screen's own handler closes the panel.
     BackHandler(enabled = panelOpen && sourcesOpen) { sourcesOpen = false }
     BackHandler(enabled = channelDrawerOpen) {
         channelDrawerOpen = false
-        runCatching { videoFocus.requestFocus() }
     }
 
     Box(modifier.fillMaxSize()) {
         // Remote keys while the video has focus. A sibling of the panel, not its parent,
-        // so it never swallows the D-pad presses that move focus inside the panel.
+        // so it never swallows the D-pad presses that move focus inside the panel or channel drawer.
         Box(
-            Modifier.fillMaxSize().focusRequester(videoFocus).focusable().onKeyEvent { e ->
+            Modifier.fillMaxSize().focusRequester(videoFocus).focusable(enabled = !panelOpen && !channelDrawerOpen).onKeyEvent { e ->
                 if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
                 when (e.key) {
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.MediaPlayPause -> {
@@ -340,24 +355,52 @@ fun MpvOverlay(
             exit = slideOutHorizontally { -it } + fadeOut(),
             modifier = Modifier.align(Alignment.CenterStart),
         ) {
+            val listState = rememberLazyListState()
+            val initialChannelFocus = remember { FocusRequester() }
+            val targetIndex = remember(liveChannels, nowPlaying?.summary?.id) {
+                liveChannels.indexOfFirst { it.id == nowPlaying?.summary?.id }.let { if (it >= 0) it else 0 }
+            }
+            LaunchedEffect(targetIndex, liveChannels.size) {
+                if (liveChannels.isNotEmpty()) {
+                    listState.scrollToItem(targetIndex)
+                    runCatching { initialChannelFocus.requestFocus() }
+                }
+            }
             Column(
                 Modifier.fillMaxHeight().width(320.dp).background(c.surface.copy(alpha = .96f))
-                    .verticalScroll(rememberScrollState()).padding(20.dp),
+                    .focusGroup()
+                    .onPreviewKeyEvent { e ->
+                        if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (e.key) {
+                            Key.DirectionRight -> {
+                                channelDrawerOpen = false
+                                true
+                            }
+                            Key.DirectionLeft -> true
+                            else -> false
+                        }
+                    }
+                    .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text("Live channels", style = MaterialTheme.typography.titleMedium, color = c.text)
-                liveChannels.forEach { ch ->
-                    val current = ch.id == nowPlaying?.summary?.id
-                    NeonButton(
-                        text = ch.name,
-                        onClick = {
-                            channelDrawerOpen = false
-                            if (!current) onZapChannel(ch)
-                            runCatching { videoFocus.requestFocus() }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        selected = current,
-                    )
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    itemsIndexed(liveChannels, key = { idx, ch -> "${ch.providerId}|${ch.id}|$idx" }) { idx, ch ->
+                        val current = ch.id == nowPlaying?.summary?.id
+                        NeonButton(
+                            text = ch.name,
+                            onClick = {
+                                channelDrawerOpen = false
+                                if (!current) onZapChannel(ch)
+                            },
+                            modifier = Modifier.fillMaxWidth().then(if (idx == targetIndex) Modifier.focusRequester(initialChannelFocus) else Modifier),
+                            selected = current,
+                        )
+                    }
                 }
             }
         }

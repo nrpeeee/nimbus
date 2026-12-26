@@ -47,10 +47,12 @@ export function TitleModal() {
         role="dialog"
         aria-modal="true"
         aria-labelledby="title-dialog-name"
+        data-nav-scope
         className="relative max-h-[calc(100vh-6rem)] w-full max-w-4xl overflow-y-auto overscroll-contain rounded-[14px] shadow-float nimbus-glass-elevated animate-pop"
       >
         <button
           type="button"
+          data-nav
           onClick={close}
           aria-label="Close details"
           className="absolute right-3 top-3 z-20 flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-pearl transition-colors nimbus-glass-art hover:border-white/20 nimbus-focus"
@@ -279,12 +281,12 @@ function TitleBody() {
       <div className="space-y-6 px-6 pb-6 pt-2">
         <div className="flex flex-wrap items-center gap-2">
           {target && (
-            <button type="button" className={BTN_PRIMARY} onClick={playMain} disabled={quickBusy}>
+            <button type="button" data-nav className={BTN_PRIMARY} onClick={playMain} disabled={quickBusy}>
               {quickBusy ? <Spinner small /> : <Play className="h-4 w-4 fill-canvas" aria-hidden="true" />}
               {playLabel}
             </button>
           )}
-          <button type="button" className={BTN_GLASS} onClick={toggleFavorite} disabled={favBusy} aria-pressed={data.favorite}>
+          <button type="button" data-nav className={BTN_GLASS} onClick={toggleFavorite} disabled={favBusy} aria-pressed={data.favorite}>
             {data.favorite ? <Check className="h-4 w-4 text-accent" aria-hidden="true" /> : <Bookmark className="h-4 w-4 text-muted" aria-hidden="true" />}
             {data.favorite ? 'In Library' : 'Add to Library'}
           </button>
@@ -345,6 +347,7 @@ function TitleBody() {
                       key={n}
                       type="button"
                       role="tab"
+                      data-nav
                       tabIndex={season === n ? 0 : -1}
                       aria-selected={season === n}
                       onClick={() => setSeason(n)}
@@ -365,6 +368,7 @@ function TitleBody() {
                   <button
                     key={v.id}
                     type="button"
+                    data-nav
                     aria-pressed={selected}
                     onClick={() => {
                       setVideoId(v.id)

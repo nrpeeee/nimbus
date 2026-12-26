@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
   Bluetooth,
+  Download,
   Eye,
   EyeOff,
+  HardDrive,
   Headphones,
   Lock,
   Moon,
@@ -25,6 +27,7 @@ import type {
   KioskLockMode,
   KioskLockView,
   NetworkStatus,
+  OsUpdateStatus,
   PowerAction,
   ProfileView,
   WifiNetwork,
@@ -34,7 +37,7 @@ import { useProfiles } from '../../app/profiles'
 import { useToast } from '../../app/state'
 import { Notice, Spinner } from '../../components/ui'
 import { PinLockGate } from '../../components/PinLockGate'
-import { BTN_GHOST_SM, BTN_GLASS_SM, BTN_PRIMARY_SM, TAG, TAG_ACCENT, TAG_OK, TAG_WARN } from '../../components/glass'
+import { BTN_GHOST_SM, BTN_GLASS_SM, BTN_PRIMARY_SM, TAG, TAG_ACCENT, TAG_DANGER, TAG_OK, TAG_WARN } from '../../components/glass'
 import { TextField } from '../../components/controls'
 import { RangeField } from './controls'
 import { BTN_DANGER_GLASS_SM, BTN_DANGER_SM, Group, Row, Select } from './rows'
@@ -120,7 +123,7 @@ export function WifiManagerCard({
           <p className="text-xs text-muted">
             {networks.length > 0 ? `${networks.length} nearby ${networks.length === 1 ? 'network' : 'networks'}` : 'Scan to find nearby Wi-Fi networks.'}
           </p>
-          <button type="button" className={BTN_GLASS_SM} onClick={onScan} disabled={scanning || !supported}>
+          <button type="button" data-nav className={BTN_GLASS_SM} onClick={onScan} disabled={scanning || !supported}>
             {scanning ? <Spinner small /> : <RefreshCw className="h-4 w-4" aria-hidden="true" />}
             {scanning ? 'Scanning…' : 'Scan Wi-Fi'}
           </button>
@@ -150,6 +153,7 @@ export function WifiManagerCard({
                       {!net.inUse && (
                         <button
                           type="button"
+                          data-nav
                           className={BTN_PRIMARY_SM}
                           disabled={working || !supported}
                           onClick={() => {
@@ -164,6 +168,7 @@ export function WifiManagerCard({
                       {(net.saved || net.inUse) && (
                         <button
                           type="button"
+                          data-nav
                           className={BTN_GHOST_SM}
                           disabled={working || !supported}
                           onClick={() => onForget(net.ssid)}
@@ -204,11 +209,11 @@ export function WifiManagerCard({
                           {showPassword ? <EyeOff className="h-3.5 w-3.5" aria-hidden="true" /> : <Eye className="h-3.5 w-3.5" aria-hidden="true" />}
                         </button>
                       </div>
-                      <button type="submit" className={BTN_PRIMARY_SM} disabled={working || password.length === 0}>
+                      <button type="submit" data-nav className={BTN_PRIMARY_SM} disabled={working || password.length === 0}>
                         {working ? <Spinner small /> : null}
                         Join
                       </button>
-                      <button type="button" className={BTN_GHOST_SM} onClick={() => onSelectSsid(null)}>
+                      <button type="button" data-nav className={BTN_GHOST_SM} onClick={() => onSelectSsid(null)}>
                         Cancel
                       </button>
                     </form>
@@ -257,7 +262,7 @@ export function BluetoothManagerCard({
               ? `${devices.length} Bluetooth ${devices.length === 1 ? 'device' : 'devices'}`
               : 'Put your headphones or remote into pairing mode, then scan.'}
           </p>
-          <button type="button" className={BTN_GLASS_SM} onClick={onScan} disabled={scanning || !supported}>
+          <button type="button" data-nav className={BTN_GLASS_SM} onClick={onScan} disabled={scanning || !supported}>
             {scanning ? <Spinner small /> : <Bluetooth className="h-4 w-4" aria-hidden="true" />}
             {scanning ? 'Scanning (6s)…' : 'Scan Bluetooth'}
           </button>
@@ -280,12 +285,12 @@ export function BluetoothManagerCard({
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {dev.connected ? (
-                      <button type="button" className={BTN_GLASS_SM} disabled={working || !supported} onClick={() => onDisconnect(dev.address)}>
+                      <button type="button" data-nav className={BTN_GLASS_SM} disabled={working || !supported} onClick={() => onDisconnect(dev.address)}>
                         {working ? <Spinner small /> : null}
                         Disconnect
                       </button>
                     ) : (
-                      <button type="button" className={BTN_PRIMARY_SM} disabled={working || !supported} onClick={() => onConnect(dev.address)}>
+                      <button type="button" data-nav className={BTN_PRIMARY_SM} disabled={working || !supported} onClick={() => onConnect(dev.address)}>
                         {working ? <Spinner small /> : null}
                         {dev.paired ? 'Connect' : 'Pair & connect'}
                       </button>
@@ -293,6 +298,7 @@ export function BluetoothManagerCard({
                     {dev.paired && (
                       <button
                         type="button"
+                        data-nav
                         className={BTN_GHOST_SM}
                         disabled={working || !supported}
                         onClick={() => onRemove(dev.address)}
@@ -386,6 +392,7 @@ export function DisplayAudioCard({
             />
             <button
               type="button"
+              data-nav
               className={audio.muted ? BTN_PRIMARY_SM : BTN_GLASS_SM}
               onClick={() => onToggleMute(!audio.muted)}
               disabled={!supported}
@@ -532,12 +539,12 @@ export function CaregiverPinLockCard({
 
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" className={BTN_PRIMARY_SM} disabled={busy || !canSave} onClick={onSave}>
+          <button type="button" data-nav className={BTN_PRIMARY_SM} disabled={busy || !canSave} onClick={onSave}>
             <Shield className="h-4 w-4" aria-hidden="true" />
             Save PIN lock
           </button>
           {lock.enabled && (
-            <button type="button" className={BTN_GLASS_SM} disabled={busy} onClick={onRelock}>
+            <button type="button" data-nav className={BTN_GLASS_SM} disabled={busy} onClick={onRelock}>
               <Lock className="h-4 w-4" aria-hidden="true" />
               Lock now
             </button>
@@ -545,6 +552,147 @@ export function CaregiverPinLockCard({
         </div>
         {lock.enabled && <span className="text-xs text-muted">Locks automatically next time Nimbus starts.</span>}
       </div>
+    </Group>
+  )
+}
+
+// ───────────────────────────── Nimbus OS RAUC A/B Updates ─────────────────────────────
+
+function bootHealthBadge(health: string) {
+  switch (health) {
+    case 'good':
+      return <span className={TAG_OK}>Healthy</span>
+    case 'verifying':
+      return <span className={TAG_ACCENT}>Verifying boot…</span>
+    case 'unconfirmed':
+      return <span className={TAG_WARN}>Unconfirmed</span>
+    case 'bad':
+      return <span className={TAG_DANGER}>Degraded</span>
+    default:
+      return <span className={TAG}>Unknown</span>
+  }
+}
+
+export function OsUpdateCard({
+  status,
+  busy,
+  supported,
+  onRefresh,
+  onTriggerUpdate,
+  onRequestReboot,
+}: {
+  status: OsUpdateStatus | null
+  busy: boolean
+  supported: boolean
+  onRefresh: () => void
+  onTriggerUpdate: () => void
+  onRequestReboot: () => void
+}) {
+  const available = Boolean(status?.available)
+  const updating = Boolean(status?.updating)
+  const rebootRequired = Boolean(status?.rebootRequired)
+
+  const extraTag = !available ? (
+    <span className={TAG}>Not on Nimbus OS</span>
+  ) : updating ? (
+    <span className={TAG_ACCENT}>Updating…</span>
+  ) : rebootRequired ? (
+    <span className={TAG_OK}>Update ready</span>
+  ) : (
+    bootHealthBadge(status?.bootHealth ?? 'unknown')
+  )
+
+  return (
+    <Group
+      id="kiosk-os-updates"
+      title="Nimbus OS updates"
+      extra={extraTag}
+      intro="Signed A/B system image updates delivered via RAUC. New releases install into the inactive partition and activate on reboot with automatic rollback protection."
+    >
+      {!available ? (
+        <Row
+          label="A/B system status"
+          help="RAUC A/B slot status and OS image updates appear here when running on Nimbus OS."
+        >
+          <span className="text-xs text-muted">Unavailable</span>
+        </Row>
+      ) : (
+        <>
+          <Row
+            label={
+              <span className="inline-flex items-center gap-2">
+                <HardDrive className="h-4 w-4 text-mist" aria-hidden="true" />
+                Active system slot
+              </span>
+            }
+            help="The read-only root partition currently booted."
+          >
+            <div className="flex flex-wrap items-center gap-2 text-xs text-mist">
+              <span className={TAG_ACCENT}>Slot {status?.activeSlot ?? '?'}</span>
+              {status?.activeVersion && <span className="font-mono text-pearl">v{status.activeVersion}</span>}
+              {bootHealthBadge(status?.bootHealth ?? 'unknown')}
+            </div>
+          </Row>
+
+          <Row
+            label="Inactive slot (staged update)"
+            help={
+              rebootRequired
+                ? 'A newer signed Nimbus OS image is staged and ready to activate on the next restart.'
+                : 'No pending update is staged in the inactive slot.'
+            }
+          >
+            {status?.stagedVersion ? (
+              <span className={TAG_OK}>v{status.stagedVersion} staged</span>
+            ) : (
+              <span className="text-xs text-muted">Up to date</span>
+            )}
+          </Row>
+
+          {status?.detail && (
+            <div className="px-4 py-3">
+              <Notice kind={status.updateState === 'failed' ? 'error' : 'info'}>{status.detail}</Notice>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-nav
+                className={rebootRequired ? BTN_GLASS_SM : BTN_PRIMARY_SM}
+                disabled={busy || updating || !supported}
+                onClick={onTriggerUpdate}
+              >
+                {updating || busy ? <Spinner small /> : <Download className="h-4 w-4" aria-hidden="true" />}
+                {updating ? 'Installing OS update…' : 'Check / Install OS Update'}
+              </button>
+              {rebootRequired && (
+                <button
+                  type="button"
+                  data-nav
+                  className={BTN_PRIMARY_SM}
+                  disabled={busy || updating || !supported}
+                  onClick={onRequestReboot}
+                >
+                  <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                  Reboot to Apply
+                </button>
+              )}
+              <button
+                type="button"
+                data-nav
+                className={BTN_GHOST_SM}
+                disabled={busy}
+                onClick={onRefresh}
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                Refresh
+              </button>
+            </div>
+          </div>
+        </>
+      )}
     </Group>
   )
 }
@@ -574,6 +722,7 @@ export function PowerControlsCard({
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <button
             type="button"
+            data-nav
             disabled={busy || !supported}
             onClick={() => onRequestAction('sleep')}
             className="flex h-16 cursor-pointer items-center justify-center gap-3 rounded-xl border border-white/15 bg-raised px-4 text-base font-semibold text-pearl transition-colors hover:border-white/30 hover:bg-active disabled:cursor-not-allowed disabled:opacity-50 nimbus-focus"
@@ -583,6 +732,7 @@ export function PowerControlsCard({
           </button>
           <button
             type="button"
+            data-nav
             disabled={busy || !supported}
             onClick={() => onRequestAction('restart')}
             className="flex h-16 cursor-pointer items-center justify-center gap-3 rounded-xl border border-white/15 bg-raised px-4 text-base font-semibold text-pearl transition-colors hover:border-white/30 hover:bg-active disabled:cursor-not-allowed disabled:opacity-50 nimbus-focus"
@@ -592,6 +742,7 @@ export function PowerControlsCard({
           </button>
           <button
             type="button"
+            data-nav
             disabled={busy || !supported}
             onClick={() => onRequestAction('shutdown')}
             className="flex h-16 cursor-pointer items-center justify-center gap-3 rounded-xl border border-danger/40 bg-danger/10 px-4 text-base font-semibold text-danger transition-colors hover:bg-danger/20 disabled:cursor-not-allowed disabled:opacity-50 nimbus-focus"
@@ -619,6 +770,7 @@ export function PowerControlsCard({
             <div className="flex flex-none flex-wrap items-center gap-2">
               <button
                 type="button"
+                data-nav
                 disabled={busy}
                 className={pendingAction === 'shutdown' ? BTN_DANGER_SM : BTN_PRIMARY_SM}
                 onClick={() => onConfirmAction(pendingAction)}
@@ -626,7 +778,7 @@ export function PowerControlsCard({
                 {busy ? <Spinner small /> : null}
                 {copy.confirmAction}
               </button>
-              <button type="button" disabled={busy} className={BTN_DANGER_GLASS_SM} onClick={onCancelAction}>
+              <button type="button" data-nav disabled={busy} className={BTN_DANGER_GLASS_SM} onClick={onCancelAction}>
                 Cancel
               </button>
             </div>
@@ -660,6 +812,8 @@ export function SystemTab() {
 
   const [pendingPower, setPendingPower] = useState<PowerAction | null>(null)
   const [powerBusy, setPowerBusy] = useState(false)
+  const [osUpdate, setOsUpdate] = useState<OsUpdateStatus | null>(null)
+  const [osUpdateBusy, setOsUpdateBusy] = useState(false)
 
   const lock = kiosk.lock ?? { enabled: false, mode: 'off' as const, profileId: null, profileName: null, unlocked: true }
   const profiles = profilesView?.profiles ?? []
@@ -686,19 +840,38 @@ export function SystemTab() {
 
   const loadDevices = useCallback(async () => {
     if (!kiosk.systemControlsSupported) return
-    const [bt, br, au] = await Promise.all([
+    const [bt, br, au, os] = await Promise.all([
       api.kioskBluetoothList(false).catch(() => []),
       api.kioskBrightnessGet().catch(() => ({ available: false, percent: 100, device: null })),
       api.kioskAudioGet().catch(() => ({ available: false, volumePercent: 100, muted: false, sinks: [], backend: null })),
+      api.kioskOsUpdateStatus().catch(() => null),
     ])
     setBtDevices(bt)
     setBrightness(br)
     setAudio(au)
+    setOsUpdate(os)
   }, [kiosk.systemControlsSupported])
 
   useEffect(() => {
     if (!locked) void loadDevices()
   }, [locked, loadDevices])
+
+  const refreshOsUpdate = useCallback(async () => {
+    if (!kiosk.systemControlsSupported) return
+    try {
+      setOsUpdate(await api.kioskOsUpdateStatus())
+    } catch {
+      /* ignore transient read error */
+    }
+  }, [kiosk.systemControlsSupported])
+
+  useEffect(() => {
+    if (locked || !osUpdate?.updating) return
+    const id = window.setInterval(() => {
+      void refreshOsUpdate()
+    }, 3000)
+    return () => window.clearInterval(id)
+  }, [locked, osUpdate?.updating, refreshOsUpdate])
 
   if (locked) {
     return <PinLockGate area="System settings" />
@@ -836,6 +1009,19 @@ export function SystemTab() {
     }
   }
 
+  const triggerOsUpdate = async () => {
+    setOsUpdateBusy(true)
+    try {
+      const next = await api.kioskOsUpdateTrigger()
+      setOsUpdate(next)
+      toast('info', 'Checking for Nimbus OS updates…')
+    } catch (e) {
+      toast('error', isAppError(e) ? e.message : 'Could not start OS update')
+    } finally {
+      setOsUpdateBusy(false)
+    }
+  }
+
   const confirmPower = async (action: PowerAction) => {
     setPowerBusy(true)
     try {
@@ -913,6 +1099,17 @@ export function SystemTab() {
         onSave={() => void saveLock()}
         onRelock={() => void doRelock()}
       />
+
+      {(kiosk.fromEnv || osUpdate?.available) && (
+        <OsUpdateCard
+          status={osUpdate}
+          busy={osUpdateBusy}
+          supported={kiosk.systemControlsSupported}
+          onRefresh={() => void refreshOsUpdate()}
+          onTriggerUpdate={() => void triggerOsUpdate()}
+          onRequestReboot={() => setPendingPower('restart')}
+        />
+      )}
 
       <PowerControlsCard
         pendingAction={pendingPower}

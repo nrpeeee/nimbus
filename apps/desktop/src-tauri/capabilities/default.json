@@ -137,6 +137,8 @@
     "allow-kiosk-audio-set-mute",
     "allow-kiosk-audio-set-sink",
     "allow-kiosk-power-action",
+    "allow-kiosk-os-update-status",
+    "allow-kiosk-os-update-trigger",
     "allow-kiosk-lock-status",
     "allow-kiosk-lock-verify",
     "allow-kiosk-lock-relock",

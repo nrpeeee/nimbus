@@ -1,4 +1,6 @@
+import { Link } from 'react-router-dom'
 import { useAsync, useToast } from '../../app/state'
+import { useKiosk } from '../../app/kiosk'
 import { ReportDialog } from '../../app/ReportDialog'
 import { api, inTauri, isAppError } from '../../services/api'
 import { fmtClock, fmtDate } from '../../services/format'
@@ -35,13 +37,25 @@ export function AboutTab({ updater, report }: {
   report: { reportOpen: boolean; setReportOpen: (o: boolean) => void; reportFile: string | null; setReportFile: (f: string | null) => void }
 }) {
   const toast = useToast()
+  const kiosk = useKiosk()
   const status = useAsync(() => api.status(), [])
   const engine = useAsync(() => api.engine(), [])
   const crashes = useAsync(() => api.crashReports(), [])
   const install = useAsync(() => api.installInfo().catch(() => null), [])
+  const isNimbusOs = kiosk.fromEnv || install.data?.kind === 'nimbusOs'
+  const osUpdate = useAsync(() => (isNimbusOs ? api.kioskOsUpdateStatus().catch(() => null) : Promise.resolve(null)), [isNimbusOs])
   const { updateState, pendingUpdate, setPendingUpdate, updateProgress, checkForUpdates, installUpdate } = updater
   const { reportOpen, setReportOpen, reportFile, setReportFile } = report
   const latest = crashes.data?.[0]
+  const osSummary = osUpdate.data?.available
+    ? [
+        osUpdate.data.activeVersion ? `v${osUpdate.data.activeVersion}` : null,
+        osUpdate.data.activeSlot ? `Slot ${osUpdate.data.activeSlot}` : null,
+        osUpdate.data.stagedVersion ? `v${osUpdate.data.stagedVersion} staged` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : null
   return (
     <>
       <Group
@@ -60,21 +74,36 @@ export function AboutTab({ updater, report }: {
         <Row label="Build">
           <span className="font-mono text-xs text-mist">{__NIMBUS_BUILD__} · {__NIMBUS_CHANNEL__} · {__NIMBUS_COMMIT__}</span>
         </Row>
-        {inTauri && (
-          <Row label="Updates" help={pendingUpdate ? (install.data?.canSelfUpdate ? `Version ${pendingUpdate.version} is available.` : `Version ${pendingUpdate.version} is available. ${manualUpdateHint(install.data?.kind)}`) : undefined}>
-            {pendingUpdate ? (
-              install.data?.canSelfUpdate && (
-                <button type="button" className={BTN_PRIMARY_SM} onClick={installUpdate} disabled={updateState === 'installing'}>
-                  {updateState === 'installing' ? `Installing${updateProgress ? ` ${updateProgress}` : '…'}` : 'Install and restart'}
-                </button>
-              )
-            ) : (
-              <button type="button" className={BTN_GLASS_SM} onClick={checkForUpdates} disabled={updateState !== 'idle'}>
-                {updateState === 'checking' ? 'Checking…' : 'Check for updates'}
-              </button>
-            )}
-            {updateState !== 'installing' && pendingUpdate && <button type="button" className={BTN_GHOST_SM} onClick={() => setPendingUpdate(null)}>Not now</button>}
+        {isNimbusOs ? (
+          <Row
+            label="Nimbus OS updates"
+            help={
+              osSummary
+                ? `Managed via signed A/B system images (${osSummary}).`
+                : 'Managed via signed Nimbus OS A/B system images in Settings → System.'
+            }
+          >
+            <Link to="/settings?tab=system" data-nav className={BTN_GLASS_SM}>
+              Manage OS updates
+            </Link>
           </Row>
+        ) : (
+          inTauri && (
+            <Row label="Updates" help={pendingUpdate ? (install.data?.canSelfUpdate ? `Version ${pendingUpdate.version} is available.` : `Version ${pendingUpdate.version} is available. ${manualUpdateHint(install.data?.kind)}`) : undefined}>
+              {pendingUpdate ? (
+                install.data?.canSelfUpdate && (
+                  <button type="button" data-nav className={BTN_PRIMARY_SM} onClick={installUpdate} disabled={updateState === 'installing'}>
+                    {updateState === 'installing' ? `Installing${updateProgress ? ` ${updateProgress}` : '…'}` : 'Install and restart'}
+                  </button>
+                )
+              ) : (
+                <button type="button" data-nav className={BTN_GLASS_SM} onClick={checkForUpdates} disabled={updateState !== 'idle'}>
+                  {updateState === 'checking' ? 'Checking…' : 'Check for updates'}
+                </button>
+              )}
+              {updateState !== 'installing' && pendingUpdate && <button type="button" data-nav className={BTN_GHOST_SM} onClick={() => setPendingUpdate(null)}>Not now</button>}
+            </Row>
+          )
         )}
         <Row label="Your data">
           <span className="text-xs text-mist">{status.data ? <Masked value={status.data.dataDir} /> : '…'}</span>
@@ -94,12 +123,13 @@ export function AboutTab({ updater, report }: {
             <>
               <button
                 type="button"
+                data-nav
                 className={BTN_GLASS_SM}
                 onClick={() => navigator.clipboard.writeText(latest.text).then(() => toast('ok', 'Copied. Tokens and addresses are already removed.'), () => toast('error', 'Could not copy'))}
               >
                 Copy latest
               </button>
-              <button type="button" className={BTN_GHOST_SM} onClick={() => api.clearCrashReports().then(crashes.reload).catch(() => toast('error', 'Could not delete the crash reports'))}>
+              <button type="button" data-nav className={BTN_GHOST_SM} onClick={() => api.clearCrashReports().then(crashes.reload).catch(() => toast('error', 'Could not delete the crash reports'))}>
                 Delete all
               </button>
             </>
@@ -115,11 +145,11 @@ export function AboutTab({ updater, report }: {
             )
           }
         >
-          <button type="button" className={BTN_GLASS_SM} onClick={() => setReportOpen(true)}>Report a problem…</button>
+          <button type="button" data-nav className={BTN_GLASS_SM} onClick={() => setReportOpen(true)}>Report a problem…</button>
           {reportFile && inTauri && (
             <>
-              <button type="button" className={BTN_GLASS_SM} onClick={() => api.openDiagnosticReport(false).catch((e) => toast('error', isAppError(e) ? e.message : 'Could not open it'))}>Open report</button>
-              <button type="button" className={BTN_GHOST_SM} onClick={() => api.openDiagnosticReport(true).catch((e) => toast('error', isAppError(e) ? e.message : 'Could not open the folder'))}>Show folder</button>
+              <button type="button" data-nav className={BTN_GLASS_SM} onClick={() => api.openDiagnosticReport(false).catch((e) => toast('error', isAppError(e) ? e.message : 'Could not open it'))}>Open report</button>
+              <button type="button" data-nav className={BTN_GHOST_SM} onClick={() => api.openDiagnosticReport(true).catch((e) => toast('error', isAppError(e) ? e.message : 'Could not open the folder'))}>Show folder</button>
             </>
           )}
         </Row>

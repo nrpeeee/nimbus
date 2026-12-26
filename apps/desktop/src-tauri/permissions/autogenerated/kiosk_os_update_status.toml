@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-kiosk-os-update-status"
+description = "Enables the kiosk_os_update_status command without any pre-configured scope."
+commands.allow = ["kiosk_os_update_status"]
+
+[[permission]]
+identifier = "deny-kiosk-os-update-status"
+description = "Denies the kiosk_os_update_status command without any pre-configured scope."
+commands.deny = ["kiosk_os_update_status"]
