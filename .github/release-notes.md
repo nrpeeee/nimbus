@@ -10,4 +10,4 @@
 - **Native Jellyfin Personal Media Provider:** Connects directly to self-hosted Jellyfin servers over SafeHttpClient with OS Keychain / Android Keystore token isolation, cross-ID stream merging (IMDb/TMDB/TVDB), and local-server direct-play ranking boosts.
 - **Bounded Sliding-Window Torrent Storage & Loopback HLS Policy Proxy:** Streams large 4K remuxes on low-storage Android TVs via a metadata-pinned ring buffer, and routes HTTP/HLS .m3u8 streams through a DNS-pinned capability-token loopback proxy.
 - **Container-Native Chapters, Offline Skip Intro & Android TV Live Channels:** Reads embedded container chapters for scrub-bar markers and zero-cloud Skip Intro/Credits pills, and brings Live TV channels with Now/Next EPG metadata and D-pad channel zapping to Android TV.
-- **Nimbus OS Boot Splash:** Replaces text Plymouth boot splash with logo.png artwork and validates it in uild-iso.sh.
+- **Nimbus OS (Debian 13 A/B + RAUC):** Ships compressed hybrid UEFI + Legacy BIOS A/B disk images (`.img.xz`) and signed RAUC update bundles (`.raucb`) with automatic GRUB fallback and `logo.png` Plymouth boot splash.

@@ -22,7 +22,7 @@ Build dependencies, by distribution:
 sudo apt install build-essential pkg-config libssl-dev libwebkit2gtk-4.1-dev \
   libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libmpv-dev
 
-# Fedora
+# Fedora, CentOS Stream, RHEL
 sudo dnf install gcc gcc-c++ make pkgconf-pkg-config openssl-devel \
   webkit2gtk4.1-devel gtk3-devel libappindicator-gtk3-devel librsvg2-devel mpv-libs-devel
 
@@ -37,7 +37,7 @@ sudo pacman -S --needed base-devel pkgconf openssl webkit2gtk-4.1 gtk3 \
 
 libmpv is only needed at runtime (the player loads it with `dlopen`), but the headless playback tests use it too. Built packages carry the dependency: `.deb` (`libmpv2`), `.rpm` (`libmpv.so.2`), and `packaging/arch/PKGBUILD` (`mpv`). Nimbus needs libmpv client API 2.x (mpv 0.35 or newer), so `libmpv1` is not accepted.
 
-Under WSL2 the window shows through WSLg. Playback opens mpv in its own window on Linux; in-app video needs mpv's render API (see docs/PLAYBACK.md).
+Under WSL2 the window shows through WSLg. On Linux, video renders inside the app window via mpv's render API into a GTK GL area (set `NIMBUS_SEPARATE_PLAYER_WINDOW=1` to fall back to mpv's own window; see docs/PLAYBACK.md).
 
 ### macOS (Apple Silicon)
 

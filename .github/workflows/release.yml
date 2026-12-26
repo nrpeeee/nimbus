@@ -7,6 +7,7 @@ name: release
 #   TAURI_SIGNING_PRIVATE_KEY           contents of the updater key file (nimbus.key)
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password
 #   ANDROID_*                           the Android release key, see android-release.yml
+#   RAUC_*                              the Nimbus OS RAUC signing cert/key/CA, see nimbus-os-release.yml
 on:
   push:
     tags: ["v*"]
@@ -350,3 +351,19 @@ jobs:
               sys.exit(1)
           PY
           rm -f latest.json
+
+  # Signed Debian 13 A/B Nimbus OS disk image (.img.xz) and RAUC bundle (.raucb),
+  # built from the published release's amd64 .deb and attached to the release.
+  nimbus-os:
+    needs: publish
+    permissions:
+      contents: write
+    uses: ./.github/workflows/nimbus-os-release.yml
+    with:
+      release_tag: ${{ github.ref_name }}
+      slot_size_gib: "4"
+      upload_to_release: true
+    secrets:
+      RAUC_CERT_PEM: ${{ secrets.RAUC_CERT_PEM }}
+      RAUC_KEY_PEM: ${{ secrets.RAUC_KEY_PEM }}
+      RAUC_CA_CERT_PEM: ${{ secrets.RAUC_CA_CERT_PEM }}

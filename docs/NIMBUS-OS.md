@@ -59,7 +59,7 @@ sudo packaging/nimbus-os/build-image.sh \
   --keyring /path/to/ca.cert.pem
 ```
 
-On GitHub Actions, `.github/workflows/nimbus-os-release.yml` automates signed builds using repository secrets `RAUC_CERT_PEM`, `RAUC_KEY_PEM`, and `RAUC_CA_CERT_PEM`.
+On GitHub Actions, `.github/workflows/nimbus-os-release.yml` automates signed builds using repository secrets `RAUC_CERT_PEM`, `RAUC_KEY_PEM`, and `RAUC_CA_CERT_PEM` and is invoked automatically by `.github/workflows/release.yml` for every `v*` tag. Release disk images are compressed with `xz` (`Nimbus-OS-<version>-amd64.img.xz`) to fit within GitHub Releases' 2 GiB per-asset limit, alongside `.img.xz.sha256`, `.img.sha256`, `.raucb`, and `.raucb.sha256`.
 
 ### Dry-run validation (no root required)
 
@@ -102,6 +102,14 @@ This verifies in both firmwares:
 ---
 
 ## 3. Installing onto an Internal SSD/HDD
+
+If you downloaded `Nimbus-OS-<version>-amd64.img.xz` from GitHub Releases, verify its checksum and decompress it first (or flash the `.img.xz` directly with Balena Etcher / Rufus, which decompress `.xz` on the fly):
+
+```bash
+sha256sum -c Nimbus-OS-0.5.0-amd64.img.xz.sha256
+unxz Nimbus-OS-0.5.0-amd64.img.xz
+sha256sum -c Nimbus-OS-0.5.0-amd64.img.sha256
+```
 
 Flash `Nimbus-OS-<version>-amd64.img` directly with Balena Etcher / Rufus / `dd`, or use the interactive installer from a secondary disk:
 

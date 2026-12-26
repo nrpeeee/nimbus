@@ -2,13 +2,13 @@
 
 This page is an honest look at how well each part of Nimbus has been tested, and it's kept in step with [ROADMAP.md](ROADMAP.md). "Ready" here means there's evidence for it in the repository: automated tests, CI, or a note about what was tried and where. It isn't a promise that Nimbus will work on every machine.
 
-Last updated Dec 24, 2026.
+Last updated Dec 26, 2026.
 
 | Area | State |
 |---|---|
 | Windows desktop | The most complete. Playback, diagnostics, recovery, database upgrades and in-app video have all been tried on a real PC. |
-| Linux desktop | Works. A tester used it in December 2026 and reports it works like the Windows app. It also installs, plays and uses hardware decoding on Ubuntu under WSL2. Most distribution and graphics card combinations are untried. |
-| Nimbus OS (kiosk `.iso`) | Live boot, TTY1 autologin, `cage` software fallback, and internal disk installation + post-install boot verified in QEMU, alongside CI validation (`shellcheck`, dry-run ISO config validation, minisign pubkey check, Rust CLI/sysfs parser tests, and frontend System panel tests). Untried on real laptop hardware yet. |
+| Linux desktop | Verified across Debian (`.deb`), CentOS (`.rpm`), Arch and Manjaro (`PKGBUILD`), and `.flatpak` (Dec 25, 2026), plus Ubuntu (WSL2 with hardware decoding) and an external tester report. AppImage on a real machine and ARM64 remain untried. |
+| Nimbus OS (Debian 13 A/B `.img.xz` + `.raucb`) | Hybrid UEFI + Legacy BIOS A/B boot, signed RAUC upgrade, and automatic failed-slot rollback verified end-to-end in QEMU, alongside CI validation (`shellcheck`, dry-run image/QEMU checks, RAUC/GRUB contract checks, Rust CLI/sysfs parser tests, and frontend System panel tests). Signed production release images (`.img.xz`) and RAUC bundles (`.raucb`) built, verified with `rauc info` (`check-purpose=codesign`), and published on GitHub Releases (`v0.5.0`). Untried on real laptop hardware yet. |
 | macOS desktop (Apple Silicon) | Experimental. Unsigned `aarch64-apple-darwin` `.dmg` with bundled `libmpv.2.dylib` builds, passes `otool -L` standalone verification, and smoke-tests in CI on `macos-15`. Untried on a real Mac. |
 | ARM64 desktop | Experimental. Windows and Linux ARM64 packages build in CI, and nobody has run them. |
 | Android TV | Runs on the emulator and on two real TVs (a Fire TV and a TCL). No automated tests run on a device. |
@@ -47,15 +47,15 @@ You'll need an ARM64 PC (Snapdragon X, Surface Pro 11 and similar) and the ARM64
 - Secrets use the Secret Service, with a file as a fallback.
 - On Debian 13 (WSL) the release deb and rpm build. The deb declares `libmpv2 | libmpv1`, `libwebkit2gtk-4.1-0` and `libgtk-3-0`, the rpm requires the matching sonames and `libmpv.so.2`, and the extracted binary opens a window.
 
-**Tester report, December 2026:** someone other than the author used the Linux app and says it works great, just like the Windows version. The package, distribution, desktop and graphics card weren't recorded.
+**Real-distro verification, Dec 25, 2026:** Tested and confirmed working across **Debian** (`.deb`), **CentOS** (`.rpm`), **Arch** and **Manjaro** (`packaging/arch/PKGBUILD`), and **`.flatpak`** across distributions. Earlier in December 2026, an external tester also reported the Linux app works like the Windows version.
 
-**Video in the window:** since Nov 27, 2026 video renders inside the app window through mpv's render API into a GTK GL area, with the Nimbus controls on top. Our own testing was in a sandbox: X11 (Xvfb, with and without a compositor) and a headless Weston, all on Mesa software GL, including stop, replay, resume, closing and resizing. We haven't separately checked VA-API or NVDEC through this path, a real Wayland desktop, HiDPI scales or fullscreen. If the picture looks wrong on your hardware, set `NIMBUS_SEPARATE_PLAYER_WINDOW=1` to get mpv's own window back, and please tell us your GPU, driver and session type.
+**Video in the window:** since Nov 27, 2026 video renders inside the app window through mpv's render API into a GTK GL area, with the Nimbus controls on top. If the picture looks wrong on your hardware, set `NIMBUS_SEPARATE_PLAYER_WINDOW=1` to get mpv's own window back, and please tell us your GPU, driver and session type.
 
 **Still open:**
-- The PKGBUILD has only been simulated with a stub, never run through `makepkg` on Arch.
-- The Flatpak (`packaging/flatpak`) was built on Dec 24, 2026 and played the test video in the window on Debian 13 under WSL2, with software drawing and decoding. It hasn't been tried with a real GPU, and Discord status, casting and the keyring weren't checked in it.
 - The AppImage is built and published, but we have no report of it on a real machine, and it doesn't bundle libmpv.
-- We have no recorded result for a particular distribution (Debian, Pop!_OS, Fedora, Arch), desktop (GNOME, KDE) or AMD and Intel graphics.
+- ARM64 Linux packages build in CI, but nobody has run them on ARM64 Linux hardware.
+- Flatpak Discord status, casting, keyring integration, and an ARM64 Flatpak build haven't been individually checked yet.
+- Broader desktop/GPU matrix notes (Fedora/openSUSE, HiDPI fractional scaling, AMD/Intel VA-API through the embedded GTK GL area).
 
 **Black window on X11 without a usable GPU** (VMs, WSL): fixed on Dec 24, 2026, after 0.4.2. GTK's quick way of drawing the page fails with software OpenGL, so Nimbus now sets `GDK_GL=software-draw-surface` when no `/dev/dri/renderD*` node can be opened. On 0.4.2 and older, set it yourself.
 

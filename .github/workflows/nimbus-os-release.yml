@@ -1,10 +1,10 @@
 name: nimbus-os-release
 
-# Builds the signed Debian 13 (trixie) Nimbus OS A/B disk image (.img) and RAUC
+# Builds the signed Debian 13 (trixie) Nimbus OS A/B disk image (.img.xz) and RAUC
 # update bundle (.raucb) using production RAUC signing secrets.
 #
-# Run manually (Actions -> nimbus-os-release -> Run workflow) to test the
-# secrets and build artifacts, or call from release.yml once secrets are set:
+# Called automatically by release.yml after publishing a v* tag, or run manually
+# (Actions -> nimbus-os-release -> Run workflow):
 #
 # Repository secrets (Settings -> Secrets and variables -> Actions):
 #   RAUC_CERT_PEM     contents of the RAUC code-signing certificate (PEM)

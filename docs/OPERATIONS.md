@@ -17,7 +17,8 @@ Settings → About shows the desktop data folder.
 ## Install
 
 - **Windows**: run the `Nimbus_x.y.z_x64-setup.exe` installer. `libmpv-2.dll` is installed next to `Nimbus.exe`. Unsigned builds show a SmartScreen prompt ("More info → Run anyway").
-- **Linux**: Debian/Ubuntu `sudo apt install ./nimbus_x.y.z_amd64.deb` (pulls libmpv), Fedora/openSUSE `sudo dnf install ./nimbus-x.y.z.x86_64.rpm`, the AppImage after installing libmpv, or `cd packaging/arch && makepkg -si` on Arch.
+- **Linux**: Debian/Ubuntu `sudo apt install ./Nimbus_x.y.z_amd64.deb` (pulls `libmpv2`), Fedora/CentOS/RHEL/openSUSE `sudo dnf install ./Nimbus-x.y.z-1.x86_64.rpm`, Flatpak `flatpak install --user Nimbus-*.flatpak`, the AppImage after installing `libmpv`, or `cd packaging/arch && makepkg -si` on Arch/Manjaro.
+- **Nimbus OS**: download `Nimbus-OS-<version>-amd64.img.xz` from Releases, decompress with `unxz` (or flash directly in Balena Etcher / Rufus), and see [NIMBUS-OS.md](NIMBUS-OS.md). Updates arrive automatically via signed RAUC `.raucb` bundles into the inactive A/B slot.
 - **Android TV**: `adb install -r nimbus-tv-x.y.z.apk` (see BUILDING.md for enabling debugging).
 - **Sync server** (optional): SYNC.md → "Running a server".
 

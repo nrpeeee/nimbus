@@ -9,11 +9,10 @@ Notable changes per release. Dates are when the tag was created. Versions follow
 - **Zero-knowledge extension vault & synced collections:** Added client-side PBKDF2 + AES-256-GCM extension vault sync (preserving per-device LAN approvals) and typed synced Collections and ratings across Desktop and Android TV.
 - **Nimbus Connect:** Added offline LAN mDNS + pinned Ed25519 mTLS and ephemeral Sync presence for zero-URL cross-device playback handoff, PIN-gated receiver enforcement, and companion remote control.
 - **Home-theater A/V chain:** Added HDMI/S/PDIF bitstream passthrough, HDMI sink-aware audio ranking, and display frame-rate matching on Desktop and Android TV.
-- **Native Jellyfin provider:** Added 
-imbus-jellyfin-adapter with OS Keychain/Keystore token storage, LAN approval enforcement, cross-ID stream lookup, and personal-server ranking boost.
+- **Native Jellyfin provider:** Added `nimbus-jellyfin-adapter` with OS Keychain/Keystore token storage, LAN approval enforcement, cross-ID stream lookup, and personal-server ranking boost.
 - **Bounded torrent ring storage & loopback HLS proxy:** Added sliding-window ring-buffer storage for low-flash TVs and a DNS-pinned loopback HTTP/HLS .m3u8 policy proxy.
 - **Chapters, offline Skip Intro & TV Live Channels:** Added container chapter parsing and Skip Intro/Credits pills on Desktop and Android TV, plus Android TV Live Channels with Now/Next EPG and channel zapping.
-- **Nimbus OS:** Switched Plymouth boot splash to logo.png and added asset checks to uild-iso.sh.
+- **Nimbus OS:** Migrated to Debian 13 (`trixie`) read-only A/B images (`.img.xz`) with signed RAUC update bundles (`.raucb`), hybrid UEFI + Legacy BIOS GRUB fallback, `logo.png` Plymouth boot splash, and automated signed release uploads (`nimbus-os-release.yml`).
 
 
 ## 0.4.6 (Dec 24, 2026)
