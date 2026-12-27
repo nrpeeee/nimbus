@@ -14,8 +14,8 @@
 use crate::sync::SecretStore;
 use crate::{AppCore, AppError, AppEvent, AppResult, ErrorCode};
 use nimbus_security::{
-    DEFAULT_PBKDF2_ITERS, VaultEnvelope, decode_key_b64, decrypt_vault, derive_vault_key, encode_key_b64, encrypt_vault,
-    generate_pairing_key, open_vault_with_passphrase, seal_vault_with_passphrase,
+    VaultEnvelope, decode_key_b64, decrypt_vault, encode_key_b64, encrypt_vault, generate_pairing_key, open_vault_with_passphrase,
+    seal_vault_with_passphrase,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -307,16 +307,7 @@ impl AppCore {
             self.vault.lock().last_error = None;
             self.reconcile_vault(true, false).await;
         } else {
-            // No envelope downloaded yet (fresh device before first pull): derive a deterministic
-            // placeholder check is impossible without the remote salt, so save the passphrase-less
-            // enabled state? Actually we store the passphrase ONLY long enough? No, never store
-            // plaintext passphrase. Ask user to sync first or derive with existing salt if present.
-            let salt = [0u8; nimbus_security::VAULT_SALT_LEN];
-            let pass = trimmed.to_owned();
-            let _ = tokio::task::spawn_blocking(move || derive_vault_key(&pass, &salt, DEFAULT_PBKDF2_ITERS))
-                .await
-                .map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))?
-                .map_err(|e| AppError::invalid(e.to_string()))?;
+            // Without the account's salt there is no key to derive or check.
             return Err(AppError::invalid("No encrypted vault has arrived from your sync server yet. Run Sync now first."));
         }
         self.emit(AppEvent::SyncChanged);
@@ -545,6 +536,7 @@ impl AppCore {
 mod tests {
     use super::*;
     use crate::MemorySecrets;
+    use nimbus_security::DEFAULT_PBKDF2_ITERS;
 
     #[tokio::test]
     async fn vault_round_trips_and_blocks_unapproved_local_hosts() {
@@ -612,6 +604,18 @@ mod tests {
         let (env, _) = seal_vault_with_passphrase(VaultDoc::default().encode().as_bytes(), "short").unwrap();
         core.db(move |s| s.put_extension_vault(&env.ciphertext_b64, &env.nonce_b64, &env.salt_b64, env.kdf_iters, false)).await.unwrap();
         assert!(core.vault_unlock("short").await.unwrap().unlocked);
+    }
+
+    #[tokio::test]
+    async fn unlocking_before_a_vault_has_arrived_asks_for_a_sync() {
+        let core = crate::profiles::tests::core().await;
+        let secrets = Arc::new(MemorySecrets::default());
+        core.configure_sync(crate::SyncPlatform { device_name: "A".into(), platform: "test".into(), secrets: secrets.clone() })
+            .await
+            .unwrap();
+        let err = core.vault_unlock("any passphrase at all").await.unwrap_err();
+        assert!(err.message.contains("Run Sync now first"), "{}", err.message);
+        assert!(secrets.get(VAULT_KEY_SECRET).unwrap().is_none());
     }
 
     #[test]
