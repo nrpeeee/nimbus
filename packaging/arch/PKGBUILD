@@ -1,14 +1,14 @@
 # Arch Linux / Manjaro / EndeavourOS.
 #
-# The repository is not published yet, so this builds the working tree instead
-# of downloading a release tarball. From the repo root:
+# Builds directly from a local checkout of https://github.com/nrpeeee/nimbus
+# instead of downloading a release tarball. From the repo root:
 #
 #   cd packaging/arch && makepkg -si
 #
 # Bump pkgver when Cargo.toml's version changes.
 
 pkgname=nimbus
-pkgver=0.5.0
+pkgver=0.6.3
 pkgrel=1
 pkgdesc="No-nonsense, private media player for Windows, Linux, macOS, Android TV/phone, and Nimbus OS. Works with Stremio add-ons and Jellyfin—no account or tracking."
 arch=('x86_64' 'aarch64')

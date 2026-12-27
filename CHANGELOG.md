@@ -2,6 +2,15 @@
 
 Notable changes per release. Dates are when the tag was created. Versions follow [Semantic Versioning](https://semver.org/); while Nimbus is 0.x, any release may change behavior.
 
+## 0.6.3 (Dec 27, 2026)
+
+### Added
+- **Startup update popup:** Automatically checks for updates on desktop launch and displays a Nimbus-styled popup with **Install** and **Later** buttons without interrupting active video playback.
+- **Linux `.deb` and `.rpm` self-updates:** Enabled in-app self-updates for `.deb` and `.rpm` packages (alongside AppImage and Windows installers), while Arch and Flatpak installs display an update notice without an Install button.
+
+### Changed
+- **In-app release notes:** Releases now populate updater `latest.json` notes with a concise user-facing summary from `CHANGELOG.md`, and the update popup hides generic GitHub release boilerplate.
+
 ## 0.6.2 (Dec 27, 2026)
 
 ### Added
