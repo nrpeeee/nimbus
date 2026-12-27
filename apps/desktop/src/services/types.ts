@@ -568,6 +568,13 @@ export interface DisplayHdr {
   enabled: boolean
 }
 
+/** Why Nimbus couldn't start. `other`: the database itself may be fine. */
+export interface StartupFailure {
+  problem: 'newerDatabase' | 'damagedDatabase' | 'other'
+  message: string
+  dataDir: string
+}
+
 export interface EngineStatus {
   available: boolean
   detail: string

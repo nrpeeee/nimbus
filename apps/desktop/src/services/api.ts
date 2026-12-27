@@ -139,6 +139,10 @@ function engine(): Promise<T.EngineStatus> {
 }
 
 export const api = {
+  startupFailure: () => call<T.StartupFailure | null>('startup_failure'),
+  startupOpenDataFolder: () => call<void>('startup_open_data_folder'),
+  /** Resolves with where the database is now. */
+  startupSetDatabaseAside: () => call<string>('startup_set_database_aside'),
   status: () => call<T.AppStatus>('app_status'),
   /** Drain any `stremio://` deep-link URLs captured on cold start and mark the webview ready for live events. */
   takePendingDeepLinks: () => (inTauri ? call<string[]>('deep_link_take_pending') : Promise.resolve([])),

@@ -7,7 +7,7 @@ use nimbus_application::*;
 use nimbus_domain::{MediaId, MediaType, PlayableRef};
 use nimbus_provider_api::CatalogPage;
 use std::sync::Arc;
-use tauri::State;
+use tauri::{Manager, State};
 
 type Core<'a> = State<'a, Arc<AppCore>>;
 type KioskLock<'a> = State<'a, crate::kiosk::KioskLockState>;
@@ -23,6 +23,37 @@ async fn off_main_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'stat
 #[tauri::command]
 pub async fn app_status(core: Core<'_>) -> R<AppStatus> {
     core.status().await
+}
+
+/// Why Nimbus couldn't start, if it couldn't. The page asks this before anything else: without a core, only the
+/// `startup_…` commands work.
+#[tauri::command]
+pub fn startup_failure(app: tauri::AppHandle) -> Option<StartupFailure> {
+    app.try_state::<crate::FailedStart>().map(|f| f.failure.clone())
+}
+
+#[tauri::command]
+pub async fn startup_open_data_folder(app: tauri::AppHandle) -> R<()> {
+    let folder = failed_start(&app)?.data_dir;
+    off_main_thread(move || open::that_detached(&folder))
+        .await?
+        .map_err(|e| AppError::new(ErrorCode::Storage, format!("couldn't open it: {e}")))
+}
+
+/// Move a database that can't be used out of the way, after the user chose to. The next start makes a new one.
+#[tauri::command]
+pub async fn startup_set_database_aside(app: tauri::AppHandle) -> R<String> {
+    let start = failed_start(&app)?;
+    if start.failure.problem == StartupProblem::Other {
+        return Err(AppError::invalid("The database may be fine. Try starting Nimbus again"));
+    }
+    let moved = off_main_thread(move || set_database_aside(&start.data_dir)).await??;
+    tracing::warn!("the database was set aside as {} at the user's request", moved.display());
+    Ok(moved.display().to_string())
+}
+
+fn failed_start(app: &tauri::AppHandle) -> R<crate::FailedStart> {
+    app.try_state::<crate::FailedStart>().map(|f| f.inner().clone()).ok_or_else(|| AppError::invalid("Nimbus started normally"))
 }
 
 /// Drain any `stremio://` deep-link URLs captured during cold start and mark the frontend ready

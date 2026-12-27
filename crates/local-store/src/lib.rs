@@ -38,6 +38,34 @@ pub enum StoreError {
     TooNew { found: i64, supported: i64 },
 }
 
+impl StoreError {
+    /// The database itself can't be used, rather than something around it (another program has it open, the disk is
+    /// full, there is no permission) that may pass.
+    pub fn is_damage(&self) -> bool {
+        use rusqlite::ErrorCode::*;
+        match self {
+            Self::Corrupt(_) => true,
+            Self::TooNew { .. } => false,
+            Self::Sqlite(e) => !matches!(
+                e.sqlite_error_code(),
+                Some(
+                    DatabaseBusy
+                        | DatabaseLocked
+                        | CannotOpen
+                        | SystemIoFailure
+                        | DiskFull
+                        | PermissionDenied
+                        | ReadOnly
+                        | OutOfMemory
+                        | OperationInterrupted
+                        | OperationAborted
+                        | FileLockingProtocolFailed
+                )
+            ),
+        }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, StoreError>;
 
 fn now() -> String {

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-startup-set-database-aside"
+description = "Enables the startup_set_database_aside command without any pre-configured scope."
+commands.allow = ["startup_set_database_aside"]
+
+[[permission]]
+identifier = "deny-startup-set-database-aside"
+description = "Denies the startup_set_database_aside command without any pre-configured scope."
+commands.deny = ["startup_set_database_aside"]

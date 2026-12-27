@@ -14,6 +14,7 @@ Notable changes per release. Dates are when the tag was created. Versions follow
 - **Nimbus Connect with a VPN on:** Your other devices can now find this one on your home network while a VPN is connected.
 - **Extensions that can't load:** They now stay in the list with the reason, and you can allow their address, try again, reconnect (Jellyfin) or remove them. Before, they disappeared until a restart. Allowing an address again brings its extension back right away.
 - **Sending a video to another device:** Nimbus now waits until the video plays there and then pauses it here, instead of saying "Device didn't answer in time" while both kept playing. If the other device can't play it, you see why and yours plays on. Works with 0.6.4 on the other device, but update both for the best result.
+- **When Nimbus can't open its database (desktop):** a window now says why and where your data is, instead of nothing opening at all. If the database is damaged or from a newer version, you can choose to set it aside and start fresh. The old one is renamed, never deleted.
 - **Security update (desktop):** Updated react-router, which had known security advisories.
 
 ## 0.6.4 (Dec 27, 2026)

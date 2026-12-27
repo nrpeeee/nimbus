@@ -99,6 +99,10 @@ async fn dispatch(ctx: &Ctx, cmd: &str, a: &Value) -> Result<Value, AppError> {
         "diagnostics_open" => Ok(Value::Null),
         "sync_open_login_page" => Ok(Value::Null),
         "deep_link_take_pending" => Ok(json!([])),
+        // The bridge itself doesn't start without its database.
+        "startup_failure" => Ok(Value::Null),
+        "startup_open_data_folder" => Ok(Value::Null),
+        "startup_set_database_aside" => Err(nimbus_application::AppError::invalid("The database is fine")),
         "network_adapters_list" => Ok(json!([])),
         // No casting from a browser dev session: no devices, and nothing to control.
         "start_cast_discovery" => Ok(Value::Null),

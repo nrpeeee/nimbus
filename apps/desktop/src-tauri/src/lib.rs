@@ -26,6 +26,13 @@ use tauri_plugin_deep_link::DeepLinkExt;
 
 pub struct Engine(pub Arc<MpvPlayer>);
 
+/// Managed instead of the core when that couldn't start (see `commands::startup_failure`).
+#[derive(Clone)]
+pub struct FailedStart {
+    pub failure: nimbus_application::StartupFailure,
+    pub data_dir: std::path::PathBuf,
+}
+
 #[derive(Default)]
 struct DeepLinkQueue {
     frontend_ready: bool,
@@ -242,12 +249,20 @@ pub fn run() {
             // Panics become redacted local crash reports (Settings → About).
             nimbus_application::diagnostics::install_panic_hook(&data_dir);
             let mut engine: Option<Arc<MpvPlayer>> = None;
-            let core = tauri::async_runtime::block_on(AppCore::start(&data_dir, |sink| {
+            let core = match tauri::async_runtime::block_on(AppCore::start(&data_dir, |sink| {
                 let p = Arc::new(MpvPlayer::new(MpvConfig::default(), sink));
                 engine = Some(p.clone());
                 p
-            }))
-            .map_err(|e| Box::<dyn std::error::Error>::from(e.message))?;
+            })) {
+                Ok(core) => core,
+                Err(e) => {
+                    // The window still opens, and says so.
+                    let failure = nimbus_application::explain_failed_start(&data_dir, &e);
+                    tracing::error!(problem = ?failure.problem, "Nimbus couldn't start: {}", failure.message);
+                    app.manage(FailedStart { failure, data_dir });
+                    return Ok(());
+                }
+            };
             let engine = engine.expect("player constructed");
 
             // Torrent streaming (build with `--features torrent`).
@@ -409,12 +424,13 @@ pub fn run() {
             // Closing stops the player and saves progress first. That used to run right here, on the main thread, which
             // froze the window for as long as it took. Now the window disappears at once, the stopping happens in the
             // background (for at most CLOSE_TIMEOUT), and then the window really closes.
+            // Without a core (a start that failed) there is nothing to stop first.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && let Some(core) = window.try_state::<Arc<AppCore>>().map(|c| c.inner().clone())
                 && !CLOSING.swap(true, std::sync::atomic::Ordering::SeqCst)
             {
                 api.prevent_close();
                 let _ = window.hide();
-                let core = window.state::<Arc<AppCore>>().inner().clone();
                 if let Some(inhibitor) = window.try_state::<Arc<sleep_inhibit::SleepInhibitor>>() {
                     inhibitor.release();
                 }
@@ -451,6 +467,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::app_status,
+            commands::startup_failure,
+            commands::startup_open_data_folder,
+            commands::startup_set_database_aside,
             commands::deep_link_take_pending,
             commands::install_info,
             commands::player_engine,

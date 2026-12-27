@@ -1,7 +1,8 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './app/App'
-import { inTauri } from './services/api'
+import { StartupError } from './app/StartupError'
+import { api, inTauri } from './services/api'
 import { customFrame } from './components/WindowControls'
 import { initUiScale } from './services/uiScale'
 import './styles/index.css'
@@ -19,8 +20,8 @@ initUiScale()
 const root = document.getElementById('root')
 if (!root) throw new Error('Missing #root mount element')
 
-createRoot(root).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-)
+// Asked first: if the database couldn't be opened there is no core, and nothing in the app would work.
+void api
+  .startupFailure()
+  .catch(() => null)
+  .then((failure) => createRoot(root).render(<StrictMode>{failure ? <StartupError failure={failure} /> : <App />}</StrictMode>))

@@ -25,6 +25,7 @@ mod providers;
 mod search_dedup;
 mod search_history;
 mod settings;
+mod startup;
 mod subtitle_delay;
 mod subtitles;
 mod sync;
@@ -48,6 +49,7 @@ pub use settings::{
     NetworkSettings, Settings, TORRENT_BIND_ENV_VAR, Theme, TorrentBindConfig, TorrentBindStatus, TorrentProfile,
     resolve_torrent_bind_device, torrent_bind_env_override,
 };
+pub use startup::{StartupFailure, StartupProblem, explain_failed_start, set_database_aside};
 pub use sync::{LoginView, MemorySecrets, SecretStore, SyncPhase, SyncPlatform, SyncStatusView};
 pub use torrent::{
     AdapterFingerprint, AdapterHealth, SwarmStats, TorrentBackend, TorrentFactory, TorrentRequest, TorrentStream,
@@ -246,7 +248,7 @@ impl AppCore {
     pub async fn start(data_dir: &Path, make_player: impl FnOnce(EventSink) -> Arc<dyn Player>) -> AppResult<Arc<Self>> {
         std::fs::create_dir_all(data_dir)
             .map_err(|e| AppError::new(ErrorCode::Storage, format!("can't create {}: {e}", data_dir.display())))?;
-        let store = Store::open(&data_dir.join("nimbus.db"))?;
+        let store = Store::open(&data_dir.join(startup::DATABASE_FILE))?;
         Self::with_store(store, data_dir.to_path_buf(), make_player).await
     }
 
@@ -258,9 +260,7 @@ impl AppCore {
     }
 
     async fn with_store(store: Store, data_dir: PathBuf, make_player: impl FnOnce(EventSink) -> Arc<dyn Player>) -> AppResult<Arc<Self>> {
-        let network: NetworkSettings = store.get_pref(settings::NETWORK_KEY)?.unwrap_or_default();
-        let torrent_bind: TorrentBindConfig = store.get_pref(settings::TORRENT_BIND_KEY)?.unwrap_or_default();
-        let remember_delay = Settings::load(&store)?.is_some_and(|s| s.remember_subtitle_delay);
+        let (network, torrent_bind, remember_delay) = startup::read_start_settings(&store)?;
         let policy = NetworkPolicy::from_strings(&network.approved_hosts).0.shared();
         let http = SafeHttpClient::new(policy.clone());
 
