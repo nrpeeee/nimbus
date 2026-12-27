@@ -223,6 +223,8 @@ impl ServerInfo {
 #[derive(Clone)]
 pub struct SyncClient {
     http: reqwest::Client,
+    /// For the presence stream, which stays open for as long as the app does, so without a limit on the whole request.
+    stream_http: reqwest::Client,
     /// See [`SyncClient::clock_offset`]; shared by clones.
     clock_offset_ms: Arc<AtomicI64>,
 }
@@ -235,15 +237,18 @@ impl Default for SyncClient {
 
 impl SyncClient {
     pub fn new() -> Self {
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            // A redirect could carry the bearer token somewhere else.
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("Nimbus/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .expect("http client");
-        Self { http, clock_offset_ms: Arc::default() }
+        let builder = || {
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(10))
+                // A redirect could carry the bearer token somewhere else.
+                .redirect(reqwest::redirect::Policy::none())
+                .user_agent(concat!("Nimbus/", env!("CARGO_PKG_VERSION")))
+        };
+        let http = builder().timeout(Duration::from_secs(30)).build().expect("http client");
+        // No connection is kept for later: the stream is opened again when the last one broke, and trying a connection
+        // that died with the network would wait on it forever.
+        let stream_http = builder().pool_max_idle_per_host(0).build().expect("http client");
+        Self { http, stream_http, clock_offset_ms: Arc::default() }
     }
 
     /// What to add to this device's clock to get the sync server's, as of its latest answer. Zero if they agree.
@@ -605,15 +610,10 @@ impl SyncClient {
             .map(|_| ())
     }
 
-    /// Open the long-lived SSE presence stream (`GET /v1/presence/stream`). Uses a client without a read timeout.
+    /// Open the long-lived SSE presence stream (`GET /v1/presence/stream`). Uses the client without a time limit.
     pub async fn open_presence_stream(&self, info: &ServerInfo, token: &str, device: Uuid) -> Result<reqwest::Response> {
-        let sse_http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("Nimbus/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|e| SyncError::Config(e.to_string()))?;
-        let res = sse_http
+        let res = self
+            .stream_http
             .get(format!("{}/v1/presence/stream", info.base))
             .bearer_auth(token)
             .header(DEVICE_HEADER, device.to_string())
@@ -934,6 +934,39 @@ mod tests {
             }
         });
         format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn the_presence_stream_reopens_on_a_new_connection() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (heard_tx, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            for connection in 0.. {
+                let Ok((mut s, _)) = listener.accept().await else { break };
+                let heard = heard_tx.clone();
+                // Leaves the connection open, so a client that keeps connections could use it again.
+                tokio::spawn(async move {
+                    let mut b = [0u8; 2048];
+                    while let Ok(n @ 1..) = s.read(&mut b).await {
+                        let _ = heard.send((connection, String::from_utf8_lossy(&b[..n]).to_ascii_lowercase()));
+                        let _ = s
+                            .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: 10\r\n\r\ndata: {}\n\n")
+                            .await;
+                    }
+                });
+            }
+        });
+        let client = SyncClient::new();
+        let info = ServerInfo { base, ..dummy_info() };
+        for connection in 0..3 {
+            let res = client.open_presence_stream(&info, "tok", Uuid::nil()).await.unwrap();
+            assert_eq!(res.text().await.unwrap(), "data: {}\n\n");
+            let (used, request) = heard.recv().await.unwrap();
+            assert_eq!(used, connection, "an earlier connection was used again");
+            assert!(request.starts_with("get /v1/presence/stream ") && request.contains("authorization: bearer tok"), "{request}");
+            assert!(request.contains("accept: text/event-stream") && request.contains(DEVICE_HEADER), "{request}");
+        }
     }
 
     #[test]
