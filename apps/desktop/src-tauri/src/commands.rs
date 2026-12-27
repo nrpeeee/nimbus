@@ -672,7 +672,7 @@ pub async fn sync_delete_cloud_data(core: Core<'_>, lock: KioskLock<'_>) -> R<Sy
 
 #[tauri::command]
 pub async fn profiles_list(core: Core<'_>) -> R<ProfilesView> {
-    Ok(core.profiles_view_async().await)
+    core.try_profiles_view_async().await
 }
 
 /// Switch profile (the PIN, if it has one). Each profile has its own settings, so the player's hardware-decoding

@@ -91,6 +91,7 @@ import kotlinx.coroutines.launch
 import dev.nimbus.media.tv.ui.screens.SearchScreen
 import dev.nimbus.media.tv.ui.screens.SettingsScreen
 import dev.nimbus.media.tv.ui.screens.SourcesScreen
+import dev.nimbus.media.tv.ui.screens.userMessage
 import dev.nimbus.media.tv.ui.theme.Neon
 import kotlinx.coroutines.delay
 
@@ -253,7 +254,7 @@ fun NimbusRoot(
             .onSuccess { hasLiveCatalogs = it }
     }
     LaunchedEffect(core) {
-        profiles = attempt { core.profiles() }.getOrNull()
+        profiles = attempt { core.profiles() }.onFailure { nav.toast(it.userMessage(), true) }.getOrNull()
         refreshLiveAvailability()
         core.events.collect {
             when (it) {

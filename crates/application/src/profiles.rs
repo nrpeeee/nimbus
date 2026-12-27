@@ -168,6 +168,12 @@ fn read_blob(s: &Store) -> nimbus_local_store::Result<Blob> {
     Ok(s.get_pref::<Blob>(KEY)?.unwrap_or_default().with_main())
 }
 
+/// What the user sees when the profile list can't be read. The stored list is left as it is, never replaced.
+fn unreadable(e: nimbus_local_store::StoreError) -> AppError {
+    tracing::error!("couldn't read the profile list: {e}");
+    AppError::new(ErrorCode::Storage, "Couldn't read your list of profiles. Nothing was deleted. Restart Nimbus to try again.")
+}
+
 /// Queue a change to the profile list for sync (servers that keep profiles apart), and record its time.
 fn queue_change(s: &mut Store, rec: &mut Record, deleted: bool) {
     let at = nimbus_local_store::change_time(rec.changed_at()).to_rfc3339();
@@ -333,13 +339,8 @@ impl AppCore {
         self.profile.read().id.clone()
     }
 
-    /// The profile list. Reads the database on the calling thread: from async code, use [`Self::blob`].
-    fn load_blob(&self) -> Blob {
-        read_blob(&self.store.lock()).unwrap_or_else(|_| Blob::default().with_main())
-    }
-
     async fn blob(&self) -> AppResult<Blob> {
-        self.db(|s| read_blob(s)).await
+        self.db(|s| Ok(read_blob(s))).await?.map_err(unreadable)
     }
 
     /// Change the profile list: read, change and save it without letting go of the database, so that two edits at the
@@ -347,7 +348,10 @@ impl AppCore {
     /// workers and gets the database too, to queue the change for sync.
     async fn update_blob<T: Send + 'static>(&self, f: impl FnOnce(&mut Blob, &mut Store) -> AppResult<T> + Send + 'static) -> AppResult<T> {
         self.db(move |s| {
-            let mut blob = read_blob(s)?;
+            let mut blob = match read_blob(s) {
+                Ok(blob) => blob,
+                Err(e) => return Ok(Err(unreadable(e))),
+            };
             let result = f(&mut blob, s);
             if result.is_ok() {
                 s.set_pref(KEY, &blob, false)?;
@@ -463,12 +467,24 @@ impl AppCore {
         .await;
     }
 
-    /// At start-up: make sure the default profile exists, and decide whether to ask who is watching.
+    /// At start-up: make sure the default profile exists, and decide whether to ask who is watching. A list that can't
+    /// be read is left alone: saving over it would lose the other profiles. The app then opens in the main profile.
     pub(crate) fn init_profiles(&self) {
-        let blob = self.load_blob();
-        if let Err(e) = self.store.lock().set_pref(KEY, &blob, false) {
-            tracing::warn!("couldn't save the profile list: {e}");
-        }
+        let blob = {
+            let mut store = self.store.lock();
+            match read_blob(&store) {
+                Ok(blob) => {
+                    if let Err(e) = store.set_pref(KEY, &blob, false) {
+                        tracing::warn!("couldn't save the profile list: {e}");
+                    }
+                    blob
+                }
+                Err(e) => {
+                    tracing::error!("couldn't read the profile list, using the main profile: {e}");
+                    Blob::default().with_main()
+                }
+            }
+        };
         if blob.profiles.len() <= 1 {
             self.profile_chosen.store(true, Ordering::Relaxed);
             return;
@@ -503,7 +519,8 @@ impl AppCore {
     /// The profile list for the UI. Reads the database on the calling thread: from async code, use
     /// [`Self::profiles_view_async`].
     pub fn profiles_view(&self) -> ProfilesView {
-        self.view_of_blob(&self.load_blob())
+        let blob = read_blob(&self.store.lock()).unwrap_or_else(|_| Blob::default().with_main());
+        self.view_of_blob(&blob)
     }
 
     /// [`Self::profiles_view`] with the read on the blocking pool.
@@ -803,6 +820,41 @@ pub(crate) mod tests {
 
     pub(crate) async fn core() -> Arc<AppCore> {
         AppCore::start_in_memory(|_| silent()).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_profile_list_is_kept_and_reported() {
+        let dir = std::env::temp_dir().join(format!("nimbus-test-{}", uuid::Uuid::new_v4()));
+        let start = || AppCore::start(&dir, |_| silent());
+        let core = start().await.unwrap();
+        core.create_profile("Kids", None, Some("1234".into())).await.unwrap();
+        drop(core);
+
+        // One damaged character.
+        let db = rusqlite::Connection::open(dir.join("nimbus.db")).unwrap();
+        let stored =
+            || db.query_row("SELECT value_json FROM user_preferences WHERE key = 'profiles'", [], |r| r.get::<_, String>(0)).unwrap();
+        let write = |v: &str| db.execute("UPDATE user_preferences SET value_json = ?1 WHERE key = 'profiles'", [v]).unwrap();
+        let good = stored();
+        let damaged = good.replacen('[', "#", 1);
+        write(&damaged);
+
+        let core = start().await.unwrap();
+        assert_eq!(core.active_profile_id(), DEFAULT_ID, "the app still opens");
+        let e = core.try_profiles_view_async().await.unwrap_err();
+        assert!(e.code == ErrorCode::Storage && e.message.contains("Nothing was deleted"), "{}", e.message);
+        assert!(core.create_profile("New", None, None).await.is_err());
+        assert!(core.set_ask_at_launch(false).await.is_err());
+        assert_eq!(stored(), damaged, "neither starting nor an edit saves over it");
+        drop(core);
+
+        // Readable again: everyone is back, PIN included.
+        write(&good);
+        let core = start().await.unwrap();
+        let view = core.try_profiles_view_async().await.unwrap();
+        assert!(view.profiles.iter().any(|p| p.name == "Kids" && p.has_pin));
+        drop((core, db));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     async fn favorite_names(core: &AppCore) -> Vec<String> {

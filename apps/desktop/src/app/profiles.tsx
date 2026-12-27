@@ -14,11 +14,13 @@ import { BTN_GLASS_SM, BTN_PRIMARY_SM } from '../components/glass'
 
 interface Ctx {
   view: ProfilesView | null
+  /** Why there is no `view`, when the stored list couldn't be read. */
+  error: string | null
   active: ProfileView | null
   openPicker: () => void
   reload: () => void
 }
-const ProfilesContext = createContext<Ctx>({ view: null, active: null, openPicker: () => {}, reload: () => {} })
+const ProfilesContext = createContext<Ctx>({ view: null, error: null, active: null, openPicker: () => {}, reload: () => {} })
 export const useProfiles = () => useContext(ProfilesContext)
 
 export function Avatar({ profile, size = 40 }: { profile: Pick<ProfileView, 'name' | 'color'>; size?: number }) {
@@ -173,6 +175,8 @@ function ProfilePicker({ view, onChosen, onCancel }: { view: ProfilesView; onCho
 /** Wraps the app: shows the picker when it's needed and remounts the children whenever the active profile changes. */
 export function ProfileGate({ children }: { children: ReactNode }) {
   const [view, setView] = useState<ProfilesView | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const toast = useToast()
   const [picking, setPicking] = useState(false)
   const [epoch, setEpoch] = useState(0)
   const lastActive = useRef<string | null>(null)
@@ -185,6 +189,7 @@ export function ProfileGate({ children }: { children: ReactNode }) {
       (v) => {
         if (mine !== seq.current) return
         setView(v)
+        setError(null)
         if (lastActive.current !== null && lastActive.current !== v.activeId) {
           invalidateDetails()
           clearTitles()
@@ -193,10 +198,14 @@ export function ProfileGate({ children }: { children: ReactNode }) {
         lastActive.current = v.activeId
       },
       // Keep what is already known, so a failed reload can't dismiss the picker. With nothing yet (no profiles
-      // support), the app carries on as one profile.
-      () => {},
+      // support, or a list that can't be read), the app carries on as one profile.
+      (e) => {
+        if (mine !== seq.current || lastActive.current !== null || !isAppError(e) || e.code !== 'storage') return
+        setError(e.message)
+        toast('error', e.message)
+      },
     )
-  }, [])
+  }, [toast])
   useEffect(() => {
     void load()
   }, [load])
@@ -206,8 +215,8 @@ export function ProfileGate({ children }: { children: ReactNode }) {
   })
 
   const value = useMemo<Ctx>(
-    () => ({ view, active: view?.profiles.find((p) => p.id === view.activeId) ?? null, openPicker: () => setPicking(true), reload: load }),
-    [view, load],
+    () => ({ view, error, active: view?.profiles.find((p) => p.id === view.activeId) ?? null, openPicker: () => setPicking(true), reload: load }),
+    [view, error, load],
   )
   // At launch nothing is drawn behind the picker. Opened by choice it only covers the app, so Cancel returns to the
   // same page as it was; `inert` keeps focus and clicks out of what is underneath.

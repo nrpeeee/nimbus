@@ -50,6 +50,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import dev.nimbus.media.tv.ui.screens.clearLoadCache
+import dev.nimbus.media.tv.ui.screens.userMessage
 import dev.nimbus.media.tv.ui.theme.Neon
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -87,7 +88,7 @@ fun PhoneRoot(
             .onSuccess { hasLiveCatalogs = it }
     }
     LaunchedEffect(core) {
-        profiles = attempt { core.profiles() }.getOrNull()
+        profiles = attempt { core.profiles() }.onFailure { nav.toast(it.userMessage(), true) }.getOrNull()
         refreshLiveAvailability()
         core.events.collect {
             when (it) {

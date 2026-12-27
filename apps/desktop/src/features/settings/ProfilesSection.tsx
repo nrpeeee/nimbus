@@ -35,7 +35,7 @@ type PinAction = { id: string; mode: 'set' | 'remove' | 'delete' }
 
 /** Add, rename, recolor, lock and delete profiles. Everything here applies to this device. */
 export function ProfilesSection() {
-  const { view, reload } = useProfiles()
+  const { view, error, reload } = useProfiles()
   const toast = useToast()
   const [editing, setEditing] = useState<string | null>(null)
   const [name, setName] = useState('')
@@ -48,7 +48,18 @@ export function ProfilesSection() {
   const [addPin, setAddPin] = useState('')
   const [busy, setBusy] = useState(false)
 
-  if (!view) return null
+  if (!view) {
+    if (!error) return null
+    return (
+      <Group id="profiles" title="Profiles">
+        <Row label="Profiles couldn't be loaded" help={<span role="alert" className="text-warn">{error}</span>}>
+          <button type="button" data-nav className={BTN_GLASS_SM} onClick={reload}>
+            Try again
+          </button>
+        </Row>
+      </Group>
+    )
+  }
   const fail = (e: unknown) => toast('error', isAppError(e) ? e.message : 'That did not work')
   const run = async (f: () => Promise<unknown>, ok?: string) => {
     setBusy(true)

@@ -97,7 +97,7 @@ pub async fn dispatch(core: &Arc<AppCore>, cmd: &str, a: &Value) -> Result<Value
             ok(core.set_watched(arg(a, "mediaType")?, &arg::<MediaId>(a, "id")?, arg(a, "videoId")?, arg(a, "watched")?).await?)
         }
         "history_remove" => ok(core.remove_from_history(arg(a, "mediaType")?, &arg::<MediaId>(a, "id")?, arg(a, "videoId")?).await?),
-        "profiles_list" => ok(core.profiles_view_async().await),
+        "profiles_list" => ok(core.try_profiles_view_async().await?),
         "profile_select" => ok(core.select_profile(&arg::<String>(a, "id")?, arg(a, "pin")?).await?),
         "profile_create" => ok(core.create_profile(&arg::<String>(a, "name")?, arg(a, "color")?, arg(a, "pin")?).await?),
         "profile_update" => ok(core.update_profile(&arg::<String>(a, "id")?, arg(a, "name")?, arg(a, "color")?).await?),
