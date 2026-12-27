@@ -2,7 +2,7 @@ use crate::{
     AppCore, AppError, AppEvent, AppResult, CatalogQuery, CatalogRow, DetailsView, DiscoverCatalog, ErrorCode, HomeView, LibraryView,
     ResumeHint, SearchGroup,
 };
-use chrono::Duration as ChronoDuration;
+use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
 use futures::future::join_all;
 use futures::stream::{FuturesUnordered, StreamExt};
 use nimbus_domain::{MediaDetails, MediaId, MediaSummary, MediaType};
@@ -408,7 +408,7 @@ impl AppCore {
         self.details.lock().insert(details.id.clone(), details.clone());
         let id2 = details.id.clone();
         let (favorite, progress) = self.pdb(move |s| Ok((s.is_favorite(&id2)?, s.progress_for_media(&id2)?))).await?;
-        let resume = resume_hint(&details, &progress);
+        let resume = resume_hint(&details, &progress, Utc::now());
         if !offline {
             self.prefetch_details_artwork(&details, resume.as_ref());
         }
@@ -521,9 +521,34 @@ fn summary_to_details(s: MediaSummary) -> MediaDetails {
     }
 }
 
+/// The special episodes, which belong to no season.
+fn is_special(v: &nimbus_domain::Video) -> bool {
+    v.season == Some(0)
+}
+
+/// Whether the release date is still to come. With no date, or one that can't be read, it counts as out.
+fn is_unaired(v: &nimbus_domain::Video, now: DateTime<Utc>) -> bool {
+    let Some(released) = v.released.as_deref().map(str::trim) else { return false };
+    match DateTime::parse_from_rfc3339(released) {
+        Ok(at) => at > now,
+        Err(_) => released.get(..10).and_then(|d| d.parse::<NaiveDate>().ok()).is_some_and(|d| d > now.date_naive()),
+    }
+}
+
+/// The episode to watch after `video_id`: the next one that is out. Specials lead only to specials, and the seasons
+/// only to the seasons.
+pub(crate) fn episode_after<'a>(
+    videos: &'a [nimbus_domain::Video],
+    video_id: &str,
+    now: DateTime<Utc>,
+) -> Option<&'a nimbus_domain::Video> {
+    let i = videos.iter().position(|v| v.id == video_id)?;
+    videos[i + 1..].iter().find(|v| is_special(v) == is_special(&videos[i]) && !is_unaired(v, now))
+}
+
 /// Movies: resume if started. Series: resume the latest unfinished episode, or
-/// move on to the episode after the latest finished one.
-fn resume_hint(d: &MediaDetails, progress: &[nimbus_domain::PlaybackProgress]) -> Option<ResumeHint> {
+/// move on to the episode after the latest finished one. When the specials are finished, that is the seasons' own.
+fn resume_hint(d: &MediaDetails, progress: &[nimbus_domain::PlaybackProgress], now: DateTime<Utc>) -> Option<ResumeHint> {
     let latest = progress.first()?; // sorted newest first
     if d.videos.is_empty() {
         return (!latest.completed && latest.resume_position_ms().is_some()).then(|| ResumeHint {
@@ -533,16 +558,20 @@ fn resume_hint(d: &MediaDetails, progress: &[nimbus_domain::PlaybackProgress]) -
             duration_ms: latest.duration_ms,
         });
     }
-    let idx = d.videos.iter().position(|v| v.id == latest.key.video_id)?;
+    let video_of = |p: &nimbus_domain::PlaybackProgress| d.videos.iter().find(|v| v.id == p.key.video_id);
+    let mut latest = latest;
+    let mut v = video_of(latest)?;
+    if latest.completed && is_special(v) && episode_after(&d.videos, &v.id, now).is_none() {
+        (latest, v) = progress.iter().find_map(|p| video_of(p).filter(|v| !is_special(v)).map(|v| (p, v)))?;
+    }
     let ep_label = |v: &nimbus_domain::Video| match (v.season, v.episode) {
         (Some(s), Some(e)) => format!("S{s}:E{e}"),
         _ => v.title.clone(),
     };
     if latest.completed {
-        let next = d.videos.get(idx + 1)?;
+        let next = episode_after(&d.videos, &v.id, now)?;
         Some(ResumeHint { video_id: Some(next.id.clone()), label: format!("Play {}", ep_label(next)), position_ms: 0, duration_ms: 0 })
     } else {
-        let v = &d.videos[idx];
         // Like a movie: only a real resume point (past the first seconds) is a "Resume"; otherwise start the episode.
         Some(match latest.resume_position_ms() {
             Some(position_ms) => ResumeHint {
@@ -563,6 +592,63 @@ mod tests {
     use async_trait::async_trait;
     use nimbus_domain::{PlayableRef, StreamDescriptor, SubtitleDescriptor};
     use nimbus_provider_api::{CatalogDef, ProviderError, ProviderManifest, ProviderProtocol, ResourceDef};
+
+    fn episode(id: &str, season: u32, episode: u32, released: Option<&str>) -> nimbus_domain::Video {
+        nimbus_domain::Video {
+            id: id.into(),
+            title: id.into(),
+            season: Some(season),
+            episode: Some(episode),
+            released: released.map(Into::into),
+            thumbnail: None,
+            overview: None,
+        }
+    }
+
+    fn now() -> DateTime<Utc> {
+        "2026-12-27T12:00:00Z".parse().unwrap()
+    }
+
+    #[test]
+    fn the_next_episode_is_one_that_is_out_and_of_the_same_kind() {
+        let videos = [
+            episode("sp1", 0, 1, None),
+            episode("sp2", 0, 2, None),
+            episode("s1e1", 1, 1, Some("2026-12-01T00:00:00.000Z")),
+            episode("s1e2", 1, 2, Some("2026-12-27")),
+            episode("s1e3", 1, 3, Some("soon")),
+            episode("s1e4", 1, 4, Some("2026-12-27T20:00:00.000Z")),
+            episode("s1e5", 1, 5, Some("2027-01-03")),
+        ];
+        let after = |id| episode_after(&videos, id, now()).map(|v| v.id.as_str());
+        assert_eq!(after("sp1"), Some("sp2"));
+        assert_eq!(after("sp2"), None, "not the first episode of the series");
+        assert_eq!(after("s1e1"), Some("s1e2"), "out today");
+        assert_eq!(after("s1e2"), Some("s1e3"), "an unreadable date doesn't hide it");
+        assert_eq!(after("s1e3"), None, "the rest isn't out yet");
+        assert_eq!(after("gone"), None);
+        // Some add-ons list the specials last.
+        let specials_last = [episode("s1e1", 1, 1, None), episode("sp1", 0, 1, None)];
+        assert!(episode_after(&specials_last, "s1e1", now()).is_none());
+    }
+
+    #[test]
+    fn after_the_last_special_the_series_goes_on_where_it_was() {
+        let mut d = summary_to_details(title("show"));
+        d.videos = vec![episode("sp1", 0, 1, None), episode("s1e1", 1, 1, None), episode("s1e2", 1, 2, None), episode("s1e3", 1, 3, None)];
+        let watched = |id: &str| nimbus_domain::PlaybackProgress {
+            key: nimbus_domain::ProgressKey { media_id: d.id.clone(), video_id: id.into() },
+            position_ms: 100,
+            duration_ms: 100,
+            completed: true,
+            updated_at: now(),
+            revision: 1,
+        };
+        let hint = |p: &[_]| resume_hint(&d, p, now()).and_then(|h| h.video_id);
+        assert_eq!(hint(&[watched("sp1"), watched("s1e2")]).as_deref(), Some("s1e3"));
+        assert_eq!(hint(&[watched("sp1")]), None, "nothing else watched: starts from the beginning as always");
+        assert_eq!(hint(&[watched("s1e3"), watched("s1e2")]), None);
+    }
 
     /// An add-on with one catalog and one title, that answers or never does.
     struct Addon {

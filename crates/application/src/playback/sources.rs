@@ -99,13 +99,12 @@ impl AppCore {
         })
     }
 
-    /// The episode after `target`, from the cached details.
+    /// The episode to play after `target`, from the cached details.
     pub(super) fn next_video(&self, target: &PlayableRef) -> Option<NextVideo> {
         let vid = target.video_id.as_ref()?;
         let d = self.details.lock();
         let videos = &d.get(&target.id)?.videos;
-        let i = videos.iter().position(|v| &v.id == vid)?;
-        let n = videos.get(i + 1)?;
+        let n = crate::catalog::episode_after(videos, vid, chrono::Utc::now())?;
         Some(NextVideo { id: n.id.clone(), title: n.title.clone(), season: n.season, episode: n.episode })
     }
 

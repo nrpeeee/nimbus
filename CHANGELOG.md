@@ -16,6 +16,7 @@ Notable changes per release. Dates are when the tag was created. Versions follow
 - **Sending a video to another device:** Nimbus now waits until the video plays there and then pauses it here, instead of saying "Device didn't answer in time" while both kept playing. If the other device can't play it, you see why and yours plays on. Works with 0.6.4 on the other device, but update both for the best result.
 - **When Nimbus can't open its database (desktop):** a window now says why and where your data is, instead of nothing opening at all. If the database is damaged or from a newer version, you can choose to set it aside and start fresh. The old one is renamed, never deleted.
 - **Jellyfin sign-in:** if the server's address isn't encrypted (http://) and isn't on your home network, Nimbus now warns you and asks before it sends your password or API key, on desktop, TV and phone.
+- **Next episode:** Nimbus no longer offers an episode that isn't out yet, and after the last special it no longer jumps to season 1, episode 1. Your next regular episode is suggested instead.
 - **Security update (desktop):** Updated react-router, which had known security advisories.
 
 ## 0.6.4 (Dec 27, 2026)
