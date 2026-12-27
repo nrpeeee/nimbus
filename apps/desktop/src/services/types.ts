@@ -547,7 +547,7 @@ export interface TorrentBindStatus {
 
 /** How this copy was installed, which decides how it can be updated. */
 export interface InstallInfo {
-  kind: 'installer' | 'portable' | 'appimage' | 'flatpak' | 'package' | 'nimbusOs' | 'other'
+  kind: 'installer' | 'portable' | 'appimage' | 'deb' | 'rpm' | 'flatpak' | 'arch' | 'package' | 'nimbusOs' | 'other'
   canSelfUpdate: boolean
 }
 

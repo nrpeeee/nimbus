@@ -33,10 +33,10 @@ pub fn deep_link_take_pending(pending: State<'_, crate::PendingDeepLinks>) -> Ve
 }
 
 /// How this copy of Nimbus was installed, which decides how it can be updated.
-#[derive(serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallInfo {
-    /// `installer`, `portable`, `appimage`, `flatpak`, `package` (deb, rpm, Arch) or `other`.
+    /// `installer`, `portable`, `appimage`, `deb`, `rpm`, `flatpak`, `arch`, `package`, `nimbusOs` or `other`.
     kind: &'static str,
     /// The app can download and install a new version itself (the signed updater).
     can_self_update: bool,
@@ -124,20 +124,49 @@ fn detect_install() -> InstallInfo {
     }
 }
 
+/// Pure Linux install classifier so Flatpak/AppImage/deb/rpm/Arch rules can be unit-tested on any host.
+#[cfg(any(target_os = "linux", test))]
+fn classify_linux_install(
+    kiosk_env: bool,
+    flatpak: bool,
+    appimage_env: bool,
+    bundle: Option<tauri::utils::config::BundleType>,
+    arch_release: bool,
+) -> InstallInfo {
+    use tauri::utils::config::BundleType;
+
+    if kiosk_env {
+        return InstallInfo { kind: "nimbusOs", can_self_update: false };
+    }
+    // Check Flatpak before `bundle_type()` because Nimbus's Flatpak repackages the `.deb` binary.
+    if flatpak {
+        return InstallInfo { kind: "flatpak", can_self_update: false };
+    }
+    if appimage_env {
+        return InstallInfo { kind: "appimage", can_self_update: true };
+    }
+    match bundle {
+        Some(BundleType::AppImage) => InstallInfo { kind: "appimage", can_self_update: true },
+        Some(BundleType::Deb) => InstallInfo { kind: "deb", can_self_update: true },
+        Some(BundleType::Rpm) => InstallInfo { kind: "rpm", can_self_update: true },
+        _ if arch_release => InstallInfo { kind: "arch", can_self_update: false },
+        _ => InstallInfo { kind: "package", can_self_update: false },
+    }
+}
+
 /// The AppImage runtime sets `APPIMAGE`; Flatpak sets `FLATPAK_ID` and puts a marker file in the sandbox.
-/// Tauri's updater can only replace an AppImage. In Nimbus OS kiosk mode (`NIMBUS_KIOSK=1`), updates
-/// come solely from signed RAUC A/B system images, never in-app self-updates.
+/// Tauri's updater (2.10+) supports self-updates for AppImage, `.deb`, and `.rpm`. Arch (`--no-bundle`)
+/// and Flatpak cannot self-update and only show a notice. In Nimbus OS kiosk mode (`NIMBUS_KIOSK=1`),
+/// updates come solely from signed RAUC A/B system images, never in-app self-updates.
 #[cfg(target_os = "linux")]
 fn detect_install() -> InstallInfo {
-    if crate::kiosk::is_env_enabled() {
-        InstallInfo { kind: "package", can_self_update: false }
-    } else if std::env::var_os("APPIMAGE").is_some() {
-        InstallInfo { kind: "appimage", can_self_update: true }
-    } else if std::env::var_os("FLATPAK_ID").is_some() || std::path::Path::new("/.flatpak-info").exists() {
-        InstallInfo { kind: "flatpak", can_self_update: false }
-    } else {
-        InstallInfo { kind: "package", can_self_update: false }
-    }
+    classify_linux_install(
+        crate::kiosk::is_env_enabled(),
+        std::env::var_os("FLATPAK_ID").is_some() || std::path::Path::new("/.flatpak-info").exists(),
+        std::env::var_os("APPIMAGE").is_some(),
+        tauri::utils::platform::bundle_type(),
+        std::path::Path::new("/etc/arch-release").exists(),
+    )
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -1016,7 +1045,8 @@ pub fn connect_clear_remote(core: Core<'_>) {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_fullscreen_target;
+    use super::{InstallInfo, classify_linux_install, resolve_fullscreen_target};
+    use tauri::utils::config::BundleType;
 
     #[test]
     fn kiosk_mode_ignores_unfullscreen_requests() {
@@ -1026,5 +1056,32 @@ mod tests {
         assert!(!resolve_fullscreen_target(false, Some(false), true));
         assert!(!resolve_fullscreen_target(false, None, true));
         assert!(resolve_fullscreen_target(false, None, false));
+    }
+
+    #[test]
+    fn linux_install_classification_supports_deb_rpm_and_blocks_arch_flatpak() {
+        // Nimbus OS kiosk always uses RAUC A/B, never desktop updater.
+        assert_eq!(
+            classify_linux_install(true, false, false, Some(BundleType::Deb), false),
+            InstallInfo { kind: "nimbusOs", can_self_update: false }
+        );
+        // Flatpak repackages the .deb binary, so Flatpak must win over BundleType::Deb.
+        assert_eq!(
+            classify_linux_install(false, true, false, Some(BundleType::Deb), false),
+            InstallInfo { kind: "flatpak", can_self_update: false }
+        );
+        // AppImage, deb, and rpm can self-update with tauri-plugin-updater >= 2.10.
+        assert_eq!(classify_linux_install(false, false, true, None, false), InstallInfo { kind: "appimage", can_self_update: true });
+        assert_eq!(
+            classify_linux_install(false, false, false, Some(BundleType::Deb), false),
+            InstallInfo { kind: "deb", can_self_update: true }
+        );
+        assert_eq!(
+            classify_linux_install(false, false, false, Some(BundleType::Rpm), false),
+            InstallInfo { kind: "rpm", can_self_update: true }
+        );
+        // Arch (--no-bundle) and generic packages only get a notice.
+        assert_eq!(classify_linux_install(false, false, false, None, true), InstallInfo { kind: "arch", can_self_update: false });
+        assert_eq!(classify_linux_install(false, false, false, None, false), InstallInfo { kind: "package", can_self_update: false });
     }
 }

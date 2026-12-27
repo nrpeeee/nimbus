@@ -136,6 +136,9 @@ jobs:
       - if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/fetch-libmpv-windows.ps1 -Arch ${{ matrix.mpv }}
+      - id: notes
+        name: Extract user-facing update notes from CHANGELOG.md
+        run: node scripts/extract-release-notes.mjs "${{ github.ref_name }}" --github-output
       - id: tauri
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
         env:
@@ -149,7 +152,7 @@ jobs:
           tauriScript: pnpm tauri
           tagName: ${{ github.ref_name }}
           releaseName: Nimbus ${{ github.ref_name }}
-          releaseBody: See the assets below to download and install.
+          releaseBody: ${{ steps.notes.outputs.body }}
           # A draft until every platform has uploaded; the publish job below makes it public.
           releaseDraft: true
           prerelease: false
@@ -331,7 +334,14 @@ jobs:
           platforms = manifest.get("platforms") or {}
           print("latest.json platforms:", sorted(platforms.keys()))
 
-          required = ("windows-x86_64", "linux-x86_64")
+          required = (
+              "windows-x86_64",
+              "linux-x86_64",
+              "linux-x86_64-deb",
+              "linux-x86_64-rpm",
+              "linux-aarch64-deb",
+              "linux-aarch64-rpm",
+          )
           missing = [
               plat
               for plat in required

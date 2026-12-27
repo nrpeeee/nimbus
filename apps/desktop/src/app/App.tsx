@@ -21,6 +21,8 @@ import { TitleModal } from '../features/details/TitleModal'
 import { PlayerPage } from '../features/player/PlayerPage'
 import { VideoOverlay } from '../features/player/VideoOverlay'
 import { DeepLinkInstallModal } from '../features/providers/DeepLinkInstallModal'
+import { UpdaterProvider } from '../features/settings/updater'
+import { UpdateModal } from '../components/UpdateModal'
 import { WindowFrame } from '../components/WindowControls'
 import { Loading } from '../components/ui'
 
@@ -201,6 +203,7 @@ function Shell() {
         <MediaKeyBridge />
         <CommandPalette />
         <DeepLinkInstallModal />
+        <UpdateModal />
       </main>
     </div>
   )
@@ -211,10 +214,12 @@ export function App() {
     <HashRouter>
       <AppProviders>
         <KioskProvider>
-          <WindowFrame />
-          <ProfileGate>
-            <Shell />
-          </ProfileGate>
+          <UpdaterProvider>
+            <WindowFrame />
+            <ProfileGate>
+              <Shell />
+            </ProfileGate>
+          </UpdaterProvider>
         </KioskProvider>
       </AppProviders>
     </HashRouter>

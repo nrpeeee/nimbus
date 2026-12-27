@@ -7,28 +7,13 @@ import { fmtClock, fmtDate } from '../../services/format'
 import { Masked } from '../../components/Masked'
 import { BTN_GHOST_SM, BTN_GLASS_SM, BTN_PRIMARY_SM } from '../../components/glass'
 import { Group, Row } from './rows'
-import type { Updater } from './updater'
+import { manualUpdateHint, type Updater } from './updater'
 
 /** The end of a path, `…\\diagnostics\\nimbus-report-….txt`: enough to find it, without the user's folder names. */
 function shortPath(path: string): string {
   const sep = path.includes('\\') ? '\\' : '/'
   const parts = path.split(/[\\/]/).filter(Boolean)
   return `…${sep}${parts.slice(-2).join(sep)}`
-}
-
-
-/** Installs the app can't replace itself get told how to update instead of a button that would fail. */
-function manualUpdateHint(kind: string | undefined): string {
-  switch (kind) {
-    case 'flatpak':
-      return 'Download the new .flatpak from the release page and install it over this one.'
-    case 'package':
-      return 'Install the new .deb or .rpm from the release page, or update through your package manager.'
-    case 'portable':
-      return 'Download the new portable zip from the release page and replace the old folder. Your data folder is kept.'
-    default:
-      return 'Download the new version from the release page.'
-  }
 }
 
 export function AboutTab({ updater, report }: {
@@ -97,7 +82,7 @@ export function AboutTab({ updater, report }: {
                   </button>
                 )
               ) : (
-                <button type="button" data-nav className={BTN_GLASS_SM} onClick={checkForUpdates} disabled={updateState !== 'idle'}>
+                <button type="button" data-nav className={BTN_GLASS_SM} onClick={() => void checkForUpdates()} disabled={updateState !== 'idle'}>
                   {updateState === 'checking' ? 'Checking…' : 'Check for updates'}
                 </button>
               )}
