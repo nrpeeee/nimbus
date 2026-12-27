@@ -2,6 +2,12 @@
 
 Notable changes per release. Dates are when the tag was created. Versions follow [Semantic Versioning](https://semver.org/); while Nimbus is 0.x, any release may change behavior.
 
+## 0.6.4 (Dec 27, 2026)
+
+- **Update every device, then pair again:** Pairing changed, so update all of your devices to 0.6.4 and then pair them again.
+- **Vault passphrase:** A new vault passphrase needs at least 12 characters.
+- **Android:** New Android pairing and vault changes are built and unit tested, but not tested on a real device.
+
 ## 0.6.3 (Dec 27, 2026)
 
 ### Added
