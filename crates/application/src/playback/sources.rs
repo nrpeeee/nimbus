@@ -197,7 +197,7 @@ impl AppCore {
                         r.playable = false;
                         r.unsupported_reason = Some(match e.code {
                             ErrorCode::LocalNeedsApproval => {
-                                format!("On a local address ({}); allow it under Settings → Network to play", e.host.unwrap_or_default())
+                                format!("On a local address ({}); allow it in Settings to play", e.host.unwrap_or_default())
                             }
                             _ => format!("Blocked: {}", e.message),
                         });

@@ -12,7 +12,7 @@ Every outbound request from the core goes through `SafeHttpClient`, which applie
 
 Blocked by default: loopback, private (RFC 1918, ULA), link-local, carrier-grade NAT, reserved, multicast, unspecified. **Cloud metadata addresses (`169.254.169.254`, `fd00:ec2::254`, …) are blocked even if approved.**
 
-Local servers the user runs (a NAS, a self-hosted extension) are allowed per host, optionally per port, under **Settings → Network**, or through the one-click prompt when adding an extension. Approvals are device-local and never synced. A domain approved for one port is refused on other ports.
+Local servers the user runs (a NAS, a self-hosted extension) are allowed per host, optionally per port, under **Settings → Advanced**, or through the one-click prompt when adding an extension. Approvals are device-local and never synced. A domain approved for one port is refused on other ports.
 
 The client ignores proxy environment variables, because a proxy would resolve names itself and bypass the DNS check.
 

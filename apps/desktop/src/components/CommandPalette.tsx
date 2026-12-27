@@ -47,12 +47,15 @@ interface Item {
 }
 
 const SETTINGS_TABS: [id: string, label: string, keywords: string][] = [
-  ['general', 'General', 'appearance interface size high contrast accessibility profiles'],
-  ['playback', 'Playback', 'quality resolution codec hdr atmos surround autoplay next episode watched quick play sources'],
-  ['subtitles', 'Subtitles', 'captions font size color outline delay add-on subtitles'],
-  ['audio', 'Audio', 'sound language downmix stereo device output leveling'],
-  ['advanced', 'Advanced', 'decoder hardware renderer hdr tone mapping buffer cache timeout'],
-  ['network', 'Sync & network', 'sync account sign in devices approved hosts'],
+  ['general', 'General', 'appearance interface size high contrast accessibility appliance kiosk discord'],
+  ['profiles', 'Profiles', 'profile pin who is watching'],
+  ['playback', 'Playback', 'autoplay next episode watched quick play switch sources refresh rate'],
+  ['quality', 'Quality', 'resolution codec hdr atmos surround bitrate picture tone mapping deinterlace sources'],
+  ['audio', 'Audio', 'sound language downmix stereo device output leveling passthrough'],
+  ['subtitles', 'Subtitles', 'captions language font size color outline delay add-on subtitles'],
+  ['torrents', 'Torrents', 'torrent speed cache budget vpn adapter binding'],
+  ['devices', 'Devices & sync', 'sync account sign in vault connect pairing'],
+  ['advanced', 'Advanced', 'decoder hardware renderer graphics api buffer timeout allowed local hosts statistics'],
   ['about', 'About', 'version update report crash diagnostics logs'],
 ]
 

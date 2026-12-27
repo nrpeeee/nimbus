@@ -21,6 +21,7 @@ import windowControlsCode from '../../components/WindowControls.tsx?raw'
 import addonsPageCode from '../providers/AddonsPage.tsx?raw'
 import aboutTabCode from './AboutTab.tsx?raw'
 import networkTabCode from './NetworkTab.tsx?raw'
+import allowedHostsCode from './AllowedHosts.tsx?raw'
 import type {
   AudioSystemStatus,
   BluetoothDevice,
@@ -319,10 +320,11 @@ describe('Kiosk guards in shell and extensions', () => {
     expect(windowControlsCode).toContain('if (!customFrame || kiosk.enabled) return null')
   })
 
-  it('protects Extensions and Sync & network behind PinLockGate when locked', () => {
+  it('protects Extensions, Devices & sync and allowed hosts behind PinLockGate when locked', () => {
     expect(addonsPageCode).toContain('<PinLockGate area="Extensions" />')
     expect(addonsPageCode).toContain('kiosk.lock?.enabled && !kiosk.lock.unlocked')
-    expect(networkTabCode).toContain('<PinLockGate area="Sync & network" />')
+    expect(networkTabCode).toContain('<PinLockGate area="Devices & sync" />')
+    expect(allowedHostsCode).toContain('<PinLockGate area="Allowed local hosts" />')
   })
 
   it('hides Tauri desktop updater and .deb/.rpm hints in AboutTab when in Nimbus OS kiosk mode', () => {

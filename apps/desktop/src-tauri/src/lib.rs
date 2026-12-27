@@ -325,7 +325,7 @@ pub fn run() {
                 }
                 core.init_connect().await;
 
-                // Discord Rich Presence (Settings → Playback). The client connects in the background and keeps retrying,
+                // Discord Rich Presence (Settings → General). The client connects in the background and keeps retrying,
                 // so Discord can be started before or after Nimbus.
                 match discord_app_id() {
                     Some(app_id) => {

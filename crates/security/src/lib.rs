@@ -39,7 +39,7 @@ pub enum SecurityError {
     SchemeNotAllowed(String),
     #[error("URLs with embedded credentials are not allowed")]
     CredentialsInUrl,
-    #[error("destination {host} is {class} and not approved; add it under Settings → Network to allow it")]
+    #[error("destination {host} is {class} and not approved; allow it in Settings to connect")]
     DestinationBlocked { host: String, class: IpClass },
     #[error("host '{0}' is not allowed")]
     HostBlocked(String),

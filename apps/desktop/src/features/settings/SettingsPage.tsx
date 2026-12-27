@@ -12,36 +12,27 @@ import { AdvancedTab } from './AdvancedTab'
 import { AudioTab } from './AudioTab'
 import { NetworkTab } from './NetworkTab'
 import { PlaybackTab } from './PlaybackTab'
+import { QualityTab } from './QualityTab'
+import { TorrentsTab } from './TorrentsTab'
+import { resolveTab, tabsFor, type TabId } from './tabs'
 import { SubtitlesTab } from './SubtitlesTab'
 import { SystemTab } from './SystemTab'
 import { useUpdater } from './updater'
 import { UI_SCALES, getUiScale, onUiScale, setUiScale } from '../../services/uiScale'
 import { PAGE_SUB, PAGE_TITLE, TAG_ACCENT } from '../../components/glass'
 import { Switch } from '../../components/controls'
+import { ON_OFF } from './choices'
 import { Choice, Group, Row } from './rows'
 
 const SCALE_OPTIONS = UI_SCALES.map((x) => ({ v: x, label: `${Math.round(x * 100)}%` }))
 
-const BASE_TABS = [
-  { id: 'general', label: 'General' },
-  { id: 'system', label: 'System' },
-  { id: 'playback', label: 'Playback' },
-  { id: 'subtitles', label: 'Subtitles' },
-  { id: 'audio', label: 'Audio' },
-  { id: 'advanced', label: 'Advanced' },
-  { id: 'network', label: 'Sync & network' },
-  { id: 'about', label: 'About' },
-] as const
-type TabId = (typeof BASE_TABS)[number]['id']
-
 export function SettingsPage() {
   const { settings, save } = useSettings()
   const kiosk = useKiosk()
-  const tabs = kiosk.enabled ? BASE_TABS : BASE_TABS.filter((t) => t.id !== 'system')
+  const tabs = tabsFor(kiosk.enabled)
   // The open section lives in the address (#/settings?tab=audio), so it survives a reload and Back.
   const [params, setParams] = useSearchParams()
-  const requested = params.get('tab')
-  const tab: TabId = tabs.some((t) => t.id === requested) ? (requested as TabId) : 'general'
+  const tab = resolveTab(params.get('tab'), kiosk.enabled)
   const setTab = (id: TabId) => setParams(id === 'general' ? {} : { tab: id }, { replace: true })
   const toast = useToast()
   const [host, setHost] = useState('')
@@ -126,15 +117,22 @@ export function SettingsPage() {
                 )}
               </Row>
             </Group>
-            <ProfilesSection />
+            <Group title="Discord">
+              <Row label="Discord Rich Presence" help="Show what you're watching on your Discord profile.">
+                <Choice label="Discord Rich Presence" value={settings.discordRichPresence} options={ON_OFF} onChange={(v) => update({ discordRichPresence: v })} />
+              </Row>
+            </Group>
           </>
         )}
         {tab === 'system' && kiosk.enabled && <SystemTab />}
+        {tab === 'profiles' && <ProfilesSection />}
         {tab === 'playback' && <PlaybackTab settings={settings} update={update} />}
-        {tab === 'subtitles' && <SubtitlesTab settings={settings} update={update} />}
+        {tab === 'quality' && <QualityTab settings={settings} update={update} />}
         {tab === 'audio' && <AudioTab settings={settings} update={update} />}
-        {tab === 'advanced' && <AdvancedTab settings={settings} update={update} />}
-        {tab === 'network' && <NetworkTab host={host} setHost={setHost} />}
+        {tab === 'subtitles' && <SubtitlesTab settings={settings} update={update} />}
+        {tab === 'torrents' && <TorrentsTab settings={settings} update={update} />}
+        {tab === 'devices' && <NetworkTab />}
+        {tab === 'advanced' && <AdvancedTab settings={settings} update={update} host={host} setHost={setHost} />}
         {tab === 'about' && <AboutTab updater={updater} report={{ reportOpen, setReportOpen, reportFile, setReportFile }} />}
       </div>
       </div>

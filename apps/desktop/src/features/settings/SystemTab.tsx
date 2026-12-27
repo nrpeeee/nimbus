@@ -495,7 +495,7 @@ export function CaregiverPinLockCard({
       </Row>
 
       {draftMode === 'profile' && (
-        <Row labelId="kiosk-lock-profile-label" label="Profile PIN to require" help="Only profiles with a PIN set under Settings → General → Profiles appear here.">
+        <Row labelId="kiosk-lock-profile-label" label="Profile PIN to require" help="Only profiles with a PIN set under Settings → Profiles appear here.">
           <Select
             aria-labelledby="kiosk-lock-profile-label"
             value={draftProfileId}

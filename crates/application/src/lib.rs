@@ -215,7 +215,7 @@ pub struct AppCore {
     pub(crate) sync_cycle_lock: tokio::sync::Mutex<()>,
     pub(crate) vault: Mutex<vault::VaultRuntime>,
     pub(crate) connect: Mutex<connect::ConnectRuntime>,
-    /// Discord Rich Presence (Settings → Playback); does nothing until the shell installs a client.
+    /// Discord Rich Presence (Settings → General); does nothing until the shell installs a client.
     pub(crate) presence: presence::Presence,
     /// Audio sink capabilities reported by the platform shell (HDMI EDID / AudioManager). Device-local, never synced.
     pub(crate) audio_capabilities: RwLock<Option<AudioChainCapabilities>>,

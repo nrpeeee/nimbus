@@ -1140,7 +1140,7 @@ impl KioskLockState {
                 let target =
                     profiles.profiles.iter().find(|p| p.id == pid).ok_or_else(|| AppError::not_found("That profile doesn't exist"))?;
                 if !target.has_pin {
-                    return Err(AppError::invalid("Set a PIN on that profile first (Settings → General → Profiles)"));
+                    return Err(AppError::invalid("Set a PIN on that profile first (Settings → Profiles)"));
                 }
                 LockConfig::Profile { profile_id: pid }
             }

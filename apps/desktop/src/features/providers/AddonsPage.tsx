@@ -705,7 +705,7 @@ function VaultPanel({ onChanged }: { onChanged: () => void }) {
     <Panel
       title="Encrypted extension sync"
       action={
-        <Link to="/settings#sync" className="text-xs font-medium text-accent-soft hover:underline nimbus-focus rounded">
+        <Link to="/settings?tab=devices" className="text-xs font-medium text-accent-soft hover:underline nimbus-focus rounded">
           Settings
         </Link>
       }

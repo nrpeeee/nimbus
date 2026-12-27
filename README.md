@@ -70,7 +70,7 @@ Nimbus comes **empty**—it does not include movies, TV shows, or channels of it
 - **Profiles & PINs:** Give each person in the house their own library, watch history, and settings, with an optional PIN lock.
 - **Nimbus Connect:** Pair your devices on your home Wi-Fi (or through your sync server) to hand off what you're watching and use your phone or laptop as a remote control—no links or tokens exposed.
 - **Extension Vault:** Back up your encrypted list of extensions through your own sync server using a passphrase only you know, so your server never sees your extension links or API keys.
-- **Casting & Discord:** Cast to a Chromecast from desktop, and optionally show what you're watching on Discord (turn off anytime in **Settings → Playback**).
+- **Casting & Discord:** Cast to a Chromecast from desktop, and optionally show what you're watching on Discord (turn off anytime in **Settings → General**).
 - **Appliance mode & Nimbus OS:** Run `NIMBUS_KIOSK=1` on Linux—or flash [Nimbus OS](docs/NIMBUS-OS.md)—for fullscreen living-room mode with built-in Wi-Fi, Bluetooth, brightness, volume, power, OS update controls, and an optional Settings PIN lock.
 - **Private by default:** No accounts, no analytics, no tracking. Diagnostic bug reports automatically strip personal links and keys before you copy or save them.
 

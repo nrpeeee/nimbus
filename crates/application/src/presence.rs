@@ -1,4 +1,4 @@
-//! Discord Rich Presence (Settings → Playback): shows what is playing on the user's Discord profile.
+//! Discord Rich Presence (Settings → General): shows what is playing on the user's Discord profile.
 //!
 //! The shell installs a [`crate::discord::DiscordRpc`] with [`AppCore::set_discord`]; until then (and in builds
 //! without the `discord` feature, such as Android) everything here does nothing. Updates come from the player-event

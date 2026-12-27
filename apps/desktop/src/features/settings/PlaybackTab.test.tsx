@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { RefreshRateMatchingRow } from './AdvancedTab'
+import { RefreshRateMatchingRow } from './PlaybackTab'
 
 describe('RefreshRateMatchingRow', () => {
   it('renders the refresh-rate matching toggle when supported (Windows)', () => {
