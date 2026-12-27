@@ -72,6 +72,8 @@ import dev.nimbus.media.tv.ui.components.Art
 import dev.nimbus.media.tv.ui.components.LoadingBox
 import dev.nimbus.media.tv.ui.components.MessageBox
 import dev.nimbus.media.tv.ui.components.episodeLabel
+import dev.nimbus.media.tv.ui.components.episodeToPlay
+import dev.nimbus.media.tv.ui.components.firstEpisodeOf
 import dev.nimbus.media.tv.ui.components.formatSize
 import dev.nimbus.media.tv.ui.screens.AUDIO_FORMATS
 import dev.nimbus.media.tv.ui.screens.AUDIO_PASSTHROUGH
@@ -362,7 +364,7 @@ private fun PhoneDetailsContent(core: Core, view: DetailsView) {
         val title = if (video != null) listOfNotNull(m.name, episodeLabel(video.season, video.episode)).joinToString(" · ") else m.name
         nav.open(Screen.Sources(PlayableRef(m.mediaType, m.id, video?.id), title, fromStart))
     }
-    val firstEpisode = remember(m.videos) { firstEpisodeOf(m.videos) }
+    val nextEpisode = remember(m.videos, resume) { episodeToPlay(m.videos, resume) }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         item("hero") {
@@ -387,7 +389,7 @@ private fun PhoneDetailsContent(core: Core, view: DetailsView) {
                         PButton("Resume · ${resume.label}", { open(video) }, primary = true)
                         PButton("Start over", { open(video, fromStart = true) })
                     } else if (episodic) {
-                        PButton(("Play " + (firstEpisode?.let { episodeLabel(it.season, it.episode) } ?: "")).trim(), { open(firstEpisode) }, primary = true)
+                        PButton(("Play " + (nextEpisode?.let { episodeLabel(it.season, it.episode) } ?: "")).trim(), { open(nextEpisode) }, primary = true)
                     } else {
                         PButton("Play", { open(null) }, primary = true)
                     }
@@ -829,11 +831,4 @@ fun PhoneSettings(core: Core, onChanged: (Settings) -> Unit) {
             }
         }
     }
-}
-
-/** The first episode to play for a series: the first of the first real season (Season 0 is specials), by episode number. */
-private fun firstEpisodeOf(videos: List<Video>): Video? {
-    val seasons = videos.mapNotNull { it.season }.distinct().sorted()
-    val first = seasons.firstOrNull { it > 0 } ?: seasons.firstOrNull()
-    return videos.filter { it.season == first }.minByOrNull { it.episode ?: Int.MAX_VALUE } ?: videos.firstOrNull()
 }

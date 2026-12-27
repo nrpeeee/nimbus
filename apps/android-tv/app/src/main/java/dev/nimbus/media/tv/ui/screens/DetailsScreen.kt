@@ -59,6 +59,7 @@ import dev.nimbus.media.tv.ui.components.NimbusIcons
 import dev.nimbus.media.tv.ui.components.Pill
 import dev.nimbus.media.tv.ui.components.ProgressLine
 import dev.nimbus.media.tv.ui.components.episodeLabel
+import dev.nimbus.media.tv.ui.components.episodeToPlay
 import dev.nimbus.media.tv.ui.components.focusBorder
 import dev.nimbus.media.tv.ui.components.formatTime
 import dev.nimbus.media.tv.ui.components.typeLabel
@@ -98,10 +99,7 @@ private fun DetailsContent(core: Core, view: DetailsView) {
         val title = if (video != null) listOfNotNull(m.name, episodeLabel(video.season, video.episode)).joinToString(" · ") else m.name
         nav.open(Screen.Sources(target(video?.id), title, fromStart))
     }
-    val firstEpisode = remember(m.videos, seasons) {
-        val s0 = seasons.firstOrNull { it > 0 } ?: seasons.firstOrNull()
-        m.videos.filter { it.season == s0 }.minByOrNull { it.episode ?: Int.MAX_VALUE } ?: m.videos.firstOrNull()
-    }
+    val nextEpisode = remember(m.videos, resume) { episodeToPlay(m.videos, resume) }
 
     Box(Modifier.fillMaxSize()) {
         // Backdrop on the right, faded into the page like the desktop hero.
@@ -135,8 +133,8 @@ private fun DetailsContent(core: Core, view: DetailsView) {
                             NeonButton("Resume · ${resume.label}", { open(video) }, Modifier.rememberedFocus("play", initial = true), Icons.Filled.PlayArrow, primary = true)
                             NeonButton("Start over", { open(video, fromStart = true) }, icon = Icons.Filled.Refresh)
                         } else if (episodic) {
-                            val label = firstEpisode?.let { "Play " + (episodeLabel(it.season, it.episode) ?: "") }?.trim() ?: "Play"
-                            NeonButton(label, { open(firstEpisode) }, Modifier.rememberedFocus("play", initial = true), Icons.Filled.PlayArrow, primary = true)
+                            val label = nextEpisode?.let { "Play " + (episodeLabel(it.season, it.episode) ?: "") }?.trim() ?: "Play"
+                            NeonButton(label, { open(nextEpisode) }, Modifier.rememberedFocus("play", initial = true), Icons.Filled.PlayArrow, primary = true)
                         } else {
                             NeonButton("Play", { open(null) }, Modifier.rememberedFocus("play", initial = true), Icons.Filled.PlayArrow, primary = true)
                         }

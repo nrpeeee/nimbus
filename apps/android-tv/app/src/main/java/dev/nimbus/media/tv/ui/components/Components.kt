@@ -75,6 +75,8 @@ import coil3.compose.AsyncImage
 import dev.nimbus.media.tv.core.Chapter
 import dev.nimbus.media.tv.core.ChapterKind
 import dev.nimbus.media.tv.core.MediaSummary
+import dev.nimbus.media.tv.core.ResumeHint
+import dev.nimbus.media.tv.core.Video
 import dev.nimbus.media.tv.ui.rememberedFocus
 import dev.nimbus.media.tv.ui.theme.Neon
 
@@ -516,6 +518,17 @@ fun formatSize(bytes: Long?): String? = bytes?.takeIf { it > 0 }?.let {
 
 fun episodeLabel(season: Int?, episode: Int?): String? =
     if (season != null && episode != null) "S${season}E$episode" else episode?.let { "E$it" }
+
+/** The first episode to play for a series: the first of the first real season (Season 0 is specials), by episode number. */
+fun firstEpisodeOf(videos: List<Video>): Video? {
+    val seasons = videos.mapNotNull { it.season }.distinct().sorted()
+    val first = seasons.firstOrNull { it > 0 } ?: seasons.firstOrNull()
+    return videos.filter { it.season == first }.minByOrNull { it.episode ?: Int.MAX_VALUE } ?: videos.firstOrNull()
+}
+
+/** What a series' Play button starts: the episode the core suggests (the one after the last watched), else the first. */
+fun episodeToPlay(videos: List<Video>, resume: ResumeHint?): Video? =
+    videos.firstOrNull { it.id == resume?.videoId } ?: firstEpisodeOf(videos)
 
 fun typeLabel(t: String): String = when (t) {
     "movie" -> "Movie"
