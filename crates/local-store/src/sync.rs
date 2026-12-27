@@ -40,7 +40,7 @@ impl Store {
     pub fn delete_outbox(&mut self, operation_ids: &[String]) -> Result<()> {
         let tx = self.conn.transaction()?;
         for id in operation_ids {
-            tx.execute("DELETE FROM sync_outbox WHERE operation_id = ?1", params![id])?;
+            tx.prepare_cached("DELETE FROM sync_outbox WHERE operation_id = ?1")?.execute(params![id])?;
         }
         tx.commit()?;
         Ok(())
@@ -49,7 +49,7 @@ impl Store {
     pub fn bump_outbox_attempts(&mut self, operation_ids: &[String]) -> Result<()> {
         let tx = self.conn.transaction()?;
         for id in operation_ids {
-            tx.execute("UPDATE sync_outbox SET attempts = attempts + 1 WHERE operation_id = ?1", params![id])?;
+            tx.prepare_cached("UPDATE sync_outbox SET attempts = attempts + 1 WHERE operation_id = ?1")?.execute(params![id])?;
         }
         tx.commit()?;
         Ok(())
@@ -143,7 +143,8 @@ impl Store {
         for (field, value) in settings_fields {
             let key = format!("settings.{field}");
             let at: String = tx
-                .query_row("SELECT at FROM pref_clock WHERE key = ?1", params![key], |r| r.get(0))
+                .prepare_cached("SELECT at FROM pref_clock WHERE key = ?1")?
+                .query_row(params![key], |r| r.get(0))
                 .optional()?
                 .unwrap_or_else(|| "1970-01-01T00:00:00+00:00".into());
             Self::enqueue(&tx, "preference", &key, serde_json::json!({"key": key, "value": value, "at": at}))?;
@@ -237,11 +238,8 @@ impl Store {
     pub fn video_title(&self, media: &MediaId, video_id: &str) -> Result<Option<String>> {
         Ok(self
             .conn
-            .query_row(
-                "SELECT video_title FROM playback_progress WHERE media_id = ?1 AND video_id = ?2",
-                params![media.to_string(), video_id],
-                |r| r.get(0),
-            )
+            .prepare_cached("SELECT video_title FROM playback_progress WHERE media_id = ?1 AND video_id = ?2")?
+            .query_row(params![media.to_string(), video_id], |r| r.get(0))
             .optional()?
             .flatten())
     }
@@ -250,9 +248,7 @@ impl Store {
 
     fn ensure_media_tx(tx: &Transaction<'_>, s: &MediaSummary) -> Result<()> {
         // Keep a richer local summary if we have one.
-        tx.execute(
-            "INSERT INTO media_items (id, media_type, title, summary_json, cached_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO NOTHING",
-            params![s.id.to_string(), s.media_type.as_str(), s.name, to_json(s), now()],
+        tx.prepare_cached("INSERT INTO media_items (id, media_type, title, summary_json, cached_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO NOTHING")?.execute(params![s.id.to_string(), s.media_type.as_str(), s.name, to_json(s), now()],
         )?;
         Ok(())
     }
@@ -267,9 +263,8 @@ impl Store {
                 Record::Favorite { media, favorite, at, .. } => {
                     let id = media.id.to_string();
                     let local: Option<(Option<String>, String)> = tx
-                        .query_row("SELECT updated_at, created_at FROM favorites WHERE media_id = ?1", params![id], |r| {
-                            Ok((r.get(0)?, r.get(1)?))
-                        })
+                        .prepare_cached("SELECT updated_at, created_at FROM favorites WHERE media_id = ?1")?
+                        .query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?)))
                         .optional()?;
                     if let Some((u, c)) = local
                         && time(&u.unwrap_or(c))? >= *at
@@ -278,13 +273,13 @@ impl Store {
                     }
                     Self::ensure_media_tx(&tx, &media.to_summary())?;
                     let ts = at.to_rfc3339();
-                    tx.execute(
+                    tx.prepare_cached(
                         "INSERT INTO favorites (media_id, created_at, revision, deleted_at, updated_at) VALUES (?1, ?2, 1, ?3, ?2)
                          ON CONFLICT(media_id) DO UPDATE SET revision = favorites.revision + 1, deleted_at = excluded.deleted_at,
                            updated_at = excluded.updated_at,
                            created_at = CASE WHEN favorites.deleted_at IS NOT NULL THEN excluded.created_at ELSE favorites.created_at END",
-                        params![id, ts, (!favorite).then(|| ts.clone())],
-                    )?;
+                    )?
+                    .execute(params![id, ts, (!favorite).then(|| ts.clone())])?;
                     out.library_changed = true;
                     out.applied += 1;
                 }
@@ -294,11 +289,8 @@ impl Store {
                     let duration_ms = (*duration_ms).max(0);
                     let position_ms = (*position_ms).max(0);
                     let local: Option<(String, Option<String>)> = tx
-                        .query_row(
-                            "SELECT updated_at, hidden_at FROM playback_progress WHERE media_id = ?1 AND video_id = ?2",
-                            params![id, video_id],
-                            |r| Ok((r.get(0)?, r.get(1)?)),
-                        )
+                        .prepare_cached("SELECT updated_at, hidden_at FROM playback_progress WHERE media_id = ?1 AND video_id = ?2")?
+                        .query_row(params![id, video_id], |r| Ok((r.get(0)?, r.get(1)?)))
                         .optional()?;
                     let local_at = local.as_ref().map(|(u, _)| time(u)).transpose()?;
                     let local_hidden = local.as_ref().and_then(|(_, h)| h.as_deref()).map(time).transpose()?;
@@ -310,14 +302,12 @@ impl Store {
                     if newer {
                         Self::ensure_media_tx(&tx, &media.to_summary())?;
                         let row_at = *at;
-                        tx.execute(
-                            "INSERT INTO playback_progress (media_id, video_id, video_title, position_ms, duration_ms, completed, updated_at, revision, hidden, hidden_at)
+                        tx.prepare_cached("INSERT INTO playback_progress (media_id, video_id, video_title, position_ms, duration_ms, completed, updated_at, revision, hidden, hidden_at)
                              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9)
                              ON CONFLICT(media_id, video_id) DO UPDATE SET video_title = COALESCE(excluded.video_title, playback_progress.video_title),
                                position_ms = excluded.position_ms, duration_ms = excluded.duration_ms, completed = excluded.completed,
                                updated_at = excluded.updated_at, revision = playback_progress.revision + 1,
-                               hidden = excluded.hidden, hidden_at = excluded.hidden_at",
-                            params![
+                               hidden = excluded.hidden, hidden_at = excluded.hidden_at")?.execute(params![
                                 id,
                                 video_id,
                                 video_title,
@@ -334,10 +324,15 @@ impl Store {
                     } else if hidden != local_hidden {
                         // Only the hide is new: apply it to this device's row.
                         let row_at = local_at.unwrap_or(*at);
-                        tx.execute(
+                        tx.prepare_cached(
                             "UPDATE playback_progress SET hidden = ?3, hidden_at = ?4 WHERE media_id = ?1 AND video_id = ?2",
-                            params![id, video_id, still_hidden(hidden, row_at), hidden.map(|h| h.to_rfc3339())],
-                        )?;
+                        )?
+                        .execute(params![
+                            id,
+                            video_id,
+                            still_hidden(hidden, row_at),
+                            hidden.map(|h| h.to_rfc3339())
+                        ])?;
                         out.library_changed = true;
                         out.applied += 1;
                     }
@@ -347,21 +342,23 @@ impl Store {
                 Record::ExtensionVault { ciphertext_b64, nonce_b64, salt_b64, kdf_iters, at, .. } => {
                     // The server's copy always replaces the local one, even an older one with a change still to be
                     // sent: that change is kept in the app's vault record and merged back in before uploading.
-                    tx.execute("DELETE FROM sync_outbox WHERE entity_type = 'extension_vault' AND status = 'pending'", [])?;
-                    tx.execute(
+                    tx.prepare_cached("DELETE FROM sync_outbox WHERE entity_type = 'extension_vault' AND status = 'pending'")?
+                        .execute([])?;
+                    tx.prepare_cached(
                         "INSERT INTO extension_vault (id, ciphertext_b64, nonce_b64, salt_b64, kdf_iters, updated_at, revision)
                          VALUES (1, ?1, ?2, ?3, ?4, ?5, 1)
                          ON CONFLICT(id) DO UPDATE SET ciphertext_b64 = excluded.ciphertext_b64, nonce_b64 = excluded.nonce_b64,
                            salt_b64 = excluded.salt_b64, kdf_iters = excluded.kdf_iters, updated_at = excluded.updated_at,
                            revision = extension_vault.revision + 1",
-                        params![ciphertext_b64, nonce_b64, salt_b64, *kdf_iters as i64, at.to_rfc3339()],
-                    )?;
+                    )?
+                    .execute(params![ciphertext_b64, nonce_b64, salt_b64, *kdf_iters as i64, at.to_rfc3339()])?;
                     out.vault_changed = true;
                     out.applied += 1;
                 }
                 Record::Collection { collection_id, name, deleted, at, .. } => {
                     let local: Option<String> = tx
-                        .query_row("SELECT updated_at FROM collections WHERE id = ?1", params![collection_id], |r| r.get(0))
+                        .prepare_cached("SELECT updated_at FROM collections WHERE id = ?1")?
+                        .query_row(params![collection_id], |r| r.get(0))
                         .optional()?;
                     if let Some(l) = local
                         && time(&l)? >= *at
@@ -371,12 +368,10 @@ impl Store {
                     let ts = at.to_rfc3339();
                     let deleted_at = deleted.then(|| ts.clone());
                     let stored_name = if name.trim().is_empty() { "Untitled" } else { name.trim() };
-                    tx.execute(
-                        "INSERT INTO collections (id, name, created_at, updated_at, revision, deleted_at)
+                    tx.prepare_cached("INSERT INTO collections (id, name, created_at, updated_at, revision, deleted_at)
                          VALUES (?1, ?2, ?3, ?3, 1, ?4)
                          ON CONFLICT(id) DO UPDATE SET name = CASE WHEN excluded.deleted_at IS NOT NULL THEN collections.name ELSE excluded.name END,
-                           updated_at = excluded.updated_at, revision = collections.revision + 1, deleted_at = excluded.deleted_at",
-                        params![collection_id, stored_name, ts, deleted_at],
+                           updated_at = excluded.updated_at, revision = collections.revision + 1, deleted_at = excluded.deleted_at")?.execute(params![collection_id, stored_name, ts, deleted_at],
                     )?;
                     out.library_changed = true;
                     out.applied += 1;
@@ -384,11 +379,8 @@ impl Store {
                 Record::CollectionItem { collection_id, media, removed, at, .. } => {
                     let id = media.id.to_string();
                     let local: Option<String> = tx
-                        .query_row(
-                            "SELECT updated_at FROM collection_items WHERE collection_id = ?1 AND media_id = ?2",
-                            params![collection_id, id],
-                            |r| r.get(0),
-                        )
+                        .prepare_cached("SELECT updated_at FROM collection_items WHERE collection_id = ?1 AND media_id = ?2")?
+                        .query_row(params![collection_id, id], |r| r.get(0))
                         .optional()?;
                     if let Some(l) = local
                         && time(&l)? >= *at
@@ -398,28 +390,28 @@ impl Store {
                     Self::ensure_media_tx(&tx, &media.to_summary())?;
                     let ts = at.to_rfc3339();
                     // Ensure parent collection row exists even if the item record arrived before the collection record.
-                    tx.execute(
+                    tx.prepare_cached(
                         "INSERT INTO collections (id, name, created_at, updated_at, revision, deleted_at)
                          VALUES (?1, 'Untitled', '1970-01-01T00:00:00+00:00', '1970-01-01T00:00:00+00:00', 0, NULL)
                          ON CONFLICT(id) DO NOTHING",
-                        params![collection_id],
-                    )?;
+                    )?
+                    .execute(params![collection_id])?;
                     let deleted_at = removed.then(|| ts.clone());
-                    tx.execute(
-                        "INSERT INTO collection_items (collection_id, media_id, added_at, updated_at, revision, deleted_at)
+                    tx.prepare_cached("INSERT INTO collection_items (collection_id, media_id, added_at, updated_at, revision, deleted_at)
                          VALUES (?1, ?2, ?3, ?3, 1, ?4)
                          ON CONFLICT(collection_id, media_id) DO UPDATE SET updated_at = excluded.updated_at,
                            revision = collection_items.revision + 1, deleted_at = excluded.deleted_at,
-                           added_at = CASE WHEN collection_items.deleted_at IS NOT NULL AND excluded.deleted_at IS NULL THEN excluded.added_at ELSE collection_items.added_at END",
-                        params![collection_id, id, ts, deleted_at],
+                           added_at = CASE WHEN collection_items.deleted_at IS NOT NULL AND excluded.deleted_at IS NULL THEN excluded.added_at ELSE collection_items.added_at END")?.execute(params![collection_id, id, ts, deleted_at],
                     )?;
                     out.library_changed = true;
                     out.applied += 1;
                 }
                 Record::Rating { media, stars, at, .. } => {
                     let id = media.id.to_string();
-                    let local: Option<String> =
-                        tx.query_row("SELECT updated_at FROM ratings WHERE media_id = ?1", params![id], |r| r.get(0)).optional()?;
+                    let local: Option<String> = tx
+                        .prepare_cached("SELECT updated_at FROM ratings WHERE media_id = ?1")?
+                        .query_row(params![id], |r| r.get(0))
+                        .optional()?;
                     if let Some(l) = local
                         && time(&l)? >= *at
                     {
@@ -429,13 +421,13 @@ impl Store {
                     let ts = at.to_rfc3339();
                     let clamped = stars.map(|s| s.clamp(1, 5) as i64);
                     let deleted_at = clamped.is_none().then(|| ts.clone());
-                    tx.execute(
+                    tx.prepare_cached(
                         "INSERT INTO ratings (media_id, stars, updated_at, revision, deleted_at)
                          VALUES (?1, ?2, ?3, 1, ?4)
                          ON CONFLICT(media_id) DO UPDATE SET stars = excluded.stars, updated_at = excluded.updated_at,
                            revision = ratings.revision + 1, deleted_at = excluded.deleted_at",
-                        params![id, clamped, ts, deleted_at],
-                    )?;
+                    )?
+                    .execute(params![id, clamped, ts, deleted_at])?;
                     out.library_changed = true;
                     out.applied += 1;
                 }
@@ -445,14 +437,15 @@ impl Store {
                         continue;
                     }
                     let local: Option<String> =
-                        tx.query_row("SELECT at FROM pref_clock WHERE key = ?1", params![key], |r| r.get(0)).optional()?;
+                        tx.prepare_cached("SELECT at FROM pref_clock WHERE key = ?1")?.query_row(params![key], |r| r.get(0)).optional()?;
                     if let Some(l) = local
                         && time(&l)? >= *at
                     {
                         continue;
                     }
                     let current: Option<String> = tx
-                        .query_row("SELECT value_json FROM user_preferences WHERE key = ?1", params![settings_key], |r| r.get(0))
+                        .prepare_cached("SELECT value_json FROM user_preferences WHERE key = ?1")?
+                        .query_row(params![settings_key], |r| r.get(0))
                         .optional()?;
                     // A stored `null` (or anything that isn't an object) starts the settings over rather than failing the sync.
                     let mut obj: serde_json::Map<String, serde_json::Value> = match current {
@@ -464,16 +457,14 @@ impl Store {
                     };
                     obj.insert(field.to_owned(), value.clone());
                     let ts = now();
-                    tx.execute(
+                    tx.prepare_cached(
                         "INSERT INTO user_preferences (key, value_json, revision, updated_at) VALUES (?1, ?2, 1, ?3)
                          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, revision = user_preferences.revision + 1,
                            updated_at = excluded.updated_at",
-                        params![settings_key, serde_json::Value::Object(obj).to_string(), ts],
-                    )?;
-                    tx.execute(
-                        "INSERT INTO pref_clock (key, at) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET at = excluded.at",
-                        params![key, at.to_rfc3339()],
-                    )?;
+                    )?
+                    .execute(params![settings_key, serde_json::Value::Object(obj).to_string(), ts])?;
+                    tx.prepare_cached("INSERT INTO pref_clock (key, at) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET at = excluded.at")?
+                        .execute(params![key, at.to_rfc3339()])?;
                     out.settings_changed = true;
                     out.applied += 1;
                 }
@@ -506,6 +497,63 @@ mod tests {
     }
     fn old(s: i64) -> DateTime<Utc> {
         Utc.timestamp_opt(1_000_000_000 + s, 0).unwrap()
+    }
+
+    /// Every kind of record in turn, many times over, so that each statement is used again after all the others.
+    #[test]
+    fn a_page_of_mixed_records_is_applied_record_by_record() {
+        let mut s = Store::open_in_memory().unwrap();
+        let mut page = Vec::new();
+        for i in 0..40 {
+            let (m, at) = (media(&format!("nmock:{i}")), old(i));
+            let collection_id = format!("c{i}");
+            page.push(Record::Favorite { media: m.clone(), favorite: i % 2 == 0, at, revision: 1, profile: None });
+            page.push(Record::Progress {
+                media: m.clone(),
+                video_id: format!("e{i}"),
+                video_title: Some(format!("Episode {i}")),
+                position_ms: i,
+                duration_ms: 100,
+                completed: false,
+                at,
+                hidden_at: None,
+                revision: 1,
+                profile: None,
+            });
+            page.push(Record::CollectionItem {
+                collection_id: collection_id.clone(),
+                media: m.clone(),
+                removed: false,
+                at,
+                revision: 1,
+                profile: None,
+            });
+            page.push(Record::Collection { collection_id, name: format!("List {i}"), deleted: false, at, revision: 1, profile: None });
+            page.push(Record::Rating { media: m, stars: Some((i % 5 + 1) as u8), at, revision: 1, profile: None });
+            page.push(Record::Preference { key: format!("settings.f{i}"), value: serde_json::json!(i), at, revision: 1, profile: None });
+        }
+        assert_eq!(s.apply_sync_records(&page, "settings").unwrap().applied, page.len());
+        assert_eq!(s.apply_sync_records(&page, "settings").unwrap().applied, 0, "nothing is newer the second time");
+        let settings: serde_json::Value = s.get_pref("settings").unwrap().unwrap();
+        for i in 0..40 {
+            let id: MediaId = format!("nmock:{i}").parse().unwrap();
+            assert_eq!(s.is_favorite(&id).unwrap(), i % 2 == 0);
+            assert_eq!(s.video_title(&id, &format!("e{i}")).unwrap(), Some(format!("Episode {i}")));
+            assert_eq!(s.progress_for_media(&id).unwrap()[0].position_ms, i);
+            assert_eq!(s.get_media(&id).unwrap().unwrap().name, format!("Remote nmock:{i}"));
+            assert_eq!(settings[format!("f{i}")], i);
+        }
+        assert_eq!(s.video_title(&"nmock:1".parse().unwrap(), "e2").unwrap(), None);
+
+        s.enqueue_full_upload(&[]).unwrap();
+        let queued = s.pending_outbox(1000).unwrap();
+        assert_eq!(queued.len(), 5 * 40);
+        let (first, rest) = queued.split_at(50);
+        s.delete_outbox(&first.iter().map(|e| e.operation_id.clone()).collect::<Vec<_>>()).unwrap();
+        s.bump_outbox_attempts(&[rest[0].operation_id.clone()]).unwrap();
+        let left = s.pending_outbox(1000).unwrap();
+        assert_eq!(left.len(), 150);
+        assert_eq!((left[0].operation_id.as_str(), left[0].attempts, left[1].attempts), (rest[0].operation_id.as_str(), 1, 0));
     }
 
     #[test]

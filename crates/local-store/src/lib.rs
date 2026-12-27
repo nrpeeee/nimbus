@@ -110,6 +110,10 @@ pub struct OutboxEntry {
     pub created_at: String,
 }
 
+/// Prepared statements kept for reuse, per database. More than the kinds of statement one page of synced changes can
+/// need: a smaller cache (rusqlite's default is 16) would drop statements the next record is about to ask for.
+const STATEMENTS_KEPT: usize = 32;
+
 pub struct Store {
     conn: Connection,
 }
@@ -136,6 +140,7 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.set_prepared_statement_cache_capacity(STATEMENTS_KEPT);
         let mut s = Self { conn };
         s.migrate()?;
         s.ensure_device()?;
@@ -181,10 +186,10 @@ impl Store {
     fn enqueue(tx: &Transaction<'_>, entity_type: &str, entity_id: &str, payload: serde_json::Value) -> Result<()> {
         tx.prepare_cached("DELETE FROM sync_outbox WHERE entity_type = ?1 AND entity_id = ?2 AND status = 'pending'")?
             .execute(params![entity_type, entity_id])?;
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO sync_outbox (operation_id, entity_type, entity_id, payload, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![uuid::Uuid::new_v4().to_string(), entity_type, entity_id, payload.to_string(), now()],
-        )?;
+        )?
+        .execute(params![uuid::Uuid::new_v4().to_string(), entity_type, entity_id, payload.to_string(), now()])?;
         Ok(())
     }
 
@@ -203,7 +208,7 @@ impl Store {
     }
 
     pub fn pending_outbox(&self, limit: usize) -> Result<Vec<OutboxEntry>> {
-        let mut st = self.conn.prepare(
+        let mut st = self.conn.prepare_cached(
             "SELECT operation_id, entity_type, entity_id, payload, status, attempts, created_at FROM sync_outbox WHERE status = 'pending' ORDER BY rowid LIMIT ?1",
         )?;
         let rows = st.query_map(params![limit as i64], |r| {
@@ -241,8 +246,11 @@ impl Store {
     }
 
     pub fn get_media(&self, id: &MediaId) -> Result<Option<MediaSummary>> {
-        let json: Option<String> =
-            self.conn.query_row("SELECT summary_json FROM media_items WHERE id = ?1", params![id.to_string()], |r| r.get(0)).optional()?;
+        let json: Option<String> = self
+            .conn
+            .prepare_cached("SELECT summary_json FROM media_items WHERE id = ?1")?
+            .query_row(params![id.to_string()], |r| r.get(0))
+            .optional()?;
         json.map(|j| from_json(&j)).transpose()
     }
 

@@ -1086,6 +1086,8 @@ fn build_ops(
     let mut drop = vec![];
     let mut sent = vec![];
     let shareable = nimbus_security::is_shareable_url;
+    // Titles already looked up: a batch is often many episodes of a few shows.
+    let mut titles: HashMap<String, Option<SyncMedia>> = HashMap::new();
     for e in entries {
         let p = &e.payload;
         let at: DateTime<Utc> = p
@@ -1099,10 +1101,14 @@ fn build_ops(
             drop.push(e.operation_id.clone());
             continue;
         };
-        let media = |key: &str| -> Option<SyncMedia> {
-            let id = p.get(key)?.as_str()?.parse().ok()?;
-            let m = s.get_media(&id).ok()??;
-            Some(SyncMedia::from_summary(&m, shareable))
+        let mut media = |key: &str| -> Option<SyncMedia> {
+            let raw = p.get(key)?.as_str()?;
+            if let Some(known) = titles.get(raw) {
+                return known.clone();
+            }
+            let found = raw.parse().ok().and_then(|id| s.get_media(&id).ok()?).map(|m| SyncMedia::from_summary(&m, shareable));
+            titles.insert(raw.to_owned(), found.clone());
+            found
         };
         let mut produced: Vec<PushOp> = vec![];
         match e.entity_type.as_str() {
@@ -1301,5 +1307,39 @@ mod tests {
         ops[0].validate().unwrap();
         let Operation::Progress { video_title: Some(title), position_ms: 5_000, .. } = &ops[0].op else { panic!("{ops:?}") };
         assert!(title.starts_with("One long long"));
+    }
+
+    #[test]
+    fn every_change_in_a_batch_carries_its_own_title() {
+        let mut s = Store::open_in_memory().unwrap();
+        let title = |n: u32| {
+            let show = SyncMedia {
+                id: format!("nmock:{n}").parse().unwrap(),
+                media_type: nimbus_domain::MediaType::Series,
+                name: format!("Show {n}"),
+                poster: None,
+                poster_shape: Default::default(),
+                release_info: None,
+            };
+            show.to_summary()
+        };
+        for e in 0..6 {
+            s.save_progress(&title(e % 2), &format!("e{e}"), None, 5_000, 10_000).unwrap();
+        }
+        s.set_favorite(&title(0), true).unwrap();
+        let mut entries = s.pending_outbox(10).unwrap();
+        // Two changes to a title this device knows nothing about can't be sent.
+        for i in [0, 1] {
+            let mut lost = entries[i].clone();
+            lost.operation_id = Uuid::new_v4().to_string();
+            lost.payload["mediaId"] = "nmock:9".into();
+            entries.push(lost);
+        }
+        let (ops, dropped, sent) = build_ops(&s, &entries, None, true, true, true);
+        assert_eq!((ops.len(), dropped.len(), sent.len()), (7, 2, 7));
+        for op in ops {
+            let (Operation::Progress { media, .. } | Operation::Favorite { media, .. }) = op.op else { panic!("{op:?}") };
+            assert_eq!(media.name, format!("Show {}", media.id.to_string().trim_start_matches("nmock:")));
+        }
     }
 }
