@@ -18,6 +18,12 @@ class EpisodeToPlayTest {
     }
 
     @Test
+    fun anEpisodePartwayThroughIsOfferedAgain() {
+        val partway = ResumeHint(videoId = "s2e1", label = "Resume S2:E1", positionMs = 600_000, durationMs = 2_400_000)
+        assertEquals("s2e1", episodeToPlay(videos, partway)?.id)
+    }
+
+    @Test
     fun withoutAUsableSuggestionItIsTheFirstRealEpisode() {
         assertEquals("s1e1", episodeToPlay(videos, null)?.id)
         val gone = ResumeHint(videoId = "s9e9", label = "Play S9:E9", positionMs = 0, durationMs = 0)

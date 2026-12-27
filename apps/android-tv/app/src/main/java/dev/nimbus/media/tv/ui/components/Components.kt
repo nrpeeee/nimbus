@@ -520,7 +520,7 @@ fun episodeLabel(season: Int?, episode: Int?): String? =
     if (season != null && episode != null) "S${season}E$episode" else episode?.let { "E$it" }
 
 /** The first episode to play for a series: the first of the first real season (Season 0 is specials), by episode number. */
-fun firstEpisodeOf(videos: List<Video>): Video? {
+private fun firstEpisodeOf(videos: List<Video>): Video? {
     val seasons = videos.mapNotNull { it.season }.distinct().sorted()
     val first = seasons.firstOrNull { it > 0 } ?: seasons.firstOrNull()
     return videos.filter { it.season == first }.minByOrNull { it.episode ?: Int.MAX_VALUE } ?: videos.firstOrNull()

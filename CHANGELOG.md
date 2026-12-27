@@ -10,7 +10,7 @@ Notable changes per release. Dates are when the tag was created. Versions follow
 - **Torrent VPN setting (desktop):** Adapter binding can no longer be on without an adapter, which let torrents use your normal connection. If yours was saved that way, torrents are blocked until you choose an adapter or turn binding off in Settings → Torrents.
 - **Clearer Settings (desktop):** Settings is now split into General, Profiles, Playback, Quality, Audio, Subtitles, Torrents, Devices & sync, Advanced and About.
 - **Profiles are kept:** If the list of profiles can't be read at startup, Nimbus now says so and leaves it alone, instead of replacing it with only the main profile.
-- **Next episode on Android:** After you finish an episode, the title page now offers the next one instead of the first. Unit tested only, not tested on a real device.
+- **Next episode on Android:** After you finish an episode, the title page and the phone's Home banner now offer the next one instead of the first. Unit tested only, not tested on a real device.
 - **Nimbus Connect with a VPN on:** Your other devices can now find this one on your home network while a VPN is connected.
 - **Security update (desktop):** Updated react-router, which had known security advisories.
 

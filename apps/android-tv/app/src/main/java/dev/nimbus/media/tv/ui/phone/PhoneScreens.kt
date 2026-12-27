@@ -73,7 +73,6 @@ import dev.nimbus.media.tv.ui.components.LoadingBox
 import dev.nimbus.media.tv.ui.components.MessageBox
 import dev.nimbus.media.tv.ui.components.episodeLabel
 import dev.nimbus.media.tv.ui.components.episodeToPlay
-import dev.nimbus.media.tv.ui.components.firstEpisodeOf
 import dev.nimbus.media.tv.ui.components.formatSize
 import dev.nimbus.media.tv.ui.screens.AUDIO_FORMATS
 import dev.nimbus.media.tv.ui.screens.AUDIO_PASSTHROUGH
@@ -189,8 +188,8 @@ private fun PhoneHero(core: Core, item: MediaSummary, onOpen: () -> Unit, onPlay
     }
     val d = view?.details
     val bg = d?.background ?: item.poster
-    // The first real episode, not a Season 0 special that an add-on happens to list first.
-    val firstEpisode = d?.takeIf { it.mediaType != "movie" }?.let { firstEpisodeOf(it.videos) }
+    // The one to watch next, or the first real episode, not a Season 0 special that an add-on happens to list first.
+    val nextEpisode = d?.takeIf { it.mediaType != "movie" }?.let { episodeToPlay(it.videos, view?.resume) }
     Box(Modifier.fillMaxWidth().height(300.dp)) {
         // No alt text: the placeholder would print the title behind the real one.
         Art(bg, "", Modifier.fillMaxSize(), ContentScale.Crop)
@@ -213,8 +212,8 @@ private fun PhoneHero(core: Core, item: MediaSummary, onOpen: () -> Unit, onPlay
                 PButton("Play", {
                     // A series needs an episode id; until details arrive, send the viewer to the title instead
                     // of opening a source list that can't resolve anything.
-                    if (item.mediaType != "movie" && firstEpisode == null) onOpen()
-                    else onPlay(PlayableRef(item.mediaType, item.id, firstEpisode?.id), item.name)
+                    if (item.mediaType != "movie" && nextEpisode == null) onOpen()
+                    else onPlay(PlayableRef(item.mediaType, item.id, nextEpisode?.id), item.name)
                 }, primary = true)
                 PButton("Details", onOpen)
             }
