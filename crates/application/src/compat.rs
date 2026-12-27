@@ -118,8 +118,16 @@ impl AppCore {
 
     /// What has struggled on this device, newest first.
     pub fn compat_entries(&self) -> Vec<CompatEntry> {
-        let mut v: Vec<CompatEntry> = self
-            .load_notes()
+        Self::entries_of(self.load_notes())
+    }
+
+    /// [`Self::compat_entries`] for async code: the read runs on the blocking pool.
+    pub async fn compat_entries_async(&self) -> Vec<CompatEntry> {
+        Self::entries_of(self.db(|s| s.get_pref::<BTreeMap<String, Note>>(KEY)).await.ok().flatten().unwrap_or_default())
+    }
+
+    fn entries_of(notes: BTreeMap<String, Note>) -> Vec<CompatEntry> {
+        let mut v: Vec<CompatEntry> = notes
             .into_iter()
             .filter(|(_, n)| Self::fresh(n))
             .map(|(codec, n)| CompatEntry { codec, reason: n.reason, times: n.times, at: n.at })

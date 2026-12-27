@@ -1107,13 +1107,23 @@ impl AppCore {
         self.note_subtitle_choice();
         Ok(self.player.select_subtitle_track(id)?)
     }
+    /// Shift the subtitles, and remember it if the setting says so (which writes to the database on the calling thread).
     pub fn set_subtitle_delay(&self, ms: i64) -> AppResult<()> {
+        self.shift_subtitles(ms)?;
+        self.note_manual_delay(ms);
+        Ok(())
+    }
+    /// [`Self::set_subtitle_delay`] for async code: the database write runs on the blocking pool.
+    pub(crate) async fn set_subtitle_delay_async(&self, ms: i64) -> AppResult<()> {
+        self.shift_subtitles(ms)?;
+        self.note_manual_delay_async(ms).await;
+        Ok(())
+    }
+    fn shift_subtitles(&self, ms: i64) -> AppResult<()> {
         if ms.abs() > 600_000 {
             return Err(AppError::invalid("Subtitle delay is limited to ±10 minutes"));
         }
-        self.player.set_subtitle_delay(ms)?;
-        self.note_manual_delay(ms);
-        Ok(())
+        Ok(self.player.set_subtitle_delay(ms)?)
     }
     /// Shift the sound against the picture. Limited to ±1 minute; real offsets are fractions of a second.
     pub fn set_audio_delay(&self, ms: i64) -> AppResult<()> {

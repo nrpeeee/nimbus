@@ -505,7 +505,7 @@ impl crate::AppCore {
             r.push(described.chars().take(MAX_DESCRIPTION).collect());
         }
 
-        let pv = self.profiles_view();
+        let pv = self.profiles_view_async().await;
         r.push(format!(
             "Profiles: {} ({} in use)",
             pv.profiles.len(),
@@ -546,7 +546,7 @@ impl crate::AppCore {
             None => r.push("Playback stats: not available from this player".into()),
         }
 
-        let trouble = self.compat_entries();
+        let trouble = self.compat_entries_async().await;
         r.push("\n== Known trouble on this device ==".into());
         if trouble.is_empty() {
             r.push("(none: no codec has been seen struggling)".into());

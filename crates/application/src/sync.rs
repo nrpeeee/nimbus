@@ -244,7 +244,7 @@ impl AppCore {
     pub async fn configure_sync(self: &Arc<Self>, platform: SyncPlatform) -> AppResult<()> {
         self.rt().platform = Some(platform);
         // Personal media server providers (Jellyfin) keep their tokens in the OS SecretStore.
-        if let Err(e) = self.reload_providers() {
+        if let Err(e) = self.reload_providers_async().await {
             tracing::warn!("could not reload providers after configuring secret store: {}", e.message);
         }
         if self.sync_prefs().await?.signed_in {

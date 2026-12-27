@@ -11,6 +11,7 @@
 
 use crate::settings::iso1_for;
 use crate::{AppCore, AppEvent};
+use nimbus_local_store::Store;
 use nimbus_playback::{Track, TrackKind};
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
@@ -85,16 +86,34 @@ impl AppCore {
             return;
         }
         let Some(lang) = self.sub_delay_lang.lock().clone() else { return };
-        // One lock for the read and the write, so two quick nudges can't lose each other's change.
-        let mut s = self.store.lock();
-        let mut delays = s.get_pref::<BTreeMap<String, i64>>(KEY).ok().flatten().unwrap_or_default();
-        if ms == 0 {
-            delays.remove(&lang);
-        } else if delays.contains_key(&lang) || delays.len() < MAX_LANGUAGES {
-            delays.insert(lang, ms);
-        }
-        let _ = s.set_pref(KEY, &delays, false);
+        save_delay(&mut self.store.lock(), lang, ms);
     }
+
+    /// [`Self::note_manual_delay`] for async code: the write runs on the blocking pool.
+    pub(crate) async fn note_manual_delay_async(&self, ms: i64) {
+        if !self.remember_sub_delay.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(lang) = self.sub_delay_lang.lock().clone() else { return };
+        let _ = self
+            .db(move |s| {
+                save_delay(s, lang, ms);
+                Ok(())
+            })
+            .await;
+    }
+}
+
+/// Remember `lang`'s delay. The caller holds the database for the read and the write, so two quick nudges can't lose
+/// each other's change.
+fn save_delay(s: &mut Store, lang: String, ms: i64) {
+    let mut delays = s.get_pref::<BTreeMap<String, i64>>(KEY).ok().flatten().unwrap_or_default();
+    if ms == 0 {
+        delays.remove(&lang);
+    } else if delays.contains_key(&lang) || delays.len() < MAX_LANGUAGES {
+        delays.insert(lang, ms);
+    }
+    let _ = s.set_pref(KEY, &delays, false);
 }
 
 #[cfg(test)]

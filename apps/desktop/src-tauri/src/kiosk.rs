@@ -976,16 +976,16 @@ impl KioskLockState {
     }
 
     /// Enforce server-side that the kiosk Settings PIN lock is either disabled or currently unlocked.
-    pub fn require_unlocked(&self, core: &AppCore) -> AppResult<()> {
-        let view = self.view(core);
+    pub async fn require_unlocked(&self, core: &AppCore) -> AppResult<()> {
+        let view = self.view(core).await;
         if view.enabled && !view.unlocked {
             return Err(AppError::new(ErrorCode::Blocked, "Settings PIN lock is active. Unlock in Settings → System or Extensions first."));
         }
         Ok(())
     }
 
-    pub fn view(&self, core: &AppCore) -> KioskLockView {
-        let profiles = core.profiles_view();
+    pub async fn view(&self, core: &AppCore) -> KioskLockView {
+        let profiles = core.profiles_view_async().await;
         let mut guard = self.inner.lock().expect("kiosk lock mutex poisoned");
         match &guard.config {
             LockConfig::Off => KioskLockView { enabled: false, mode: "off", profile_id: None, profile_name: None, unlocked: true },
@@ -1082,7 +1082,7 @@ impl KioskLockState {
         match snapshot {
             LockConfig::Off => Ok(()),
             LockConfig::Profile { profile_id } => {
-                let profiles = core.profiles_view();
+                let profiles = core.profiles_view_async().await;
                 if !profiles.profiles.iter().any(|p| p.id == profile_id && p.has_pin) {
                     return Ok(());
                 }
@@ -1102,17 +1102,17 @@ impl KioskLockState {
             let mut guard = self.inner.lock().expect("kiosk lock mutex poisoned");
             guard.unlocked = true;
         }
-        Ok(self.view(core))
+        Ok(self.view(core).await)
     }
 
-    pub fn relock(&self, core: &AppCore) -> KioskLockView {
+    pub async fn relock(&self, core: &AppCore) -> KioskLockView {
         {
             let mut guard = self.inner.lock().expect("kiosk lock mutex poisoned");
             if !matches!(guard.config, LockConfig::Off) {
                 guard.unlocked = false;
             }
         }
-        self.view(core)
+        self.view(core).await
     }
 
     pub async fn configure(
@@ -1136,7 +1136,7 @@ impl KioskLockState {
             "off" => LockConfig::Off,
             "profile" => {
                 let pid = profile_id.ok_or_else(|| AppError::invalid("Choose a profile that has a PIN"))?;
-                let profiles = core.profiles_view();
+                let profiles = core.profiles_view_async().await;
                 let target =
                     profiles.profiles.iter().find(|p| p.id == pid).ok_or_else(|| AppError::not_found("That profile doesn't exist"))?;
                 if !target.has_pin {
@@ -1167,7 +1167,7 @@ impl KioskLockState {
             guard.unlocked = true;
             guard.attempts = LockAttempts::default();
         }
-        Ok(self.view(core))
+        Ok(self.view(core).await)
     }
 }
 
@@ -1899,7 +1899,7 @@ Video
         .unwrap();
 
         let lock = KioskLockState::load(&dir);
-        assert!(!lock.view(&core).enabled);
+        assert!(!lock.view(&core).await.enabled);
 
         // Configure a caregiver PIN.
         let view = lock.configure(&core, "caregiver", None, Some("2468".into()), None).await.unwrap();
@@ -1909,19 +1909,19 @@ Video
 
         // Reloading from disk starts locked.
         let reloaded = KioskLockState::load(&dir);
-        assert!(reloaded.view(&core).enabled);
-        assert!(!reloaded.view(&core).unlocked);
+        assert!(reloaded.view(&core).await.enabled);
+        assert!(!reloaded.view(&core).await.unlocked);
 
         // Wrong PIN rejected.
         assert!(reloaded.verify_and_unlock(&core, "0000").await.is_err());
-        assert!(!reloaded.view(&core).unlocked);
+        assert!(!reloaded.view(&core).await.unlocked);
 
         // Correct PIN unlocks.
         let unlocked = reloaded.verify_and_unlock(&core, "2468").await.unwrap();
         assert!(unlocked.unlocked);
 
         // Relock locks again.
-        assert!(!reloaded.relock(&core).unlocked);
+        assert!(!reloaded.relock(&core).await.unlocked);
 
         // Disabling lock requires current PIN when locked.
         assert!(reloaded.configure(&core, "off", None, None, None).await.is_err());
@@ -1934,11 +1934,11 @@ Video
         assert!(prof_lock.enabled);
         assert_eq!(prof_lock.mode, "profile");
         assert_eq!(prof_lock.profile_id.as_deref(), Some("default"));
-        assert!(!reloaded.relock(&core).unlocked);
-        assert!(reloaded.require_unlocked(&core).is_err(), "server-side gate blocks when locked");
+        assert!(!reloaded.relock(&core).await.unlocked);
+        assert!(reloaded.require_unlocked(&core).await.is_err(), "server-side gate blocks when locked");
         assert!(reloaded.verify_and_unlock(&core, "9999").await.is_err());
         assert!(reloaded.verify_and_unlock(&core, "1357").await.unwrap().unlocked);
-        assert!(reloaded.require_unlocked(&core).is_ok(), "server-side gate allows when unlocked");
+        assert!(reloaded.require_unlocked(&core).await.is_ok(), "server-side gate allows when unlocked");
 
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1999,7 +1999,7 @@ Video
         std::fs::write(dir.join(LOCK_FILE), serde_json::to_vec_pretty(&legacy_json).unwrap()).unwrap();
 
         let lock = KioskLockState::load(&dir);
-        assert!(lock.require_unlocked(&core).is_err());
+        assert!(lock.require_unlocked(&core).await.is_err());
         assert!(lock.verify_and_unlock(&core, "9999").await.is_err());
 
         // 2. Verifying the legacy PIN succeeds and transparently migrates on disk to PBKDF2-HMAC-SHA256.

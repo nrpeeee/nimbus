@@ -500,8 +500,19 @@ impl AppCore {
         }
     }
 
+    /// The profile list for the UI. Reads the database on the calling thread: from async code, use
+    /// [`Self::profiles_view_async`].
     pub fn profiles_view(&self) -> ProfilesView {
-        let blob = self.load_blob();
+        self.view_of_blob(&self.load_blob())
+    }
+
+    /// [`Self::profiles_view`] with the read on the blocking pool.
+    pub async fn profiles_view_async(&self) -> ProfilesView {
+        let blob = self.blob().await.unwrap_or_else(|_| Blob::default().with_main());
+        self.view_of_blob(&blob)
+    }
+
+    fn view_of_blob(&self, blob: &Blob) -> ProfilesView {
         let active_id = self.profile.read().id.clone();
         ProfilesView {
             needs_choice: blob.profiles.len() > 1 && !self.profile_chosen.load(Ordering::Relaxed),
@@ -581,7 +592,7 @@ impl AppCore {
         self.emit(AppEvent::ProfileChanged);
         self.emit(AppEvent::LibraryChanged);
         self.emit(AppEvent::SettingsChanged);
-        Ok(self.profiles_view())
+        Ok(self.profiles_view_async().await)
     }
 
     /// Add a profile. Its settings start as a copy of the default profile's (so audio, buffering and the like
@@ -596,8 +607,7 @@ impl AppCore {
         let store = self.open_profile_store_blocking(&id).await?;
         let seed: Option<serde_json::Value> = self.db(|s| s.get_pref("settings")).await.ok().flatten();
         if let Some(seed) = seed {
-            let mut s = store.lock();
-            let _ = s.set_pref("settings", &seed, false);
+            let _ = Self::run_on(store, move |s| s.set_pref("settings", &seed, false)).await;
         }
         let (pin_salt, pin_hash) = match pin {
             Some(p) => {
@@ -706,7 +716,7 @@ impl AppCore {
         self.profile_path(id)?;
         self.remove_profile_files(id).await;
         self.emit(AppEvent::ProfileChanged);
-        Ok(self.profiles_view())
+        Ok(self.profiles_view_async().await)
     }
 
     pub async fn set_ask_at_launch(&self, ask: bool) -> AppResult<ProfilesView> {
@@ -715,7 +725,7 @@ impl AppCore {
             Ok(())
         })
         .await?;
-        Ok(self.profiles_view())
+        Ok(self.profiles_view_async().await)
     }
 }
 
@@ -995,6 +1005,48 @@ pub(crate) mod tests {
         core.verify_pin(&rec, Some("2468")).await.unwrap();
         assert!(ran.load(Ordering::SeqCst), "another task got to run while the PIN was hashed");
         other.await.unwrap();
+    }
+
+    /// Runs `work` while another thread is busy with the database, and expects the runtime's only thread to be able to do
+    /// something else meanwhile. (Work that waits for the database on that thread holds everything up until it's free.)
+    async fn waits_off_the_worker<T>(core: &Arc<AppCore>, what: &str, work: impl Future<Output = T>) -> T {
+        let (busy_tx, busy) = std::sync::mpsc::channel();
+        let (free, freed) = std::sync::mpsc::channel::<()>();
+        let store = core.store.clone();
+        let holder = std::thread::spawn(move || {
+            let _db = store.lock();
+            busy_tx.send(()).unwrap();
+            freed.recv_timeout(std::time::Duration::from_secs(2)).is_ok()
+        });
+        busy.recv().unwrap();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            let _ = free.send(());
+        });
+        let done = work.await;
+        assert!(holder.join().unwrap(), "{what} held up the async worker");
+        done
+    }
+
+    #[tokio::test]
+    async fn waiting_for_the_database_leaves_the_async_worker_free() {
+        let core = core().await;
+        core.remember_sub_delay.store(true, Ordering::Relaxed);
+        *core.sub_delay_lang.lock() = Some("en".into());
+
+        let view = waits_off_the_worker(&core, "the profile list", core.profiles_view_async()).await;
+        assert_eq!(view.profiles.len(), 1);
+        waits_off_the_worker(&core, "reloading the add-ons", core.reload_providers_async()).await.unwrap();
+        waits_off_the_worker(&core, "the codec notes", core.compat_entries_async()).await;
+        waits_off_the_worker(&core, "the playback status", core.local_playback_status()).await.unwrap();
+        waits_off_the_worker(&core, "a subtitle nudge", core.set_subtitle_delay_async(250)).await.unwrap();
+        for cmd in ["profiles_list", "compat_list"] {
+            waits_off_the_worker(&core, cmd, crate::commands::dispatch(&core, cmd, &serde_json::json!({}))).await.unwrap();
+        }
+        let nudge = serde_json::json!({ "delayMs": 500 });
+        waits_off_the_worker(&core, "player_sub_delay", crate::commands::dispatch(&core, "player_sub_delay", &nudge)).await.unwrap();
+        let saved = core.db(|s| s.get_pref::<std::collections::BTreeMap<String, i64>>("subtitle_delays")).await.unwrap().unwrap();
+        assert_eq!(saved.get("en"), Some(&500), "the last nudge was remembered");
     }
 
     #[tokio::test]

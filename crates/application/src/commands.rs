@@ -9,6 +9,7 @@ use crate::{AppCore, AppError, CatalogQuery, ErrorCode, Settings};
 use nimbus_domain::{MediaId, MediaType, PlayableRef};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::sync::Arc;
 
 fn arg<T: DeserializeOwned>(args: &Value, name: &str) -> Result<T, AppError> {
     serde_json::from_value(args.get(name).cloned().unwrap_or(Value::Null)).map_err(|e| AppError::invalid(format!("argument '{name}': {e}")))
@@ -18,7 +19,13 @@ fn ok<T: serde::Serialize>(v: T) -> Result<Value, AppError> {
     Ok(serde_json::to_value(v).expect("serializes"))
 }
 
-pub async fn dispatch(core: &std::sync::Arc<AppCore>, cmd: &str, a: &Value) -> Result<Value, AppError> {
+/// Run work that waits on the database on the blocking pool.
+async fn blocking<T: Send + 'static>(core: &Arc<AppCore>, f: impl FnOnce(&AppCore) -> T + Send + 'static) -> Result<T, AppError> {
+    let core = core.clone();
+    tokio::task::spawn_blocking(move || f(&core)).await.map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))
+}
+
+pub async fn dispatch(core: &Arc<AppCore>, cmd: &str, a: &Value) -> Result<Value, AppError> {
     match cmd {
         "app_status" => ok(core.status().await?),
         "update_check" => ok(core.check_update(&arg::<String>(a, "manifestUrl")?).await?),
@@ -70,7 +77,10 @@ pub async fn dispatch(core: &std::sync::Arc<AppCore>, cmd: &str, a: &Value) -> R
         "player_seek_by" => ok(core.seek_by(arg(a, "deltaMs")?)?),
         "player_audio" => ok(core.select_audio_track(arg(a, "trackId")?)?),
         "player_subtitle" => ok(core.select_subtitle_track(arg(a, "trackId")?)?),
-        "player_sub_delay" => ok(core.set_subtitle_delay(arg(a, "delayMs")?)?),
+        "player_sub_delay" => {
+            let delay_ms = arg(a, "delayMs")?;
+            ok(blocking(core, move |c| c.set_subtitle_delay(delay_ms)).await??)
+        }
         "player_volume" => ok(core.set_volume(arg(a, "volume")?)?),
         "player_mute" => ok(core.set_muted(arg(a, "muted")?)?),
         "network_changed" => {
@@ -87,7 +97,7 @@ pub async fn dispatch(core: &std::sync::Arc<AppCore>, cmd: &str, a: &Value) -> R
             ok(core.set_watched(arg(a, "mediaType")?, &arg::<MediaId>(a, "id")?, arg(a, "videoId")?, arg(a, "watched")?).await?)
         }
         "history_remove" => ok(core.remove_from_history(arg(a, "mediaType")?, &arg::<MediaId>(a, "id")?, arg(a, "videoId")?).await?),
-        "profiles_list" => ok(core.profiles_view()),
+        "profiles_list" => ok(core.profiles_view_async().await),
         "profile_select" => ok(core.select_profile(&arg::<String>(a, "id")?, arg(a, "pin")?).await?),
         "profile_create" => ok(core.create_profile(&arg::<String>(a, "name")?, arg(a, "color")?, arg(a, "pin")?).await?),
         "profile_update" => ok(core.update_profile(&arg::<String>(a, "id")?, arg(a, "name")?, arg(a, "color")?).await?),
@@ -98,10 +108,11 @@ pub async fn dispatch(core: &std::sync::Arc<AppCore>, cmd: &str, a: &Value) -> R
         "player_stats" => ok(core.playback_stats()),
         "addons_backup" => ok(core.addons_backup()),
         "addons_backup_parse" => ok(crate::addon_backup::parse(&arg::<String>(a, "text")?).map_err(AppError::invalid)?),
-        "compat_list" => ok(core.compat_entries()),
+        "compat_list" => ok(core.compat_entries_async().await),
         "compat_forget" => {
-            core.forget_compat(&arg::<String>(a, "codec")?);
-            ok(core.compat_entries())
+            let codec: String = arg(a, "codec")?;
+            blocking(core, move |c| c.forget_compat(&codec)).await?;
+            ok(core.compat_entries_async().await)
         }
         "player_audio_delay" => ok(core.set_audio_delay(arg(a, "delayMs")?)?),
         "audio_devices" => ok(core.audio_devices().await),

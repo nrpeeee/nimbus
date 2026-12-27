@@ -1,10 +1,14 @@
 use crate::{
     AppCore, AppError, AppEvent, AppResult, ErrorCode, Installed, JellyfinCredentials, ProviderInfo, ProviderPreview, ProviderTrust,
+    SecretStore,
 };
 use nimbus_custom_provider::CustomProvider;
 use nimbus_jellyfin_adapter::{JellyfinAuth, JellyfinProvider, authenticate_by_name, authenticate_with_api_key};
+use nimbus_local_store::Store;
 use nimbus_provider_api::{MediaProvider, ProviderError, ProviderManifest, ProviderProtocol};
+use nimbus_security::SafeHttpClient;
 use nimbus_stremio::StremioProvider;
+use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -70,13 +74,21 @@ fn trust_for(protocol: ProviderProtocol, manifest_url: &str, policy: &nimbus_sec
     if protocol == ProviderProtocol::Jellyfin { ProviderTrust::Personal } else { trust_of(manifest_url, policy) }
 }
 
-impl AppCore {
-    pub(crate) fn reload_providers(&self) -> AppResult<()> {
+/// What rebuilding the add-on list needs, so it can move to a blocking thread.
+struct ProviderLoader {
+    store: Arc<Mutex<Store>>,
+    secrets: Option<Arc<dyn SecretStore>>,
+    http: SafeHttpClient,
+    requests: Arc<crate::health::RequestLog>,
+    providers: Arc<RwLock<Vec<Installed>>>,
+}
+
+impl ProviderLoader {
+    fn reload(&self) -> AppResult<()> {
         let (rows, device_id) = {
             let st = self.store.lock();
             (st.providers()?, st.device_id()?)
         };
-        let secrets = self.sync_platform_secrets();
         let mut list = Vec::new();
         for r in rows {
             let manifest: ProviderManifest = match serde_json::from_str(&r.manifest_json) {
@@ -94,7 +106,7 @@ impl AppCore {
                     CustomProvider::from_cached(self.http.clone(), &r.manifest_url, manifest).map(|p| Arc::new(p) as _)
                 }
                 ProviderProtocol::Jellyfin => {
-                    let Some(ref store) = secrets else {
+                    let Some(ref store) = self.secrets else {
                         tracing::debug!(provider = %r.provider_id, "deferring Jellyfin provider load until SecretStore is configured");
                         continue;
                     };
@@ -135,6 +147,30 @@ impl AppCore {
             *p = list;
         }
         Ok(())
+    }
+}
+
+impl AppCore {
+    /// Rebuild the add-on list from the database. Reads it (and the OS credential store) on the calling thread: from
+    /// async code, use [`Self::reload_providers_async`].
+    pub(crate) fn reload_providers(&self) -> AppResult<()> {
+        self.provider_loader().reload()
+    }
+
+    /// [`Self::reload_providers`] on the blocking pool.
+    pub(crate) async fn reload_providers_async(&self) -> AppResult<()> {
+        let loader = self.provider_loader();
+        tokio::task::spawn_blocking(move || loader.reload()).await.map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))?
+    }
+
+    fn provider_loader(&self) -> ProviderLoader {
+        ProviderLoader {
+            store: self.store.clone(),
+            secrets: self.sync_platform_secrets(),
+            http: self.http.clone(),
+            requests: self.requests.clone(),
+            providers: self.providers.clone(),
+        }
     }
 
     pub(crate) fn trust_for_provider(&self, protocol: ProviderProtocol, manifest_url: &str) -> ProviderTrust {
@@ -287,7 +323,7 @@ impl AppCore {
         let (id, proto, json, mu) =
             (m.id.clone(), protocol_name(m.protocol), serde_json::to_string(&m).expect("manifest serializes"), manifest_url.clone());
         self.db(move |s| s.upsert_provider(&id, proto, &mu, &json)).await?;
-        self.reload_providers()?;
+        self.reload_providers_async().await?;
         self.emit(AppEvent::ProvidersChanged);
         let enabled = self.list_providers().iter().find(|i| i.manifest.id == m.id).map(|i| i.enabled).unwrap_or(default_enabled);
         let health = self.requests.health(&m.id);
@@ -378,7 +414,7 @@ impl AppCore {
             let _ = tokio::task::spawn_blocking(move || secrets.delete(&sk)).await;
         }
         self.requests.clear_provider(provider_id);
-        self.reload_providers()?;
+        self.reload_providers_async().await?;
         self.emit(AppEvent::ProvidersChanged);
         Ok(())
     }
@@ -398,7 +434,7 @@ impl AppCore {
         if !self.db(move |s| s.set_provider_enabled(&id, enabled)).await? {
             return Err(AppError::not_found("That add-on isn't installed"));
         }
-        self.reload_providers()?;
+        self.reload_providers_async().await?;
         self.emit(AppEvent::ProvidersChanged);
         Ok(())
     }
@@ -406,7 +442,7 @@ impl AppCore {
     pub async fn move_provider(&self, provider_id: &str, up: bool) -> AppResult<()> {
         let id = provider_id.to_owned();
         self.db(move |s| s.move_provider(&id, up)).await?;
-        self.reload_providers()?;
+        self.reload_providers_async().await?;
         self.emit(AppEvent::ProvidersChanged);
         self.push_vault_if_enabled().await;
         Ok(())

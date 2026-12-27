@@ -252,13 +252,13 @@ pub async fn network_get(core: Core<'_>) -> R<NetworkSettings> {
 
 #[tauri::command]
 pub async fn network_set_hosts(core: Core<'_>, lock: KioskLock<'_>, hosts: Vec<String>) -> R<NetworkSettings> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     core.set_approved_hosts(hosts).await
 }
 
 #[tauri::command]
 pub async fn network_approve_host(core: Core<'_>, lock: KioskLock<'_>, host: String) -> R<NetworkSettings> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     core.approve_host(&host).await
 }
 
@@ -295,7 +295,7 @@ pub async fn provider_preview(core: Core<'_>, url: String) -> R<ProviderPreview>
 
 #[tauri::command]
 pub async fn provider_install(core: Core<'_>, lock: KioskLock<'_>, url: String) -> R<ProviderInfo> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     core.install_provider(&url).await
 }
 
@@ -306,31 +306,31 @@ pub async fn provider_test_jellyfin(core: Core<'_>, credentials: JellyfinCredent
 
 #[tauri::command]
 pub async fn provider_add_jellyfin(core: Core<'_>, lock: KioskLock<'_>, credentials: JellyfinCredentials) -> R<ProviderInfo> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     core.provider_add_jellyfin(credentials).await
 }
 
 #[tauri::command]
 pub async fn provider_remove(core: Core<'_>, lock: KioskLock<'_>, id: String) -> R<()> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     core.remove_provider(&id).await
 }
 
 #[tauri::command]
 pub async fn provider_set_enabled(core: Core<'_>, lock: KioskLock<'_>, id: String, enabled: bool) -> R<()> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     core.set_provider_enabled(&id, enabled).await
 }
 
 #[tauri::command]
 pub async fn provider_move(core: Core<'_>, lock: KioskLock<'_>, id: String, up: bool) -> R<()> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     core.move_provider(&id, up).await
 }
 
 #[tauri::command]
 pub async fn provider_refresh(core: Core<'_>, lock: KioskLock<'_>, id: String) -> R<ProviderInfo> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     core.refresh_provider(&id).await
 }
 
@@ -495,7 +495,7 @@ pub async fn sync_status(core: Core<'_>) -> R<SyncStatusView> {
 
 #[tauri::command]
 pub async fn sync_set_server(core: Core<'_>, lock: KioskLock<'_>, url: String) -> R<SyncStatusView> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     core.sync_set_server(&url).await
 }
 
@@ -504,7 +504,7 @@ pub async fn sync_set_server(core: Core<'_>, lock: KioskLock<'_>, url: String) -
 /// approve on another device.
 #[tauri::command]
 pub async fn sync_sign_in(core: Core<'_>, lock: KioskLock<'_>, method: String) -> R<LoginView> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     let view = core.inner().sync_sign_in(&method).await?;
     if let LoginView::Browser { url } = &view {
         // The URL comes from the identity provider's validated discovery document.
@@ -521,7 +521,7 @@ pub async fn sync_sign_in(core: Core<'_>, lock: KioskLock<'_>, method: String) -
 
 #[tauri::command]
 pub async fn sync_cancel_sign_in(core: Core<'_>, lock: KioskLock<'_>) -> R<SyncStatusView> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     core.sync_cancel_sign_in();
     core.sync_status().await
 }
@@ -615,25 +615,25 @@ pub fn vault_generate_pairing_key(core: Core<'_>) -> R<String> {
 
 #[tauri::command]
 pub async fn vault_enable(core: Core<'_>, lock: KioskLock<'_>, passphrase: String) -> R<VaultStatusView> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     core.vault_enable(&passphrase).await
 }
 
 #[tauri::command]
 pub async fn vault_unlock(core: Core<'_>, lock: KioskLock<'_>, passphrase: String) -> R<VaultStatusView> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     core.vault_unlock(&passphrase).await
 }
 
 #[tauri::command]
 pub async fn vault_disable(core: Core<'_>, lock: KioskLock<'_>) -> R<VaultStatusView> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     core.vault_disable().await
 }
 
 #[tauri::command]
 pub async fn vault_sync_now(core: Core<'_>, lock: KioskLock<'_>) -> R<VaultStatusView> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     core.vault_sync_now().await
 }
 
@@ -644,7 +644,7 @@ pub async fn sync_now(core: Core<'_>) -> R<SyncStatusView> {
 
 #[tauri::command]
 pub async fn sync_sign_out(core: Core<'_>, lock: KioskLock<'_>) -> R<SyncStatusView> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     core.sync_sign_out().await
 }
 
@@ -655,14 +655,14 @@ pub async fn sync_devices(core: Core<'_>) -> R<Vec<nimbus_sync_protocol::DeviceI
 
 #[tauri::command]
 pub async fn sync_revoke_device(core: Core<'_>, lock: KioskLock<'_>, id: String) -> R<()> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     let id = id.parse().map_err(|_| AppError::invalid("bad device id"))?;
     core.sync_revoke_device(id).await
 }
 
 #[tauri::command]
 pub async fn sync_delete_cloud_data(core: Core<'_>, lock: KioskLock<'_>) -> R<SyncStatusView> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     core.sync_delete_cloud_data().await
 }
 
@@ -672,7 +672,7 @@ pub async fn sync_delete_cloud_data(core: Core<'_>, lock: KioskLock<'_>) -> R<Sy
 
 #[tauri::command]
 pub async fn profiles_list(core: Core<'_>) -> R<ProfilesView> {
-    Ok(core.profiles_view())
+    Ok(core.profiles_view_async().await)
 }
 
 /// Switch profile (the PIN, if it has one). Each profile has its own settings, so the player's hardware-decoding
@@ -717,7 +717,7 @@ pub async fn profile_ask_at_launch(core: Core<'_>, ask: bool) -> R<ProfilesView>
 /// The installed add-ons as backup text.
 #[tauri::command]
 pub async fn addons_backup(core: Core<'_>, lock: KioskLock<'_>) -> R<String> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     Ok(core.addons_backup())
 }
 
@@ -867,13 +867,13 @@ pub async fn kiosk_wifi_scan() -> R<Vec<crate::kiosk::WifiNetwork>> {
 
 #[tauri::command]
 pub async fn kiosk_wifi_connect(core: Core<'_>, lock: KioskLock<'_>, ssid: String, password: Option<String>) -> R<()> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     crate::kiosk::wifi_connect(&ssid, password.as_deref()).await
 }
 
 #[tauri::command]
 pub async fn kiosk_wifi_forget(core: Core<'_>, lock: KioskLock<'_>, ssid: String) -> R<()> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     crate::kiosk::wifi_forget(&ssid).await
 }
 
@@ -884,19 +884,19 @@ pub async fn kiosk_bluetooth_list(scan: bool) -> R<Vec<crate::kiosk::BluetoothDe
 
 #[tauri::command]
 pub async fn kiosk_bluetooth_connect(core: Core<'_>, lock: KioskLock<'_>, address: String) -> R<()> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     crate::kiosk::bluetooth_connect(&address).await
 }
 
 #[tauri::command]
 pub async fn kiosk_bluetooth_disconnect(core: Core<'_>, lock: KioskLock<'_>, address: String) -> R<()> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     crate::kiosk::bluetooth_disconnect(&address).await
 }
 
 #[tauri::command]
 pub async fn kiosk_bluetooth_remove(core: Core<'_>, lock: KioskLock<'_>, address: String) -> R<()> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     crate::kiosk::bluetooth_remove(&address).await
 }
 
@@ -907,7 +907,7 @@ pub async fn kiosk_brightness_get() -> R<crate::kiosk::BrightnessInfo> {
 
 #[tauri::command]
 pub async fn kiosk_brightness_set(core: Core<'_>, lock: KioskLock<'_>, percent: u8) -> R<crate::kiosk::BrightnessInfo> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     crate::kiosk::brightness_set(percent).await
 }
 
@@ -918,25 +918,25 @@ pub async fn kiosk_audio_get() -> R<crate::kiosk::AudioSystemStatus> {
 
 #[tauri::command]
 pub async fn kiosk_audio_set_volume(core: Core<'_>, lock: KioskLock<'_>, percent: u8) -> R<crate::kiosk::AudioSystemStatus> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     crate::kiosk::audio_set_volume(percent).await
 }
 
 #[tauri::command]
 pub async fn kiosk_audio_set_mute(core: Core<'_>, lock: KioskLock<'_>, muted: bool) -> R<crate::kiosk::AudioSystemStatus> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     crate::kiosk::audio_set_mute(muted).await
 }
 
 #[tauri::command]
 pub async fn kiosk_audio_set_sink(core: Core<'_>, lock: KioskLock<'_>, sink_id: String) -> R<crate::kiosk::AudioSystemStatus> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     crate::kiosk::audio_set_sink(&sink_id).await
 }
 
 #[tauri::command]
 pub async fn kiosk_power_action(core: Core<'_>, lock: KioskLock<'_>, action: crate::kiosk::PowerAction) -> R<()> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     crate::kiosk::power_action(&core, action).await
 }
 
@@ -947,13 +947,13 @@ pub async fn kiosk_os_update_status() -> R<crate::kiosk::OsUpdateStatus> {
 
 #[tauri::command]
 pub async fn kiosk_os_update_trigger(core: Core<'_>, lock: KioskLock<'_>) -> R<crate::kiosk::OsUpdateStatus> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     crate::kiosk::os_update_trigger().await
 }
 
 #[tauri::command]
-pub fn kiosk_lock_status(core: Core<'_>, lock: State<'_, crate::kiosk::KioskLockState>) -> crate::kiosk::KioskLockView {
-    lock.view(&core)
+pub async fn kiosk_lock_status(core: Core<'_>, lock: State<'_, crate::kiosk::KioskLockState>) -> R<crate::kiosk::KioskLockView> {
+    Ok(lock.view(&core).await)
 }
 
 #[tauri::command]
@@ -966,8 +966,8 @@ pub async fn kiosk_lock_verify(
 }
 
 #[tauri::command]
-pub fn kiosk_lock_relock(core: Core<'_>, lock: State<'_, crate::kiosk::KioskLockState>) -> crate::kiosk::KioskLockView {
-    lock.relock(&core)
+pub async fn kiosk_lock_relock(core: Core<'_>, lock: State<'_, crate::kiosk::KioskLockState>) -> R<crate::kiosk::KioskLockView> {
+    Ok(lock.relock(&core).await)
 }
 
 #[tauri::command]
@@ -991,7 +991,7 @@ pub async fn connect_status(core: Core<'_>) -> R<ConnectStatusView> {
 
 #[tauri::command]
 pub async fn connect_set_enabled(core: Core<'_>, lock: KioskLock<'_>, enabled: bool) -> R<ConnectStatusView> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     core.inner().connect_set_enabled(enabled).await
 }
 
@@ -1002,19 +1002,19 @@ pub async fn connect_devices(core: Core<'_>) -> R<Vec<ConnectTarget>> {
 
 #[tauri::command]
 pub async fn connect_pair_start(core: Core<'_>, lock: KioskLock<'_>) -> R<PairingSessionView> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     core.connect_pair_start().await
 }
 
 #[tauri::command]
 pub async fn connect_pair_confirm(core: Core<'_>, lock: KioskLock<'_>, device_id: uuid::Uuid, code: String) -> R<PairedDeviceView> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     core.inner().connect_pair_confirm(device_id, code).await
 }
 
 #[tauri::command]
 pub async fn connect_unpair(core: Core<'_>, lock: KioskLock<'_>, device_id: uuid::Uuid) -> R<()> {
-    lock.require_unlocked(&core)?;
+    lock.require_unlocked(&core).await?;
     core.connect_unpair(device_id).await
 }
 

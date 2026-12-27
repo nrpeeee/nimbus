@@ -626,11 +626,9 @@ impl AppCore {
 
     // ──────────────────── Zero-Trust Receiver Execution ────────────────────
 
-    pub fn local_playback_status(&self) -> AppResult<RemotePlaybackStatus> {
-        let device_id = {
-            let raw = self.store.lock().device_id()?;
-            Uuid::parse_str(&raw).unwrap_or_else(|_| Uuid::nil())
-        };
+    pub async fn local_playback_status(&self) -> AppResult<RemotePlaybackStatus> {
+        let raw = self.db(|s| s.device_id()).await?;
+        let device_id = Uuid::parse_str(&raw).unwrap_or_else(|_| Uuid::nil());
         let (device_name, _) = self.connect_platform_info();
         let pv = self.player_view();
         let state = match pv.snapshot.state {
@@ -702,16 +700,16 @@ impl AppCore {
                         self.emit(AppEvent::RemoteSearch { query });
                     }
                 }
-                self.local_playback_status()
+                self.local_playback_status().await
             }
-            ConnectCommand::RequestStatus => self.local_playback_status(),
+            ConnectCommand::RequestStatus => self.local_playback_status().await,
             ConnectCommand::Status { status } => {
                 if status.device_id == from_device_id {
                     self.set_remote_status(status.clone());
                 }
                 Ok(status)
             }
-            ConnectCommand::Ping | ConnectCommand::Pong => self.local_playback_status(),
+            ConnectCommand::Ping | ConnectCommand::Pong => self.local_playback_status().await,
         }
     }
 
@@ -743,7 +741,7 @@ impl AppCore {
         req.validate().map_err(|e| AppError::invalid(e.to_string()))?;
 
         // Check profile existence & PIN lock before touching anything!
-        let profiles = self.profiles_view();
+        let profiles = self.profiles_view_async().await;
         if let Some(target_profile) = profiles.profiles.iter().find(|p| p.id == req.profile_id) {
             let needs_unlock = target_profile.has_pin && (profiles.active_id != target_profile.id || profiles.needs_choice);
             if needs_unlock {
@@ -789,7 +787,7 @@ impl AppCore {
 
         // Best-effort track & subtitle delay application.
         if let Some(delay) = req.sub_delay_ms {
-            let _ = self.set_subtitle_delay(delay);
+            let _ = self.set_subtitle_delay_async(delay).await;
         }
         let tracks = self.player_view().snapshot.tracks;
         if let Some(audio_lang) = req.audio_lang.as_deref()
@@ -803,7 +801,7 @@ impl AppCore {
             let _ = self.select_subtitle_track(Some(t.id));
         }
 
-        self.local_playback_status()
+        self.local_playback_status().await
     }
 
     // ──────────────────── Transports (LAN TLS + mDNS + Sync SSE) ────────────────────
