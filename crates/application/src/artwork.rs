@@ -202,7 +202,10 @@ struct InflightGuard<'a> {
 impl InflightGuard<'_> {
     fn complete(mut self, result: &AppResult<Artwork>) {
         self.inflight.lock().remove(&self.url);
-        if let Some(tx) = self.tx.take() {
+        // Only if another request is waiting for it: the clone copies the whole image.
+        if let Some(tx) = self.tx.take()
+            && !tx.is_closed()
+        {
             let _ = tx.send(Some(result.clone()));
         }
     }
@@ -350,6 +353,18 @@ mod tests {
         assert!(!cache.recently_failed("https://img.test/404.jpg"));
         cache.note_failed("https://img.test/404.jpg".into());
         assert!(cache.recently_failed("https://img.test/404.jpg"));
+    }
+
+    #[test]
+    fn a_finished_fetch_hands_its_result_to_those_still_waiting() {
+        let inflight = Mutex::new(HashMap::new());
+        let (tx, rx) = watch::channel(None);
+        inflight.lock().insert("u".to_owned(), rx.clone());
+        let guard = InflightGuard { inflight: &inflight, url: "u".into(), tx: Some(tx) };
+        guard.complete(&Ok(Artwork { content_type: "image/png".into(), bytes: vec![1, 2, 3] }));
+        assert!(inflight.lock().is_empty());
+        let got = rx.borrow().clone().expect("the waiting request has the result").unwrap();
+        assert_eq!(got.bytes, [1, 2, 3]);
     }
 
     #[tokio::test]
