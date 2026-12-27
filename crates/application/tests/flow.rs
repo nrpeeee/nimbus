@@ -190,7 +190,7 @@ async fn the_next_episode_keeps_the_binge_group_and_gives_way_to_a_stop() {
     core.approve_host(&addr.to_string()).await.unwrap();
     core.install_provider(&format!("http://{addr}/custom/v1/manifest")).await.unwrap();
     let id = MediaId::new("nmock", "101").unwrap();
-    let videos = core.details(MediaType::Series, &id, None).await.unwrap().details.videos;
+    let videos = core.details(MediaType::Series, &id, None).await.unwrap().details.videos.clone();
     let first = PlayableRef { media_type: MediaType::Series, id: id.clone(), video_id: Some(videos[0].id.clone()) };
     let sources = core.streams(first).await.unwrap();
     core.play(&sources.streams[0].id, false).await.unwrap();

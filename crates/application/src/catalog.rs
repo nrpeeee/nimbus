@@ -398,6 +398,7 @@ impl AppCore {
             }
         };
         self.record_alternate_ids(&details.id, &details.alternate_ids);
+        let details = Arc::new(details);
         self.details.lock().insert(details.id.clone(), details.clone());
         let id2 = details.id.clone();
         let (favorite, progress) = self.pdb(move |s| Ok((s.is_favorite(&id2)?, s.progress_for_media(&id2)?))).await?;
@@ -409,8 +410,9 @@ impl AppCore {
     }
 
     pub(crate) async fn summary_for(&self, media_type: MediaType, id: &MediaId) -> AppResult<MediaSummary> {
-        if let Some(d) = self.details.lock().get(id).cloned() {
-            return Ok(d.summary());
+        let known = self.details.lock().get(id).map(|d| d.summary());
+        if let Some(s) = known {
+            return Ok(s);
         }
         if let Some(s) = self.saved_summary(id).await? {
             return Ok(s);
@@ -684,6 +686,20 @@ mod tests {
         let id = MediaId::new("t", "1").unwrap();
         let view = tokio::time::timeout(PROMPTLY, core.details(MediaType::Movie, &id, Some("dead"))).await.expect("not 15 s").unwrap();
         assert_eq!(view.details.name, "found");
+    }
+
+    #[tokio::test]
+    async fn an_opened_page_is_shared_with_the_cache_not_copied() {
+        let core = crate::profiles::tests::core().await;
+        Addon::install(&core, "alive", true);
+        let id = MediaId::new("t", "1").unwrap();
+        let view = core.details(MediaType::Movie, &id, None).await.unwrap();
+        let kept = core.details.lock().get(&view.details.id).cloned().unwrap();
+        assert!(Arc::ptr_eq(&kept, &view.details));
+        // The screens still get a plain details object, and the summary made from the cached page is the same one.
+        let sent = serde_json::to_value(&view).unwrap();
+        assert_eq!(sent["details"], serde_json::to_value(&*kept).unwrap());
+        assert_eq!(core.summary_for(MediaType::Movie, &view.details.id).await.unwrap(), view.details.summary());
     }
 
     struct SearchAddon {

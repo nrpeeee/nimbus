@@ -57,8 +57,9 @@ impl AppCore {
         if let Some(cached) = self.pdb(move |s| s.get_media(&mid)).await? {
             return Ok(sanitize_summary(cached));
         }
-        if let Some(d) = self.details.lock().get(id).cloned() {
-            return Ok(sanitize_summary(d.summary()));
+        let known = self.details.lock().get(id).map(|d| d.summary());
+        if let Some(s) = known {
+            return Ok(sanitize_summary(s));
         }
         Ok(MediaSummary {
             id: id.clone(),

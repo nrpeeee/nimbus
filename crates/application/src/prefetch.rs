@@ -161,7 +161,7 @@ pub(crate) fn select_details_artwork(details: &MediaDetails, focus_video_id: Opt
 struct PrefetchCtx {
     store: Arc<Mutex<Store>>,
     providers: Arc<RwLock<Vec<Installed>>>,
-    details: Arc<Mutex<Lru<MediaId, MediaDetails>>>,
+    details: Arc<Mutex<Lru<MediaId, Arc<MediaDetails>>>>,
     http: SafeHttpClient,
     artwork: Arc<ArtworkStore>,
     prefetch: Arc<Prefetcher>,
@@ -213,7 +213,7 @@ impl PrefetchCtx {
                 && let Ok(d) = serde_json::from_str::<MediaDetails>(&json)
             {
                 discovered_art.extend(select_details_artwork(&d, target.focus_video_id.as_deref()));
-                self.details.lock().insert(d.id.clone(), d);
+                self.details.lock().insert(d.id.clone(), Arc::new(d));
                 continue;
             }
 
@@ -239,7 +239,7 @@ impl PrefetchCtx {
                 let k = cache_key.clone();
                 let _ = AppCore::run_on(self.store.clone(), move |s| s.cache_put(&k, &json, ChronoDuration::hours(META_TTL_HOURS))).await;
                 discovered_art.extend(select_details_artwork(&d, target.focus_video_id.as_deref()));
-                self.details.lock().insert(d.id.clone(), d);
+                self.details.lock().insert(d.id.clone(), Arc::new(d));
             }
         }
         discovered_art

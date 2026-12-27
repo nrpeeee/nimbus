@@ -92,10 +92,10 @@ impl AppCore {
     fn video_title(&self, target: &PlayableRef) -> Option<String> {
         let vid = target.video_id.as_ref()?;
         let d = self.details.lock();
-        let v = d.get(&target.id)?.videos.iter().find(|v| &v.id == vid)?.clone();
+        let v = d.get(&target.id)?.videos.iter().find(|v| &v.id == vid)?;
         Some(match (v.season, v.episode) {
             (Some(s), Some(e)) => format!("S{s}:E{e} · {}", v.title),
-            _ => v.title,
+            _ => v.title.clone(),
         })
     }
 

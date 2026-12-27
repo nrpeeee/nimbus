@@ -205,7 +205,7 @@ pub struct AppCore {
     pub(crate) online: tokio::sync::watch::Sender<bool>,
     /// Counts the network changes, so watching for the effects of one ends when the next one comes.
     pub(crate) network_changes: std::sync::atomic::AtomicU64,
-    pub(crate) details: Arc<Mutex<cache::Lru<MediaId, MediaDetails>>>,
+    pub(crate) details: Arc<Mutex<cache::Lru<MediaId, Arc<MediaDetails>>>>,
     /// Bidirectional cross-ID links learned from search dedup, catalogs, and details (e.g. `imdb:tt... <-> tmdb:... <-> jellyfin:...`).
     pub(crate) alternate_ids: Arc<Mutex<cache::Lru<MediaId, Vec<MediaId>>>>,
     pub(crate) now_playing: Mutex<Option<NowPlaying>>,

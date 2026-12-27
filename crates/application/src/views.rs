@@ -6,6 +6,7 @@ use nimbus_playback::{Chapter, PlayerSnapshot};
 use nimbus_provider_api::{CatalogDef, ProviderManifest};
 use nimbus_stream_resolver::RankedStream;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,7 +111,8 @@ pub struct CatalogQuery {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DetailsView {
-    pub details: MediaDetails,
+    /// Shared with the in-memory cache: a long series is a lot to copy.
+    pub details: Arc<MediaDetails>,
     pub favorite: bool,
     pub progress: Vec<PlaybackProgress>,
     /// What "Play" should do: the episode/movie to continue and where.
