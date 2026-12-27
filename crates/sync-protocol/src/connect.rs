@@ -29,6 +29,8 @@ const MAX_POSITION_MS: i64 = 30 * 24 * 3600 * 1000;
 const MAX_SUB_DELAY_MS: i64 = 60_000;
 /// Maximum provider hint or binge group string length.
 const MAX_HINT_LEN: usize = 128;
+/// Maximum length of a handoff's error, in bytes.
+const MAX_HANDOFF_ERROR_LEN: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidConnectMessage {
@@ -104,6 +106,9 @@ pub struct HandoffRequest {
     pub subtitle_lang: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_delay_ms: Option<i64>,
+    /// Tells this handoff from the next one, so that a repeat isn't started again. Versions before 0.7.0 don't send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_id: Option<Uuid>,
 }
 
 impl HandoffRequest {
@@ -211,6 +216,21 @@ pub struct RemotePlaybackStatus {
     pub duration_ms: i64,
     pub volume: f64,
     pub muted: bool,
+    /// In an answer to a handoff: which one, and how it is going. Versions before 0.7.0 don't send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<HandoffState>,
+}
+
+/// How a received handoff is going.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffState {
+    pub id: Uuid,
+    /// Still looking for sources or starting the video. Send the same handoff again to ask how it went.
+    pub pending: bool,
+    /// Why it failed, fit to show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Envelope exchanged over both LAN mTLS and Sync server ephemeral presence relay.
@@ -237,6 +257,9 @@ impl ConnectCommand {
                 }
                 if status.title.as_ref().is_some_and(|t| t.len() > 300) {
                     return Err(InvalidConnectMessage::TooLong("title"));
+                }
+                if status.handoff.as_ref().and_then(|h| h.error.as_ref()).is_some_and(|e| e.len() > MAX_HANDOFF_ERROR_LEN) {
+                    return Err(InvalidConnectMessage::TooLong("handoff.error"));
                 }
                 if !status.volume.is_finite() || !(0.0..=200.0).contains(&status.volume) {
                     return Err(InvalidConnectMessage::OutOfRange("volume"));
@@ -300,6 +323,7 @@ mod tests {
             audio_lang: Some("en".into()),
             subtitle_lang: Some("es".into()),
             sub_delay_ms: Some(-500),
+            handoff_id: None,
         };
         assert_eq!(ok.validate(), Ok(()));
 
@@ -327,6 +351,19 @@ mod tests {
 
         let bad_profile = HandoffRequest { profile_id: "../etc".into(), ..ok };
         assert!(matches!(bad_profile.validate(), Err(InvalidConnectMessage::BadProfile(_))));
+    }
+
+    #[test]
+    fn handoff_ids_are_optional_in_both_directions() {
+        // What 0.6.4 sends.
+        let old = r#"{"profileId":"default","target":{"mediaType":"movie","id":"imdb:tt0111161","videoId":null},"positionMs":5}"#;
+        let request: HandoffRequest = serde_json::from_str(old).unwrap();
+        assert_eq!(request.handoff_id, None);
+        assert!(!serde_json::to_string(&request).unwrap().contains("handoffId"));
+        let old = r#"{"deviceId":"00000000-0000-0000-0000-000000000001","deviceName":"TV","state":"playing","positionMs":1,"durationMs":2,"volume":100.0,"muted":false}"#;
+        let status: RemotePlaybackStatus = serde_json::from_str(old).unwrap();
+        assert_eq!(status.handoff, None);
+        assert_eq!(serde_json::to_string(&status).unwrap(), old, "0.6.4 gets exactly what it knows");
     }
 
     #[test]
@@ -358,6 +395,7 @@ mod tests {
             duration_ms: 9000,
             volume: 85.0,
             muted: false,
+            handoff: None,
         };
         let cmd = ConnectCommand::Status { status: status.clone() };
         assert_eq!(cmd.validate(), Ok(()));

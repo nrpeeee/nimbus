@@ -174,6 +174,7 @@ mod tests {
                 audio_lang: None,
                 subtitle_lang: None,
                 sub_delay_ms: None,
+                handoff_id: None,
             },
         };
         assert!(hub.send_command(user_a, dev_a1, dev_a2, bad).await.is_err());

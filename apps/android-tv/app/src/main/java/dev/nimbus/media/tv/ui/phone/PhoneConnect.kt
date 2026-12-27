@@ -126,10 +126,7 @@ fun WatchOnTvDialog(
                                             subDelayMs = subDelayMs,
                                         )
                                         attempt { core.connectHandoff(d.deviceId, req) }
-                                            .onSuccess { status ->
-                                                attempt { core.raw("player_pause") }
-                                                onHandedOff(status)
-                                            }
+                                            .onSuccess(onHandedOff) // it plays there now; the core has paused it here
                                             .onFailure { onError(it.userMessage()) }
                                         busyId = null
                                     }

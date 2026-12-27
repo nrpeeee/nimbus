@@ -18,6 +18,7 @@
 //!   bypassing the lock.
 
 pub mod certs;
+mod handoff;
 mod pairing;
 pub mod protocol;
 
@@ -51,6 +52,7 @@ const IDENTITY_FILE: &str = "connect-identity.json";
 const PAIRING_TTL: Duration = Duration::from_secs(300);
 const MAX_PAIR_ATTEMPTS: u32 = 5;
 const UPDATE_OTHER_DEVICE: &str = "Update Nimbus on the other device, then pair again";
+const NOT_PAIRED: &str = "Device is not paired";
 const WRONG_CODE: &str = "Wrong pairing code";
 const LAN_TIMEOUT: Duration = Duration::from_secs(5);
 const PRESENCE_RETRY_BASE: Duration = Duration::from_secs(5);
@@ -69,6 +71,24 @@ struct LanPeer {
     platform: String,
     fingerprint: String,
     addr: SocketAddr,
+}
+
+/// Why a command over the local network got no status back.
+enum LanFailure {
+    /// It can't have reached the other device, or that one didn't look at it.
+    NotDelivered(AppError),
+    /// It was sent, but nothing came back.
+    NoAnswer(AppError),
+    /// The other device said no.
+    Refused(AppError),
+}
+
+impl LanFailure {
+    fn into_error(self) -> AppError {
+        match self {
+            Self::NotDelivered(e) | Self::NoAnswer(e) | Self::Refused(e) => e,
+        }
+    }
 }
 
 struct ActivePairing {
@@ -138,6 +158,8 @@ pub(crate) struct ConnectRuntime {
     sync_peers: HashMap<Uuid, PresenceDevice>,
     pairing: Option<ActivePairing>,
     pending_handoff: Option<PendingHandoff>,
+    received_handoff: Option<handoff::ReceivedHandoff>,
+    awaited_handoff: Option<handoff::AwaitedHandoff>,
     remote_control: Option<RemotePlaybackStatus>,
     tasks: Vec<AbortHandle>,
     mdns: Option<ServiceDaemon>,
@@ -514,21 +536,6 @@ impl AppCore {
         self.emit(AppEvent::ConnectChanged);
     }
 
-    /// Hand off the requested title (ZERO raw stream URLs!) to `target_device_id`.
-    /// Uses pinned LAN mTLS when reachable & paired; falls back to Sync presence when remote.
-    pub async fn connect_handoff(&self, target_device_id: Uuid, request: HandoffRequest) -> AppResult<RemotePlaybackStatus> {
-        request.validate().map_err(|e| AppError::invalid(e.to_string()))?;
-        let status = self.dispatch_connect_command(target_device_id, ConnectCommand::Handoff { request }).await?;
-        if let Some(s) = status.clone() {
-            self.set_remote_status(s.clone());
-            return Ok(s);
-        }
-        // Sent via Sync presence (async relay): fetch/return placeholder status until receiver answers.
-        let placeholder = self.remote_placeholder(target_device_id);
-        self.set_remote_status(placeholder.clone());
-        Ok(placeholder)
-    }
-
     /// Send a companion remote action (`Pause`, `Resume`, `Seek`, `SelectTrack`, `Stop`, `SendSearchQuery`).
     pub async fn connect_send_action(&self, target_device_id: Uuid, action: RemoteAction) -> AppResult<RemotePlaybackStatus> {
         action.validate().map_err(|e| AppError::invalid(e.to_string()))?;
@@ -558,6 +565,7 @@ impl AppCore {
             duration_ms: 0,
             volume: 100.0,
             muted: false,
+            handoff: None,
         }
     }
 
@@ -567,18 +575,22 @@ impl AppCore {
         self.emit(AppEvent::ConnectChanged);
     }
 
-    async fn dispatch_connect_command(&self, target_device_id: Uuid, command: ConnectCommand) -> AppResult<Option<RemotePlaybackStatus>> {
+    /// How `target_device_id` can be reached now: directly (its address and pinned certificate), and through the sync server.
+    async fn connect_route(&self, target_device_id: Uuid) -> AppResult<(Option<(SocketAddr, String)>, bool)> {
         let target_str = target_device_id.to_string();
         let paired = self.db(move |s| s.get_paired_device(&target_str)).await?;
-        let (lan_peer, sync_online) = {
-            let rt = self.connect.lock();
-            (rt.lan_peers.get(&target_device_id).cloned(), rt.sync_peers.contains_key(&target_device_id))
-        };
+        let rt = self.connect.lock();
+        let lan = rt.lan_peers.get(&target_device_id).zip(paired).map(|(peer, pin)| (peer.addr, pin.cert_fingerprint));
+        Ok((lan, rt.sync_peers.contains_key(&target_device_id)))
+    }
+
+    async fn dispatch_connect_command(&self, target_device_id: Uuid, command: ConnectCommand) -> AppResult<Option<RemotePlaybackStatus>> {
+        let (lan, sync_online) = self.connect_route(target_device_id).await?;
 
         // Prefer direct offline LAN mTLS when the peer is reachable and paired.
-        if let (Some(peer), Some(pin)) = (lan_peer, paired) {
-            match self.send_lan_command(peer.addr, &pin.cert_fingerprint, command.clone()).await {
-                Ok(status) => return Ok(status),
+        if let Some((addr, pin)) = lan {
+            match self.send_lan_command(addr, &pin, command.clone()).await {
+                Ok(status) => return Ok(Some(status)),
                 Err(e) if sync_online => {
                     tracing::debug!(error = %e.message, "LAN Connect command failed; falling back to Sync presence");
                 }
@@ -588,24 +600,26 @@ impl AppCore {
 
         // Fall back to Sync server ephemeral presence relay.
         if sync_online {
-            let client = self.connect_sync_client();
-            let req = PresenceCommandRequest { target_device_id, command };
-            let (info, token, dev_id) = self.connect_sync_auth().await?;
-            match client.send_presence_command(&info, &token, dev_id, &req).await {
-                Ok(()) => return Ok(None),
-                Err(nimbus_sync_client::SyncError::Unauthorized) => {
-                    let (info, token, dev_id) = self.connect_sync_auth_refresh().await?;
-                    client
-                        .send_presence_command(&info, &token, dev_id, &req)
-                        .await
-                        .map_err(|e| AppError::new(ErrorCode::Network, e.to_string()))?;
-                    return Ok(None);
-                }
-                Err(e) => return Err(AppError::new(ErrorCode::Network, e.to_string())),
-            }
+            self.relay_connect_command(target_device_id, command).await?;
+            return Ok(None);
         }
 
         Err(AppError::not_found("That Nimbus device isn't paired or online right now"))
+    }
+
+    /// Send `command` through the sync server. Whatever the target answers arrives on the presence stream.
+    async fn relay_connect_command(&self, target_device_id: Uuid, command: ConnectCommand) -> AppResult<()> {
+        let client = self.connect_sync_client();
+        let req = PresenceCommandRequest { target_device_id, command };
+        let (info, token, dev_id) = self.connect_sync_auth().await?;
+        let sent = match client.send_presence_command(&info, &token, dev_id, &req).await {
+            Err(nimbus_sync_client::SyncError::Unauthorized) => {
+                let (info, token, dev_id) = self.connect_sync_auth_refresh().await?;
+                client.send_presence_command(&info, &token, dev_id, &req).await
+            }
+            other => other,
+        };
+        sent.map_err(|e| AppError::new(ErrorCode::Network, e.to_string()))
     }
 
     pub(crate) async fn send_lan_command(
@@ -613,32 +627,48 @@ impl AppCore {
         addr: SocketAddr,
         expected_fp: &str,
         command: ConnectCommand,
-    ) -> AppResult<Option<RemotePlaybackStatus>> {
-        let identity = self.ensure_connect_identity()?;
+    ) -> AppResult<RemotePlaybackStatus> {
+        self.lan_exchange(addr, expected_fp, command, LAN_TIMEOUT).await.map_err(LanFailure::into_error)
+    }
+
+    /// Send `command` and wait up to `answer_within` for the answer.
+    async fn lan_exchange(
+        &self,
+        addr: SocketAddr,
+        expected_fp: &str,
+        command: ConnectCommand,
+        answer_within: Duration,
+    ) -> Result<RemotePlaybackStatus, LanFailure> {
+        let network = |e: String| AppError::new(ErrorCode::Network, e);
+        let late = |_| network("Device didn't answer in time".into());
+        let identity = self.ensure_connect_identity().map_err(LanFailure::NotDelivered)?;
         let (cfg, _) = build_client_config(&identity, Some(expected_fp.to_owned()))
-            .map_err(|e| AppError::new(ErrorCode::Network, format!("TLS setup failed: {e}")))?;
+            .map_err(|e| LanFailure::NotDelivered(network(format!("TLS setup failed: {e}"))))?;
         let connector = TlsConnector::from(cfg);
         let server_name = ServerName::IpAddress(PkiIpAddr::from(addr.ip()));
 
-        let reply: LanReply = tokio::time::timeout(LAN_TIMEOUT, async {
-            let sock = TcpStream::connect(addr).await.map_err(|e| AppError::new(ErrorCode::Network, format!("LAN unreachable: {e}")))?;
-            let mut tls = connector
+        let connected = tokio::time::timeout(LAN_TIMEOUT, async {
+            let sock = TcpStream::connect(addr).await.map_err(|e| network(format!("LAN unreachable: {e}")))?;
+            connector
                 .connect(server_name, sock)
                 .await
-                .map_err(|e| AppError::new(ErrorCode::Blocked, format!("Device certificate check failed: {e}")))?;
-            write_frame(&mut tls, &LanEnvelope::Command { command }).await.map_err(|e| AppError::new(ErrorCode::Network, e))?;
-            let r: LanReply = read_frame(&mut tls).await.map_err(|e| AppError::new(ErrorCode::Network, e))?;
-            let _ = tls.shutdown().await;
-            Ok::<_, AppError>(r)
-        })
-        .await
-        .map_err(|_| AppError::new(ErrorCode::Network, "Device didn't answer in time"))??;
+                .map_err(|e| AppError::new(ErrorCode::Blocked, format!("Device certificate check failed: {e}")))
+        });
+        let mut tls = connected.await.map_err(late).flatten().map_err(LanFailure::NotDelivered)?;
+        let answered = tokio::time::timeout(answer_within, async {
+            write_frame(&mut tls, &LanEnvelope::Command { command }).await?;
+            read_frame::<_, LanReply>(&mut tls).await
+        });
+        let reply = answered.await.map_err(late).and_then(|r| r.map_err(network)).map_err(LanFailure::NoAnswer)?;
+        let _ = tokio::time::timeout(LAN_TIMEOUT, tls.shutdown()).await;
 
         match reply {
-            LanReply::Status { status } => Ok(Some(status)),
-            LanReply::Ok => Ok(None),
-            LanReply::Error { message } => Err(AppError::invalid(message)),
-            LanReply::PairChallenge { .. } | LanReply::PairResult { .. } => Err(AppError::new(ErrorCode::Network, "Unexpected reply")),
+            LanReply::Status { status } => Ok(status),
+            LanReply::Error { message } if message == NOT_PAIRED => Err(LanFailure::NotDelivered(AppError::invalid(message))),
+            LanReply::Error { message } => Err(LanFailure::Refused(AppError::invalid(message))),
+            LanReply::Ok | LanReply::PairChallenge { .. } | LanReply::PairResult { .. } => {
+                Err(LanFailure::NoAnswer(network("Unexpected reply".into())))
+            }
         }
     }
 
@@ -677,19 +707,20 @@ impl AppCore {
             duration_ms: pv.snapshot.duration_ms,
             volume: pv.snapshot.volume,
             muted: pv.snapshot.muted,
+            handoff: None,
         })
     }
 
     /// Execute a validated incoming command from either pinned LAN mTLS or authenticated Sync presence.
     pub(crate) async fn handle_incoming_connect_command(
-        &self,
+        self: &Arc<Self>,
         from_device_id: Uuid,
         from_device_name: &str,
         command: ConnectCommand,
     ) -> AppResult<RemotePlaybackStatus> {
         command.validate().map_err(|e| AppError::invalid(e.to_string()))?;
         match command {
-            ConnectCommand::Handoff { request } => self.execute_handoff(request, from_device_name, None).await,
+            ConnectCommand::Handoff { request } => self.answer_lan_handoff(from_device_id, from_device_name, request).await,
             ConnectCommand::Action { action } => {
                 match action {
                     RemoteAction::Pause => {
@@ -723,7 +754,15 @@ impl AppCore {
             ConnectCommand::RequestStatus => self.local_playback_status().await,
             ConnectCommand::Status { status } => {
                 if status.device_id == from_device_id {
-                    self.set_remote_status(status.clone());
+                    let awaited = {
+                        let rt = self.connect.lock();
+                        rt.awaited_handoff.as_ref().filter(|a| a.target == from_device_id).map(|a| a.statuses.clone())
+                    };
+                    match awaited {
+                        // Shown once it is known how the handoff went.
+                        Some(statuses) => drop(statuses.send(status.clone())),
+                        None => self.set_remote_status(status.clone()),
+                    }
                 }
                 Ok(status)
             }
@@ -739,7 +778,7 @@ impl AppCore {
             .pending_handoff
             .clone()
             .ok_or_else(|| AppError::not_found("There is no pending handoff waiting for a PIN"))?;
-        let status = self.execute_handoff(pending.request, &pending.from_device_name, Some(pin)).await?;
+        let status = self.execute_handoff(pending.request, &pending.from_device_name, Some(pin), None).await?;
         self.connect.lock().pending_handoff = None;
         self.emit(AppEvent::ConnectChanged);
         Ok(status)
@@ -750,11 +789,14 @@ impl AppCore {
     /// 2. Resolves streams LOCALLY via `self.streams(target)` (enforcing `SafeHttpClient` and `NetworkPolicy`).
     /// 3. Plays via `self.play_from(stream_id, false, Some(position_ms))`.
     /// 4. Applies requested `audio_lang`, `subtitle_lang`, and `sub_delay_ms`.
+    ///
+    /// `number` is the received handoff this is (see [`handoff`]), which gives way to a newer one.
     async fn execute_handoff(
         &self,
         req: HandoffRequest,
         from_device_name: &str,
         provided_pin: Option<String>,
+        number: Option<u64>,
     ) -> AppResult<RemotePlaybackStatus> {
         req.validate().map_err(|e| AppError::invalid(e.to_string()))?;
 
@@ -801,6 +843,9 @@ impl AppCore {
             .ok_or_else(|| AppError::not_found("No playable source was found on this device for that title"))?;
 
         let stream_id = chosen.id.clone();
+        if number.is_some_and(|n| !self.is_latest_handoff(n)) {
+            return Err(AppError::invalid("Another video was sent to this device"));
+        }
         self.play_from(&stream_id, false, Some(req.position_ms)).await?;
 
         // Best-effort track & subtitle delay application.
@@ -964,7 +1009,7 @@ async fn handle_lan_connection(core: Arc<AppCore>, acceptor: TlsAcceptor, sock: 
             let fp_lookup = peer_fp.clone();
             let paired = core.db(move |s| s.paired_device_by_fingerprint(&fp_lookup)).await.ok().flatten();
             let Some(pin) = paired else {
-                let _ = write_frame(&mut tls, &LanReply::Error { message: "Device is not paired".into() }).await;
+                let _ = write_frame(&mut tls, &LanReply::Error { message: NOT_PAIRED.into() }).await;
                 let _ = tls.shutdown().await;
                 return Err("unpaired client rejected".into());
             };
@@ -1178,6 +1223,12 @@ pub(crate) async fn run_presence_loop(core: Arc<AppCore>) {
                 }
                 PresenceEvent::Command { from_device_id, from_device_name, command } => {
                     let command = *command;
+                    if let ConnectCommand::Handoff { request } = command {
+                        // Finding sources takes a while; remote control and the device list go on meanwhile.
+                        let core = core.clone();
+                        tokio::spawn(async move { core.answer_relayed_handoff(from_device_id, &from_device_name, request).await });
+                        continue;
+                    }
                     let reply_status = core.handle_incoming_connect_command(from_device_id, &from_device_name, command.clone()).await;
                     if let Ok(status) = reply_status
                         && !matches!(command, ConnectCommand::Status { .. } | ConnectCommand::Ping | ConnectCommand::Pong)
@@ -1313,11 +1364,7 @@ mod tests {
         assert_eq!(tv.db(|s| s.list_paired_devices()).await.unwrap().len(), 1);
 
         // Now pinned mTLS command succeeds!
-        let status = phone
-            .send_lan_command(tv_addr, &tv_status.cert_fingerprint, ConnectCommand::RequestStatus)
-            .await
-            .unwrap()
-            .expect("status reply");
+        let status = phone.send_lan_command(tv_addr, &tv_status.cert_fingerprint, ConnectCommand::RequestStatus).await.unwrap();
         assert_eq!(status.device_id, tv_status.device_id);
         assert_eq!(status.state, "idle");
 
@@ -1365,7 +1412,7 @@ mod tests {
         assert!(paired.is_empty(), "the attacker paired with the TV using the code the phone sent: {heard}");
     }
 
-    async fn showing_tv() -> (Arc<AppCore>, SocketAddr, String) {
+    pub(super) async fn showing_tv() -> (Arc<AppCore>, SocketAddr, String) {
         let tv = crate::profiles::tests::core().await;
         let status = tv.connect_set_enabled(true).await.unwrap();
         (tv, SocketAddr::from(([127, 0, 0, 1], status.lan_port.unwrap())), status.cert_fingerprint)
@@ -1456,6 +1503,7 @@ mod tests {
             audio_lang: None,
             subtitle_lang: None,
             sub_delay_ms: None,
+            handoff_id: None,
         };
 
         // Incoming handoff to PIN-locked profile MUST be blocked and emit ProfileUnlockRequired!

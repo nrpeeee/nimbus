@@ -95,9 +95,9 @@ export async function handoffToNimbus(device: ConnectTarget, np: NowPlayingInfo,
   const profiles = await api.profiles().catch(() => null)
   const profileId = profiles?.activeId ?? 'default'
   const req = buildHandoffRequest(profileId, np, snapshot)
+  // Answers once the video plays there; the core has then paused it here.
   const status = await api.connectHandoff(device.deviceId, req)
   set({ remote: status, at: Date.now() })
-  await api.pause().catch(() => {})
   return status
 }
 
