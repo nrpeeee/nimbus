@@ -15,7 +15,7 @@ use librqbit::storage::filesystem::FilesystemStorageFactory;
 use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage};
 use librqbit::{ManagedTorrentShared, TorrentMetadata};
 use librqbit_core::lengths::ValidPieceIndex;
-use parking_lot::{Condvar, Mutex, RwLock};
+use parking_lot::{Condvar, Mutex, RwLock, RwLockWriteGuard};
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -248,7 +248,10 @@ impl RingCore {
     /// outside `[playhead - min(16 MiB, 25% budget), playhead + 60% budget]` first (behind lookback
     /// by LRU, then far-ahead furthest first), before falling back to in-window pieces furthest from
     /// the playhead. Never evicts permanently pinned or active `in_flight > 0` slots.
-    fn acquire_slot_pinned(&self, piece_index: u32) -> anyhow::Result<SlotPin<'_>> {
+    ///
+    /// A newly assigned slot still holds the previous piece's bytes, so it is returned already write-locked:
+    /// readers that find the new piece wait for its first write. Drop the guard before the pin.
+    fn acquire_slot_pinned(&self, piece_index: u32) -> anyhow::Result<(SlotPin<'_>, Option<RwLockWriteGuard<'_, ()>>)> {
         let mut st = self.state.lock();
         loop {
             let tick = st.next_tick();
@@ -257,7 +260,7 @@ impl RingCore {
                 entry.in_flight = entry.in_flight.saturating_add(1);
                 let slot = entry.slot;
                 st.evicted_pieces.remove(&piece_index);
-                return Ok(SlotPin { core: self, piece_index, slot });
+                return Ok((SlotPin { core: self, piece_index, slot }, None));
             }
 
             let slot = if let Some(s) = st.free_slots.pop() {
@@ -331,9 +334,15 @@ impl RingCore {
                 }
             };
 
+            // Slot locks are only held under a pin, so an unpinned slot is always unlocked. Never block here:
+            // the lock's holder would need `state` to release its pin.
+            let Some(io_guard) = self.slot_locks[slot].try_write() else {
+                st.free_slots.push(slot);
+                anyhow::bail!("ring slot {slot} is still locked after its last pin was released");
+            };
             st.evicted_pieces.remove(&piece_index);
             st.piece_to_slot.insert(piece_index, SlotEntry { slot, last_used: tick, validated: false, in_flight: 1 });
-            return Ok(SlotPin { core: self, piece_index, slot });
+            return Ok((SlotPin { core: self, piece_index, slot }, Some(io_guard)));
         }
     }
 
@@ -502,10 +511,10 @@ impl TorrentStorage for BoundedRingStorage {
             let in_piece = abs % self.core.piece_length;
             let chunk = ((self.core.piece_length - in_piece).min(buf.len() as u64)) as usize;
 
-            let pin = self.core.acquire_slot_pinned(piece_idx)?;
+            let (pin, io_guard) = self.core.acquire_slot_pinned(piece_idx)?;
             let file_off = self.core.slot_offset(pin.slot, in_piece);
             let res = {
-                let _io = self.core.slot_locks[pin.slot].write();
+                let _io = io_guard.unwrap_or_else(|| self.core.slot_locks[pin.slot].write());
                 self.core.write_at(file_off, &buf[..chunk])
             };
             drop(pin);
@@ -801,6 +810,27 @@ mod tests {
         storage.pwrite_all(0, 5 * piece_len, &vec![5; piece_len as usize]).unwrap();
         assert!(core.has_piece(0) && core.has_piece(1), "playhead and immediate lookahead must survive");
         assert!(!core.has_piece(4), "furthest ahead piece 4 must be evicted");
+    }
+
+    #[test]
+    fn reused_slot_stays_locked_until_its_first_write() {
+        let piece_len = 16 * 1024;
+        let path = temp_ring_path("reused-slot");
+        // One slot, so piece 1 must take over the slot holding piece 0's bytes.
+        let core = RingCore::new(path, piece_len, 2 * piece_len, piece_len, vec![(0, 2 * piece_len)], None).unwrap();
+        let storage = BoundedRingStorage::new(core.clone());
+        storage.pwrite_all(0, 0, &vec![0xAA; piece_len as usize]).unwrap();
+
+        let (pin, io_guard) = core.acquire_slot_pinned(1).unwrap();
+        assert!(core.has_piece(1), "piece 1 is visible to readers");
+        assert!(core.slot_locks[pin.slot].try_read().is_none(), "a reader could get piece 0's bytes as piece 1");
+        drop(io_guard);
+        drop(pin);
+
+        storage.pwrite_all(0, piece_len, &vec![0xBB; piece_len as usize]).unwrap();
+        let mut buf = vec![0u8; piece_len as usize];
+        storage.pread_exact(0, piece_len, &mut buf).unwrap();
+        assert!(buf.iter().all(|&b| b == 0xBB));
     }
 
     #[test]
