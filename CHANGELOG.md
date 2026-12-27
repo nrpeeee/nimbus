@@ -5,6 +5,7 @@ Notable changes per release. Dates are when the tag was created. Versions follow
 ## 0.7.0 (not released yet)
 
 - **Jellyfin:** Catalogs, details pages and episode playback now ask your server for much less data. These changes were tested with a mock server only, not a real Jellyfin server.
+- **Smoother next episode on Windows:** With frame-rate matching on in fullscreen, the display now keeps its matched refresh rate from one episode to the next, instead of switching back and matching again. If the next video needs a different rate, it changes only once.
 
 ## 0.6.4 (Dec 27, 2026)
 
