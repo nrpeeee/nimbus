@@ -427,6 +427,14 @@ async fn account_data_can_be_deleted() {
     s.cleanup().await;
 }
 
+/// Whether the other end closed the connection during the request.
+fn connection_dropped(e: &reqwest::Error) -> bool {
+    use std::io::ErrorKind::{ConnectionAborted, ConnectionReset};
+    std::iter::successors(std::error::Error::source(e), |e| e.source())
+        .filter_map(|e| e.downcast_ref::<std::io::Error>())
+        .any(|e| matches!(e.kind(), ConnectionAborted | ConnectionReset))
+}
+
 #[tokio::test]
 async fn hostile_tokens_and_requests_are_refused() {
     let s = server!();
@@ -466,9 +474,22 @@ async fn hostile_tokens_and_requests_are_refused() {
     assert_eq!(r.json::<Value>().await.unwrap()["error"], "deviceNotRegistered");
 
     // Size limits.
-    let big = "x".repeat(3 * 1024 * 1024);
-    let r = a.req(reqwest::Method::POST, "/v1/sync/changes").header("content-type", "application/json").body(big).send().await.unwrap();
-    assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let push = |body: String| a.req(reqwest::Method::POST, "/v1/sync/changes").header("content-type", "application/json").body(body).send();
+    // A push that is fine except for its size, so that it would be stored if it got through.
+    let (operation_id, op) = fav("nmock:big", true, 1);
+    let fits = serde_json::to_string(&PushRequest { operations: vec![PushOp { operation_id, op, profile: None }] }).unwrap();
+    match push(format!("{fits}{}", " ".repeat(3 * 1024 * 1024))).await {
+        Ok(r) => assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE),
+        // The server answers and closes without reading the rest. Windows then drops the connection, answer included.
+        Err(e) => assert!(cfg!(windows) && connection_dropped(&e), "{e:?}"),
+    }
+    let stored: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM sync_operations) + (SELECT count(*) FROM favorites)")
+        .fetch_one(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(stored, 0, "nothing of it was stored");
+    let r: PushResponse = push(fits).await.unwrap().json().await.unwrap();
+    assert_eq!(r.results[0].status, OpStatus::Applied, "only its size was wrong, and it is new to the server");
     let ops: Vec<_> = (0..501).map(|i| fav(&format!("nmock:{i}"), true, i)).collect();
     let body = PushRequest { operations: ops.into_iter().map(|(operation_id, op)| PushOp { operation_id, op, profile: None }).collect() };
     let r = a.req(reqwest::Method::POST, "/v1/sync/changes").json(&body).send().await.unwrap();
@@ -476,7 +497,7 @@ async fn hostile_tokens_and_requests_are_refused() {
     // SQL-looking input is just data.
     let r = a.push(vec![fav("nmock:x'); DROP TABLE favorites;--", true, 1)]).await;
     assert_eq!(r.results[0].status, OpStatus::Applied);
-    assert_eq!(a.pull_all().await.len(), 1);
+    assert_eq!(a.pull_all().await.len(), 2);
     s.cleanup().await;
 }
 
