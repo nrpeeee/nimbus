@@ -13,6 +13,7 @@ pub(crate) fn spawn_event_pump(core: Arc<AppCore>, mut rx: mpsc::UnboundedReceiv
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         // After a slow write, don't fire the missed ticks back to back.
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut shown = ShownStats::default();
         loop {
             let ev = tokio::select! {
                 ev = rx.recv() => match ev {
@@ -28,22 +29,15 @@ pub(crate) fn spawn_event_pump(core: Arc<AppCore>, mut rx: mpsc::UnboundedReceiv
                     let is_torrent = core.now_playing.lock().as_ref().is_some_and(|n| n.cast.torrent);
                     if is_torrent {
                         if let Some(sw) = core.torrent_backend().and_then(|b| b.swarm_stats()) {
-                            core.emit(AppEvent::Player {
-                                event: PlayerEvent::SwarmStats {
+                            shown.emit(&core, PlayerEvent::SwarmStats {
                                     connected_peers: sw.connected_peers,
                                     seen_peers: sw.seen_peers,
                                     bytes_per_sec: sw.download_bytes_per_sec.min(i64::MAX as u64) as i64,
-                                },
-                            });
+                                });
                         }
                     } else if let Some(rate) = core.proxy_bytes_per_sec() {
                         let buffered_ms = core.player.snapshot().buffered_ms;
-                        core.emit(AppEvent::Player {
-                            event: PlayerEvent::NetStats {
-                                bytes_per_sec: rate.min(i64::MAX as u64) as i64,
-                                buffered_ms,
-                            },
-                        });
+                        shown.emit(&core, PlayerEvent::NetStats { bytes_per_sec: rate.min(i64::MAX as u64) as i64, buffered_ms });
                     }
                     continue;
                 }
@@ -63,10 +57,54 @@ pub(crate) fn spawn_event_pump(core: Arc<AppCore>, mut rx: mpsc::UnboundedReceiv
                 if !core.is_current_session(session) {
                     break; // replaced while the events before this one were being handled
                 }
-                handle_event(&core, session, ev).await;
+                handle_event(&core, session, ev, &mut shown).await;
             }
         }
     });
+}
+
+/// The download numbers the screens were last sent, so the same ones aren't sent again every second (paused with a full
+/// buffer, they stand still). A change of state counts as a fresh start: a screen may show another video, or none.
+#[derive(Default)]
+struct ShownStats {
+    net: Option<PlayerEvent>,
+    swarm: Option<PlayerEvent>,
+}
+
+impl ShownStats {
+    /// Whether this event says something the screens don't know yet.
+    fn is_news(&mut self, ev: &PlayerEvent) -> bool {
+        let (last, other) = match ev {
+            PlayerEvent::NetStats { .. } => (&mut self.net, &mut self.swarm),
+            PlayerEvent::SwarmStats { .. } => (&mut self.swarm, &mut self.net),
+            PlayerEvent::StateChanged { .. } | PlayerEvent::Error { .. } | PlayerEvent::Closed => {
+                *self = Self::default();
+                return true;
+            }
+            _ => return true,
+        };
+        if last.as_ref() == Some(ev) {
+            return false;
+        }
+        *last = Some(ev.clone());
+        // Both carry the speed, and the screens keep whichever came last: with another speed now, the other one is news
+        // again even if it says what it said before.
+        other.take_if(|o| Self::speed(o) != Self::speed(ev));
+        true
+    }
+
+    fn speed(ev: &PlayerEvent) -> Option<i64> {
+        match ev {
+            PlayerEvent::NetStats { bytes_per_sec, .. } | PlayerEvent::SwarmStats { bytes_per_sec, .. } => Some(*bytes_per_sec),
+            _ => None,
+        }
+    }
+
+    fn emit(&mut self, core: &AppCore, ev: PlayerEvent) {
+        if self.is_news(&ev) {
+            core.emit(AppEvent::Player { event: ev });
+        }
+    }
 }
 
 /// Keeps the order of everything that changes state, but within a run of `Position` / `NetStats` ticks and track
@@ -113,7 +151,7 @@ fn coalesce(batch: Vec<PlayerEvent>) -> Vec<PlayerEvent> {
 }
 
 /// `session` is the source the event is about: handling takes a while, and something else can start meanwhile.
-async fn handle_event(core: &Arc<AppCore>, session: u64, ev: PlayerEvent) {
+async fn handle_event(core: &Arc<AppCore>, session: u64, ev: PlayerEvent, shown: &mut ShownStats) {
     let mut trouble = None;
     if let PlayerEvent::TracksChanged { tracks } = &ev {
         // Reads the remembered delays from the database, so not on the async worker.
@@ -212,7 +250,7 @@ async fn handle_event(core: &Arc<AppCore>, session: u64, ev: PlayerEvent) {
         }
         other => other,
     };
-    core.emit(AppEvent::Player { event: ev });
+    shown.emit(core, ev);
     if let Some(reason) = trouble {
         core.recover(reason);
     } else if failed {
@@ -266,6 +304,25 @@ mod tests {
         let batch = vec![tracks(), pos(1), tracks(), state(PlaybackState::Paused), tracks()];
         // Two lists in one run collapse to one (kept in the position of the newer); the list after `Paused` stays.
         assert_eq!(kinds(&coalesce(batch)), ["pos1", "other", "Paused", "other"]);
+    }
+
+    #[test]
+    fn the_same_download_numbers_are_shown_once() {
+        let net = |bytes_per_sec| PlayerEvent::NetStats { bytes_per_sec, buffered_ms: 9_000 };
+        let swarm = |bytes_per_sec| PlayerEvent::SwarmStats { connected_peers: 3, seen_peers: 9, bytes_per_sec };
+        let mut shown = ShownStats::default();
+        assert!(shown.is_news(&net(5)) && !shown.is_news(&net(5)));
+        assert!(shown.is_news(&pos(1)) && shown.is_news(&pos(1)), "only the download numbers are held back");
+        assert!(!shown.is_news(&net(5)));
+        assert!(shown.is_news(&net(6)) && shown.is_news(&net(5)), "changed, and changed back");
+
+        // A torrent reports both, with the same speed.
+        assert!(shown.is_news(&swarm(5)));
+        assert!(!shown.is_news(&net(5)) && !shown.is_news(&swarm(5)));
+        assert!(shown.is_news(&swarm(7)) && shown.is_news(&net(5)), "the screens show 7 until told 5 again");
+
+        assert!(shown.is_news(&state(PlaybackState::Playing)));
+        assert!(shown.is_news(&net(5)), "a new video starts from nothing");
     }
 
     #[test]

@@ -58,6 +58,7 @@ pub(super) fn event_loop(
     let mut pending_pos: Option<i64> = None;
     // Download speed and read-ahead are polled about once a second while a file is loaded.
     let mut last_net = Instant::now() - Duration::from_secs(10);
+    let mut last_net_sent = None;
     // The resume jump is imprecise (see `base_options`); normal seeking comes back after it.
     let mut resume_jump_pending = source.start_ms.is_some_and(|ms| ms > 0);
     let mut seek_began: Option<Instant> = None;
@@ -93,7 +94,10 @@ pub(super) fn event_loop(
                 s.net_bytes_per_sec = bytes_per_sec;
                 s.buffered_ms = buffered_ms;
             });
-            sink(PlayerEvent::NetStats { bytes_per_sec, buffered_ms });
+            // Paused with a full buffer, nothing moves: don't wake everything up every second to say so.
+            if last_net_sent.replace((bytes_per_sec, buffered_ms)) != Some((bytes_per_sec, buffered_ms)) {
+                sink(PlayerEvent::NetStats { bytes_per_sec, buffered_ms });
+            }
         }
         // Subtitles that have arrived (files on disk by now, so this is quick). mpv takes them once the video is open.
         let arrived = if loaded { std::mem::take(&mut *requests.subtitles.lock()) } else { Vec::new() };

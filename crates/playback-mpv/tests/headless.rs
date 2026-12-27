@@ -122,6 +122,28 @@ async fn plays_seeks_switches_tracks_and_ends() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn paused_with_nothing_left_to_load_it_stops_reporting_the_download() {
+    let Some((p, events)) = player() else { return };
+    let addr = nimbus_test_fixtures::spawn("127.0.0.1:0".parse().unwrap(), nimbus_test_fixtures::default_media_path()).await.unwrap();
+    tokio::task::spawn_blocking(move || {
+        p.prepare(source(format!("http://{addr}/media/1080/sample.mp4"))).unwrap();
+        wait_for(&p, "playing", Duration::from_secs(15), |s| s.state == PlaybackState::Playing);
+        p.pause().unwrap();
+        wait_for(&p, "paused", Duration::from_secs(5), |s| s.state == PlaybackState::Paused);
+        let reports = || events.lock().unwrap().iter().filter(|e| matches!(e, PlayerEvent::NetStats { .. })).count();
+        std::thread::sleep(Duration::from_secs(3)); // the small file is all in by now
+        let (before, buffered) = (reports(), p.snapshot().buffered_ms);
+        assert!(before > 0 && buffered > 0, "{before} reports, {buffered} ms buffered");
+        std::thread::sleep(Duration::from_secs(4));
+        assert!(reports() - before <= 2, "{} reports in 4 s", reports() - before);
+        assert_eq!(p.snapshot().buffered_ms, buffered, "still there for whoever asks");
+        p.stop().unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn failed_source_reports_an_error() {
     let Some((p, _)) = player() else { return };
     let addr = nimbus_test_fixtures::spawn("127.0.0.1:0".parse().unwrap(), nimbus_test_fixtures::default_media_path()).await.unwrap();
