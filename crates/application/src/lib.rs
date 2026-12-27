@@ -417,6 +417,11 @@ impl AppCore {
             }
         }
         let Some(factory) = factory else { return };
+        if let Some(reason) = self.torrent_bind_block() {
+            tracing::warn!("torrent engine not started: {reason}");
+            *self.torrent_start_error.write() = Some(reason);
+            return;
+        }
         let started = std::time::Instant::now();
         match factory().await {
             Ok(backend) => {

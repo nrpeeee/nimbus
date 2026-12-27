@@ -514,6 +514,12 @@ pub fn resolve_torrent_bind_device(env_override: Option<&str>, saved: &TorrentBi
     None
 }
 
+/// Binding is on but names no adapter (older versions could save that). Torrents must not start then: they would use
+/// the normal connection while Settings says they are bound.
+fn bind_lacks_adapter(env_override: Option<&str>, saved: &TorrentBindConfig) -> bool {
+    saved.enabled && resolve_torrent_bind_device(env_override, saved).is_none()
+}
+
 fn normalize_bind_adapter(raw: Option<String>) -> AppResult<Option<String>> {
     let Some(raw) = raw else { return Ok(None) };
     if raw.chars().any(|c| c.is_control()) {
@@ -640,6 +646,12 @@ impl AppCore {
         resolve_torrent_bind_device(torrent_bind_env_override().as_deref(), &saved)
     }
 
+    /// Why torrents may not start with the binding as it is saved, if they may not.
+    pub(crate) fn torrent_bind_block(&self) -> Option<String> {
+        bind_lacks_adapter(torrent_bind_env_override().as_deref(), &self.torrent_bind.read())
+            .then(|| "Torrents are blocked: choose a network adapter in Settings → Torrents, or turn adapter binding off".to_owned())
+    }
+
     /// Current local per-device torrent adapter binding state (never synced across devices).
     pub async fn torrent_bind_status(&self) -> AppResult<TorrentBindStatus> {
         let saved: TorrentBindConfig = self.db(|s| s.get_pref::<TorrentBindConfig>(TORRENT_BIND_KEY)).await?.unwrap_or_default();
@@ -657,6 +669,9 @@ impl AppCore {
             return Err(AppError::invalid(format!("Torrent adapter binding is locked by the {TORRENT_BIND_ENV_VAR} environment variable")));
         }
         let adapter = normalize_bind_adapter(adapter)?;
+        if enabled && adapter.is_none() {
+            return Err(AppError::invalid("Choose a network adapter first"));
+        }
         let next = TorrentBindConfig { enabled, adapter };
         let prev = self.torrent_bind.read().clone();
         let to_store = next.clone();
@@ -976,6 +991,50 @@ mod tests {
         assert_eq!(st.saved_adapter.as_deref(), Some("disconnected_vpn0"));
         assert_eq!(st.effective_adapter, None);
         assert!(core.torrent_start_error().is_none());
+    }
+
+    #[tokio::test]
+    async fn torrent_bind_without_an_adapter_is_refused_and_a_saved_one_blocks_torrents() {
+        use std::sync::atomic::{AtomicUsize, Ordering as AOrd};
+
+        if torrent_bind_env_override().is_some() {
+            return;
+        }
+        let core = crate::profiles::tests::core().await;
+        for none in [None, Some(String::new()), Some("  ".into())] {
+            assert!(core.set_torrent_bind(true, none).await.is_err());
+        }
+        assert!(!core.torrent_bind_status().await.unwrap().enabled, "nothing was saved");
+
+        // As an older version could save it.
+        let saved = TorrentBindConfig { enabled: true, adapter: None };
+        core.db(move |s| s.set_pref(TORRENT_BIND_KEY, &saved, false)).await.unwrap();
+        assert!(core.torrent_bind_status().await.unwrap().enabled);
+        let starts = Arc::new(AtomicUsize::new(0));
+        let s = starts.clone();
+        core.set_torrent_factory(Arc::new(move || {
+            s.fetch_add(1, AOrd::SeqCst);
+            Box::pin(async { Err("started".into()) })
+        }));
+        core.ensure_torrent().await;
+        assert_eq!(starts.load(AOrd::SeqCst), 0, "the engine must not start unbound");
+        assert!(core.torrent_start_error().is_some_and(|e| e.contains("blocked")));
+
+        // Turning it off, or choosing an adapter, lets it start.
+        core.set_torrent_bind(false, None).await.unwrap();
+        core.ensure_torrent().await;
+        assert_eq!(starts.load(AOrd::SeqCst), 1);
+        core.set_torrent_bind(true, Some("wgpia0".into())).await.unwrap();
+        core.ensure_torrent().await;
+        assert_eq!(starts.load(AOrd::SeqCst), 2);
+    }
+
+    #[test]
+    fn an_environment_adapter_stands_in_for_a_missing_saved_one() {
+        let saved = TorrentBindConfig { enabled: true, adapter: Some(" ".into()) };
+        assert!(bind_lacks_adapter(None, &saved));
+        assert!(!bind_lacks_adapter(Some("wg0"), &saved));
+        assert!(!bind_lacks_adapter(None, &TorrentBindConfig::default()));
     }
 
     #[tokio::test]

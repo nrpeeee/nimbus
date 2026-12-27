@@ -128,4 +128,36 @@ describe('TorrentBindControls', () => {
     expect(html).toContain('wgpia0 — 10.126.4.145 (VPN)')
     expect(html).not.toContain('aria-label="Torrent network adapter"')
   })
+
+  describe('with no adapter to bind to', () => {
+    const render = (enabled: boolean, savedAdapter: string | null, adapters: NetworkAdapter[], adaptersLoaded: boolean) =>
+      renderToStaticMarkup(
+        <TorrentBindControls
+          status={{ enabled, savedAdapter, envOverride: null, effectiveAdapter: enabled ? savedAdapter : null }}
+          adapters={adapters}
+          adaptersLoaded={adaptersLoaded}
+          loadingAdapters={!adaptersLoaded}
+          saving={false}
+          onToggle={vi.fn()}
+          onSelectAdapter={vi.fn()}
+          onRefresh={vi.fn()}
+        />,
+      )
+    const switchOff = /<input[^>]*disabled=""/
+
+    it('cannot be turned on until an adapter is known', () => {
+      expect(render(false, null, [], false)).toMatch(switchOff)
+      const none = render(false, null, [], true)
+      expect(none).toMatch(switchOff)
+      expect(none).toContain('aria-label="Refresh network adapters"')
+      expect(render(false, null, SAMPLE_ADAPTERS, true)).not.toMatch(switchOff)
+      expect(render(false, 'wgpia0', [], true)).not.toMatch(switchOff)
+    })
+
+    it('says torrents are blocked when an older version saved it on, and can still be turned off', () => {
+      const html = render(true, null, SAMPLE_ADAPTERS, true)
+      expect(html).toContain('Torrents are blocked until you choose an adapter.')
+      expect(html).not.toMatch(switchOff)
+    })
+  })
 })

@@ -69,6 +69,8 @@ export function TorrentBindControls({
   onRefresh: () => void
 }) {
   if (!status) return null
+  // Without an adapter to bind to, "on" would protect nothing.
+  const nothingToBind = !status.enabled && !status.savedAdapter && !adapters[0]
 
   const refreshBtn = (
     <button
@@ -139,12 +141,22 @@ export function TorrentBindControls({
     <>
       <Row
         label="Bind torrents to a specific network adapter"
-        help="Pin torrent traffic to a specific interface (such as a VPN adapter) so torrents fail closed instead of leaking if the VPN drops. Stays on this device."
+        help={
+          <>
+            Pin torrent traffic to a specific interface (such as a VPN adapter) so torrents fail closed instead of leaking if the VPN drops. Stays on this device.
+            {nothingToBind && !loadingAdapters && (
+              <span role="status" className="mt-1.5 block text-warn">
+                No network adapters found. Connect your VPN or network and click Refresh to turn this on.
+              </span>
+            )}
+          </>
+        }
       >
+        {nothingToBind && refreshBtn}
         <Switch
           checked={status.enabled}
           onChange={onToggle}
-          disabled={saving}
+          disabled={saving || nothingToBind}
           label="Bind torrents to a specific network adapter"
         />
       </Row>
@@ -159,8 +171,11 @@ export function TorrentBindControls({
                   {selected} (Disconnected — torrents blocked). Reconnect your VPN and click Refresh to verify it is back.
                 </span>
               </>
-            ) : !selected && adaptersLoaded && adapters.length === 0 ? (
-              'No active network adapters were found. Connect your VPN or network and click Refresh.'
+            ) : !selected ? (
+              <span role="status" className="text-warn">
+                Torrents are blocked until you choose an adapter.
+                {adaptersLoaded && adapters.length === 0 && ' None were found: connect your VPN or network and click Refresh.'}
+              </span>
             ) : (
               'VPN adapters are listed first. Changing this setting applies to the next torrent you play without restarting Nimbus.'
             )
