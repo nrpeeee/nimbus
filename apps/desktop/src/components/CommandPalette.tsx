@@ -147,7 +147,7 @@ function Palette({ onClose, onReport }: { onClose: () => void; onReport: () => v
   useEffect(() => {
     api.providers().then(setProviders).catch(() => {})
   }, [])
-  const hasLive = providers.some((p) => p.enabled && p.manifest.types.some(isLiveType))
+  const hasLive = providers.some((p) => p.enabled && !p.problem && p.manifest.types.some(isLiveType))
   const filters = FILTERS.filter((x) => x.f !== 'live' || hasLive)
 
   // Asking the add-ons is slow and costs requests: wait until typing pauses.

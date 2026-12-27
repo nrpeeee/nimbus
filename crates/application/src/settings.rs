@@ -628,6 +628,10 @@ impl AppCore {
             *self.policy.write().unwrap_or_else(|e| e.into_inner()) = policy;
         }
         self.clear_streams_view(); // newly approved hosts turn blocked sources playable
+        // An extension at one of these addresses can load now, or no longer may. The addresses are saved either way.
+        if let Err(e) = self.reload_providers_noting_changes().await {
+            tracing::warn!("couldn't reload the extensions after the allowed addresses changed: {}", e.message);
+        }
         Ok(ns)
     }
 

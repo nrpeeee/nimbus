@@ -358,7 +358,20 @@ data class ProviderInfo(
     val trust: String = "encrypted",
     val enabled: Boolean,
     val health: ProviderHealth = ProviderHealth(),
+    /** Why it couldn't be loaded, if it couldn't. */
+    val problem: ProviderProblem? = null,
 )
+
+/** Why an extension couldn't be loaded. For `localNeedsApproval`, [host] is the address to allow. */
+@Serializable
+data class ProviderProblem(val code: String, val message: String, val host: String? = null) {
+    /** The address that has to be allowed before the extension can load, if that is what is wrong. */
+    val hostToAllow: String? get() = host.takeIf { code == "localNeedsApproval" }
+
+    /** What to tell the user. */
+    val explanation: String
+        get() = "Couldn't load. " + (hostToAllow?.let { "$it is on your own network and isn't an allowed address." } ?: message)
+}
 
 @Serializable
 data class ProviderPreview(val manifest: ProviderManifest, val manifestUrl: String, val trust: String = "encrypted", val alreadyInstalled: Boolean = false)

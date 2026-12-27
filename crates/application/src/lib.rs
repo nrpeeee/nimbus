@@ -122,6 +122,15 @@ pub(crate) struct Installed {
     pub provider: Arc<dyn MediaProvider>,
     pub manifest_url: String,
     pub enabled: bool,
+    /// Why it couldn't be loaded. It stays listed so it can be fixed or removed, but is never asked for anything
+    /// (`provider` is then a stand-in that only knows the stored manifest).
+    pub problem: Option<AppError>,
+}
+
+impl Installed {
+    pub fn usable(&self) -> bool {
+        self.enabled && self.problem.is_none()
+    }
 }
 
 /// How long after the start the first cleanup of the metadata cache runs.
@@ -662,7 +671,7 @@ impl AppCore {
     }
 
     pub(crate) fn enabled_providers(&self) -> Vec<Arc<dyn MediaProvider>> {
-        self.providers.read().iter().filter(|i| i.enabled).map(|i| i.provider.clone()).collect()
+        self.providers.read().iter().filter(|i| i.usable()).map(|i| i.provider.clone()).collect()
     }
 
     pub async fn status(&self) -> AppResult<AppStatus> {

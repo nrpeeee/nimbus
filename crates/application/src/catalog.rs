@@ -613,7 +613,7 @@ mod tests {
                 requires_auth: false,
             };
             let provider = Arc::new(Addon { manifest, alive });
-            core.providers.write().push(Installed { provider, manifest_url: name.into(), enabled: true });
+            core.providers.write().push(Installed { provider, manifest_url: name.into(), enabled: true, problem: None });
         }
 
         async fn answer(&self) {
@@ -780,7 +780,7 @@ mod tests {
                 requires_auth: false,
             };
             let provider = Arc::new(SearchAddon { manifest, results });
-            core.providers.write().push(Installed { provider, manifest_url: name.into(), enabled: true });
+            core.providers.write().push(Installed { provider, manifest_url: name.into(), enabled: true, problem: None });
         };
 
         let make = |id: &str, name: &str, year: Option<&str>, provider: &str| MediaSummary {

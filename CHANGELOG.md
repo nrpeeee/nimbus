@@ -12,6 +12,7 @@ Notable changes per release. Dates are when the tag was created. Versions follow
 - **Profiles are kept:** If the list of profiles can't be read at startup, Nimbus now says so and leaves it alone, instead of replacing it with only the main profile.
 - **Next episode on Android:** After you finish an episode, the title page and the phone's Home banner now offer the next one instead of the first. Unit tested only, not tested on a real device.
 - **Nimbus Connect with a VPN on:** Your other devices can now find this one on your home network while a VPN is connected.
+- **Extensions that can't load:** They now stay in the list with the reason, and you can allow their address, try again, reconnect (Jellyfin) or remove them. Before, they disappeared until a restart. Allowing an address again brings its extension back right away.
 - **Security update (desktop):** Updated react-router, which had known security advisories.
 
 ## 0.6.4 (Dec 27, 2026)

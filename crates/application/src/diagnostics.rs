@@ -566,7 +566,9 @@ impl crate::AppCore {
             // Host only: the path of an add-on address is often a personal token.
             let host = url::Url::parse(&p.manifest_url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_else(|| "?".into());
             let h = &p.health;
-            let health = if h.requests == 0 {
+            let health = if let Some(e) = &p.problem {
+                format!("couldn't be loaded ({:?})", e.code)
+            } else if h.requests == 0 {
                 "not used yet".to_owned()
             } else {
                 format!(

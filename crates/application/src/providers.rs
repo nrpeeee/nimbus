@@ -3,9 +3,10 @@ use crate::{
     SecretStore,
 };
 use nimbus_custom_provider::CustomProvider;
+use nimbus_domain::{MediaDetails, MediaId, MediaType, PlayableRef, StreamDescriptor, SubtitleDescriptor};
 use nimbus_jellyfin_adapter::{JellyfinAuth, JellyfinProvider, authenticate_by_name, authenticate_with_api_key};
-use nimbus_local_store::Store;
-use nimbus_provider_api::{MediaProvider, ProviderError, ProviderManifest, ProviderProtocol};
+use nimbus_local_store::{ProviderRow, Store};
+use nimbus_provider_api::{CatalogPage, CatalogRequest, MediaProvider, ProviderError, ProviderManifest, ProviderProtocol};
 use nimbus_security::SafeHttpClient;
 use nimbus_stremio::StremioProvider;
 use parking_lot::{Mutex, RwLock};
@@ -83,70 +84,135 @@ struct ProviderLoader {
     providers: Arc<RwLock<Vec<Installed>>>,
 }
 
+/// Stands in for an add-on that couldn't be loaded, so that it keeps its place in the list.
+struct Unavailable(ProviderManifest);
+
+impl Unavailable {
+    fn refuse<T>(&self) -> Result<T, ProviderError> {
+        Err(ProviderError::Unsupported("requests until it can be loaded".into()))
+    }
+}
+
+#[async_trait::async_trait]
+impl MediaProvider for Unavailable {
+    fn manifest(&self) -> &ProviderManifest {
+        &self.0
+    }
+    async fn get_catalog(&self, _: &CatalogRequest) -> Result<CatalogPage, ProviderError> {
+        self.refuse()
+    }
+    async fn get_metadata(&self, _: MediaType, _: &MediaId) -> Result<Option<MediaDetails>, ProviderError> {
+        self.refuse()
+    }
+    async fn get_streams(&self, _: &PlayableRef) -> Result<Vec<StreamDescriptor>, ProviderError> {
+        self.refuse()
+    }
+    async fn get_subtitles(&self, _: &PlayableRef) -> Result<Vec<SubtitleDescriptor>, ProviderError> {
+        self.refuse()
+    }
+}
+
+/// The `host` or `host:port` to allow for the add-on at `url`.
+fn address_of(url: &str) -> Option<String> {
+    let url = url::Url::parse(url).ok()?;
+    let host = url.host_str()?;
+    Some(url.port().map_or_else(|| host.to_owned(), |p| format!("{host}:{p}")))
+}
+
+/// What can still be said about an add-on whose stored manifest can't be read.
+fn placeholder_manifest(row: &ProviderRow) -> ProviderManifest {
+    let host = url::Url::parse(&row.manifest_url).ok().and_then(|u| u.host_str().map(str::to_owned));
+    ProviderManifest {
+        id: row.provider_id.clone(),
+        version: "?".into(),
+        name: host.unwrap_or_else(|| row.provider_id.clone()),
+        description: None,
+        logo: None,
+        protocol: row.protocol.parse().unwrap_or(ProviderProtocol::Stremio),
+        types: vec![],
+        resources: vec![],
+        catalogs: vec![],
+        expiring_urls: false,
+        requires_auth: false,
+    }
+}
+
 impl ProviderLoader {
-    fn reload(&self) -> AppResult<()> {
+    /// Rebuild the list. Says whether an add-on stopped or started being loadable.
+    fn reload(&self) -> AppResult<bool> {
         let (rows, device_id) = {
             let st = self.store.lock();
             (st.providers()?, st.device_id()?)
         };
         let mut list = Vec::new();
         for r in rows {
-            let manifest: ProviderManifest = match serde_json::from_str(&r.manifest_json) {
-                Ok(m) => m,
-                Err(e) => {
-                    tracing::warn!(provider = %r.provider_id, "stored manifest unreadable: {e}");
-                    continue;
+            let (provider, problem) = match self.load(&r, &device_id) {
+                Ok(inner) => (Arc::new(crate::health::Timed { inner, log: self.requests.clone() }) as Arc<dyn MediaProvider>, None),
+                Err((manifest, e)) => {
+                    tracing::warn!(provider = %r.provider_id, "add-on not loaded: {}", e.message);
+                    (Arc::new(Unavailable(*manifest)) as _, Some(e))
                 }
             };
-            let provider: Result<Arc<dyn MediaProvider>, ProviderError> = match manifest.protocol {
-                ProviderProtocol::Stremio => {
-                    StremioProvider::from_cached(self.http.clone(), &r.manifest_url, manifest).map(|p| Arc::new(p) as _)
-                }
-                ProviderProtocol::NimbusV1 => {
-                    CustomProvider::from_cached(self.http.clone(), &r.manifest_url, manifest).map(|p| Arc::new(p) as _)
-                }
-                ProviderProtocol::Jellyfin => {
-                    let Some(ref store) = self.secrets else {
-                        tracing::debug!(provider = %r.provider_id, "deferring Jellyfin provider load until SecretStore is configured");
-                        continue;
-                    };
-                    let key = provider_secret_key(&r.provider_id);
-                    let token = match store.get(&key) {
-                        Ok(Some(t)) if !t.trim().is_empty() => t,
-                        Ok(_) => {
-                            tracing::warn!(provider = %r.provider_id, "missing Jellyfin token in SecretStore; reconnect required");
-                            continue;
-                        }
-                        Err(e) => {
-                            tracing::warn!(provider = %r.provider_id, "could not read Jellyfin token from SecretStore: {e}");
-                            continue;
-                        }
-                    };
-                    let meta_key = jellyfin_meta_key(&r.provider_id);
-                    let user_id =
-                        self.store.lock().get_pref::<JellyfinMeta>(&meta_key).ok().flatten().map(|m| m.user_id).unwrap_or_default();
-                    if user_id.trim().is_empty() {
-                        tracing::warn!(provider = %r.provider_id, "missing Jellyfin user id; reconnect required");
-                        continue;
-                    }
-                    JellyfinProvider::from_cached(self.http.clone(), &r.manifest_url, token, user_id, &device_id, manifest)
-                        .map(|p| Arc::new(p) as _)
-                }
-            };
-            let provider =
-                provider.map(|inner| Arc::new(crate::health::Timed { inner, log: self.requests.clone() }) as Arc<dyn MediaProvider>);
-            match provider {
-                Ok(provider) => list.push(Installed { provider, manifest_url: r.manifest_url, enabled: r.enabled }),
-                // e.g. a local add-on whose approval was later revoked: keep it
-                // out of the registry until it's allowed again.
-                Err(e) => tracing::warn!(provider = %r.provider_id, "provider not loaded: {e}"),
+            list.push(Installed { provider, manifest_url: r.manifest_url, enabled: r.enabled, problem });
+        }
+        let broken = |l: &[Installed]| -> Vec<(String, ErrorCode)> {
+            l.iter().filter_map(|i| i.problem.as_ref().map(|e| (i.provider.provider_id().to_owned(), e.code))).collect()
+        };
+        let mut p = self.providers.write();
+        let changed = broken(&p) != broken(&list);
+        *p = list;
+        Ok(changed)
+    }
+
+    /// One stored add-on, or what is known of it and why it can't be used.
+    fn load(&self, r: &ProviderRow, device_id: &str) -> Result<Arc<dyn MediaProvider>, (Box<ProviderManifest>, AppError)> {
+        let manifest: ProviderManifest = serde_json::from_str(&r.manifest_json).map_err(|e| {
+            tracing::warn!(provider = %r.provider_id, "stored manifest unreadable: {e}");
+            (Box::new(placeholder_manifest(r)), AppError::new(ErrorCode::Storage, "Its saved details can't be read"))
+        })?;
+        let known = Box::new(manifest.clone());
+        let loaded = match manifest.protocol {
+            ProviderProtocol::Stremio => {
+                StremioProvider::from_cached(self.http.clone(), &r.manifest_url, manifest).map(|p| Arc::new(p) as _).map_err(AppError::from)
             }
+            ProviderProtocol::NimbusV1 => {
+                CustomProvider::from_cached(self.http.clone(), &r.manifest_url, manifest).map(|p| Arc::new(p) as _).map_err(AppError::from)
+            }
+            ProviderProtocol::Jellyfin => self.jellyfin_sign_in(&r.provider_id).and_then(|(token, user_id)| {
+                JellyfinProvider::from_cached(self.http.clone(), &r.manifest_url, token, user_id, device_id, manifest)
+                    .map(|p| Arc::new(p) as _)
+                    .map_err(AppError::from)
+            }),
+        };
+        loaded.map_err(|mut e| {
+            if e.code == ErrorCode::LocalNeedsApproval {
+                // With its port, so that allowing it allows no more than this add-on needs.
+                e.host = address_of(&r.manifest_url).or(e.host);
+            }
+            (known, e)
+        })
+    }
+
+    /// The saved token and user id of a Jellyfin server.
+    fn jellyfin_sign_in(&self, provider_id: &str) -> AppResult<(String, String)> {
+        // Also the case for a moment at startup, until the shell has handed over the credential store.
+        let secrets = self.secrets.as_ref().ok_or_else(|| AppError::invalid("Secure credential storage isn't available"))?;
+        let token = secrets.get(&provider_secret_key(provider_id)).map_err(|e| {
+            tracing::warn!(provider = %provider_id, "could not read Jellyfin token from SecretStore: {e}");
+            AppError::new(ErrorCode::Storage, "Its saved sign-in can't be read from this device's credential storage")
+        })?;
+        let user_id = self
+            .store
+            .lock()
+            .get_pref::<JellyfinMeta>(&jellyfin_meta_key(provider_id))
+            .ok()
+            .flatten()
+            .map(|m| m.user_id)
+            .unwrap_or_default();
+        match token {
+            Some(token) if !token.trim().is_empty() && !user_id.trim().is_empty() => Ok((token, user_id)),
+            _ => Err(AppError::not_found("Its saved sign-in is missing. Connect the server again")),
         }
-        {
-            let mut p = self.providers.write();
-            *p = list;
-        }
-        Ok(())
     }
 }
 
@@ -154,13 +220,25 @@ impl AppCore {
     /// Rebuild the add-on list from the database. Reads it (and the OS credential store) on the calling thread: from
     /// async code, use [`Self::reload_providers_async`].
     pub(crate) fn reload_providers(&self) -> AppResult<()> {
-        self.provider_loader().reload()
+        self.provider_loader().reload().map(|_| ())
     }
 
     /// [`Self::reload_providers`] on the blocking pool.
     pub(crate) async fn reload_providers_async(&self) -> AppResult<()> {
+        self.reload_providers_blocking().await.map(|_| ())
+    }
+
+    async fn reload_providers_blocking(&self) -> AppResult<bool> {
         let loader = self.provider_loader();
         tokio::task::spawn_blocking(move || loader.reload()).await.map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))?
+    }
+
+    /// Reload, and tell the UI if an add-on stopped or started being loadable.
+    pub(crate) async fn reload_providers_noting_changes(&self) -> AppResult<()> {
+        if self.reload_providers_blocking().await? {
+            self.emit(AppEvent::ProvidersChanged);
+        }
+        Ok(())
     }
 
     fn provider_loader(&self) -> ProviderLoader {
@@ -190,6 +268,7 @@ impl AppCore {
                     trust,
                     enabled: i.enabled,
                     health: self.requests.health(i.provider.provider_id()),
+                    problem: i.problem.clone(),
                 }
             })
             .collect()
@@ -240,7 +319,8 @@ impl AppCore {
         let (p, manifest_url) = self.load_provider(url).await?;
         let id = p.provider_id().to_owned();
         let incoming_key = nimbus_stremio::canonical_manifest_key(&manifest_url);
-        let already_installed = self.providers.read().iter().any(|i| {
+        // One that couldn't be loaded can be installed over, which repairs it.
+        let already_installed = self.providers.read().iter().filter(|i| i.problem.is_none()).any(|i| {
             i.provider.provider_id() == id
                 || (incoming_key.is_some() && nimbus_stremio::canonical_manifest_key(&i.manifest_url) == incoming_key)
         });
@@ -281,7 +361,7 @@ impl AppCore {
         let base_url = auth.base_url.to_string();
         let p = JellyfinProvider::connect(self.http.clone(), auth, &device_id).await?;
         let id = p.provider_id().to_owned();
-        let already_installed = self.providers.read().iter().any(|i| i.provider.provider_id() == id);
+        let already_installed = self.providers.read().iter().any(|i| i.problem.is_none() && i.provider.provider_id() == id);
         Ok(ProviderPreview { manifest: p.manifest().clone(), manifest_url: base_url, trust: ProviderTrust::Personal, already_installed })
     }
 
@@ -325,19 +405,34 @@ impl AppCore {
         self.db(move |s| s.upsert_provider(&id, proto, &mu, &json)).await?;
         self.reload_providers_async().await?;
         self.emit(AppEvent::ProvidersChanged);
-        let enabled = self.list_providers().iter().find(|i| i.manifest.id == m.id).map(|i| i.enabled).unwrap_or(default_enabled);
+        let listed = self.list_providers().into_iter().find(|i| i.manifest.id == m.id);
+        let enabled = listed.as_ref().map_or(default_enabled, |i| i.enabled);
+        let problem = listed.and_then(|i| i.problem);
         let health = self.requests.health(&m.id);
         let trust = self.trust_for_provider(m.protocol, &manifest_url);
-        Ok(ProviderInfo { manifest: m, manifest_url, trust, enabled, health })
+        Ok(ProviderInfo { manifest: m, manifest_url, trust, enabled, health, problem })
     }
 
-    /// Re-fetch an installed provider's manifest.
+    /// Re-fetch an installed provider's manifest. One that couldn't be loaded is loaded again first; if that works,
+    /// it is done.
     pub async fn refresh_provider(&self, provider_id: &str) -> AppResult<ProviderInfo> {
-        let existing = self
-            .list_providers()
-            .into_iter()
-            .find(|p| p.manifest.id == provider_id)
-            .ok_or_else(|| AppError::not_found("That add-on isn't installed"))?;
+        let find = || {
+            let found = self.list_providers().into_iter().find(|p| p.manifest.id == provider_id);
+            found.ok_or_else(|| AppError::not_found("That add-on isn't installed"))
+        };
+        let mut existing = find()?;
+        if existing.problem.is_some() {
+            self.reload_providers_noting_changes().await?;
+            existing = find()?;
+            match &existing.problem {
+                None => return Ok(existing),
+                // Only the user can fix a missing sign-in or approval. Anything else may be mended by a new manifest.
+                Some(e) if existing.manifest.protocol == ProviderProtocol::Jellyfin || e.code == ErrorCode::LocalNeedsApproval => {
+                    return Err(e.clone());
+                }
+                Some(_) => {}
+            }
+        }
         // Re-fetching the manifest doubles as a health check, so it is timed like any other request.
         let started = std::time::Instant::now();
         let loaded = if existing.manifest.protocol == ProviderProtocol::Jellyfin {
@@ -483,6 +578,60 @@ mod tests {
         assert!(normalize_input("  ").is_err());
     }
 
+    /// A core with the fixture Stremio add-on installed, and that add-on's host and id.
+    async fn core_with_local_addon() -> (Arc<AppCore>, String, String) {
+        let addr = nimbus_test_fixtures::spawn("127.0.0.1:0".parse().unwrap(), nimbus_test_fixtures::default_media_path()).await.unwrap();
+        let core = crate::profiles::tests::core().await;
+        core.approve_host(&addr.to_string()).await.unwrap();
+        let id = core.install_provider(&format!("http://{addr}/stremio/manifest.json")).await.unwrap().manifest.id;
+        (core, addr.to_string(), id)
+    }
+
+    #[tokio::test]
+    async fn an_addon_whose_address_is_no_longer_allowed_stays_listed_until_it_is_allowed_again() {
+        let (core, host, id) = core_with_local_addon().await;
+        let mut events = core.subscribe();
+        core.set_approved_hosts(vec![]).await.unwrap();
+        let listed = core.list_providers();
+        assert_eq!(listed.len(), 1);
+        let problem = listed[0].problem.as_ref().expect("a reason");
+        assert_eq!((problem.code, problem.host.as_deref()), (ErrorCode::LocalNeedsApproval, Some(host.as_str())));
+        assert!(core.enabled_providers().is_empty(), "it is never asked for anything");
+        assert!(core.addons_backup().contains(&host), "a backup still has it");
+        assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|e| matches!(e, AppEvent::ProvidersChanged)));
+        assert_eq!(core.refresh_provider(&id).await.unwrap_err().code, ErrorCode::LocalNeedsApproval);
+
+        core.approve_host(&host).await.unwrap();
+        assert!(core.list_providers()[0].problem.is_none(), "no restart needed");
+        assert_eq!(core.enabled_providers().len(), 1);
+        // Allowing something unrelated doesn't make every screen reload.
+        while events.try_recv().is_ok() {}
+        core.approve_host("192.168.77.77:1").await.unwrap();
+        assert!(!std::iter::from_fn(|| events.try_recv().ok()).any(|e| matches!(e, AppEvent::ProvidersChanged)));
+    }
+
+    #[tokio::test]
+    async fn an_addon_that_can_not_be_loaded_can_be_removed() {
+        let (core, _, id) = core_with_local_addon().await;
+        core.set_approved_hosts(vec![]).await.unwrap();
+        core.remove_provider(&id).await.unwrap();
+        assert!(core.list_providers().is_empty());
+        assert!(core.db(|s| s.providers()).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_saved_manifest_is_listed_and_fetched_again() {
+        let (core, host, id) = core_with_local_addon().await;
+        let (row_id, url) = (id.clone(), format!("http://{host}/stremio/manifest.json"));
+        core.db(move |s| s.upsert_provider(&row_id, "stremio", &url, "{damaged")).await.unwrap();
+        core.reload_providers().unwrap();
+        let listed = core.list_providers();
+        assert_eq!((listed[0].manifest.id.as_str(), listed[0].manifest.name.as_str()), (id.as_str(), "127.0.0.1"));
+        assert_eq!(listed[0].problem.as_ref().unwrap().code, ErrorCode::Storage);
+        assert!(core.refresh_provider(&id).await.unwrap().problem.is_none());
+        assert_eq!(core.enabled_providers().len(), 1);
+    }
+
     #[tokio::test]
     async fn jellyfin_token_lives_exclusively_in_secret_store_and_is_purged_on_remove() {
         use crate::SecretStore;
@@ -612,6 +761,15 @@ mod tests {
         // Approved LAN Jellyfin server still streams and proxies same-origin subtitles normally via headers.
         let played = core.play(&view.streams[0].id, true).await.unwrap();
         assert!(played.now_playing.is_some());
+
+        // Without its token it stays listed, to be connected again; once the token is back, trying again is enough.
+        secrets.delete(&sk);
+        core.reload_providers().unwrap();
+        assert_eq!(core.list_providers()[0].problem.as_ref().unwrap().code, ErrorCode::NotFound);
+        assert!(core.enabled_providers().is_empty());
+        assert_eq!(core.refresh_provider(&info.manifest.id).await.unwrap_err().code, ErrorCode::NotFound);
+        secrets.set(&sk, secret_token).unwrap();
+        assert!(core.refresh_provider(&info.manifest.id).await.unwrap().problem.is_none());
 
         // Removing the provider purges the token from SecretStore.
         core.remove_provider(&info.manifest.id).await.unwrap();

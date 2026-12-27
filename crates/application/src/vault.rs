@@ -494,7 +494,9 @@ impl AppCore {
                 tracing::warn!("vault removal failed: {}", e.message);
             }
         }
-        let existing: HashSet<String> = self.list_providers().iter().map(|p| addon_id(&p.manifest_url)).collect();
+        // One that couldn't be loaded is tried again below, which repairs it or lists the address to approve.
+        let existing: HashSet<String> =
+            self.list_providers().iter().filter(|p| p.problem.is_none()).map(|p| addon_id(&p.manifest_url)).collect();
         let mut pending_local = Vec::new();
         for entry in &doc.addons {
             let Ok(normalized) = crate::providers::normalize_input(&entry.url) else {

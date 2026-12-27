@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -22,7 +23,9 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -73,6 +76,9 @@ private sealed interface AddState {
     data class Failed(val message: String) : AddState
 }
 
+/** Where the Jellyfin form is in the list, after the title, the address field, its result and the backup buttons. */
+private const val JELLYFIN_ITEM = 4
+
 @Composable
 fun AddonsScreen(core: Core) {
     val nav = LocalNav.current
@@ -91,6 +97,14 @@ fun AddonsScreen(core: Core) {
     var jfState by remember { mutableStateOf<AddState>(AddState.Idle) }
     var jfPendingConnect by remember { mutableStateOf(false) }
     val previewFocus = remember { FocusRequester() }
+    val scroll = rememberLazyListState()
+    val jfUrlFocus = remember { FocusRequester() }
+    var reconnects by remember { mutableIntStateOf(0) }
+    LaunchedEffect(reconnects) {
+        if (reconnects == 0) return@LaunchedEffect
+        scroll.scrollToItem(JELLYFIN_ITEM) // the form is only there to focus once it is on screen
+        runCatching { jfUrlFocus.requestFocus() }
+    }
     fun jfCreds() = JellyfinCredentials(
         serverUrl = jfUrl.trim(),
         apiKey = if (!jfUseSignIn) jfApiKey.trim() else null,
@@ -157,6 +171,7 @@ fun AddonsScreen(core: Core) {
 
     LazyColumn(
         Modifier.fillMaxSize(),
+        state = scroll,
         contentPadding = PaddingValues(top = 32.dp, bottom = 48.dp, start = 48.dp, end = 48.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
@@ -274,7 +289,7 @@ fun AddonsScreen(core: Core) {
                     TvTextField(
                         jfUrl, { jfUrl = it; if (jfState !is AddState.Busy) jfState = AddState.Idle },
                         "http://192.168.1.50:8096",
-                        Modifier.widthIn(max = 620.dp).fillMaxWidth(),
+                        Modifier.widthIn(max = 620.dp).fillMaxWidth().focusRequester(jfUrlFocus),
                         keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next,
                     )
                     if (!jfUseSignIn) {
@@ -358,6 +373,13 @@ fun AddonsScreen(core: Core) {
                         onMove = { up -> act { core.move(p.manifest.id, up) } },
                         onRemove = { act { core.remove(p.manifest.id) } },
                         onRefresh = { act { core.refreshProvider(p.manifest.id); nav.toast("${p.manifest.name} is up to date") } },
+                        onAllow = { host -> act { core.approveHost(host); nav.toast("Allowed $host") } },
+                        onReconnect = {
+                            jfUrl = p.manifestUrl
+                            jfState = AddState.Idle
+                            showJellyfin = true
+                            reconnects++
+                        },
                     )
                 }
             }
@@ -376,7 +398,7 @@ private fun Panel(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun ProviderRow(p: ProviderInfo, first: Boolean, last: Boolean, onToggle: () -> Unit, onMove: (Boolean) -> Unit, onRemove: () -> Unit, onRefresh: () -> Unit) {
+private fun ProviderRow(p: ProviderInfo, first: Boolean, last: Boolean, onToggle: () -> Unit, onMove: (Boolean) -> Unit, onRemove: () -> Unit, onRefresh: () -> Unit, onAllow: (String) -> Unit, onReconnect: () -> Unit) {
     val c = Neon.c
     var confirm by remember(p.manifest.id) { mutableStateOf(false) }
     Column(
@@ -397,12 +419,19 @@ private fun ProviderRow(p: ProviderInfo, first: Boolean, last: Boolean, onToggle
                             ?.joinToString(prefix = " · ") { resourceLabel(it) }.orEmpty(),
                     style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
-                Text(healthText(p.health), style = MaterialTheme.typography.bodySmall, color = if (p.health.failures > 0) c.warn else c.muted, maxLines = 1)
+                if (p.problem != null) {
+                    Text(p.problem.explanation, style = MaterialTheme.typography.bodySmall, color = c.warn)
+                } else {
+                    Text(healthText(p.health), style = MaterialTheme.typography.bodySmall, color = if (p.health.failures > 0) c.warn else c.muted, maxLines = 1)
+                }
             }
         }
         ButtonRow {
+            val blocked = p.problem?.hostToAllow
+            if (blocked != null) NeonButton("Allow $blocked", { onAllow(blocked) }, primary = true)
+            else if (p.problem != null && p.manifest.protocol == "jellyfin") NeonButton("Reconnect", onReconnect, primary = true)
             NeonButton(if (p.enabled) "Turn off" else "Turn on", onToggle)
-            NeonButton("Refresh", onRefresh)
+            if (blocked == null) NeonButton(if (p.problem != null) "Try again" else "Refresh", onRefresh)
             NeonButton("Up", { onMove(true) }, icon = Icons.Filled.KeyboardArrowUp, enabled = !first)
             NeonButton("Down", { onMove(false) }, icon = Icons.Filled.KeyboardArrowDown, enabled = !last)
             // One button for both steps, so focus stays on it; moving away cancels.

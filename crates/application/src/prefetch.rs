@@ -225,7 +225,7 @@ impl PrefetchCtx {
                 .providers
                 .read()
                 .iter()
-                .filter(|i| i.enabled && i.provider.manifest().has_resource(Resource::Meta))
+                .filter(|i| i.usable() && i.provider.manifest().has_resource(Resource::Meta))
                 .map(|i| i.provider.clone())
                 .collect();
             if providers.is_empty() {
@@ -512,7 +512,7 @@ mod tests {
             requires_auth: false,
         };
         let provider = Arc::new(CountingAddon { manifest, poster_url, bg_url, meta_calls });
-        core.providers.write().push(Installed { provider, manifest_url: "p".into(), enabled: true });
+        core.providers.write().push(Installed { provider, manifest_url: "p".into(), enabled: true, problem: None });
     }
 
     #[tokio::test]

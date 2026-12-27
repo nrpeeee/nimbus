@@ -43,6 +43,8 @@ pub struct ProviderInfo {
     pub enabled: bool,
     /// How its recent requests went (empty until it has been used).
     pub health: crate::health::ProviderHealth,
+    /// Why it couldn't be loaded, if it couldn't. For `localNeedsApproval`, `host` is the address to allow.
+    pub problem: Option<crate::AppError>,
 }
 
 #[derive(Debug, Clone, Serialize)]

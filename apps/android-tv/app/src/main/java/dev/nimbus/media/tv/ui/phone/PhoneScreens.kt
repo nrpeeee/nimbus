@@ -617,13 +617,23 @@ fun PhoneAddons(core: Core) {
                     p.manifest.description?.let { Text(it, color = c.muted, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         TrustPill(p.trust)
-                        Text(healthText(p.health), color = if (p.health.failures > 0) c.warn else c.muted, style = MaterialTheme.typography.bodySmall)
+                        if (p.problem == null) Text(healthText(p.health), color = if (p.health.failures > 0) c.warn else c.muted, style = MaterialTheme.typography.bodySmall)
                     }
+                    p.problem?.let { Text(it.explanation, color = c.warn, style = MaterialTheme.typography.bodySmall) }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val blocked = p.problem?.hostToAllow
+                        if (blocked != null) {
+                            PButton("Allow $blocked", {
+                                scope.launch {
+                                    attempt { core.approveHost(blocked) }.onFailure { nav.toast(it.userMessage(), true) }
+                                    list.reload()
+                                }
+                            }, primary = true)
+                        }
                         PButton(if (p.enabled) "On" else "Off", description = if (p.enabled) "Turn ${p.manifest.name} off" else "Turn ${p.manifest.name} on", onClick = { scope.launch { attempt { core.setEnabled(p.manifest.id, !p.enabled) } } }, primary = p.enabled)
                         PButton("↑", { scope.launch { attempt { core.move(p.manifest.id, true) } } }, description = "Move ${p.manifest.name} up")
                         PButton("↓", { scope.launch { attempt { core.move(p.manifest.id, false) } } }, description = "Move ${p.manifest.name} down")
-                        PButton("Refresh", {
+                        if (blocked == null) PButton(if (p.problem != null) "Try again" else "Refresh", {
                             scope.launch {
                                 attempt { core.refreshProvider(p.manifest.id) }
                                     .onSuccess { nav.toast("${p.manifest.name} is up to date") }

@@ -121,6 +121,8 @@ export interface ProviderInfo {
   enabled: boolean
   /** How its recent requests went. */
   health: ProviderHealth
+  /** Why it couldn't be loaded, if it couldn't. For `localNeedsApproval`, `host` is the address to allow. */
+  problem?: AppError | null
 }
 
 /** What the player is doing right now. Every field is optional: players report different things. */

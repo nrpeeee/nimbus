@@ -98,9 +98,9 @@ function Panel({ title, action, children, label }: { title: string; action?: Rea
 }
 
 /** Connect a personal Jellyfin server via API key or username/password sign-in. */
-function JellyfinConnector({ onInstalled }: { onInstalled: () => void }) {
+function JellyfinConnector({ onInstalled, initialUrl = '' }: { onInstalled: () => void; initialUrl?: string }) {
   const toast = useToast()
-  const [serverUrl, setServerUrl] = useState('')
+  const [serverUrl, setServerUrl] = useState(initialUrl)
   const [authMode, setAuthMode] = useState<'apiKey' | 'signIn'>('apiKey')
   const [apiKey, setApiKey] = useState('')
   const [username, setUsername] = useState('')
@@ -211,6 +211,7 @@ function JellyfinConnector({ onInstalled }: { onInstalled: () => void }) {
         {authMode === 'apiKey' ? (
           <TextField
             type="password"
+            autoFocus={initialUrl !== ''}
             value={apiKey}
             onChange={(e) => {
               setApiKey(e.target.value)
@@ -309,8 +310,14 @@ function JellyfinConnector({ onInstalled }: { onInstalled: () => void }) {
   )
 }
 
+/** A Jellyfin server to connect again. `request` tells one click from the next. */
+interface Reconnect {
+  url: string
+  request: number
+}
+
 /** Install by URL or connect a personal Jellyfin server. Local addresses need approving once. */
-function Installer({ onInstalled }: { onInstalled: () => void }) {
+function Installer({ onInstalled, reconnect }: { onInstalled: () => void; reconnect: Reconnect | null }) {
   const [params] = useSearchParams()
   const [tab, setTab] = useState<'url' | 'jellyfin'>('url')
   const [url, setUrl] = useState(params.get('url') ?? '')
@@ -336,6 +343,9 @@ function Installer({ onInstalled }: { onInstalled: () => void }) {
       changeUrl(linked)
     }
   }, [linked])
+  useEffect(() => {
+    if (reconnect) setTab('jellyfin')
+  }, [reconnect])
 
   const doPreview = async (target = url) => {
     const mine = ++checked.current
@@ -392,7 +402,7 @@ function Installer({ onInstalled }: { onInstalled: () => void }) {
         ]}
       />
       {tab === 'jellyfin' ? (
-        <JellyfinConnector onInstalled={onInstalled} />
+        <JellyfinConnector key={reconnect?.request} onInstalled={onInstalled} initialUrl={reconnect?.url} />
       ) : (
         <>
       <p className="text-xs leading-relaxed text-muted">
@@ -490,7 +500,45 @@ function Health({ h }: { h: ProviderHealth }) {
   )
 }
 
-function ProviderCard({ p, first, last, onChange }: { p: ProviderInfo; first: boolean; last: boolean; onChange: () => void }) {
+/** Why an extension couldn't be loaded, and what can be done about it. */
+export function LoadProblem({ p, busy, onAllow, onRetry, onReconnect, onRemove }: { p: ProviderInfo; busy: boolean; onAllow: (host: string) => void; onRetry: () => void; onReconnect: () => void; onRemove: () => void }) {
+  const problem = p.problem
+  if (!problem) return null
+  const blockedHost = problem.code === 'localNeedsApproval' ? problem.host : null
+  return (
+    <Notice
+      kind="warn"
+      title="Couldn't load"
+      actions={
+        <>
+          {blockedHost ? (
+            <button type="button" className={BTN_PRIMARY_SM} disabled={busy} onClick={() => onAllow(blockedHost)}>
+              <ShieldCheck className="h-4 w-4" aria-hidden="true" /> Allow {blockedHost}
+            </button>
+          ) : (
+            <>
+              {p.manifest.protocol === 'jellyfin' && (
+                <button type="button" className={BTN_PRIMARY_SM} disabled={busy} onClick={onReconnect}>
+                  <Server className="h-4 w-4" aria-hidden="true" /> Reconnect
+                </button>
+              )}
+              <button type="button" className={BTN_GLASS_SM} disabled={busy} onClick={onRetry}>
+                <RefreshCw className="h-4 w-4" aria-hidden="true" /> Try again
+              </button>
+            </>
+          )}
+          <button type="button" className={BTN_GHOST_SM} disabled={busy} onClick={onRemove}>
+            Remove
+          </button>
+        </>
+      }
+    >
+      {blockedHost ? `${blockedHost} is on your own network and isn't an allowed address. Allow it only if you run this extension yourself.` : problem.message}
+    </Notice>
+  )
+}
+
+function ProviderCard({ p, first, last, onChange, onReconnect }: { p: ProviderInfo; first: boolean; last: boolean; onChange: () => void; onReconnect: () => void }) {
   const toast = useToast()
   const [busy, setBusy] = useState(false)
   const [inspect, setInspect] = useState(false)
@@ -561,11 +609,20 @@ function ProviderCard({ p, first, last, onChange }: { p: ProviderInfo; first: bo
         </div>
       )}
 
+      <LoadProblem
+        p={p}
+        busy={busy}
+        onAllow={(host) => void act(() => api.approveHost(host), `Allowed ${host}`)}
+        onRetry={() => void act(() => api.refreshProvider(m.id), `${m.name} loaded`)}
+        onReconnect={onReconnect}
+        onRemove={() => setConfirming(true)}
+      />
+
       {m.description && <p className="text-[13px] text-mist">{m.description}</p>}
       <Capabilities m={m} />
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-3 text-xs text-muted">
-        <Health h={p.health} />
+        {p.problem ? <span>Not in use</span> : <Health h={p.health} />}
         <button
           type="button"
           onClick={() => setInspect((v) => !v)}
@@ -850,7 +907,8 @@ export function AddonsPage() {
   useAppEvents((e) => e.kind === 'providersChanged' && list.reload())
   const providers = list.data ?? []
   const hasCinemeta = providers.some((p) => p.manifestUrl === CINEMETA_URL)
-  const enabled = providers.filter((p) => p.enabled).length
+  const enabled = providers.filter((p) => p.enabled && !p.problem).length
+  const [reconnect, setReconnect] = useState<Reconnect | null>(null)
   const locked = Boolean(kiosk.lock?.enabled && !kiosk.lock.unlocked)
 
   if (locked) {
@@ -906,12 +964,12 @@ export function AddonsPage() {
             <div className="rounded-xl p-6 text-center text-[13px] text-muted nimbus-glass">No extensions installed yet. Install one by URL, or start with Cinemeta.</div>
           )}
           {providers.map((p, i) => (
-            <ProviderCard key={p.manifest.id} p={p} first={i === 0} last={i === providers.length - 1} onChange={list.reload} />
+            <ProviderCard key={p.manifest.id} p={p} first={i === 0} last={i === providers.length - 1} onChange={list.reload} onReconnect={() => setReconnect((r) => ({ url: p.manifestUrl, request: (r?.request ?? 0) + 1 }))} />
           ))}
         </section>
 
         <div className="space-y-3 lg:sticky lg:top-0 lg:col-span-5">
-          <Installer onInstalled={list.reload} />
+          <Installer onInstalled={list.reload} reconnect={reconnect} />
           {!hasCinemeta && list.data && <Recommended onInstalled={list.reload} />}
           <VaultPanel onChanged={list.reload} />
           <BackupCard providers={providers} onRestored={list.reload} />

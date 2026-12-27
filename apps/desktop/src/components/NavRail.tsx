@@ -53,7 +53,7 @@ function useRailCounts() {
       .then(([lib, providers, catalogs]) =>
         setCounts({
           saved: lib.favorites.length,
-          addons: providers.filter((p) => p.enabled).length,
+          addons: providers.filter((p) => p.enabled && !p.problem).length,
           live: catalogs.some((c) => isLiveType(c.catalog.mediaType)),
         }),
       )
