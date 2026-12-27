@@ -10,7 +10,7 @@ use nimbus_domain::PlayableRef;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-pub const CONNECT_PROTOCOL: &str = "nimbus-connect/1";
+pub const CONNECT_PROTOCOL: &str = "nimbus-connect/2";
 pub const CONNECT_MDNS_SERVICE_TYPE: &str = "_nimbus-remote._tcp.local.";
 /// [`crate::ClientConfig::features`] entry advertised by sync servers with ephemeral presence relay.
 pub const FEATURE_CONNECT: &str = "connect";

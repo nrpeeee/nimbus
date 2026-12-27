@@ -84,6 +84,9 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 prost = "0.13"
 ring = "0.17"
+opaque-ke = "4.0.1"
+# OPAQUE's RNG trait version; `getrandom` provides `OsRng` on every target.
+rand_core = { version = "0.6", features = ["getrandom"] }
 x509-parser = "0.16"
 
 [workspace.lints.rust]

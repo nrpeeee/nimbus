@@ -116,9 +116,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn upgrading_forgets_pairings_made_by_sending_the_code() {
+        let path = std::env::temp_dir().join(format!("nimbus-repair-{}.db", uuid::Uuid::new_v4()));
+        drop(Store::open(&path).unwrap());
+        // Put it back to schema 6, holding a pairing.
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(
+            "INSERT INTO connect_paired_devices (device_id, device_name, platform, cert_fingerprint, paired_at, last_seen_at)
+             VALUES ('d', 'TV', 'android-tv', 'ab', '', '');
+             PRAGMA user_version = 6;",
+        )
+        .unwrap();
+        drop(c);
+        assert!(Store::open(&path).unwrap().list_paired_devices().unwrap().is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn paired_devices_crud_and_fingerprint_lookup() {
         let mut s = Store::open_in_memory().unwrap();
-        assert_eq!(s.schema_version().unwrap(), 6);
+        assert_eq!(s.schema_version().unwrap(), 7);
         assert!(s.list_paired_devices().unwrap().is_empty());
 
         let row = PairedDeviceRow {

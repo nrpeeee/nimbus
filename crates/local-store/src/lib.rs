@@ -18,6 +18,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../../migrations/local/0004_constraints_and_indexes.sql"),
     include_str!("../../../migrations/local/0005_vault_and_collections.sql"),
     include_str!("../../../migrations/local/0006_nimbus_connect.sql"),
+    include_str!("../../../migrations/local/0007_repair_connect_pairings.sql"),
 ];
 
 mod collections;
@@ -661,7 +662,7 @@ mod tests {
         let path = dir.join("t.db");
         let dev = {
             let s = Store::open(&path).unwrap();
-            assert_eq!(s.schema_version().unwrap(), 6);
+            assert_eq!(s.schema_version().unwrap(), 7);
             s.device_id().unwrap()
         };
         let index: i64 = Connection::open(&path)

@@ -10,6 +10,7 @@
 //!    authenticated by OIDC JWT + `X-Nimbus-Device`.
 //!
 //! Security invariants:
+//! * Pairing never sends the code: see [`pairing`] for how it is tied to both certificates.
 //! * `HandoffRequest` NEVER carries raw stream URLs; the receiver resolves and
 //!   validates streams locally via `AppCore::streams` + `SafeHttpClient`.
 //! * If the requested `profile_id` has a PIN lock, the receiver emits
@@ -17,10 +18,11 @@
 //!   bypassing the lock.
 
 pub mod certs;
+mod pairing;
 pub mod protocol;
 
 use crate::{AppCore, AppError, AppEvent, AppResult, ErrorCode};
-use certs::{DeviceIdentity, build_client_config, build_server_config, cert_fingerprint, ct_eq};
+use certs::{DeviceIdentity, build_client_config, build_server_config, cert_fingerprint};
 use chrono::{DateTime, Utc};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use nimbus_local_store::PairedDeviceRow;
@@ -47,6 +49,8 @@ const CONNECT_PREFS_KEY: &str = "connect";
 const IDENTITY_FILE: &str = "connect-identity.json";
 const PAIRING_TTL: Duration = Duration::from_secs(300);
 const MAX_PAIR_ATTEMPTS: u32 = 5;
+const UPDATE_OTHER_DEVICE: &str = "Update Nimbus on the other device, then pair again";
+const WRONG_CODE: &str = "Wrong pairing code";
 const LAN_TIMEOUT: Duration = Duration::from_secs(5);
 const PRESENCE_RETRY_BASE: Duration = Duration::from_secs(5);
 const PRESENCE_RETRY_MAX: Duration = Duration::from_secs(60);
@@ -384,7 +388,7 @@ impl AppCore {
         Ok(view)
     }
 
-    /// Confirm pairing with a LAN-discovered peer by presenting the 6-digit code over TLS
+    /// Confirm pairing with a LAN-discovered peer by proving knowledge of the 6-digit code over TLS
     /// and pinning both peers' Ed25519 certificate fingerprints in `local-store`.
     pub async fn connect_pair_confirm(self: &Arc<Self>, target_device_id: Uuid, code: String) -> AppResult<PairedDeviceView> {
         let code = code.trim().to_owned();
@@ -411,21 +415,34 @@ impl AppCore {
         let connector = TlsConnector::from(cfg);
         let server_name = ServerName::IpAddress(PkiIpAddr::from(addr.ip()));
 
-        let reply: LanReply = tokio::time::timeout(LAN_TIMEOUT, async {
-            let sock = TcpStream::connect(addr).await.map_err(|e| AppError::new(ErrorCode::Network, format!("couldn't connect: {e}")))?;
+        let failed = |e: String| AppError::new(ErrorCode::Network, e);
+        let (entering, request) = pairing::start(&code).ok_or_else(|| failed("couldn't start pairing".into()))?;
+        let (reply, server_fp): (LanReply, String) = tokio::time::timeout(LAN_TIMEOUT, async {
+            let sock = TcpStream::connect(addr).await.map_err(|e| failed(format!("couldn't connect: {e}")))?;
             let mut tls = connector
                 .connect(server_name, sock)
                 .await
                 .map_err(|e| AppError::new(ErrorCode::Blocked, format!("TLS verification failed: {e}")))?;
-            write_frame(
-                &mut tls,
-                &LanEnvelope::Pair { hello: PairHello { device_id: self_id, device_name: self_name, platform: self_platform, code } },
-            )
-            .await
-            .map_err(|e| AppError::new(ErrorCode::Network, e))?;
-            let r: LanReply = read_frame(&mut tls).await.map_err(|e| AppError::new(ErrorCode::Network, e))?;
+            // The certificate this connection really uses, not the one that was advertised.
+            let server_fp = captured_fp
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .ok_or_else(|| AppError::new(ErrorCode::Blocked, "Peer certificate missing"))?;
+            let hello = PairHello { device_id: self_id, device_name: self_name, platform: self_platform, request };
+            write_frame(&mut tls, &LanEnvelope::PairStart { hello }).await.map_err(failed)?;
+            // An older version can't read this and hangs up.
+            let challenge: LanReply = read_frame(&mut tls).await.map_err(|_| AppError::invalid(UPDATE_OTHER_DEVICE))?;
+            let reply = match challenge {
+                LanReply::PairChallenge { reply } => reply,
+                other => return Ok((other, server_fp)),
+            };
+            let bound = pairing::Bound { client: &identity.fingerprint, server: &server_fp };
+            let proof = entering.finish(&code, bound, &reply).ok_or_else(|| AppError::invalid(WRONG_CODE))?;
+            write_frame(&mut tls, &LanEnvelope::PairFinish { proof }).await.map_err(failed)?;
+            let result: LanReply = read_frame(&mut tls).await.map_err(failed)?;
             let _ = tls.shutdown().await;
-            Ok::<_, AppError>(r)
+            Ok::<_, AppError>((result, server_fp))
         })
         .await
         .map_err(|_| AppError::new(ErrorCode::Network, "Pairing timed out"))??;
@@ -438,11 +455,6 @@ impl AppCore {
         if !result.accepted {
             return Err(AppError::invalid(result.error.unwrap_or_else(|| "Pairing was rejected".into())));
         }
-        let server_fp = captured_fp
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-            .ok_or_else(|| AppError::new(ErrorCode::Blocked, "Peer certificate missing"))?;
         let row = PairedDeviceRow {
             device_id: result.device_id.to_string(),
             device_name: result.device_name,
@@ -608,7 +620,7 @@ impl AppCore {
             LanReply::Status { status } => Ok(Some(status)),
             LanReply::Ok => Ok(None),
             LanReply::Error { message } => Err(AppError::invalid(message)),
-            LanReply::PairResult { .. } => Err(AppError::new(ErrorCode::Network, "Unexpected reply")),
+            LanReply::PairChallenge { .. } | LanReply::PairResult { .. } => Err(AppError::new(ErrorCode::Network, "Unexpected reply")),
         }
     }
 
@@ -925,7 +937,14 @@ async fn handle_lan_connection(core: Arc<AppCore>, acceptor: TlsAcceptor, sock: 
     let envelope: LanEnvelope = tokio::time::timeout(LAN_TIMEOUT, read_frame(&mut tls)).await.map_err(|_| "read timeout".to_owned())??;
 
     let reply = match envelope {
-        LanEnvelope::Pair { hello } => handle_lan_pair(&core, hello, &peer_fp).await,
+        LanEnvelope::Pair {} => {
+            // An older version has just sent the code itself, to whoever it was talking to: that code is spent.
+            core.connect.lock().pairing = None;
+            core.emit(AppEvent::ConnectChanged);
+            pair_refused(&core, UPDATE_OTHER_DEVICE).await
+        }
+        LanEnvelope::PairStart { hello } => handle_lan_pair(&core, &mut tls, hello, &peer_fp).await,
+        LanEnvelope::PairFinish { .. } => LanReply::Error { message: "Pairing wasn't started".into() },
         LanEnvelope::Command { command } => {
             // Strict pinned-certificate authentication: unpinned clients are ALWAYS rejected.
             let fp_lookup = peer_fp.clone();
@@ -948,45 +967,81 @@ async fn handle_lan_connection(core: Arc<AppCore>, acceptor: TlsAcceptor, sock: 
     Ok(())
 }
 
-async fn handle_lan_pair(core: &Arc<AppCore>, hello: PairHello, peer_fp: &str) -> LanReply {
+async fn pair_refused(core: &Arc<AppCore>, why: &str) -> LanReply {
+    let (device_name, platform) = core.connect_platform_info();
+    let device_id = core.connect_device_uuid().await.unwrap_or_else(|_| Uuid::nil());
+    LanReply::PairResult { result: PairResult { accepted: false, device_id, device_name, platform, error: Some(why.to_owned()) } }
+}
+
+/// Take one of the code's attempts. Counted before anything is answered, so hung-up and parallel tries count too.
+fn take_pair_attempt(core: &AppCore) -> Result<String, &'static str> {
+    let mut rt = core.connect.lock();
+    let Some(active) = rt.pairing.as_mut() else { return Err("Pairing isn't active on this device") };
+    if Utc::now() >= active.expires_at {
+        rt.pairing = None;
+        return Err("Pairing code expired");
+    }
+    if active.attempts >= MAX_PAIR_ATTEMPTS {
+        rt.pairing = None;
+        return Err("Too many wrong pairing codes; generate a new code");
+    }
+    active.attempts += 1;
+    Ok(active.code.clone())
+}
+
+/// After a try that failed: drop the code if that was its last attempt.
+fn drop_spent_code(core: &AppCore, code: &str) {
+    let spent = {
+        let mut rt = core.connect.lock();
+        let spent = rt.pairing.as_ref().is_some_and(|p| p.code == code && p.attempts >= MAX_PAIR_ATTEMPTS);
+        if spent {
+            rt.pairing = None;
+        }
+        spent
+    };
+    if spent {
+        core.emit(AppEvent::ConnectChanged);
+    }
+}
+
+async fn handle_lan_pair(
+    core: &Arc<AppCore>,
+    tls: &mut tokio_rustls::server::TlsStream<TcpStream>,
+    hello: PairHello,
+    peer_fp: &str,
+) -> LanReply {
+    let Ok(identity) = core.ensure_connect_identity() else { return pair_refused(core, "Pairing isn't available").await };
+    let code = match take_pair_attempt(core) {
+        Ok(code) => code,
+        Err(why) => return pair_refused(core, why).await,
+    };
+    let bound = pairing::Bound { client: peer_fp, server: &identity.fingerprint };
+    let proved = match pairing::respond(&code, bound, &hello.request) {
+        Some((showing, reply)) => {
+            let sent = write_frame(tls, &LanReply::PairChallenge { reply }).await.is_ok();
+            let answer = tokio::time::timeout(LAN_TIMEOUT, read_frame::<_, LanEnvelope>(tls)).await;
+            sent && matches!(answer, Ok(Ok(LanEnvelope::PairFinish { proof })) if showing.verify(bound, &proof))
+        }
+        None => false,
+    };
+    if !proved {
+        drop_spent_code(core, &code);
+        return pair_refused(core, WRONG_CODE).await;
+    }
+    // One device per code: it may have been used or replaced while this exchange was under way.
+    let unused = {
+        let mut rt = core.connect.lock();
+        let unused = rt.pairing.as_ref().is_some_and(|p| p.code == code);
+        if unused {
+            rt.pairing = None;
+        }
+        unused
+    };
+    if !unused {
+        return pair_refused(core, "That code has already been used").await;
+    }
     let (self_name, self_platform) = core.connect_platform_info();
     let self_id = core.connect_device_uuid().await.unwrap_or_else(|_| Uuid::nil());
-
-    let verdict = {
-        let mut rt = core.connect.lock();
-        let Some(active) = rt.pairing.as_mut() else {
-            return LanReply::PairResult {
-                result: PairResult {
-                    accepted: false,
-                    device_id: self_id,
-                    device_name: self_name,
-                    platform: self_platform,
-                    error: Some("Pairing isn't active on this device".into()),
-                },
-            };
-        };
-        if Utc::now() >= active.expires_at {
-            rt.pairing = None;
-            Err("Pairing code expired".to_owned())
-        } else if ct_eq(active.code.as_str(), hello.code.trim()) {
-            rt.pairing = None;
-            Ok(())
-        } else {
-            active.attempts += 1;
-            if active.attempts >= MAX_PAIR_ATTEMPTS {
-                rt.pairing = None;
-                Err("Too many wrong pairing codes; generate a new code".to_owned())
-            } else {
-                Err("Wrong pairing code".to_owned())
-            }
-        }
-    };
-
-    if let Err(err) = verdict {
-        return LanReply::PairResult {
-            result: PairResult { accepted: false, device_id: self_id, device_name: self_name, platform: self_platform, error: Some(err) },
-        };
-    }
 
     let safe_name: String = hello.device_name.chars().filter(|c| !c.is_control()).take(100).collect();
     let safe_platform: String = hello.platform.chars().filter(|c| !c.is_control()).take(40).collect();
@@ -1184,6 +1239,109 @@ mod tests {
 
         tv.connect_shutdown();
         phone.connect_shutdown();
+    }
+
+    /// Someone on the LAN advertises the TV's device id with their own certificate, so the phone connects to them.
+    #[tokio::test]
+    async fn an_impostor_cannot_use_what_the_phone_sends_to_pair_with_the_tv() {
+        let tv = crate::profiles::tests::core().await;
+        let phone = crate::profiles::tests::core().await;
+        let attacker = crate::profiles::tests::core().await;
+
+        let tv_status = tv.connect_set_enabled(true).await.unwrap();
+        let tv_addr = SocketAddr::from(([127, 0, 0, 1], tv_status.lan_port.expect("LAN listener port")));
+        let code = tv.connect_pair_start().await.unwrap().code;
+
+        let fake = DeviceIdentity::generate("Living room TV").unwrap();
+        let acceptor = TlsAcceptor::from(build_server_config(&fake).unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fake_addr = listener.local_addr().unwrap();
+        let heard = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let mut tls = acceptor.accept(sock).await.unwrap();
+            read_frame::<_, serde_json::Value>(&mut tls).await.unwrap()
+        });
+
+        // The attacker hangs up after listening, so this fails either way.
+        let _ = phone.pair_with_addr(fake_addr, Some(fake.fingerprint.clone()), code.clone()).await;
+        let heard = heard.await.unwrap().to_string();
+        if heard.contains(&code) {
+            let _ = attacker.pair_with_addr(tv_addr, Some(tv_status.cert_fingerprint.clone()), code).await;
+        }
+
+        let paired = tv.db(|s| s.list_paired_devices()).await.unwrap();
+        tv.connect_shutdown();
+        assert!(paired.is_empty(), "the attacker paired with the TV using the code the phone sent: {heard}");
+    }
+
+    async fn showing_tv() -> (Arc<AppCore>, SocketAddr, String) {
+        let tv = crate::profiles::tests::core().await;
+        let status = tv.connect_set_enabled(true).await.unwrap();
+        (tv, SocketAddr::from(([127, 0, 0, 1], status.lan_port.unwrap())), status.cert_fingerprint)
+    }
+
+    fn wrong(code: &str) -> String {
+        if code == "000000" { "111111".into() } else { "000000".into() }
+    }
+
+    #[tokio::test]
+    async fn a_code_is_good_for_five_tries() {
+        let (tv, addr, fp) = showing_tv().await;
+        let phone = crate::profiles::tests::core().await;
+        let code = tv.connect_pair_start().await.unwrap().code;
+        for _ in 0..MAX_PAIR_ATTEMPTS {
+            assert!(phone.pair_with_addr(addr, Some(fp.clone()), wrong(&code)).await.is_err());
+        }
+        assert!(phone.pair_with_addr(addr, Some(fp), code).await.is_err(), "the right code is too late");
+        assert!(tv.db(|s| s.list_paired_devices()).await.unwrap().is_empty());
+        tv.connect_shutdown();
+    }
+
+    #[tokio::test]
+    async fn the_fifth_try_can_still_succeed() {
+        let (tv, addr, fp) = showing_tv().await;
+        let phone = crate::profiles::tests::core().await;
+        let code = tv.connect_pair_start().await.unwrap().code;
+        for _ in 1..MAX_PAIR_ATTEMPTS {
+            assert!(phone.pair_with_addr(addr, Some(fp.clone()), wrong(&code)).await.is_err());
+        }
+        phone.pair_with_addr(addr, Some(fp), code).await.unwrap();
+        tv.connect_shutdown();
+    }
+
+    #[tokio::test]
+    async fn an_older_device_entering_the_code_is_refused_and_the_code_dropped() {
+        let (tv, addr, fp) = showing_tv().await;
+        let code = tv.connect_pair_start().await.unwrap().code;
+        let old = DeviceIdentity::generate("Old phone").unwrap();
+        let (cfg, _) = build_client_config(&old, Some(fp)).unwrap();
+        let sock = TcpStream::connect(addr).await.unwrap();
+        let mut tls = TlsConnector::from(cfg).connect(ServerName::IpAddress(PkiIpAddr::from(addr.ip())), sock).await.unwrap();
+        let hello = serde_json::json!({"deviceId": Uuid::new_v4(), "deviceName": "Old", "platform": "android", "code": code});
+        write_frame(&mut tls, &serde_json::json!({"type": "pair", "hello": hello})).await.unwrap();
+        let LanReply::PairResult { result } = read_frame(&mut tls).await.unwrap() else { panic!("expected a refusal") };
+        assert!(!result.accepted && result.error.as_deref() == Some(UPDATE_OTHER_DEVICE));
+        assert!(tv.connect_status().await.unwrap().pairing.is_none());
+        assert!(tv.db(|s| s.list_paired_devices()).await.unwrap().is_empty());
+        tv.connect_shutdown();
+    }
+
+    #[tokio::test]
+    async fn an_older_device_showing_the_code_is_never_sent_it() {
+        let phone = crate::profiles::tests::core().await;
+        let old = DeviceIdentity::generate("Old TV").unwrap();
+        let acceptor = TlsAcceptor::from(build_server_config(&old).unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        // It can't decode the new message, so it hangs up.
+        let heard = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let mut tls = acceptor.accept(sock).await.unwrap();
+            read_frame::<_, serde_json::Value>(&mut tls).await.unwrap()
+        });
+        let err = phone.pair_with_addr(addr, Some(old.fingerprint.clone()), "482913".into()).await.unwrap_err();
+        assert_eq!(err.message, UPDATE_OTHER_DEVICE);
+        assert!(!heard.await.unwrap().to_string().contains("482913"));
     }
 
     #[tokio::test]

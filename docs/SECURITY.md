@@ -101,7 +101,8 @@ Panics (Rust) and uncaught exceptions (Kotlin) are written to a local `crash-rep
 ## Nimbus Connect
 
 - Discovers screens on the local network via mDNS and authenticates peers with **pinned Ed25519 mutual TLS** certificates (`connect_paired_devices`), with ephemeral Sync presence as fallback.
-- Pairing codes propagate `getrandom` errors (never silently fall back to predictable codes).
+- Pairing runs OPAQUE (`opaque-ke`, `nimbus-connect/2`) with the 6-digit code as the password and both certificate fingerprints, as each side sees them in TLS, as the identities. The code never crosses the network, and someone relaying between two devices fails. A code lasts 5 minutes, allows 5 attempts and pairs one device. Code generation propagates `getrandom` errors.
+- Versions that pair with `nimbus-connect/1` can't pair with this one; update both. Upgrading clears earlier pairings, since their codes could have been intercepted.
 - Playback handoff sends media/source identifiers—never raw stream URLs or auth tokens—and enforces receiver PIN lock gates before accepting commands.
 
 ## Nimbus OS & Kiosk Mode

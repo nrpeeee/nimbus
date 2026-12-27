@@ -43,6 +43,8 @@ if-addrs.workspace = true
 tokio-rustls.workspace = true
 rustls.workspace = true
 ring.workspace = true
+opaque-ke.workspace = true
+rand_core.workspace = true
 x509-parser.workspace = true
 qrcode.workspace = true
 discord-rich-presence = { workspace = true, optional = true }

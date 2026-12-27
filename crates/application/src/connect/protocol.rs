@@ -11,7 +11,8 @@ pub struct PairHello {
     pub device_id: Uuid,
     pub device_name: String,
     pub platform: String,
-    pub code: String,
+    /// First message of the key exchange. The pairing code itself is never sent.
+    pub request: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -28,13 +29,24 @@ pub struct PairResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum LanEnvelope {
-    Pair { hello: PairHello },
-    Command { command: ConnectCommand },
+    /// How `nimbus-connect/1` paired, sending the code itself. Only recognized so that it can be refused.
+    Pair {},
+    PairStart {
+        hello: PairHello,
+    },
+    /// Second message from the entering device, on the same connection.
+    PairFinish {
+        proof: String,
+    },
+    Command {
+        command: ConnectCommand,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum LanReply {
+    PairChallenge { reply: String },
     PairResult { result: PairResult },
     Status { status: RemotePlaybackStatus },
     Ok,
