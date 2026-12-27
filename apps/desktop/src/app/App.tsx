@@ -1,7 +1,7 @@
 import { Component, Suspense, lazy, memo, useEffect, useRef, type ReactNode } from 'react'
 import { HashRouter, Navigate, Route, Routes, useLocation, useNavigate, type Location } from 'react-router-dom'
 import { SkipLink } from '../components/a11y'
-import { AppProviders, useAsync, usePlaybackSession } from './state'
+import { AppProviders, useAppEvents, useAsync, usePlaybackSession } from './state'
 import { KioskProvider } from './kiosk'
 import { ProfileGate } from './profiles'
 import { api } from '../services/api'
@@ -129,6 +129,10 @@ function Shell() {
   // When playback ends (or the player window is closed) while the Player page
   // is open, return to the title that was playing.
   const nav = useNavigate()
+  // Nimbus restarted the video itself (after a VPN reconnect): show it again.
+  useAppEvents((e) => {
+    if (e.kind === 'playbackResumed') nav('/player')
+  })
   const lastTitle = useRef<string | null>(null)
   useEffect(() => {
     if (np) {

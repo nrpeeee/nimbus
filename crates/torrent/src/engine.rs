@@ -122,6 +122,8 @@ pub struct TorrentEngine {
     upload_bps: Option<u32>,
     bind_device: Option<String>,
     bound_adapter_fingerprint: Option<AdapterFingerprint>,
+    /// Set by `halt`: the session is cut off, and nothing more may be opened.
+    halted: AtomicBool,
     default_cache_budget_bytes: Option<u64>,
     session: Arc<Session>,
     shared: Arc<Shared>,
@@ -381,6 +383,7 @@ impl TorrentEngine {
             upload_bps: cfg.upload_bytes_per_sec,
             bind_device: cfg.bind_device,
             bound_adapter_fingerprint,
+            halted: AtomicBool::new(false),
             default_cache_budget_bytes: cfg.default_cache_budget_bytes,
             session,
             shared,
@@ -419,6 +422,9 @@ impl TorrentEngine {
             return Err("The add-on gave an invalid torrent hash".into());
         };
         let ticket = self.next_ticket();
+        if self.halted.load(Ordering::Acquire) {
+            return Err("The torrent engine was stopped".into());
+        }
         // Anything still kept from the last switch is done with; what is playing now stays until the new one is ready.
         self.drop_retired().await;
         // Opening the same torrent again (a retry, another episode from a season pack) starts it afresh, as it always has.
@@ -722,9 +728,18 @@ impl TorrentBackend for TorrentEngine {
             Ok(current) => compare_adapter_fingerprint(name, self.bound_adapter_fingerprint.as_ref(), current.as_ref()),
             Err(e) => {
                 tracing::warn!(bind_device = name, error = %e, "could not probe bound adapter health");
-                AdapterHealth::Healthy
+                AdapterHealth::Unknown
             }
         }
+    }
+
+    fn halt<'a>(&'a self) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.halted.store(true, Ordering::Release);
+            self.next_ticket();
+            // Pauses every torrent and cancels listeners, DHT, trackers and discovery.
+            self.session.stop().await;
+        })
     }
 
     fn finish_switch<'a>(&'a self) -> BoxFuture<'a, ()> {
@@ -1019,6 +1034,24 @@ mod tests {
         })
         .await
         .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn halt_cuts_an_open_short_and_refuses_new_ones() {
+        let engine = engine("halt").await;
+        let (_tracker, request) = no_peers().await;
+        let (opened, ()) = tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(engine.open(request.clone()), async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                engine.halt().await;
+            })
+        })
+        .await
+        .expect("halt didn't end the open");
+        assert!(opened.is_err());
+        assert!(engine.open(request).await.is_err());
+        tokio::time::timeout(Duration::from_secs(20), engine.shutdown()).await.expect("shutdown after halt hung");
+        let _ = std::fs::remove_dir_all(&engine.cache_dir);
     }
 
     /// A torrent nobody has. Its one tracker accepts connections and never answers.

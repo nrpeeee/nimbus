@@ -119,6 +119,8 @@ pub(crate) struct NowPlaying {
     pub throttle: ProgressThrottle,
     /// The TV last reported being paused (it says so every couple of seconds).
     pub cast_paused: bool,
+    /// When the TV last reported anything, to tell a cast that is under way.
+    pub cast_seen: Option<Instant>,
     pub position_ms: i64,
     pub duration_ms: i64,
     /// The play request this belongs to (see `AppCore::play_generation`).
@@ -365,7 +367,7 @@ impl AppCore {
 
     /// A request that started nothing: unless something newer came in, what was playing carries on, so it is the current
     /// request again (or it would no longer be retried or switched when it runs into trouble).
-    async fn request_came_to_nothing(&self, generation: u64) {
+    pub(crate) async fn request_came_to_nothing(&self, generation: u64) {
         if !self.is_current_request(generation) {
             return;
         }
@@ -396,7 +398,7 @@ impl AppCore {
         self.player_session.load(Ordering::SeqCst) == session
     }
 
-    fn is_current_request(&self, generation: u64) -> bool {
+    pub(crate) fn is_current_request(&self, generation: u64) -> bool {
         *self.play_generation.borrow() == generation
     }
 
@@ -495,7 +497,7 @@ impl AppCore {
     /// of starting a player over the newer choice.
     ///
     /// The `bool` alongside an error indicates whether the failure is source-specific and recoverable via auto-switch.
-    async fn play_inner(
+    pub(crate) async fn play_inner(
         &self,
         stream_id: &str,
         from_start: bool,
@@ -593,7 +595,14 @@ impl AppCore {
                 let opened = tokio::select! {
                     // The open goes first, so that it is under way (and can be called off) before giving up on it.
                     biased;
-                    r = &mut opening => r.map_err(|m| (AppError::new(ErrorCode::Player, m), true))?,
+                    r = &mut opening => {
+                        // The engine was cut off under it (the VPN dropped): no other source instead.
+                        if !self.torrent_backend().is_some_and(|c| Arc::ptr_eq(&c, &backend)) {
+                            let reason = self.torrent_start_error().unwrap_or_else(|| "The torrent engine was stopped".into());
+                            return Err((AppError::new(ErrorCode::Blocked, reason), false));
+                        }
+                        r.map_err(|m| (AppError::new(ErrorCode::Player, m), true))?
+                    }
                     _ = self.superseded(generation) => {
                         // Not dropped part-way: the engine has a half-added torrent to clean up.
                         backend.cancel_open();
@@ -734,6 +743,7 @@ impl AppCore {
             next_video,
             throttle: ProgressThrottle::new(PROGRESS_INTERVAL),
             cast_paused: false,
+            cast_seen: None,
             position_ms: start_ms.unwrap_or(0),
             duration_ms: 0,
             generation,
@@ -885,6 +895,7 @@ impl AppCore {
                 }
                 return Some(true);
             }
+            n.cast_seen = Some(Instant::now());
             n.position_ms = position_ms;
             let due = n.throttle.on_position(position_ms, n.duration_ms, Instant::now());
             let paused = state == crate::CastPlayback::Paused;
@@ -1044,7 +1055,7 @@ impl AppCore {
     }
 
     /// Stop what this play request handed to the player. Only while holding `play_lock`, so it can't be anyone else's.
-    async fn stop_player(&self) -> AppResult<()> {
+    pub(crate) async fn stop_player(&self) -> AppResult<()> {
         {
             let mut np = self.now_playing.lock();
             *np = None;

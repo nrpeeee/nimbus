@@ -377,6 +377,7 @@ export type AppEvent =
   | { kind: 'remoteSearch'; query: string }
   | { kind: 'profileUnlockRequired'; profileId: string; fromDeviceName: string; request: HandoffRequest }
   | { kind: 'notice'; message: string }
+  | { kind: 'playbackResumed' }
 
 export interface LibraryView {
   favorites: MediaSummary[]

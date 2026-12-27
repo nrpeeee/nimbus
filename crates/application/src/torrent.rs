@@ -31,6 +31,8 @@ pub enum AdapterHealth {
     Disconnected { adapter: String },
     /// The bound adapter is up, but its OS interface index and/or IP addresses changed since startup.
     Changed { adapter: String },
+    /// The system couldn't list its adapters, so nothing is known.
+    Unknown,
 }
 
 /// Compare a bound adapter's startup fingerprint against its current live fingerprint.
@@ -41,7 +43,12 @@ pub fn compare_adapter_fingerprint(
 ) -> AdapterHealth {
     match (recorded, current) {
         (_, None) => AdapterHealth::Disconnected { adapter: adapter.to_owned() },
-        (Some(old), Some(new)) if old == new => AdapterHealth::Healthy,
+        // Only what the engine started with going away matters; added addresses (rotating IPv6) don't.
+        (Some(old), Some(new))
+            if old.if_indices.iter().all(|i| new.if_indices.contains(i)) && old.ips.iter().all(|ip| new.ips.contains(ip)) =>
+        {
+            AdapterHealth::Healthy
+        }
         (Some(_), Some(_)) | (None, Some(_)) => AdapterHealth::Changed { adapter: adapter.to_owned() },
     }
 }
@@ -103,6 +110,10 @@ pub trait TorrentBackend: Send + Sync {
     fn check_bound_adapter(&self) -> AdapterHealth {
         AdapterHealth::Healthy
     }
+    /// Cut all network traffic right away, ahead of [`shutdown`](Self::shutdown)'s cleanup.
+    fn halt<'a>(&'a self) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
     /// The player has switched to the stream the last `open` returned: clean up the one it replaced.
     fn finish_switch<'a>(&'a self) -> BoxFuture<'a, ()> {
         Box::pin(async {})
@@ -149,8 +160,11 @@ mod tests {
         );
 
         // Reconnect with added IPv6 address -> Changed.
+        assert_eq!(compare_adapter_fingerprint("wgpia0", Some(&initial), Some(&fp(&[42], &[ip_a, ip_v6]))), AdapterHealth::Healthy);
+        // ...but one the engine started with going away is a change.
+        let both = fp(&[42], &[ip_a, ip_v6]);
         assert_eq!(
-            compare_adapter_fingerprint("wgpia0", Some(&initial), Some(&fp(&[42], &[ip_a, ip_v6]))),
+            compare_adapter_fingerprint("wgpia0", Some(&both), Some(&fp(&[42], &[ip_a, ip_b]))),
             AdapterHealth::Changed { adapter: "wgpia0".into() }
         );
 

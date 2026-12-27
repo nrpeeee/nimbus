@@ -236,6 +236,7 @@ function PlayerProvider({ children }: { children: ReactNode }) {
   useAppEvents((e) => {
     // Something Nimbus did on its own (for example switching to another source).
     if (e.kind === 'notice') return toast('info', e.message)
+    if (e.kind === 'playbackResumed') return refresh()
     if (e.kind !== 'player') return
     const ev = e.event
     setView((v) => {

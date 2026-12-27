@@ -33,6 +33,7 @@ mod updates;
 mod vault;
 pub mod video;
 pub mod views;
+mod vpn_watch;
 
 pub use addon_backup::{BackupEntry, parse as parse_addons_backup};
 pub use artwork::Artwork;
@@ -113,6 +114,8 @@ pub enum AppEvent {
     Notice {
         message: String,
     },
+    /// Nimbus restarted playback on its own (after a VPN reconnect): the UI should show the player again.
+    PlaybackResumed,
 }
 
 pub(crate) struct Installed {
@@ -174,6 +177,10 @@ pub struct AppCore {
     pub(crate) torrent_start: tokio::sync::Mutex<()>,
     /// Last startup error from the torrent factory (for example a disconnected VPN adapter), cleared on success or reset.
     pub(crate) torrent_start_error: RwLock<Option<String>>,
+    /// The bound-adapter watcher (see `vpn_watch`): its state, what wakes it, and a lock so looks don't overlap.
+    pub(crate) vpn: Mutex<vpn_watch::VpnWatch>,
+    pub(crate) vpn_wake: Arc<tokio::sync::Notify>,
+    pub(crate) vpn_tick_lock: tokio::sync::Mutex<()>,
     /// Device-local torrent adapter binding preference loaded from the main DB (never synced).
     pub(crate) torrent_bind: RwLock<TorrentBindConfig>,
     /// Loopback HTTP/HLS policy proxy for `StreamSource::Url` playback (lazily started on first HTTP play).
@@ -279,6 +286,9 @@ impl AppCore {
             torrent_factory: RwLock::new(None),
             torrent_start: tokio::sync::Mutex::new(()),
             torrent_start_error: RwLock::new(None),
+            vpn: Default::default(),
+            vpn_wake: Default::default(),
+            vpn_tick_lock: Default::default(),
             torrent_bind: RwLock::new(torrent_bind),
             stream_proxy: tokio::sync::Mutex::new(None),
             stream_proxy_ref: RwLock::new(None),
@@ -315,6 +325,7 @@ impl AppCore {
         core.clear_subtitle_imports();
         core.clear_addon_subtitles();
         playback::spawn_event_pump(core.clone(), rx);
+        core.spawn_vpn_watch();
         core.spawn_cache_cleanup(CACHE_CLEANUP_DELAY);
         Ok(core)
     }
@@ -356,6 +367,7 @@ impl AppCore {
             *t = Some(backend);
         }
         self.clear_streams_view(); // torrent sources were ranked as unplayable until now
+        self.vpn_wake.notify_one();
     }
 
     /// Offer a way to start the torrent engine on demand. Nothing starts until a torrent source is listed or played
@@ -378,32 +390,25 @@ impl AppCore {
     /// stale engine and fail closed.
     pub(crate) async fn ensure_torrent(&self) {
         if let Some(backend) = self.torrent_backend()
-            && Self::probe_backend_adapter(backend).await == AdapterHealth::Healthy
+            && matches!(Self::probe_backend_adapter(backend).await, AdapterHealth::Healthy | AdapterHealth::Unknown)
         {
             return;
         }
         let factory = self.torrent_factory.read().clone();
         let _one_at_a_time = self.torrent_start.lock().await;
         if let Some(current) = self.torrent_backend() {
-            match Self::probe_backend_adapter(current).await {
-                AdapterHealth::Healthy => return,
+            match Self::probe_backend_adapter(current.clone()).await {
+                AdapterHealth::Healthy | AdapterHealth::Unknown => return,
                 AdapterHealth::Disconnected { adapter } => {
                     tracing::warn!(adapter = %adapter, "bound network adapter disconnected; shutting down stale torrent engine");
-                    let old = self.torrent.write().take();
-                    if let Some(old) = old {
-                        old.shutdown().await;
-                    }
+                    self.lose_engine(current).await;
                     *self.torrent_start_error.write() =
                         Some(format!("Bound network adapter '{adapter}' is disconnected — torrents are blocked until it reconnects"));
-                    self.clear_streams_view();
                     return;
                 }
                 AdapterHealth::Changed { adapter } => {
                     tracing::info!(adapter = %adapter, "bound adapter changed after reconnect; restarting torrent engine");
-                    let old = self.torrent.write().take();
-                    if let Some(old) = old {
-                        old.shutdown().await;
-                    }
+                    self.lose_engine(current).await;
                     *self.torrent_start_error.write() = None;
                 }
             }
@@ -432,6 +437,7 @@ impl AppCore {
         }
         let _one_at_a_time = self.torrent_start.lock().await;
         *self.torrent_start_error.write() = None;
+        self.forget_vpn_loss();
         let old = self.torrent.write().take();
         if let Some(backend) = old {
             tracing::info!("shutting down torrent engine to apply updated network binding");
@@ -444,9 +450,14 @@ impl AppCore {
     /// error is cached), cleanly reset the engine so the next playback starts fresh immediately.
     /// Returns `true` if a reset was performed.
     pub async fn reset_torrent_engine_if_stale(&self) -> bool {
+        // Already waiting for the adapter: the watcher brings the engine back, and a reset would forget what to resume.
+        if self.vpn_is_lost() {
+            self.vpn_wake.notify_one();
+            return false;
+        }
         let stale = match self.torrent_backend() {
-            Some(backend) => match Self::probe_backend_adapter(backend).await {
-                AdapterHealth::Healthy => false,
+            Some(backend) => match Self::probe_backend_adapter(backend.clone()).await {
+                AdapterHealth::Healthy | AdapterHealth::Unknown => false,
                 AdapterHealth::Changed { adapter } => {
                     tracing::info!(adapter = %adapter, "bound adapter changed on refresh; resetting stale torrent engine");
                     true
@@ -459,6 +470,13 @@ impl AppCore {
             None => self.torrent_start_error().is_some(),
         };
         if stale {
+            if let Some(backend) = self.torrent_backend()
+                && self.effective_torrent_bind_device().is_some()
+            {
+                let _starting = self.torrent_start.lock().await;
+                self.lose_engine(backend).await;
+                return true;
+            }
             self.reset_torrent_engine().await;
             return true;
         }
