@@ -4307,6 +4307,8 @@ dependencies = [
  "futures",
  "getrandom 0.2.17",
  "gtk",
+ "hyper",
+ "hyper-util",
  "if-addrs",
  "keyring",
  "libc",

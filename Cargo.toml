@@ -66,6 +66,8 @@ futures = "0.3"
 rusqlite = { version = "0.43", features = ["bundled"] }
 libloading = "0.8"
 axum = "0.8"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["service", "tokio"] }
 regex = "1"
 uniffi = "0.29.5"
 sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "json", "migrate", "macros"] }

@@ -10,6 +10,9 @@ use axum::{
 };
 use bytes::{Bytes, BytesMut};
 use futures::stream;
+use hyper::server::conn::http1;
+use hyper_util::rt::TokioIo;
+use hyper_util::service::TowerToHyperService;
 use if_addrs::{IfAddr, get_if_addrs};
 use nimbus_security::{SafeHttpClient, StreamProxy};
 use std::collections::HashMap;
@@ -22,6 +25,7 @@ use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::{Mutex, RwLock, oneshot};
+use tokio::task::JoinSet;
 use tower_http::cors::{Any, CorsLayer};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
@@ -119,7 +123,10 @@ impl MediaBridge {
     /// Start answering on this computer's address on the TV's network, and only to the TV. Called before every load;
     /// a bridge already listening there keeps its port.
     pub async fn listen_for(&self, device_ip: Ipv4Addr) -> Result<(), CastError> {
-        let lan_ip = resolve_lan_ipv4_for_target(device_ip)?;
+        self.listen_on(resolve_lan_ipv4_for_target(device_ip)?, device_ip).await
+    }
+
+    async fn listen_on(&self, lan_ip: Ipv4Addr, device_ip: Ipv4Addr) -> Result<(), CastError> {
         *self.state.peer.write().unwrap_or_else(|e| e.into_inner()) = Some(device_ip);
         let mut server = self.server.lock().await;
         if server.is_some() && self.addr.lock().map(|a| a.is_some_and(|(ip, _)| ip == lan_ip)).unwrap_or(false) {
@@ -152,21 +159,21 @@ impl MediaBridge {
         let port = listener.local_addr()?.port();
         info!(%lan_ip, port, "Chromecast LAN media bridge listening");
 
-        *server = Some(tokio::spawn(async move {
-            if let Err(err) = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await {
-                warn!(error = %err, "Chromecast LAN media bridge exited with error");
-            }
-        }));
+        *server = Some(tokio::spawn(serve_connections(listener, router)));
         *self.addr.lock().unwrap_or_else(|e| e.into_inner()) = Some((lan_ip, port));
         Ok(())
     }
 
-    /// Stop listening and forget which device was allowed.
+    /// Stop listening, cut off what is still being sent, and forget which device was allowed. Nothing the cast started
+    /// is left running.
     pub async fn shutdown(&self) {
-        self.clear_sessions().await;
         if let Some(task) = self.server.lock().await.take() {
             task.abort();
+            let _ = task.await;
         }
+        self.clear_sessions().await;
+        // Only FFmpeg reads through it; the next remux starts another.
+        drop(self.state.stream_proxy.lock().await.take());
         *self.addr.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.state.peer.write().unwrap_or_else(|e| e.into_inner()) = None;
     }
@@ -269,6 +276,32 @@ impl MediaBridge {
         }
         for (_, stop) in self.state.ffmpeg_jobs.lock().await.drain() {
             let _ = stop.send(());
+        }
+    }
+}
+
+/// Answers on `listener`. The connections belong to this task and end with it: one from a TV that was switched off, or
+/// that never hangs up, would otherwise go on downloading the video after the cast (`axum::serve` lets them).
+async fn serve_connections(listener: TcpListener, router: Router) {
+    let mut connections = JoinSet::new();
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok((socket, peer)) => {
+                    let service = TowerToHyperService::new(router.clone().layer(axum::Extension(ConnectInfo(peer))));
+                    connections.spawn(async move {
+                        if let Err(e) = http1::Builder::new().serve_connection(TokioIo::new(socket), service).await {
+                            debug!(error = %e, "Chromecast LAN media bridge connection ended early");
+                        }
+                    });
+                }
+                Err(e) => {
+                    // Out of sockets, say: give it a moment rather than spin.
+                    warn!(error = %e, "Chromecast LAN media bridge couldn't take a connection");
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                }
+            },
+            Some(_) = connections.join_next() => {} // forget the finished ones
         }
     }
 }
@@ -817,5 +850,82 @@ mod tests {
 
         // Shutting down revokes the proxy capability URL cleanly.
         bridge.shutdown().await;
+    }
+
+    /// Whether anything on this computer still answers on `port`, waiting a moment for it to let go.
+    async fn still_answers(port: u16) -> bool {
+        for _ in 0..40 {
+            if tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.is_err() {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        true
+    }
+
+    #[tokio::test]
+    async fn stopping_the_cast_ends_a_download_the_tv_never_finishes() {
+        use futures::StreamExt;
+        use tokio::io::AsyncWriteExt;
+        const SOON: std::time::Duration = std::time::Duration::from_secs(5);
+        // A video that never ends, and a word when nobody is reading it any more.
+        let video = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_url = format!("http://{}/film.mp4", video.local_addr().unwrap());
+        let (let_go, was_let_go) = oneshot::channel();
+        tokio::spawn(async move {
+            let (mut s, _) = video.accept().await.unwrap();
+            s.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: video/mp4\r\nconnection: close\r\n\r\n").await.unwrap();
+            while s.write_all(&[7u8; 4096]).await.is_ok() {}
+            let _ = let_go.send(());
+        });
+
+        let bridge = MediaBridge::start(SafeHttpClient::new(NetworkPolicy::default().shared())).await.unwrap();
+        bridge.listen_on(Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST).await.unwrap();
+        let id =
+            bridge.register_stream(StreamSession { upstream_url, headers: HashMap::new(), content_type: None, local: true }).await.unwrap();
+        let tv = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut film = tv.get(bridge.stream_url(&id).unwrap()).send().await.unwrap().bytes_stream();
+        assert!(film.next().await.unwrap().unwrap().iter().all(|b| *b == 7));
+        let port = bridge.addr.lock().unwrap().unwrap().1;
+
+        // The TV has stopped reading, but keeps its connection.
+        bridge.shutdown().await;
+        tokio::time::timeout(SOON, was_let_go).await.expect("still downloading after the cast").unwrap();
+        assert!(!still_answers(port).await, "still listening after the cast");
+        drop(film);
+
+        // The next cast works as the first did.
+        bridge.listen_on(Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST).await.unwrap();
+        let vtt = bridge.register_subtitle("WEBVTT\n\n".into()).await;
+        let res = tv.get(bridge.subtitle_url(&vtt).unwrap()).send().await.unwrap();
+        assert_eq!((res.status().as_u16(), res.text().await.unwrap().as_str()), (200, "WEBVTT\n\n"));
+        // And still answers nobody but the TV.
+        bridge.listen_on(Ipv4Addr::LOCALHOST, Ipv4Addr::new(192, 0, 2, 1)).await.unwrap();
+        assert_eq!(tv.get(bridge.subtitle_url(&vtt).unwrap()).send().await.unwrap().status().as_u16(), 403);
+        bridge.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn the_stream_proxy_stops_with_the_cast() {
+        let bridge = MediaBridge::start(SafeHttpClient::new(NetworkPolicy::default().shared())).await.unwrap();
+        for _ in 0..2 {
+            let stored = bridge
+                .prepare_remux_session(RemuxSession {
+                    upstream_url: "https://cdn.example.com/movie.mkv".into(),
+                    headers: HashMap::new(),
+                    transcode_video_to_h264: false,
+                    start_position_secs: None,
+                    local: false,
+                })
+                .await
+                .unwrap();
+            let port = url::Url::parse(&stored.input_url).unwrap().port().unwrap();
+            assert!(tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.is_ok());
+            // Between two videos of one cast it stays; with the cast it goes.
+            bridge.clear_sessions().await;
+            assert!(tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.is_ok());
+            bridge.shutdown().await;
+            assert!(!still_answers(port).await, "the proxy outlived the cast");
+        }
     }
 }
