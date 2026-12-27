@@ -22,6 +22,8 @@ pub enum ErrorCode {
     Network,
     Blocked,
     LocalNeedsApproval,
+    /// A sign-in would go over the internet unencrypted. Ask, then send it again with `allowUnencrypted`.
+    NotEncrypted,
     Provider,
     Player,
     Storage,

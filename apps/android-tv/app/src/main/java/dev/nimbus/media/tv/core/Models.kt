@@ -382,6 +382,8 @@ data class JellyfinCredentials(
     val apiKey: String? = null,
     val username: String? = null,
     val password: String? = null,
+    /** The user was told that the address isn't encrypted, and wants to sign in anyway. */
+    val allowUnencrypted: Boolean = false,
 )
 
 @Serializable

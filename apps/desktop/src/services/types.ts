@@ -112,6 +112,8 @@ export interface JellyfinCredentials {
   apiKey?: string | null
   username?: string | null
   password?: string | null
+  /** The user was told that the address isn't encrypted, and wants to sign in anyway. */
+  allowUnencrypted?: boolean
 }
 
 export interface ProviderInfo {
@@ -582,7 +584,7 @@ export interface EngineStatus {
   embedded: boolean
 }
 
-export type ErrorCode = 'invalid' | 'notFound' | 'network' | 'blocked' | 'localNeedsApproval' | 'provider' | 'player' | 'storage'
+export type ErrorCode = 'invalid' | 'notFound' | 'network' | 'blocked' | 'localNeedsApproval' | 'notEncrypted' | 'provider' | 'player' | 'storage'
 
 export interface AppError {
   code: ErrorCode

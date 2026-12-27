@@ -72,6 +72,8 @@ private sealed interface AddState {
     data object Idle : AddState
     data object Busy : AddState
     data class NeedsApproval(val host: String, val message: String) : AddState
+    /** Asked before a Jellyfin sign-in goes over the internet unencrypted. */
+    data class NotEncrypted(val message: String) : AddState
     data class Preview(val p: ProviderPreview) : AddState
     data class Failed(val message: String) : AddState
 }
@@ -95,6 +97,8 @@ fun AddonsScreen(core: Core) {
     var jfUser by rememberSaveable { mutableStateOf("") }
     var jfPassword by remember { mutableStateOf("") }
     var jfState by remember { mutableStateOf<AddState>(AddState.Idle) }
+    // The address the user agreed to use without encryption. Another address is asked about again.
+    var jfUnencryptedOk by remember { mutableStateOf<String?>(null) }
     var jfPendingConnect by remember { mutableStateOf(false) }
     val previewFocus = remember { FocusRequester() }
     val scroll = rememberLazyListState()
@@ -110,6 +114,7 @@ fun AddonsScreen(core: Core) {
         apiKey = if (!jfUseSignIn) jfApiKey.trim() else null,
         username = if (jfUseSignIn) jfUser.trim() else null,
         password = if (jfUseSignIn) jfPassword else null,
+        allowUnencrypted = jfUnencryptedOk == jfUrl.trim(),
     )
     fun runJellyfin(connect: Boolean) {
         if (jfUrl.isBlank()) return
@@ -132,10 +137,10 @@ fun AddonsScreen(core: Core) {
                     jfState = AddState.Preview(core.testJellyfin(jfCreds()))
                 }
             } catch (e: dev.nimbus.media.tv.core.AppException) {
-                jfState = if (e.code == "localNeedsApproval" && e.host != null) {
-                    AddState.NeedsApproval(e.host, e.message)
-                } else {
-                    AddState.Failed(e.message)
+                jfState = when {
+                    e.code == "localNeedsApproval" && e.host != null -> AddState.NeedsApproval(e.host, e.message)
+                    e.code == "notEncrypted" -> AddState.NotEncrypted(e.message)
+                    else -> AddState.Failed(e.message)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -208,6 +213,7 @@ fun AddonsScreen(core: Core) {
                 AddState.Idle -> {}
                 AddState.Busy -> Spinner(32.dp)
                 is AddState.Failed -> Text(a.message, color = c.danger)
+                is AddState.NotEncrypted -> {} // only the Jellyfin form asks this
                 is AddState.NeedsApproval -> Panel {
                     Text("Allow a local address?", style = MaterialTheme.typography.titleMedium, color = c.text)
                     Text(
@@ -339,6 +345,14 @@ fun AddonsScreen(core: Core) {
                                     }
                                 }, primary = true)
                                 NeonButton("Cancel", { jfState = AddState.Idle })
+                            }
+                        }
+                        is AddState.NotEncrypted -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Send your sign-in unencrypted?", style = MaterialTheme.typography.titleSmall, color = c.text)
+                            Text("${js.message} Nothing has been sent yet.", style = MaterialTheme.typography.bodySmall, color = c.text2)
+                            ButtonRow {
+                                NeonButton("Don't send", { jfState = AddState.Idle }, primary = true)
+                                NeonButton("Send anyway", { jfUnencryptedOk = jfUrl.trim(); runJellyfin(jfPendingConnect) })
                             }
                         }
                         is AddState.Preview -> {

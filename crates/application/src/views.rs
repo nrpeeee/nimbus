@@ -64,6 +64,9 @@ pub struct JellyfinCredentials {
     pub api_key: Option<String>,
     pub username: Option<String>,
     pub password: Option<String>,
+    /// The user was told that this address isn't encrypted, and wants to sign in anyway.
+    #[serde(default)]
+    pub allow_unencrypted: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { LoadProblem } from './AddonsPage'
+import { LoadProblem, UnencryptedNotice } from './AddonsPage'
 import type { AppError, ProviderInfo } from '../../services/types'
 
 const addon = (protocol: 'stremio' | 'jellyfin', problem: AppError | null): ProviderInfo => ({
@@ -34,5 +34,14 @@ describe('LoadProblem', () => {
     expect(jellyfin).toContain('Reconnect')
     expect(jellyfin).toContain('Try again')
     expect(html(addon('stremio', problem))).not.toContain('Reconnect')
+  })
+})
+
+describe('UnencryptedNotice', () => {
+  it('says that nothing was sent and leaves the choice to the user', () => {
+    const out = renderToStaticMarkup(<UnencryptedNotice message="This address isn&#39;t encrypted." busy={false} onContinue={vi.fn()} onCancel={vi.fn()} />)
+    expect(out).toContain('Nothing has been sent yet.')
+    expect(out).toContain('Send anyway')
+    expect(out.indexOf('Don&#x27;t send')).toBeLessThan(out.indexOf('Send anyway'))
   })
 })

@@ -4,7 +4,7 @@ use crate::{
 };
 use nimbus_custom_provider::CustomProvider;
 use nimbus_domain::{MediaDetails, MediaId, MediaType, PlayableRef, StreamDescriptor, SubtitleDescriptor};
-use nimbus_jellyfin_adapter::{JellyfinAuth, JellyfinProvider, authenticate_by_name, authenticate_with_api_key};
+use nimbus_jellyfin_adapter::{JellyfinAuth, JellyfinProvider, authenticate_by_name, authenticate_with_api_key, normalize_server_url};
 use nimbus_local_store::{ProviderRow, Store};
 use nimbus_provider_api::{CatalogPage, CatalogRequest, MediaProvider, ProviderError, ProviderManifest, ProviderProtocol};
 use nimbus_security::SafeHttpClient;
@@ -17,6 +17,9 @@ use std::sync::Arc;
 pub fn provider_secret_key(provider_id: &str) -> String {
     format!("provider.secret.{provider_id}")
 }
+
+/// Enough for a Jellyfin server's `/System/Info/Public`.
+const PUBLIC_INFO_LIMIT: usize = 64 * 1024;
 
 /// Local-only non-secret Jellyfin metadata (currently `user_id`) stored in `user_preferences` with `sync = false`.
 fn jellyfin_meta_key(provider_id: &str) -> String {
@@ -342,7 +345,34 @@ impl AppCore {
         self.save_provider(&p, manifest_url, true).await
     }
 
+    /// A password or API key isn't sent to a plain `http://` address outside the home network until the user agreed.
+    async fn check_jellyfin_encryption(&self, creds: &JellyfinCredentials) -> AppResult<()> {
+        if creds.allow_unencrypted {
+            return Ok(());
+        }
+        let mut url = normalize_server_url(&creds.server_url)?;
+        if trust_of(url.as_str(), &self.policy.read().unwrap_or_else(|e| e.into_inner())) != ProviderTrust::Unencrypted {
+            return Ok(());
+        }
+        // A name can still turn out to be on the home network. Asking the server for its public details, with no sign-in,
+        // finds that out: the client then stops for approval, and an approved address isn't asked about here again.
+        let base = url.path().trim_end_matches('/').to_owned();
+        url.set_path(&format!("{base}/System/Info/Public"));
+        if let Err(e) = self.http.get_json_with_headers::<serde::de::IgnoredAny>(url.as_str(), &[], PUBLIC_INFO_LIMIT).await {
+            let e = AppError::from(e);
+            if e.code == ErrorCode::LocalNeedsApproval {
+                return Err(e);
+            }
+        }
+        Err(AppError::new(
+            ErrorCode::NotEncrypted,
+            "This address isn't encrypted (http://), and it isn't on your home network. Anyone on the way to the server could read your \
+             sign-in and what you watch. If your server supports it, use its https:// address.",
+        ))
+    }
+
     async fn authenticate_jellyfin(&self, creds: &JellyfinCredentials, device_id: &str) -> AppResult<JellyfinAuth> {
+        self.check_jellyfin_encryption(creds).await?;
         let api_key = creds.api_key.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let username = creds.username.as_deref().map(str::trim).filter(|s| !s.is_empty());
         if let Some(key) = api_key {
@@ -562,6 +592,26 @@ mod tests {
         assert_eq!(trust("not a url"), ProviderTrust::Unencrypted);
     }
 
+    #[tokio::test]
+    async fn a_sign_in_is_not_sent_unencrypted_over_the_internet_without_asking() {
+        let core = crate::profiles::tests::core().await;
+        // A name that never exists, so nothing is sent anywhere.
+        let creds = |url: &str, allow_unencrypted| JellyfinCredentials {
+            server_url: url.into(),
+            api_key: None,
+            username: Some("alice".into()),
+            password: Some("secret".into()),
+            allow_unencrypted,
+        };
+        let code = async |url: &str, allow| core.provider_test_jellyfin(creds(url, allow)).await.unwrap_err().code;
+        assert_eq!(code("http://jellyfin.invalid:8096", false).await, ErrorCode::NotEncrypted);
+        assert_eq!(code("jellyfin.invalid", false).await, ErrorCode::NotEncrypted, "without a scheme it is http");
+        // Agreed to, encrypted, or at home: on to the sign-in (which can't work here).
+        assert_eq!(code("http://jellyfin.invalid:8096", true).await, ErrorCode::Network);
+        assert_eq!(code("https://jellyfin.invalid", false).await, ErrorCode::Network);
+        assert_eq!(code("http://192.168.1.50:8096", false).await, ErrorCode::LocalNeedsApproval);
+    }
+
     #[test]
     fn input_normalization() {
         assert_eq!(normalize_input(" stremio://a.b/manifest.json ").unwrap(), "https://a.b/manifest.json");
@@ -706,6 +756,7 @@ mod tests {
                 api_key: Some(secret_token.into()),
                 username: None,
                 password: None,
+                allow_unencrypted: false,
             })
             .await
             .unwrap_err();
@@ -719,6 +770,7 @@ mod tests {
                 api_key: Some(secret_token.into()),
                 username: None,
                 password: None,
+                allow_unencrypted: false,
             })
             .await
             .unwrap();

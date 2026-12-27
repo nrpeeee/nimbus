@@ -97,6 +97,28 @@ function Panel({ title, action, children, label }: { title: string; action?: Rea
   )
 }
 
+/** Asked before a sign-in goes over the internet unencrypted. Nothing has been sent yet. */
+export function UnencryptedNotice({ message, busy, onContinue, onCancel }: { message: string; busy: boolean; onContinue: () => void; onCancel: () => void }) {
+  return (
+    <Notice
+      kind="warn"
+      title="Send your sign-in unencrypted?"
+      actions={
+        <>
+          <button type="button" className={BTN_PRIMARY_SM} onClick={onCancel}>
+            Don't send
+          </button>
+          <button type="button" className={BTN_GLASS_SM} onClick={onContinue} disabled={busy}>
+            <LockOpen className="h-4 w-4" aria-hidden="true" /> Send anyway
+          </button>
+        </>
+      }
+    >
+      {message} Nothing has been sent yet.
+    </Notice>
+  )
+}
+
 /** Connect a personal Jellyfin server via API key or username/password sign-in. */
 function JellyfinConnector({ onInstalled, initialUrl = '' }: { onInstalled: () => void; initialUrl?: string }) {
   const toast = useToast()
@@ -110,11 +132,15 @@ function JellyfinConnector({ onInstalled, initialUrl = '' }: { onInstalled: () =
   const [error, setError] = useState<AppError | null>(null)
   const [pendingAction, setPendingAction] = useState<'test' | 'connect'>('test')
 
+  // The address the user agreed to use without encryption. Another address is asked about again.
+  const unencryptedOk = useRef<string | null>(null)
+
   const buildCredentials = (): JellyfinCredentials => ({
     serverUrl: serverUrl.trim(),
     apiKey: authMode === 'apiKey' ? apiKey.trim() : null,
     username: authMode === 'signIn' ? username.trim() : null,
     password: authMode === 'signIn' ? password : null,
+    allowUnencrypted: unencryptedOk.current === serverUrl.trim(),
   })
 
   const canSubmit =
@@ -154,6 +180,11 @@ function JellyfinConnector({ onInstalled, initialUrl = '' }: { onInstalled: () =
     } finally {
       setBusy(null)
     }
+  }
+
+  const sendUnencrypted = () => {
+    unencryptedOk.current = serverUrl.trim()
+    void (pendingAction === 'connect' ? runConnect() : runTest())
   }
 
   const approve = async () => {
@@ -279,6 +310,8 @@ function JellyfinConnector({ onInstalled, initialUrl = '' }: { onInstalled: () =
         >
           Nimbus blocks local and private addresses by default until you approve them on this device. Allow this address to connect to your Jellyfin server.
         </Notice>
+      ) : error?.code === 'notEncrypted' ? (
+        <UnencryptedNotice message={error.message} busy={busy !== null} onContinue={sendUnencrypted} onCancel={() => setError(null)} />
       ) : error ? (
         <ErrorNotice error={error} />
       ) : null}
