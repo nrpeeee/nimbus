@@ -542,3 +542,165 @@ async fn a_profile_that_arrives_after_its_library_still_gets_it() {
     assert!(is_fav(&tv, "nmock:2").await, "the profile's library wasn't left behind");
     server.cleanup().await;
 }
+
+// ───────────────────── Extension vault ─────────────────────
+
+const VAULT_PASS: &str = "correct-horse-battery-staple-vault-pass";
+
+/// A device with no extensions of its own, set up for `server`.
+async fn bare(core: &Arc<AppCore>, server: &TestServer, name: &str) {
+    core.configure_sync(SyncPlatform { device_name: name.into(), platform: "test".into(), secrets: Arc::new(MemorySecrets::default()) })
+        .await
+        .unwrap();
+    core.sync_set_server(&server.url).await.unwrap();
+}
+
+async fn install(core: &Arc<AppCore>, addon: SocketAddr) {
+    core.approve_host(&addon.to_string()).await.unwrap();
+    core.install_provider(&format!("http://{addon}/stremio/manifest.json")).await.unwrap();
+}
+
+/// What a brand new device finds in the account's vault: the LAN hosts it is asked to approve.
+async fn hosts_in_the_vault(server: &TestServer) -> Vec<String> {
+    let (core, _) = core_with_fake().await;
+    bare(&core, server, "Auditor").await;
+    sign_in_device(&core, server, "user-1").await;
+    core.sync_now().await.unwrap();
+    core.vault_unlock(VAULT_PASS).await.unwrap().pending_local_hosts
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_enable_pulls_before_the_first_upload() {
+    let server = server!();
+    let addon = mock().await;
+    let (a, _) = core_with_fake().await;
+    let (b, _) = core_with_fake().await;
+    bare(&a, &server, "A").await;
+    bare(&b, &server, "B").await;
+    install(&a, addon).await;
+    sign_in_browser(&a).await;
+    sign_in_device(&b, &server, "user-1").await;
+    b.sync_now().await.unwrap();
+
+    a.vault_enable(VAULT_PASS).await.unwrap();
+    a.sync_now().await.unwrap();
+    // B has not polled since, so it doesn't know there is a vault.
+    b.vault_enable(VAULT_PASS).await.unwrap();
+    b.sync_now().await.unwrap();
+
+    assert_eq!(hosts_in_the_vault(&server).await, vec![addon.to_string()], "B's empty list replaced the vault");
+    server.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_reaches_a_device_that_synced_past_it_on_an_older_version() {
+    let server = server!();
+    let addon = mock().await;
+    let dir = std::env::temp_dir().join(format!("nimbus-vault-old-{}", uuid::Uuid::new_v4()));
+    let (a, _) = core_with_fake().await;
+    bare(&a, &server, "A").await;
+    install(&a, addon).await;
+    sign_in_browser(&a).await;
+    a.vault_enable(VAULT_PASS).await.unwrap();
+    a.sync_now().await.unwrap();
+
+    let b = core_in(&dir).await;
+    bare(&b, &server, "B").await;
+    sign_in_device(&b, &server, "user-1").await;
+    b.sync_now().await.unwrap();
+    // What an older version leaves behind: the cursor is past the vault record and the record was never stored.
+    // (It also never wrote the marker a fixed version would.)
+    let c = rusqlite::Connection::open(dir.join("nimbus.db")).unwrap();
+    assert_eq!(c.execute("DELETE FROM extension_vault", []).unwrap(), 1);
+    c.execute("DELETE FROM user_preferences WHERE key = 'sync.vault_pulled'", []).unwrap();
+    drop(c);
+
+    b.sync_now().await.unwrap();
+    assert!(b.vault_status().await.unwrap().has_remote, "B never reads the vault again");
+    server.cleanup().await;
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_keeps_a_lan_extension_a_device_has_not_approved() {
+    let server = server!();
+    let lan = mock().await;
+    let other = mock().await;
+    let (a, _) = core_with_fake().await;
+    let (b, _) = core_with_fake().await;
+    bare(&a, &server, "A").await;
+    bare(&b, &server, "B").await;
+    install(&a, lan).await;
+    sign_in_browser(&a).await;
+    a.vault_enable(VAULT_PASS).await.unwrap();
+    a.sync_now().await.unwrap();
+
+    sign_in_device(&b, &server, "user-1").await;
+    b.sync_now().await.unwrap();
+    assert_eq!(b.vault_unlock(VAULT_PASS).await.unwrap().pending_local_hosts, vec![lan.to_string()]);
+    // Any change on B re-encrypts its list.
+    install(&b, other).await;
+    b.sync_now().await.unwrap();
+
+    let hosts = hosts_in_the_vault(&server).await;
+    assert!(hosts.contains(&lan.to_string()), "the skipped extension was dropped from the vault: {hosts:?}");
+    server.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_removal_reaches_other_devices() {
+    let server = server!();
+    let addon = mock().await;
+    let (a, _) = core_with_fake().await;
+    let (b, _) = core_with_fake().await;
+    bare(&a, &server, "A").await;
+    bare(&b, &server, "B").await;
+    install(&a, addon).await;
+    sign_in_browser(&a).await;
+    a.vault_enable(VAULT_PASS).await.unwrap();
+    a.sync_now().await.unwrap();
+
+    b.approve_host(&addon.to_string()).await.unwrap();
+    sign_in_device(&b, &server, "user-1").await;
+    b.sync_now().await.unwrap();
+    b.vault_unlock(VAULT_PASS).await.unwrap();
+    assert_eq!(b.list_providers().len(), 1);
+
+    a.remove_provider(&a.list_providers()[0].manifest.id).await.unwrap();
+    a.sync_now().await.unwrap();
+    b.sync_now().await.unwrap();
+
+    assert!(b.list_providers().is_empty(), "the removal never reached B");
+    server.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_changes_made_on_two_devices_at_once_both_survive() {
+    let server = server!();
+    let (one, two) = (mock().await, mock().await);
+    let (a, _) = core_with_fake().await;
+    let (b, _) = core_with_fake().await;
+    bare(&a, &server, "A").await;
+    bare(&b, &server, "B").await;
+    sign_in_browser(&a).await;
+    a.vault_enable(VAULT_PASS).await.unwrap();
+    a.sync_now().await.unwrap();
+    sign_in_device(&b, &server, "user-1").await;
+    b.sync_now().await.unwrap();
+    b.vault_unlock(VAULT_PASS).await.unwrap();
+
+    // Neither has seen the other's change when it makes its own.
+    install(&a, one).await;
+    install(&b, two).await;
+    for _ in 0..2 {
+        a.sync_now().await.unwrap();
+        b.sync_now().await.unwrap();
+    }
+
+    let mut hosts = hosts_in_the_vault(&server).await;
+    hosts.sort();
+    let mut expected = vec![one.to_string(), two.to_string()];
+    expected.sort();
+    assert_eq!(hosts, expected);
+    server.cleanup().await;
+}

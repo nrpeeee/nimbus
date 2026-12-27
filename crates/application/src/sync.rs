@@ -25,6 +25,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
+use crate::vault::VAULT_PULLED_KEY;
+
 /// Local-only preference holding the sync configuration (never synced).
 const SYNC_KEY: &str = "sync";
 /// Local-only flag: every profile's library has been queued for upload and the account re-read since this device
@@ -476,6 +478,7 @@ impl AppCore {
             let fields = stored_sync_fields(s)?;
             read_from_the_start(s)?;
             s.set_pref(PROFILE_SYNC_KEY, &false, false)?;
+            s.set_pref(VAULT_PULLED_KEY, &false, false)?;
             s.enqueue_full_upload(&fields)
         })
         .await?;
@@ -505,7 +508,11 @@ impl AppCore {
         if rotate_device {
             self.db(|s| s.rotate_device_id()).await?;
         }
-        self.db(|s| s.set_pref(PROFILE_SYNC_KEY, &false, false)).await?;
+        self.db(|s| {
+            s.set_pref(PROFILE_SYNC_KEY, &false, false)?;
+            s.set_pref(VAULT_PULLED_KEY, &false, false)
+        })
+        .await?;
         {
             let mut rt = self.rt();
             rt.tokens = None;
@@ -840,13 +847,19 @@ impl AppCore {
         if profiles_ok {
             self.start_profile_sync().await?;
         }
+        // The vault is pushed only after the pull, merged with what the account has. The first time, read the account
+        // from the start: an older version may have moved the cursor past the vault without keeping it.
+        let first_vault_read = vault_ok && !self.vault_pulled().await?;
+        if first_vault_read {
+            self.db(read_from_the_start).await?;
+        }
         // Push: the main database first, so a new profile's record reaches the server before its library does; then
         // each extra profile's. Against a server without profiles, their changes simply wait in their queues.
-        self.push_store(self.store.clone(), None, profiles_ok, vault_ok, collections_ok).await?;
+        self.push_store(self.store.clone(), None, profiles_ok, false, collections_ok).await?;
         if profiles_ok {
             for id in self.extra_profile_ids_blocking().await {
                 let store = self.store_for_profile_blocking(&id).await.map_err(SyncFailure::App)?;
-                self.push_store(store, Some(id), profiles_ok, vault_ok, collections_ok).await?;
+                self.push_store(store, Some(id), profiles_ok, false, collections_ok).await?;
             }
         }
         let mut library = false;
@@ -856,10 +869,20 @@ impl AppCore {
         if library {
             self.emit(AppEvent::LibraryChanged);
         }
+        let vault_read = vault_ok && pulled.is_ok();
+        if vault_read {
+            self.db(|s| s.set_pref(VAULT_PULLED_KEY, &true, false)).await?;
+        }
         if vault_changed {
             self.on_remote_vault_changed().await;
+        } else if vault_read {
+            // An account without a vault gets this device's on the first read.
+            self.reconcile_vault(false, first_vault_read).await;
         }
         pulled?;
+        if vault_ok {
+            self.push_store(self.store.clone(), None, profiles_ok, true, collections_ok).await?;
+        }
         self.db(|s| s.mark_sync_success()).await?;
         Ok(())
     }

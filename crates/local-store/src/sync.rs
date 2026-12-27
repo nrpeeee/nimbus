@@ -345,13 +345,9 @@ impl Store {
                 // The profile list lives in the app's profile blob, not in a library: the app applies it.
                 Record::Profile { .. } => {}
                 Record::ExtensionVault { ciphertext_b64, nonce_b64, salt_b64, kdf_iters, at, .. } => {
-                    let local: Option<String> =
-                        tx.query_row("SELECT updated_at FROM extension_vault WHERE id = 1", [], |r| r.get(0)).optional()?;
-                    if let Some(l) = local
-                        && time(&l)? >= *at
-                    {
-                        continue;
-                    }
+                    // The server's copy always replaces the local one, even an older one with a change still to be
+                    // sent: that change is kept in the app's vault record and merged back in before uploading.
+                    tx.execute("DELETE FROM sync_outbox WHERE entity_type = 'extension_vault' AND status = 'pending'", [])?;
                     tx.execute(
                         "INSERT INTO extension_vault (id, ciphertext_b64, nonce_b64, salt_b64, kdf_iters, updated_at, revision)
                          VALUES (1, ?1, ?2, ?3, ?4, ?5, 1)

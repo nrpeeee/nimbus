@@ -213,6 +213,15 @@ impl AppCore {
     }
 
     pub async fn install_provider(&self, url: &str) -> AppResult<ProviderInfo> {
+        let info = self.install_provider_unrecorded(url).await?;
+        if info.manifest.protocol != ProviderProtocol::Jellyfin {
+            self.record_vault_change(&info.manifest_url, Some(info.enabled)).await;
+        }
+        Ok(info)
+    }
+
+    /// Install without noting it as a change made here (for restoring from the vault).
+    pub(crate) async fn install_provider_unrecorded(&self, url: &str) -> AppResult<ProviderInfo> {
         let (p, manifest_url) = self.load_provider(url).await?;
         self.save_provider(&p, manifest_url, true).await
     }
@@ -280,7 +289,6 @@ impl AppCore {
         self.db(move |s| s.upsert_provider(&id, proto, &mu, &json)).await?;
         self.reload_providers()?;
         self.emit(AppEvent::ProvidersChanged);
-        self.push_vault_if_enabled().await;
         let enabled = self.list_providers().iter().find(|i| i.manifest.id == m.id).map(|i| i.enabled).unwrap_or(default_enabled);
         let health = self.requests.health(&m.id);
         let trust = self.trust_for_provider(m.protocol, &manifest_url);
@@ -335,10 +343,29 @@ impl AppCore {
         if p.provider_id() != provider_id {
             return Err(AppError::new(ErrorCode::Provider, "The add-on now reports a different id; remove it and install it again"));
         }
-        self.save_provider(&p, manifest_url, existing.enabled).await
+        let info = self.save_provider(&p, manifest_url, existing.enabled).await?;
+        // A refresh is not a new install: only a changed link is one.
+        if info.manifest_url != existing.manifest_url && info.manifest.protocol != ProviderProtocol::Jellyfin {
+            self.record_vault_change(&existing.manifest_url, None).await;
+            self.record_vault_change(&info.manifest_url, Some(info.enabled)).await;
+        }
+        Ok(info)
     }
 
     pub async fn remove_provider(&self, provider_id: &str) -> AppResult<()> {
+        let url = self
+            .list_providers()
+            .into_iter()
+            .find(|p| p.manifest.id == provider_id && p.manifest.protocol != ProviderProtocol::Jellyfin)
+            .map(|p| p.manifest_url);
+        self.remove_provider_unrecorded(provider_id).await?;
+        if let Some(url) = url {
+            self.record_vault_change(&url, None).await;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn remove_provider_unrecorded(&self, provider_id: &str) -> AppResult<()> {
         let id = provider_id.to_owned();
         let meta_key = jellyfin_meta_key(provider_id);
         self.db(move |s| {
@@ -353,18 +380,26 @@ impl AppCore {
         self.requests.clear_provider(provider_id);
         self.reload_providers()?;
         self.emit(AppEvent::ProvidersChanged);
-        self.push_vault_if_enabled().await;
         Ok(())
     }
 
     pub async fn set_provider_enabled(&self, provider_id: &str, enabled: bool) -> AppResult<()> {
+        self.set_provider_enabled_unrecorded(provider_id, enabled).await?;
+        if let Some(p) = self.list_providers().into_iter().find(|p| p.manifest.id == provider_id)
+            && p.manifest.protocol != ProviderProtocol::Jellyfin
+        {
+            self.record_vault_change(&p.manifest_url, Some(enabled)).await;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn set_provider_enabled_unrecorded(&self, provider_id: &str, enabled: bool) -> AppResult<()> {
         let id = provider_id.to_owned();
         if !self.db(move |s| s.set_provider_enabled(&id, enabled)).await? {
             return Err(AppError::not_found("That add-on isn't installed"));
         }
         self.reload_providers()?;
         self.emit(AppEvent::ProvidersChanged);
-        self.push_vault_if_enabled().await;
         Ok(())
     }
 

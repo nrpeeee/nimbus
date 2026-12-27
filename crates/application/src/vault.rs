@@ -18,12 +18,130 @@ use nimbus_security::{
     generate_pairing_key, open_vault_with_passphrase, seal_vault_with_passphrase,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 const VAULT_PREFS_KEY: &str = "sync.vault";
 const VAULT_KEY_SECRET: &str = "sync.vault_key";
+/// Local-only: what this device knows the vault holds, including removals and extensions it couldn't install.
+const VAULT_DOC_KEY: &str = "sync.vault_doc";
+/// Local-only: the account has been read with vault support since signing in. Nothing is uploaded before that.
+pub(crate) const VAULT_PULLED_KEY: &str = "sync.vault_pulled";
+const MAX_REMOVALS: usize = 200;
+
+/// One extension in the vault. `at` is when it was last installed or switched (ms); 0 if that isn't known.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct VaultAddon {
+    url: String,
+    enabled: bool,
+    #[serde(default)]
+    at: i64,
+}
+
+/// A removed extension. Only a hash of its link is kept, as links can hold tokens.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct VaultRemoval {
+    id: String,
+    at: i64,
+}
+
+/// The vault's plaintext: the add-on backup format plus removals. Older apps ignore `at` and `removed`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct VaultDoc {
+    #[serde(default)]
+    addons: Vec<VaultAddon>,
+    #[serde(default)]
+    removed: Vec<VaultRemoval>,
+}
+
+fn addon_id(url: &str) -> String {
+    let key = nimbus_stremio::canonical_manifest_key(url).unwrap_or_else(|| url.to_owned());
+    Sha256::digest(key.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+impl VaultDoc {
+    fn encode(&self) -> String {
+        serde_json::json!({ "format": crate::addon_backup::FORMAT, "version": 1, "addons": self.addons, "removed": self.removed })
+            .to_string()
+    }
+
+    fn decode(plaintext: &[u8]) -> Result<Self, String> {
+        let text = std::str::from_utf8(plaintext).map_err(|_| "Decrypted vault data is not valid UTF-8".to_owned())?;
+        let raw: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+        let removed: Vec<VaultRemoval> = raw.get("removed").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let listed = raw.get("addons").and_then(|v| v.as_array());
+        // An empty list is fine here (everything was removed); the backup parser refuses one.
+        if listed.is_some_and(Vec::is_empty) {
+            return Ok(Self { addons: Vec::new(), removed });
+        }
+        let at: HashMap<&str, i64> =
+            listed.into_iter().flatten().filter_map(|a| Some((a.get("url")?.as_str()?.trim(), a.get("at")?.as_i64()?))).collect();
+        let addons = crate::addon_backup::parse(text)?
+            .into_iter()
+            .map(|e| VaultAddon { at: at.get(e.url.as_str()).copied().unwrap_or(0), url: e.url, enabled: e.enabled })
+            .collect();
+        Ok(Self { addons, removed })
+    }
+
+    fn at(&self, id: &str) -> Option<i64> {
+        let live = self.addons.iter().find(|a| addon_id(&a.url) == id).map(|a| a.at);
+        live.or_else(|| self.removed.iter().find(|r| r.id == id).map(|r| r.at))
+    }
+
+    fn put(&mut self, entry: VaultAddon) {
+        let id = addon_id(&entry.url);
+        self.removed.retain(|r| r.id != id);
+        match self.addons.iter_mut().find(|a| addon_id(&a.url) == id) {
+            Some(a) => *a = entry,
+            None => self.addons.push(entry),
+        }
+    }
+
+    fn bury(&mut self, removal: VaultRemoval) {
+        self.addons.retain(|a| addon_id(&a.url) != removal.id);
+        self.removed.retain(|r| r.id != removal.id);
+        self.removed.push(removal);
+        self.removed.sort_by_key(|r| std::cmp::Reverse(r.at));
+        self.removed.truncate(MAX_REMOVALS);
+    }
+
+    /// Record an install or switch (`Some(enabled)`) or a removal (`None`) made on this device.
+    fn record(&mut self, url: &str, state: Option<bool>) {
+        let id = addon_id(url);
+        let at = nimbus_local_store::change_time(None).timestamp_millis().max(self.at(&id).unwrap_or(0) + 1);
+        match state {
+            Some(enabled) => self.put(VaultAddon { url: url.to_owned(), enabled, at }),
+            None => self.bury(VaultRemoval { id, at }),
+        }
+    }
+
+    /// Per extension, the newer of the two wins; on a tie, `self`. Nothing is dropped just for being absent.
+    fn merge(mut self, other: &Self) -> Self {
+        for a in &other.addons {
+            if self.at(&addon_id(&a.url)).is_none_or(|at| a.at > at) {
+                self.put(a.clone());
+            }
+        }
+        for r in &other.removed {
+            if self.at(&r.id).is_none_or(|at| r.at > at) {
+                self.bury(r.clone());
+            }
+        }
+        self
+    }
+
+    /// Whether both hold the same, whatever the order.
+    fn same(&self, other: &Self) -> bool {
+        let sorted = |d: &Self| {
+            let mut d = d.clone();
+            d.addons.sort_by(|a, b| a.url.cmp(&b.url));
+            d.removed.sort_by(|a, b| a.id.cmp(&b.id));
+            d
+        };
+        sorted(self) == sorted(other)
+    }
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -46,9 +164,8 @@ pub struct VaultStatusView {
 pub(crate) struct VaultRuntime {
     pending_local_hosts: Vec<String>,
     last_error: Option<String>,
-    /// True while reconciling decrypted extensions into the local provider store, so automatic
-    /// vault re-encryption doesn't fire recursively for every installed extension.
-    restoring: AtomicBool,
+    /// Held while the vault document is read, merged and written.
+    guard: Arc<tokio::sync::Mutex<()>>,
 }
 
 async fn vault_secret_get(secrets: &Arc<dyn SecretStore>) -> Result<Option<String>, String> {
@@ -108,26 +225,32 @@ impl AppCore {
         })
     }
 
-    /// Enable encrypted extension sync using a user passphrase or generated 6-word pairing key.
-    /// If a remote vault envelope already exists, it is decrypted and restored first (still gated by
-    /// `NetworkPolicy`!); otherwise the current local extensions are encrypted and queued for sync.
+    /// Turn on encrypted extension sync. The account is read first: if it already has a vault, the passphrase opens
+    /// it and the two lists are merged; only otherwise is a new one made.
     pub async fn vault_enable(&self, passphrase: &str) -> AppResult<VaultStatusView> {
         let trimmed = passphrase.trim();
         if trimmed.is_empty() {
             return Err(AppError::invalid("Enter a vault passphrase or pairing key"));
         }
         let secrets = self.vault_secrets().ok_or_else(|| AppError::invalid("Secure secret storage isn't available in this build"))?;
-        let existing = self.db(|s| s.get_extension_vault()).await?;
-
-        if let Some(row) = existing {
-            let env = VaultEnvelope {
-                ciphertext_b64: row.ciphertext_b64,
-                nonce_b64: row.nonce_b64,
-                salt_b64: row.salt_b64,
-                kdf_iters: row.kdf_iters,
-            };
+        if !self.sync_status().await?.signed_in {
+            return Err(AppError::invalid("Sign in to your sync server before turning on the vault"));
+        }
+        let status = self.sync_now().await?;
+        if status.last_error.is_some() || !self.vault_pulled().await? {
+            let why = status.last_error.unwrap_or_else(|| "the sync server doesn't support the vault".into());
+            return Err(AppError::new(ErrorCode::Network, format!("Couldn't check your account for an existing vault: {why}")));
+        }
+        if self.db(|s| s.get_extension_vault()).await?.is_some() {
+            return self.vault_unlock(trimmed).await;
+        }
+        let guard = self.vault_guard();
+        {
+            let _held = guard.lock().await;
+            let doc = self.installed_as_changes();
+            let plaintext = doc.encode();
             let pass = trimmed.to_owned();
-            let (plaintext, key) = tokio::task::spawn_blocking(move || open_vault_with_passphrase(&env, &pass))
+            let (env, key) = tokio::task::spawn_blocking(move || seal_vault_with_passphrase(plaintext.as_bytes(), &pass))
                 .await
                 .map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))?
                 .map_err(|e| AppError::invalid(e.to_string()))?;
@@ -135,23 +258,11 @@ impl AppCore {
                 .await
                 .map_err(|e| AppError::new(ErrorCode::Storage, format!("couldn't store vault key: {e}")))?;
             self.set_vault_prefs(VaultPrefs { enabled: true }).await?;
-            self.reconcile_vault_plaintext(&plaintext).await;
-            self.vault.lock().last_error = None;
-        } else {
-            let backup = self.addons_backup();
-            let pass = trimmed.to_owned();
-            let (env, key) = tokio::task::spawn_blocking(move || seal_vault_with_passphrase(backup.as_bytes(), &pass))
-                .await
-                .map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))?
-                .map_err(|e| AppError::invalid(e.to_string()))?;
-            vault_secret_set(&secrets, encode_key_b64(&key))
-                .await
-                .map_err(|e| AppError::new(ErrorCode::Storage, format!("couldn't store vault key: {e}")))?;
-            self.set_vault_prefs(VaultPrefs { enabled: true }).await?;
+            self.save_vault_doc(doc).await?;
             self.db(move |s| s.put_extension_vault(&env.ciphertext_b64, &env.nonce_b64, &env.salt_b64, env.kdf_iters, true)).await?;
             self.vault.lock().last_error = None;
-            self.sync_poke();
         }
+        self.sync_poke();
         self.emit(AppEvent::SyncChanged);
         self.vault_status().await
     }
@@ -175,16 +286,20 @@ impl AppCore {
                 kdf_iters: row.kdf_iters,
             };
             let pass = trimmed.to_owned();
-            let (plaintext, key) = tokio::task::spawn_blocking(move || open_vault_with_passphrase(&env, &pass))
+            let (_, key) = tokio::task::spawn_blocking(move || open_vault_with_passphrase(&env, &pass))
                 .await
                 .map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))?
                 .map_err(|e| AppError::invalid(e.to_string()))?;
             vault_secret_set(&secrets, encode_key_b64(&key))
                 .await
                 .map_err(|e| AppError::new(ErrorCode::Storage, format!("couldn't store vault key: {e}")))?;
+            // Turning the vault on here adds what is installed here; a device that already had it on keeps its record.
+            if !self.vault_prefs().await?.enabled {
+                self.save_vault_doc(self.installed_as_changes()).await?;
+            }
             self.set_vault_prefs(VaultPrefs { enabled: true }).await?;
-            self.reconcile_vault_plaintext(&plaintext).await;
             self.vault.lock().last_error = None;
+            self.reconcile_vault(true, false).await;
         } else {
             // No envelope downloaded yet (fresh device before first pull): derive a deterministic
             // placeholder check is impossible without the remote salt, so save the passphrase-less
@@ -208,6 +323,7 @@ impl AppCore {
             vault_secret_delete(&secrets).await;
         }
         self.set_vault_prefs(VaultPrefs { enabled: false }).await?;
+        self.db(|s| s.delete_pref(VAULT_DOC_KEY)).await?;
         {
             let mut v = self.vault.lock();
             v.pending_local_hosts.clear();
@@ -217,132 +333,183 @@ impl AppCore {
         self.vault_status().await
     }
 
-    /// Encrypt and queue the current local extensions using the cached 256-bit key.
+    /// Sync the vault now.
     pub async fn vault_sync_now(&self) -> AppResult<VaultStatusView> {
-        let prefs = self.vault_prefs().await?;
-        if !prefs.enabled {
+        if !self.vault_prefs().await?.enabled {
             return Err(AppError::invalid("Enable encrypted extension sync first"));
         }
-        let Some(key) = self.cached_vault_key().await else {
+        if self.cached_vault_key().await.is_none() {
             return Err(AppError::invalid("Unlock your extension vault first"));
-        };
-        self.encrypt_and_queue_local_vault(&key).await?;
-        self.sync_poke();
+        }
+        if self.sync_status().await?.signed_in {
+            self.sync_now().await?;
+        }
+        self.reconcile_vault(true, false).await;
         self.emit(AppEvent::SyncChanged);
         self.vault_status().await
     }
 
-    async fn encrypt_and_queue_local_vault(&self, key: &[u8; nimbus_security::VAULT_KEY_LEN]) -> AppResult<()> {
-        let existing = self.db(|s| s.get_extension_vault()).await?;
-        let (salt, kdf_iters) = match existing {
-            Some(r) => {
-                use base64::Engine as _;
-                let raw = base64::engine::general_purpose::STANDARD
-                    .decode(r.salt_b64.trim())
-                    .map_err(|_| AppError::invalid("stored vault salt is corrupt"))?;
-                let salt: [u8; nimbus_security::VAULT_SALT_LEN] =
-                    raw.try_into().map_err(|_| AppError::invalid("stored vault salt has invalid length"))?;
-                (salt, r.kdf_iters)
+    pub(crate) async fn vault_pulled(&self) -> AppResult<bool> {
+        Ok(self.db(|s| s.get_pref::<bool>(VAULT_PULLED_KEY)).await? == Some(true))
+    }
+
+    fn vault_guard(&self) -> Arc<tokio::sync::Mutex<()>> {
+        self.vault.lock().guard.clone()
+    }
+
+    /// Installed extensions that belong in the vault, in priority order. Personal media servers keep their tokens in
+    /// the OS credential store and are not synced.
+    fn vault_installed(&self) -> Vec<(String, bool)> {
+        self.list_providers()
+            .into_iter()
+            .filter(|p| p.manifest.protocol != nimbus_provider_api::ProviderProtocol::Jellyfin)
+            .map(|p| (p.manifest_url, p.enabled))
+            .collect()
+    }
+
+    fn installed_as_changes(&self) -> VaultDoc {
+        let mut doc = VaultDoc::default();
+        for (url, enabled) in self.vault_installed() {
+            doc.record(&url, Some(enabled));
+        }
+        doc
+    }
+
+    async fn save_vault_doc(&self, doc: VaultDoc) -> AppResult<()> {
+        self.db(move |s| s.set_pref(VAULT_DOC_KEY, &doc, false)).await
+    }
+
+    /// The local record. A device that had the vault on before there was one starts from what it has installed, with
+    /// no times, so that anything newer elsewhere wins.
+    async fn load_vault_doc(&self) -> AppResult<VaultDoc> {
+        if let Some(doc) = self.db(|s| s.get_pref::<VaultDoc>(VAULT_DOC_KEY)).await? {
+            return Ok(doc);
+        }
+        let addons = self.vault_installed().into_iter().map(|(url, enabled)| VaultAddon { url, enabled, at: 0 }).collect();
+        Ok(VaultDoc { addons, removed: Vec::new() })
+    }
+
+    /// Called after an extension is installed or switched (`Some(enabled)`), or removed (`None`), on this device.
+    /// Recorded even while locked or signed out, and uploaded once it can be.
+    pub(crate) async fn record_vault_change(&self, url: &str, state: Option<bool>) {
+        if !self.vault_prefs().await.is_ok_and(|p| p.enabled) {
+            return;
+        }
+        let guard = self.vault_guard();
+        {
+            let _held = guard.lock().await;
+            let saved = match self.load_vault_doc().await {
+                Ok(mut doc) => {
+                    doc.record(url, state);
+                    self.save_vault_doc(doc).await
+                }
+                Err(e) => Err(e),
+            };
+            if let Err(e) = saved {
+                tracing::warn!("could not record an extension change for the vault: {}", e.message);
             }
-            None => {
-                let mut salt = [0u8; nimbus_security::VAULT_SALT_LEN];
-                getrandom::getrandom(&mut salt).map_err(|e| AppError::invalid(e.to_string()))?;
-                (salt, DEFAULT_PBKDF2_ITERS)
-            }
+        }
+        self.push_vault_if_enabled().await;
+    }
+
+    /// Upload the local list, merged with the newest copy this device has.
+    pub(crate) async fn push_vault_if_enabled(&self) {
+        self.reconcile_vault(false, true).await;
+    }
+
+    /// Called when sync pulled a vault from the account.
+    pub(crate) async fn on_remote_vault_changed(&self) {
+        self.reconcile_vault(true, false).await;
+        self.emit(AppEvent::SyncChanged);
+    }
+
+    /// Merge the stored envelope with the local record. With `apply`, install and remove extensions to match. Upload
+    /// if the result differs from the envelope, or always with `upload`, but never before the account has been read.
+    /// An envelope this device can't open is left alone.
+    pub(crate) async fn reconcile_vault(&self, apply: bool, upload: bool) {
+        if !self.vault_prefs().await.is_ok_and(|p| p.enabled) {
+            return;
+        }
+        // Locked: the UI shows the unlock prompt.
+        let Some(key) = self.cached_vault_key().await else { return };
+        let guard = self.vault_guard();
+        let _held = guard.lock().await;
+        if let Err(e) = self.reconcile_vault_held(&key, apply, upload).await {
+            tracing::warn!("could not update the encrypted extension vault: {}", e.message);
+            self.vault.lock().last_error = Some(e.message);
+            self.emit(AppEvent::SyncChanged);
+        }
+    }
+
+    async fn reconcile_vault_held(&self, key: &[u8; nimbus_security::VAULT_KEY_LEN], apply: bool, upload: bool) -> AppResult<()> {
+        // No envelope means there is nothing to build on: a new one is only made by `vault_enable`.
+        let Some(row) = self.db(|s| s.get_extension_vault()).await? else { return Ok(()) };
+        let salt: [u8; nimbus_security::VAULT_SALT_LEN] = {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD
+                .decode(row.salt_b64.trim())
+                .ok()
+                .and_then(|raw| raw.try_into().ok())
+                .ok_or_else(|| AppError::invalid("stored vault salt is corrupt"))?
         };
-        let backup = self.addons_backup();
+        let kdf_iters = row.kdf_iters;
+        let env = VaultEnvelope { ciphertext_b64: row.ciphertext_b64, nonce_b64: row.nonce_b64, salt_b64: row.salt_b64, kdf_iters };
         let key_copy = *key;
-        let env = tokio::task::spawn_blocking(move || encrypt_vault(backup.as_bytes(), &key_copy, &salt, kdf_iters))
+        let plaintext = tokio::task::spawn_blocking(move || decrypt_vault(&env, &key_copy))
+            .await
+            .map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))?
+            .map_err(|e| AppError::invalid(e.to_string()))?;
+        let remote = VaultDoc::decode(&plaintext).map_err(AppError::invalid)?;
+        let merged = remote.clone().merge(&self.load_vault_doc().await?);
+        self.save_vault_doc(merged.clone()).await?;
+        if apply {
+            self.apply_vault_doc(&merged).await;
+        }
+        self.vault.lock().last_error = None;
+        if !self.vault_pulled().await? || (!upload && merged.same(&remote)) {
+            return Ok(());
+        }
+        // Priority order as installed here, then what this device doesn't have.
+        let order: HashMap<String, usize> = self.vault_installed().iter().enumerate().map(|(i, (url, _))| (addon_id(url), i)).collect();
+        let mut ordered = merged;
+        ordered.addons.sort_by_key(|a| order.get(&addon_id(&a.url)).copied().unwrap_or(usize::MAX));
+        let text = ordered.encode();
+        let key_copy = *key;
+        let env = tokio::task::spawn_blocking(move || encrypt_vault(text.as_bytes(), &key_copy, &salt, kdf_iters))
             .await
             .map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))?
             .map_err(|e| AppError::invalid(e.to_string()))?;
         self.db(move |s| s.put_extension_vault(&env.ciphertext_b64, &env.nonce_b64, &env.salt_b64, env.kdf_iters, true)).await?;
+        self.sync_poke();
         Ok(())
     }
 
-    /// Called automatically after installing, removing, enabling, or reordering an extension.
-    /// Does nothing if vault sync is disabled, locked, or currently restoring a remote vault.
-    pub(crate) async fn push_vault_if_enabled(&self) {
-        if self.vault.lock().restoring.load(Ordering::Relaxed) {
-            return;
-        }
-        let Ok(prefs) = self.vault_prefs().await else { return };
-        if !prefs.enabled {
-            return;
-        }
-        let Some(key) = self.cached_vault_key().await else { return };
-        if let Err(e) = self.encrypt_and_queue_local_vault(&key).await {
-            tracing::warn!("could not update encrypted extension vault: {e}");
-            self.vault.lock().last_error = Some(e.message);
-            self.emit(AppEvent::SyncChanged);
-            return;
-        }
-        self.sync_poke();
-    }
-
-    /// Called when sync pulls a newer encrypted extension vault envelope from another device.
-    pub(crate) async fn on_remote_vault_changed(&self) {
-        let Some(key) = self.cached_vault_key().await else {
-            // Vault is locked on this device: emit SyncChanged so the UI shows the Unlock prompt.
-            self.emit(AppEvent::SyncChanged);
-            return;
-        };
-        let Ok(Some(row)) = self.db(|s| s.get_extension_vault()).await else { return };
-        let env = VaultEnvelope {
-            ciphertext_b64: row.ciphertext_b64,
-            nonce_b64: row.nonce_b64,
-            salt_b64: row.salt_b64,
-            kdf_iters: row.kdf_iters,
-        };
-        let decrypted = tokio::task::spawn_blocking(move || decrypt_vault(&env, &key)).await;
-        match decrypted {
-            Ok(Ok(plaintext)) => {
-                self.reconcile_vault_plaintext(&plaintext).await;
-                self.vault.lock().last_error = None;
-            }
-            Ok(Err(e)) => {
-                self.vault.lock().last_error = Some(e.to_string());
-            }
-            Err(e) => {
-                self.vault.lock().last_error = Some(e.to_string());
+    /// Make the installed extensions match the vault. EVERY install goes through `load_provider`, which enforces
+    /// `SafeHttpClient` and `NetworkPolicy`. Unapproved local/private/LAN hosts are skipped, stay in the vault, and are
+    /// listed in `pending_local_hosts` (host only, never query or token) for the user to approve on THIS device.
+    async fn apply_vault_doc(&self, doc: &VaultDoc) {
+        let removed: HashSet<&str> = doc.removed.iter().map(|r| r.id.as_str()).collect();
+        for p in self.list_providers() {
+            if p.manifest.protocol != nimbus_provider_api::ProviderProtocol::Jellyfin
+                && removed.contains(addon_id(&p.manifest_url).as_str())
+                && let Err(e) = self.remove_provider_unrecorded(&p.manifest.id).await
+            {
+                tracing::warn!("vault removal failed: {}", e.message);
             }
         }
-        self.emit(AppEvent::SyncChanged);
-    }
-
-    /// Decrypt-side reconciliation: EVERY restored URL goes through `install_provider`, which
-    /// enforces `SafeHttpClient` and `NetworkPolicy`. Any unapproved local/private/LAN host is
-    /// skipped and recorded in `pending_local_hosts` (host only, never query/token) so the user
-    /// must explicitly approve it on THIS device.
-    async fn reconcile_vault_plaintext(&self, plaintext: &[u8]) {
-        let Ok(text) = std::str::from_utf8(plaintext) else {
-            self.vault.lock().last_error = Some("Decrypted vault data is not valid UTF-8".into());
-            return;
-        };
-        let entries = match crate::addon_backup::parse(text) {
-            Ok(e) => e,
-            Err(msg) => {
-                self.vault.lock().last_error = Some(msg);
-                return;
-            }
-        };
-        self.vault.lock().restoring.store(true, Ordering::Relaxed);
-        let existing_urls: HashSet<String> = self.list_providers().into_iter().map(|p| p.manifest_url).collect();
+        let existing: HashSet<String> = self.list_providers().iter().map(|p| addon_id(&p.manifest_url)).collect();
         let mut pending_local = Vec::new();
-        let mut installed_any = false;
-
-        for entry in entries {
+        for entry in &doc.addons {
             let Ok(normalized) = crate::providers::normalize_input(&entry.url) else {
                 continue;
             };
-            if existing_urls.contains(&normalized) || existing_urls.contains(&entry.url) {
+            if existing.contains(&addon_id(&entry.url)) || existing.contains(&addon_id(&normalized)) {
                 continue;
             }
-            match self.install_provider(&normalized).await {
+            match self.install_provider_unrecorded(&normalized).await {
                 Ok(info) => {
-                    installed_any = true;
                     if !entry.enabled {
-                        let _ = self.set_provider_enabled(&info.manifest.id, false).await;
+                        let _ = self.set_provider_enabled_unrecorded(&info.manifest.id, false).await;
                     }
                 }
                 Err(e) if e.code == ErrorCode::LocalNeedsApproval => {
@@ -364,14 +531,7 @@ impl AppCore {
                 }
             }
         }
-
-        let mut v = self.vault.lock();
-        v.restoring.store(false, Ordering::Relaxed);
-        v.pending_local_hosts = pending_local;
-        drop(v);
-        if installed_any {
-            self.emit(AppEvent::ProvidersChanged);
-        }
+        self.vault.lock().pending_local_hosts = pending_local;
     }
 }
 
@@ -398,14 +558,11 @@ mod tests {
 
         let pairing = core_a.vault_generate_pairing_key().unwrap();
         assert_eq!(pairing.split('-').count(), 6);
-        let status_a = core_a.vault_enable(&pairing).await.unwrap();
-        assert!(status_a.enabled && status_a.unlocked && status_a.has_remote);
+        assert!(core_a.vault_enable(&pairing).await.is_err(), "a vault is only made once the account has been read");
 
-        let envelope = core_a.db(|s| s.get_extension_vault()).await.unwrap().unwrap();
+        let (envelope, _) = seal_vault_with_passphrase(core_a.addons_backup().as_bytes(), &pairing).unwrap();
         assert!(!envelope.ciphertext_b64.contains("manifest.json"), "ciphertext must be opaque");
         assert_eq!(envelope.kdf_iters, DEFAULT_PBKDF2_ITERS);
-        assert!(secrets_a.get(VAULT_KEY_SECRET).unwrap().is_some(), "key cached in SecretStore");
-
         // Device B receives the opaque ciphertext WITHOUT approving the LAN host.
         let core_b = crate::profiles::tests::core().await;
         let secrets_b = Arc::new(MemorySecrets::default());
@@ -434,5 +591,21 @@ mod tests {
         let disabled = core_b.vault_disable().await.unwrap();
         assert!(!disabled.enabled && !disabled.unlocked);
         assert!(secrets_b.get(VAULT_KEY_SECRET).unwrap().is_none());
+    }
+
+    #[test]
+    fn merging_keeps_the_newer_change_and_never_drops_what_is_only_absent() {
+        let addon = |url: &str, at| VaultAddon { url: url.into(), enabled: true, at };
+        let mut mine = VaultDoc { addons: vec![addon("https://a.example/manifest.json", 10)], removed: vec![] };
+        mine.bury(VaultRemoval { id: addon_id("https://b.example/manifest.json"), at: 20 });
+        let theirs = VaultDoc {
+            addons: vec![addon("https://b.example/manifest.json", 0), addon("https://c.example/manifest.json", 30)],
+            removed: vec![],
+        };
+        let merged = mine.clone().merge(&theirs);
+        let urls: Vec<_> = merged.addons.iter().map(|a| a.url.as_str()).collect();
+        assert_eq!(urls, ["https://a.example/manifest.json", "https://c.example/manifest.json"]);
+        assert!(merged.same(&theirs.merge(&mine)), "either order gives the same result");
+        assert_eq!(VaultDoc::decode(merged.encode().as_bytes()).unwrap(), merged);
     }
 }
