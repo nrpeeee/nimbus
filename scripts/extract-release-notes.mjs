@@ -4,6 +4,8 @@
 //
 //   node scripts/extract-release-notes.mjs v0.6.2
 //   node scripts/extract-release-notes.mjs 0.6.2 --github-output
+//
+// --markdown prints the whole section as written, for the GitHub release page. It fails if there is none.
 import { appendFileSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -50,6 +52,21 @@ export function extractReleaseNotes(changelog, tagOrVersion) {
   return bullets.join('\n')
 }
 
+export function extractReleaseSection(changelog, tagOrVersion) {
+  const version = String(tagOrVersion ?? '').trim().replace(/^v/, '')
+  if (!version) return ''
+
+  const lines = changelog.split(/\r?\n/)
+  const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const headingRe = new RegExp(`^##\\s+${escaped}(?:\\s|$|\\()`)
+  const start = lines.findIndex((line) => headingRe.test(line))
+  if (start === -1) return ''
+  const end = lines.findIndex((line, i) => i > start && /^##\s+/.test(line))
+  const body = lines.slice(start + 1, end === -1 ? lines.length : end).join('\n').trim()
+
+  return body ? `## Nimbus ${lines[start].replace(/^##\s+/, '')}\n\n${body}` : ''
+}
+
 const isMain =
   Boolean(process.argv[1]) &&
   resolve(process.argv[1]).toLowerCase() === resolve(fileURLToPath(import.meta.url)).toLowerCase()
@@ -58,9 +75,13 @@ if (isMain) {
   const writeGithubOutput = args.includes('--github-output')
   const tagArg = args.find((a) => !a.startsWith('--')) ?? ''
   const changelog = readFileSync(changelogPath, 'utf8')
-  const summary = extractReleaseNotes(changelog, tagArg)
+  const markdown = args.includes('--markdown')
+  const summary = markdown ? extractReleaseSection(changelog, tagArg) : extractReleaseNotes(changelog, tagArg)
 
-  if (writeGithubOutput && process.env.GITHUB_OUTPUT) {
+  if (markdown && !summary) {
+    process.stderr.write(`CHANGELOG.md has no section for "${tagArg}"\n`)
+    process.exitCode = 1
+  } else if (writeGithubOutput && process.env.GITHUB_OUTPUT) {
     const delimiter = 'NIMBUS_RELEASE_NOTES_EOF'
     appendFileSync(process.env.GITHUB_OUTPUT, `body<<${delimiter}\n${summary}\n${delimiter}\n`)
   } else if (summary) {
