@@ -19,6 +19,8 @@ const PROVIDER_TIMEOUT: Duration = Duration::from_secs(15);
 const PATIENCE: Duration = Duration::from_millis(1500);
 /// A catalog that just failed isn't asked again by Home for this long.
 const FAILED_FOR: Duration = Duration::from_secs(60);
+/// The most failures remembered at once.
+const MAX_FAILED_CATALOGS: usize = 256;
 const CATALOG_TTL_MIN: i64 = 30;
 pub(crate) const META_TTL_HOURS: i64 = 6;
 
@@ -37,6 +39,18 @@ type Fetched = Option<Result<CatalogPage, String>>;
 pub(crate) struct HomeFetches {
     busy: Mutex<HashMap<String, watch::Receiver<Fetched>>>,
     failed: Mutex<HashMap<String, (Instant, String)>>,
+}
+
+impl HomeFetches {
+    /// Remember a failure, dropping those too old to matter so that keys of removed add-ons don't pile up.
+    fn note_failed(&self, key: String, error: String) {
+        let mut failed = self.failed.lock();
+        failed.retain(|_, (at, _)| at.elapsed() < FAILED_FOR);
+        if failed.len() >= MAX_FAILED_CATALOGS {
+            failed.clear();
+        }
+        failed.insert(key, (Instant::now(), error));
+    }
 }
 
 /// A Home row's page: `None` when nothing is saved and the add-on hasn't answered in time. The flag means the page is
@@ -164,7 +178,7 @@ impl AppCore {
                     let _ = AppCore::run_on(store, move |s| s.cache_put(&k, &json, ChronoDuration::minutes(CATALOG_TTL_MIN))).await;
                 }
                 Err(e) => {
-                    fetches.failed.lock().insert(key.clone(), (Instant::now(), e.clone()));
+                    fetches.note_failed(key.clone(), e.clone());
                 }
             }
             // A screen is behind if it showed an older copy that this changes (or can't now be refreshed), or if it
@@ -624,6 +638,23 @@ mod tests {
     }
 
     const PROMPTLY: Duration = Duration::from_secs(6);
+
+    #[test]
+    fn remembered_failures_are_bounded_and_expire() {
+        let fetches = HomeFetches::default();
+        for i in 0..1_000 {
+            fetches.note_failed(format!("catalog|{i}"), "down".into());
+        }
+        assert!(fetches.failed.lock().len() <= MAX_FAILED_CATALOGS);
+        assert!(fetches.failed.lock().contains_key("catalog|999"), "the newest is kept");
+
+        // Too old to hold a catalog back any more (skipped on a machine that started under a minute ago).
+        if let Some(old) = Instant::now().checked_sub(FAILED_FOR) {
+            fetches.failed.lock().insert("stale".into(), (old, "down".into()));
+            fetches.note_failed("new".into(), "down".into());
+            assert!(!fetches.failed.lock().contains_key("stale"));
+        }
+    }
 
     #[tokio::test]
     async fn saved_home_rows_are_not_held_back_by_a_dead_addon() {
