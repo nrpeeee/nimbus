@@ -2,6 +2,15 @@
 
 Notable changes per release. Dates are when the tag was created. Versions follow [Semantic Versioning](https://semver.org/); while Nimbus is 0.x, any release may change behavior.
 
+## 0.6.2 (Dec 27, 2026)
+
+### Added
+- **Custom dark `<CustomSelect>` dropdowns:** Added custom dark `<CustomSelect>` dropdowns across Settings and Discover.
+
+### Changed
+- **Desktop navigation & chrome:** Removed the top header search bar, reorganized `NavRail` with larger icons (Search up top, Extensions above Settings), and removed the Hero carousel pill.
+- **Discover grid & filters:** Switched Discover to a flush 5-column grid with an always-available Genre/Time-window filter bar.
+
 ## 0.6.1 (Dec 26, 2026)
 
 ### Added
