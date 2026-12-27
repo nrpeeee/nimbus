@@ -4316,6 +4316,7 @@ dependencies = [
  "network-interface",
  "nimbus-application",
  "nimbus-domain",
+ "nimbus-local-store",
  "nimbus-playback",
  "nimbus-playback-mpv",
  "nimbus-provider-api",

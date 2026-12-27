@@ -512,6 +512,12 @@ impl AppCore {
         self.view_of_blob(&blob)
     }
 
+    /// Like [`Self::profiles_view_async`], but fails when the list can't be read instead of showing only the default
+    /// profile. For callers that must not mistake that for a profile having been removed.
+    pub async fn try_profiles_view_async(&self) -> AppResult<ProfilesView> {
+        Ok(self.view_of_blob(&self.blob().await?))
+    }
+
     fn view_of_blob(&self, blob: &Blob) -> ProfilesView {
         let active_id = self.profile.read().id.clone();
         ProfilesView {

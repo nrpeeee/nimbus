@@ -21,6 +21,7 @@ tauri-build = { version = "2", features = [] }
 serde_json.workspace = true
 
 [dev-dependencies]
+nimbus-local-store.workspace = true
 rcgen = { version = "0.14", default-features = false, features = ["ring", "x509-parser"] }
 rsa = { version = "0.9", features = ["sha2"] }
 

@@ -985,11 +985,25 @@ impl KioskLockState {
     }
 
     pub async fn view(&self, core: &AppCore) -> KioskLockView {
-        let profiles = core.profiles_view_async().await;
+        let profiles = core.try_profiles_view_async().await;
         let mut guard = self.inner.lock().expect("kiosk lock mutex poisoned");
         match &guard.config {
             LockConfig::Off => KioskLockView { enabled: false, mode: "off", profile_id: None, profile_name: None, unlocked: true },
             LockConfig::Profile { profile_id } => {
+                let profiles = match profiles {
+                    Ok(profiles) => profiles,
+                    Err(e) => {
+                        // Not knowing whether the profile still has its PIN is no reason to drop the lock.
+                        tracing::warn!("couldn't read the profile list for the Settings lock: {e}");
+                        return KioskLockView {
+                            enabled: true,
+                            mode: "profile",
+                            profile_id: Some(profile_id.clone()),
+                            profile_name: None,
+                            unlocked: guard.unlocked,
+                        };
+                    }
+                };
                 let found = profiles.profiles.iter().find(|p| p.id == *profile_id && p.has_pin);
                 match found {
                     Some(p) => KioskLockView {
@@ -1082,7 +1096,7 @@ impl KioskLockState {
         match snapshot {
             LockConfig::Off => Ok(()),
             LockConfig::Profile { profile_id } => {
-                let profiles = core.profiles_view_async().await;
+                let profiles = core.try_profiles_view_async().await?;
                 if !profiles.profiles.iter().any(|p| p.id == profile_id && p.has_pin) {
                     return Ok(());
                 }
@@ -1941,6 +1955,72 @@ Video
         assert!(reloaded.require_unlocked(&core).await.is_ok(), "server-side gate allows when unlocked");
 
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn kiosk_profile_lock_stays_locked_when_the_profile_list_cannot_be_read() {
+        let dir = temp_dir("lock-unreadable");
+        let core = nimbus_application::AppCore::start(&dir, |_| {
+            struct Noop;
+            impl nimbus_playback::Player for Noop {
+                fn prepare(&self, _: nimbus_playback::MediaSource) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn play(&self) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn pause(&self) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn seek(&self, _: i64) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn select_audio_track(&self, _: i64) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn select_subtitle_track(&self, _: Option<i64>) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn set_subtitle_delay(&self, _: i64) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn set_volume(&self, _: f64) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn set_muted(&self, _: bool) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn stop(&self) -> Result<(), nimbus_playback::PlayerError> {
+                    Ok(())
+                }
+                fn snapshot(&self) -> nimbus_playback::PlayerSnapshot {
+                    nimbus_playback::PlayerSnapshot::default()
+                }
+            }
+            std::sync::Arc::new(Noop)
+        })
+        .await
+        .unwrap();
+
+        core.set_profile_pin("default", Some("1357".into()), None).await.unwrap();
+        let lock = KioskLockState::load(&dir);
+        lock.configure(&core, "profile", Some("default".into()), None, None).await.unwrap();
+        lock.relock(&core).await;
+
+        // Make the saved profile list unreadable.
+        nimbus_local_store::Store::open(&dir.join("nimbus.db")).unwrap().set_pref("profiles", &"not a list", false).unwrap();
+
+        let view = lock.view(&core).await;
+        assert!(view.enabled && !view.unlocked);
+        assert_eq!(view.mode, "profile");
+        assert!(lock.require_unlocked(&core).await.is_err());
+        assert!(lock.verify_and_unlock(&core, "1357").await.is_err(), "the PIN can't be checked, so it doesn't unlock");
+        assert!(lock.configure(&core, "off", None, None, None).await.is_err());
+        // The lock is still saved for the next start.
+        assert!(!KioskLockState::load(&dir).view(&core).await.unlocked);
+
+        drop(core);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
