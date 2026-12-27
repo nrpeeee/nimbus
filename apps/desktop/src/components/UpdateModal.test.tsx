@@ -1,11 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { UpdateDialog, sanitizeUpdateNotes, shouldShowUpdatePopup } from './UpdateModal'
 import { manualUpdateHint } from '../features/settings/updater'
-
-const appCode = readFileSync(resolve(import.meta.dirname, '../app/App.tsx'), 'utf8')
+import appCode from '../app/App.tsx?raw'
 
 describe('shouldShowUpdatePopup', () => {
   const base = {
