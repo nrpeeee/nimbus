@@ -22,7 +22,12 @@ const INFO_LIMIT: usize = 256 * 1024;
 const LIST_LIMIT: usize = 8 * 1024 * 1024;
 const ITEM_LIMIT: usize = 4 * 1024 * 1024;
 const PAGE_SIZE: u32 = 50;
+/// For search results that are played straight away, so they carry their files.
 const ITEM_FIELDS: &str = "ProviderIds,Overview,Genres,MediaSources,RunTimeTicks";
+/// For catalog pages and episode lists, which never read a file's details. `MediaSources` is by far the largest field.
+const LIST_FIELDS: &str = "ProviderIds,Overview,Genres,RunTimeTicks";
+/// For looking a title up to show its details page.
+const METADATA_FIELDS: &str = "ProviderIds,Overview,Genres,RunTimeTicks,People";
 const DETAIL_FIELDS: &str = "ProviderIds,Overview,Genres,MediaSources,RunTimeTicks,People";
 
 /// Result of authenticating against a Jellyfin server (API key or username/password exchange).
@@ -266,9 +271,9 @@ impl JellyfinProvider {
         Ok(resp.items.into_iter().next())
     }
 
-    async fn fetch_episodes(&self, series_id: &str, season: Option<u32>) -> Result<Vec<WireBaseItem>, ProviderError> {
+    async fn fetch_episodes(&self, series_id: &str, season: Option<u32>, fields: &str) -> Result<Vec<WireBaseItem>, ProviderError> {
         let path = format!("/Shows/{}/Episodes", encode_component(series_id));
-        let mut query = vec![("UserId", self.user_id.clone()), ("Fields", ITEM_FIELDS.to_owned())];
+        let mut query = vec![("UserId", self.user_id.clone()), ("Fields", fields.to_owned())];
         if let Some(s) = season {
             query.push(("Season", s.to_string()));
         }
@@ -296,7 +301,7 @@ impl JellyfinProvider {
                     self.find_by_provider_ids("Series", &all_ids, "ProviderIds").await?
                 };
                 if let Some(series) = series {
-                    let eps = self.fetch_episodes(&series.id, Some(season)).await?;
+                    let eps = self.fetch_episodes(&series.id, Some(season), ITEM_FIELDS).await?;
                     if let Some(ep) = eps.into_iter().find(|e| e.index_number == Some(episode)) {
                         return Ok(Some(ep));
                     }
@@ -335,7 +340,7 @@ impl MediaProvider for JellyfinProvider {
             ("ParentId", req.catalog_id.clone()),
             ("IncludeItemTypes", include_type.to_owned()),
             ("Recursive", "true".to_owned()),
-            ("Fields", ITEM_FIELDS.to_owned()),
+            ("Fields", LIST_FIELDS.to_owned()),
             ("StartIndex", req.skip.to_string()),
             ("Limit", PAGE_SIZE.to_string()),
         ];
@@ -367,11 +372,11 @@ impl MediaProvider for JellyfinProvider {
                 MediaType::Episode => "Episode",
                 _ => return Ok(None),
             };
-            self.find_by_provider_ids(include, std::slice::from_ref(id), DETAIL_FIELDS).await?
+            self.find_by_provider_ids(include, std::slice::from_ref(id), METADATA_FIELDS).await?
         };
         let Some(item) = item else { return Ok(None) };
         let episodes = if item.item_type.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("series")) {
-            self.fetch_episodes(&item.id, None).await.unwrap_or_default()
+            self.fetch_episodes(&item.id, None, LIST_FIELDS).await.unwrap_or_default()
         } else {
             vec![]
         };
@@ -669,6 +674,27 @@ mod tests {
                 && r.contains(&format!("DeviceId=\"{dev_id}\""))
                 && r.contains("Token=\"tok-from-signin\"")
         }));
+    }
+
+    #[tokio::test]
+    async fn catalog_and_details_requests_do_not_ask_for_media_sources() {
+        let (base, requests) = spawn_mock_jellyfin().await;
+        let client = client_for(&base);
+        let auth = authenticate_with_api_key(&client, &base, "api-key-123", "install-uuid-3").await.unwrap();
+        let provider = JellyfinProvider::connect(client, auth, "install-uuid-3").await.unwrap();
+        requests.lock().unwrap().clear();
+
+        let catalog = CatalogRequest { catalog_id: "lib-movies".into(), media_type: MediaType::Movie, search: None, genre: None, skip: 0 };
+        assert_eq!(provider.get_catalog(&catalog).await.unwrap().items.len(), 1);
+        let details = provider.get_metadata(MediaType::Series, &MediaId::imdb("tt0903747").unwrap()).await.unwrap().unwrap();
+        assert_eq!(details.videos.len(), 1);
+
+        let seen = requests.lock().unwrap();
+        assert_eq!(seen.len(), 3, "catalog, series search, episode list");
+        for request in seen.iter() {
+            let line = request.lines().next().unwrap();
+            assert!(line.contains("Fields=") && !line.contains("MediaSources"), "{line}");
+        }
     }
 
     #[tokio::test]
