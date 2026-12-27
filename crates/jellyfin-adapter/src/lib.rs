@@ -295,18 +295,23 @@ impl JellyfinProvider {
         // Series / Episode resolution.
         if let Some(vid) = target.video_id.as_deref() {
             if let Some((season, episode)) = parse_season_episode(vid) {
-                let series = if let Some(jf) = all_ids.iter().find(|id| id.namespace() == "jellyfin") {
-                    self.fetch_item_by_id(jf.value()).await?
-                } else {
-                    self.find_by_provider_ids("Series", &all_ids, "ProviderIds").await?
+                let series_id = match all_ids.iter().find(|id| id.namespace() == "jellyfin") {
+                    Some(jf) => jf.value().to_owned(),
+                    None => match self.find_by_provider_ids("Series", &all_ids, "ProviderIds").await? {
+                        Some(series) => series.id,
+                        None => return Ok(None),
+                    },
                 };
-                if let Some(series) = series {
-                    let eps = self.fetch_episodes(&series.id, Some(season), ITEM_FIELDS).await?;
-                    if let Some(ep) = eps.into_iter().find(|e| e.index_number == Some(episode)) {
-                        return Ok(Some(ep));
-                    }
-                }
-                return Ok(None);
+                // The season is listed without files, then only the wanted episode is fetched with them.
+                let episodes = match self.fetch_episodes(&series_id, Some(season), "").await {
+                    Ok(episodes) => episodes,
+                    Err(ProviderError::Network(SecurityError::HttpStatus { status: 404, .. })) => return Ok(None),
+                    Err(e) => return Err(e),
+                };
+                return match episodes.into_iter().find(|e| e.index_number == Some(episode)) {
+                    Some(found) => self.fetch_item_by_id(&found.id).await,
+                    None => Ok(None),
+                };
             }
             // Otherwise `video_id` is likely a Jellyfin episode item ID directly.
             return self.fetch_item_by_id(vid).await;
@@ -695,6 +700,31 @@ mod tests {
             let line = request.lines().next().unwrap();
             assert!(line.contains("Fields=") && !line.contains("MediaSources"), "{line}");
         }
+    }
+
+    #[tokio::test]
+    async fn episode_playback_fetches_files_for_the_one_episode_only() {
+        let (base, requests) = spawn_mock_jellyfin().await;
+        let client = client_for(&base);
+        let auth = authenticate_with_api_key(&client, &base, "api-key-123", "install-uuid-4").await.unwrap();
+        let provider = JellyfinProvider::connect(client, auth, "install-uuid-4").await.unwrap();
+        requests.lock().unwrap().clear();
+
+        let episode = |series: &str| PlayableRef {
+            media_type: MediaType::Episode,
+            id: MediaId::new("jellyfin", series).unwrap(),
+            video_id: Some(format!("{series}:1:2")),
+        };
+        assert_eq!(provider.get_streams(&episode("ser-1")).await.unwrap().len(), 1);
+        {
+            let seen = requests.lock().unwrap();
+            let lines: Vec<&str> = seen.iter().map(|r| r.lines().next().unwrap()).collect();
+            assert_eq!(lines.len(), 2, "no series lookup: {lines:?}");
+            assert!(lines[0].starts_with("GET /Shows/ser-1/Episodes") && !lines[0].contains("MediaSources"), "{lines:?}");
+            assert!(lines[1].starts_with("GET /Users/u1/Items/ep-102"), "{lines:?}");
+        }
+        // A series the server no longer has means no sources, not an error.
+        assert!(provider.get_streams(&episode("gone")).await.unwrap().is_empty());
     }
 
     #[tokio::test]
