@@ -218,6 +218,8 @@ pub struct AppCore {
     pub(crate) data_dir: PathBuf,
     pub(crate) sync: Mutex<sync::SyncRuntime>,
     pub(crate) sync_wake: tokio::sync::Notify,
+    /// Whether this device is signed in to sync, for what only runs then (mirrors the saved sign-in).
+    pub(crate) sync_signed_in: tokio::sync::watch::Sender<bool>,
     pub(crate) sync_token_lock: tokio::sync::Mutex<()>,
     pub(crate) sync_cycle_lock: tokio::sync::Mutex<()>,
     pub(crate) vault: Mutex<vault::VaultRuntime>,
@@ -313,6 +315,7 @@ impl AppCore {
             data_dir,
             sync: Mutex::new(Default::default()),
             sync_wake: tokio::sync::Notify::new(),
+            sync_signed_in: tokio::sync::watch::Sender::new(false),
             sync_token_lock: tokio::sync::Mutex::new(()),
             sync_cycle_lock: tokio::sync::Mutex::new(()),
             vault: Mutex::new(Default::default()),

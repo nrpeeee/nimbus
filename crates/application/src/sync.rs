@@ -222,7 +222,10 @@ impl AppCore {
     }
 
     async fn save_sync_prefs(&self, p: SyncPrefs) -> AppResult<()> {
-        self.db(move |s| s.set_pref(SYNC_KEY, &p, false)).await
+        let signed_in = p.signed_in;
+        self.db(move |s| s.set_pref(SYNC_KEY, &p, false)).await?;
+        self.sync_signed_in.send_replace(signed_in);
+        Ok(())
     }
 
     /// Replace only the saved server configuration, in one step: writing back a copy of the other preferences read
@@ -248,6 +251,7 @@ impl AppCore {
             tracing::warn!("could not reload providers after configuring secret store: {}", e.message);
         }
         if self.sync_prefs().await?.signed_in {
+            self.sync_signed_in.send_replace(true);
             self.rt().phase = SyncPhase::Idle;
             self.start_sync_engine();
         }
@@ -1341,5 +1345,68 @@ mod tests {
             let (Operation::Progress { media, .. } | Operation::Favorite { media, .. }) = op.op else { panic!("{op:?}") };
             assert_eq!(media.name, format!("Show {}", media.id.to_string().trim_start_matches("nmock:")));
         }
+    }
+
+    /// A server that only has a presence stream. Reports `true` when a stream is opened and `false` when it is let go.
+    async fn presence_server() -> (String, tokio::sync::mpsc::UnboundedReceiver<bool>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let mut b = [0u8; 2048];
+                    let _ = s.read(&mut b).await;
+                    let _ = tx.send(true);
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\ndata: {\"kind\":\"ping\"}\n\n").await;
+                    while matches!(s.read(&mut b).await, Ok(1..)) {}
+                    let _ = tx.send(false);
+                });
+            }
+        });
+        (base, rx)
+    }
+
+    #[tokio::test]
+    async fn the_presence_stream_follows_the_sign_in_and_the_network() {
+        const SOON: Duration = Duration::from_secs(3); // well under any of the loop's own waits
+        const A_WHILE: Duration = Duration::from_millis(300);
+        let (base, mut streams) = presence_server().await;
+        let core = crate::profiles::tests::core().await;
+        let info: ServerInfo = serde_json::from_value(serde_json::json!({
+            "base": base,
+            "config": { "protocol": "nimbus-sync-v1", "issuer": base, "clientId": "c", "scopes": [], "features": [] },
+            "endpoints": { "issuer": base, "token_endpoint": format!("{base}/token") },
+        }))
+        .unwrap();
+        let sign_in = || {
+            core.rt().tokens = Some(TokenSet {
+                access_token: "t".into(),
+                refresh_token: None,
+                expires_at: Utc::now() + chrono::Duration::hours(1),
+                id_token: None,
+            });
+            core.save_sync_prefs(SyncPrefs { info: Some(info.clone()), signed_in: true, ..Default::default() })
+        };
+        let looping = tokio::spawn(crate::connect::run_presence_loop(core.clone()));
+
+        assert!(tokio::time::timeout(A_WHILE, streams.recv()).await.is_err(), "nothing to connect to while signed out");
+        sign_in().await.unwrap();
+        assert_eq!(tokio::time::timeout(SOON, streams.recv()).await.expect("connects on signing in"), Some(true));
+
+        core.network_changed(false);
+        assert_eq!(tokio::time::timeout(SOON, streams.recv()).await.expect("lets go when offline"), Some(false));
+        assert!(tokio::time::timeout(A_WHILE, streams.recv()).await.is_err(), "no tries while offline");
+        core.network_changed(true);
+        assert_eq!(tokio::time::timeout(SOON, streams.recv()).await.expect("connects once back online"), Some(true));
+
+        core.local_sign_out(None, false).await.unwrap();
+        assert_eq!(tokio::time::timeout(SOON, streams.recv()).await.expect("lets go on signing out"), Some(false));
+        assert!(tokio::time::timeout(A_WHILE, streams.recv()).await.is_err(), "no tries while signed out");
+        sign_in().await.unwrap();
+        assert_eq!(tokio::time::timeout(SOON, streams.recv()).await.expect("connects on signing in again"), Some(true));
+        looping.abort();
     }
 }

@@ -41,6 +41,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use uuid::Uuid;
@@ -1068,45 +1069,89 @@ async fn handle_lan_pair(
     }
 }
 
-async fn run_presence_loop(core: Arc<AppCore>) {
+/// Whether there is any point in a presence stream: only signed in, and with a network, is there a server to talk to.
+struct PresenceWanted {
+    signed_in: watch::Receiver<bool>,
+    online: watch::Receiver<bool>,
+}
+
+impl PresenceWanted {
+    fn new(core: &AppCore) -> Self {
+        Self { signed_in: core.sync_signed_in.subscribe(), online: core.online.subscribe() }
+    }
+
+    fn now(&self) -> bool {
+        *self.signed_in.borrow() && *self.online.borrow()
+    }
+
+    /// Wait until [`Self::now`] is `wanted`.
+    async fn becomes(&mut self, wanted: bool) {
+        while self.now() != wanted {
+            let told = tokio::select! {
+                told = self.signed_in.changed() => told,
+                told = self.online.changed() => told,
+            };
+            if told.is_err() {
+                std::future::pending::<()>().await; // the app is closing: nothing will change any more
+            }
+        }
+    }
+
+    /// `work`, given up as soon as the stream isn't wanted any more (`None`).
+    async fn while_wanted<T>(&mut self, work: impl Future<Output = T>) -> Option<T> {
+        tokio::select! {
+            done = work => Some(done),
+            () = self.becomes(false) => None,
+        }
+    }
+}
+
+/// How long to wait before the next try, longer after each failed one.
+fn presence_retry(attempt: u32) -> Duration {
+    (PRESENCE_RETRY_BASE * 2u32.saturating_pow(attempt.min(4))).min(PRESENCE_RETRY_MAX)
+}
+
+/// Keeps the presence stream open while signed in and online, and sleeps until told otherwise when not.
+pub(crate) async fn run_presence_loop(core: Arc<AppCore>) {
+    let mut wanted = PresenceWanted::new(&core);
     let mut attempt = 0u32;
     loop {
+        if !wanted.now() {
+            wanted.becomes(true).await;
+            attempt = 0;
+        }
         let auth = core.connect_sync_auth().await;
         let Ok((info, token, dev_id)) = auth else {
-            tokio::time::sleep(Duration::from_secs(15)).await;
+            wanted.while_wanted(tokio::time::sleep(Duration::from_secs(15))).await;
             continue;
         };
         let client = core.connect_sync_client();
-        let res = match client.open_presence_stream(&info, &token, dev_id).await {
-            Ok(r) => r,
+        let Some(opened) = wanted.while_wanted(client.open_presence_stream(&info, &token, dev_id)).await else { continue };
+        let opened = match opened {
             Err(nimbus_sync_client::SyncError::Unauthorized) => match core.connect_sync_auth_refresh().await {
-                Ok((info, token, dev_id)) => match client.open_presence_stream(&info, &token, dev_id).await {
-                    Ok(r) => r,
-                    Err(_) => {
-                        let wait = (PRESENCE_RETRY_BASE * 2u32.saturating_pow(attempt.min(4))).min(PRESENCE_RETRY_MAX);
-                        attempt += 1;
-                        tokio::time::sleep(wait).await;
-                        continue;
-                    }
-                },
+                Ok((info, token, dev_id)) => {
+                    let Some(opened) = wanted.while_wanted(client.open_presence_stream(&info, &token, dev_id)).await else { continue };
+                    opened
+                }
                 Err(_) => {
-                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    wanted.while_wanted(tokio::time::sleep(Duration::from_secs(30))).await;
                     continue;
                 }
             },
-            Err(_) => {
-                let wait = (PRESENCE_RETRY_BASE * 2u32.saturating_pow(attempt.min(4))).min(PRESENCE_RETRY_MAX);
-                attempt += 1;
-                tokio::time::sleep(wait).await;
-                continue;
-            }
+            other => other,
+        };
+        let Ok(res) = opened else {
+            wanted.while_wanted(tokio::time::sleep(presence_retry(attempt))).await;
+            attempt += 1;
+            continue;
         };
 
         attempt = 0;
         let started = Instant::now();
         let byte_stream = futures::TryStreamExt::map_err(res.bytes_stream(), std::io::Error::other);
         let mut lines = BufReader::new(tokio_util_reader(byte_stream)).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
+        // Only the wait for the next line is given up, never a command being carried out.
+        while let Some(Ok(Some(line))) = wanted.while_wanted(lines.next_line()).await {
             let Some(data) = parse_sse_data(&line) else { continue };
             let Ok(event) = serde_json::from_str::<PresenceEvent>(data) else { continue };
             match event {
@@ -1141,8 +1186,7 @@ async fn run_presence_loop(core: Arc<AppCore>) {
         if started.elapsed() < Duration::from_secs(10) {
             attempt = attempt.saturating_add(1);
         }
-        let wait = (PRESENCE_RETRY_BASE * 2u32.saturating_pow(attempt.min(4))).min(PRESENCE_RETRY_MAX);
-        tokio::time::sleep(wait).await;
+        wanted.while_wanted(tokio::time::sleep(presence_retry(attempt))).await;
     }
 }
 
