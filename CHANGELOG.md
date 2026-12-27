@@ -2,6 +2,10 @@
 
 Notable changes per release. Dates are when the tag was created. Versions follow [Semantic Versioning](https://semver.org/); while Nimbus is 0.x, any release may change behavior.
 
+## 0.7.0 (not released yet)
+
+- **Jellyfin:** Catalogs, details pages and episode playback now ask your server for much less data. These changes were tested with a mock server only, not a real Jellyfin server.
+
 ## 0.6.4 (Dec 27, 2026)
 
 - **Update every device, then pair again:** Pairing changed, so update all of your devices to 0.6.4 and then pair them again.
