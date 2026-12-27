@@ -34,6 +34,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use display::RefreshMatcher;
 use events::event_loop;
 pub use options::{audio_properties, base_options, colorspace_hint, subtitle_style_properties, video_properties};
 pub use tracks::{parse_audio_devices, parse_chapters, parse_tracks, prefer_audio_track};
@@ -71,12 +72,6 @@ struct Requests {
     stop: AtomicBool,
     /// Subtitles to add once the video is open.
     subtitles: Mutex<Vec<SubtitleFile>>,
-    /// Active fullscreen refresh-rate guard (dropped automatically on stop, EOF, exit, or panic).
-    refresh_guard: Mutex<Option<display::RefreshRateGuard>>,
-    /// Last reported `container-fps` for the active video, used when toggling fullscreen mid-playback.
-    content_fps: Mutex<Option<f64>>,
-    /// Whether this session's initial `MediaSource::tuning.match_frame_rate` requested refresh-rate matching.
-    source_match_frame_rate: AtomicBool,
 }
 
 struct Session {
@@ -95,15 +90,10 @@ pub struct MpvPlayer {
     sink: EventSink,
     snap: Arc<Mutex<PlayerSnapshot>>,
     session: Mutex<Option<Session>>,
-    /// Serializes OS display refresh-rate switches/restores independently of `session` so
-    /// `ChangeDisplaySettingsExW` is never invoked while holding `self.session.lock()`.
-    display_lock: Arc<Mutex<()>>,
+    /// Shared by all sessions, so the display's refresh rate carries over from one episode to the next.
+    refresh: Arc<RefreshMatcher>,
     /// `MediaSource::session` of the source last prepared.
     source_session: AtomicU64,
-    /// Whether the shell window is currently fullscreen (refresh-rate matching only switches in fullscreen).
-    fullscreen: Arc<AtomicBool>,
-    /// Mirrors `Settings::match_frame_rate` (device-local).
-    match_frame_rate: Arc<AtomicBool>,
 }
 
 impl MpvPlayer {
@@ -114,10 +104,8 @@ impl MpvPlayer {
             sink,
             snap: Arc::new(Mutex::new(PlayerSnapshot::default())),
             session: Mutex::new(None),
-            display_lock: Arc::new(Mutex::new(())),
+            refresh: Arc::new(RefreshMatcher::new()),
             source_session: AtomicU64::new(0),
-            fullscreen: Arc::new(AtomicBool::new(false)),
-            match_frame_rate: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -131,40 +119,25 @@ impl MpvPlayer {
     /// Tell the player whether playback is allowed to switch the display refresh rate in fullscreen.
     /// Offloads any OS display mode change off the caller thread and never holds `self.session.lock()`.
     pub fn set_match_frame_rate(&self, on: bool) {
-        let was = self.match_frame_rate.swap(on, Ordering::SeqCst);
-        let requests = self.session.lock().as_ref().map(|s| s.requests.clone());
-        if let Some(requests) = requests {
-            if !on {
-                requests.source_match_frame_rate.store(false, Ordering::SeqCst);
-            }
-            if was != on {
-                self.spawn_refresh_reconcile(requests);
-            }
+        if self.refresh.set_enabled(on) {
+            self.spawn_refresh_reconcile();
         }
     }
 
     /// Tell the player whether the host window is currently fullscreen.
     /// Offloads any OS display mode change off the caller thread and never holds `self.session.lock()`.
     pub fn set_fullscreen(&self, fullscreen: bool) {
-        let was = self.fullscreen.swap(fullscreen, Ordering::SeqCst);
-        if was != fullscreen
-            && let Some(requests) = self.session.lock().as_ref().map(|s| s.requests.clone())
-        {
-            self.spawn_refresh_reconcile(requests);
+        if self.refresh.set_fullscreen(fullscreen) {
+            self.spawn_refresh_reconcile();
         }
     }
 
-    fn spawn_refresh_reconcile(&self, requests: Arc<Requests>) {
+    fn spawn_refresh_reconcile(&self) {
         if !display::refresh_rate_matching_supported() {
             return;
         }
-        let embed = self.config.lock().embed_window;
-        let display_lock = self.display_lock.clone();
-        let fullscreen = self.fullscreen.clone();
-        let match_frame_rate = self.match_frame_rate.clone();
-        if let Err(e) = std::thread::Builder::new().name("mpv-refresh-rate".into()).spawn(move || {
-            reconcile_refresh_rate(&display_lock, &requests, &fullscreen, &match_frame_rate, embed);
-        }) {
+        let refresh = self.refresh.clone();
+        if let Err(e) = std::thread::Builder::new().name("mpv-refresh-rate".into()).spawn(move || refresh.reconcile()) {
             tracing::warn!("couldn't spawn refresh-rate reconcile thread: {e}");
         }
     }
@@ -225,6 +198,15 @@ impl MpvPlayer {
         })
     }
 
+    /// Stop playing, and give the display its own refresh rate back.
+    fn stop_and_restore_display(&self) {
+        // Taken first: a video that starts being opened meanwhile keeps its say over the display.
+        let ticket = self.refresh.ticket();
+        self.stop_session();
+        self.refresh.finished(ticket);
+    }
+
+    /// The display's refresh rate is left to the caller, as another video may follow.
     fn stop_session(&self) {
         let session = self.session.lock().take();
         if let Some(s) = session {
@@ -243,7 +225,6 @@ impl MpvPlayer {
             if let Some(t) = s.thread.take() {
                 let _ = t.join();
             }
-            restore_refresh_guard(&self.display_lock, &s.requests);
             // The render context goes first: mpv can't be destroyed while one is attached.
             let surface = s.surface.take();
             destroy_after_detach(surface.as_ref(), || {
@@ -353,52 +334,6 @@ fn destroy_after_detach(surface: Option<&render::SurfaceHandle>, destroy: impl F
     destroy();
 }
 
-/// Reconcile the OS display refresh rate with the latest desired state without holding `MpvPlayer::session`.
-/// Serialized by `display_lock` so rapid fullscreen toggles, EOF, or `stop()` cannot apply out of order.
-pub(crate) fn reconcile_refresh_rate(
-    display_lock: &Mutex<()>,
-    requests: &Requests,
-    fullscreen: &AtomicBool,
-    match_frame_rate: &AtomicBool,
-    embed: Option<i64>,
-) {
-    let _op = display_lock.lock();
-    let fps = *requests.content_fps.lock();
-    let want_match = !requests.stop.load(Ordering::SeqCst)
-        && fullscreen.load(Ordering::SeqCst)
-        && (match_frame_rate.load(Ordering::SeqCst) || requests.source_match_frame_rate.load(Ordering::SeqCst));
-    if let (true, Some(fps)) = (want_match, fps) {
-        let already_active = requests.refresh_guard.lock().is_some();
-        if !already_active {
-            let guard = display::RefreshRateGuard::enter(embed, fps);
-            let still_want = !requests.stop.load(Ordering::SeqCst)
-                && fullscreen.load(Ordering::SeqCst)
-                && (match_frame_rate.load(Ordering::SeqCst) || requests.source_match_frame_rate.load(Ordering::SeqCst))
-                && requests.content_fps.lock().is_some();
-            if still_want {
-                *requests.refresh_guard.lock() = guard;
-            } else if let Some(mut g) = guard {
-                g.restore();
-            }
-        }
-    } else {
-        let guard = requests.refresh_guard.lock().take();
-        if let Some(mut g) = guard {
-            g.restore();
-        }
-    }
-}
-
-/// Restore any active refresh-rate guard under `display_lock`, never holding `refresh_guard.lock()`
-/// across OS display mode calls.
-pub(crate) fn restore_refresh_guard(display_lock: &Mutex<()>, requests: &Requests) {
-    let _op = display_lock.lock();
-    let guard = requests.refresh_guard.lock().take();
-    if let Some(mut g) = guard {
-        g.restore();
-    }
-}
-
 /// Set the process's `LC_NUMERIC` locale to `"C"` as required by `libmpv` (`mpv_create` returns null
 /// otherwise on Unix).
 ///
@@ -415,8 +350,8 @@ pub fn init_c_numeric_locale() {
 }
 
 impl MpvPlayer {
-    /// Create and start a player for `source` with `config`.
-    fn start(&self, source: MediaSource, config: MpvConfig) -> Result<(), StartError> {
+    /// Create and start a player for `source` with `config`. `ticket` is from [`RefreshMatcher::opening`].
+    fn start(&self, source: MediaSource, config: MpvConfig, ticket: u64) -> Result<(), StartError> {
         let lib = self.lib().map_err(StartError::Player)?;
         // The volume and mute the user had: a new player starts at mpv's own 100, so they are put back below.
         let (keep_volume, keep_muted) = {
@@ -513,18 +448,12 @@ impl MpvPlayer {
             return Err(fail_attached(e.to_string()));
         }
 
-        let requests =
-            Arc::new(Requests { source_match_frame_rate: AtomicBool::new(source.tuning.match_frame_rate), ..Default::default() });
+        let requests = Arc::new(Requests::default());
         let source_session = source.session;
         let embed = if config.headless || surface.is_some() { None } else { config.embed_window };
         let thread = {
             let (lib, snap, sink, requests) = (lib.clone(), self.snap.clone(), self.sink.clone(), requests.clone());
-            let display_ctx = events::DisplayContext {
-                embed,
-                fullscreen: self.fullscreen.clone(),
-                match_frame_rate: self.match_frame_rate.clone(),
-                display_lock: self.display_lock.clone(),
-            };
+            let display_ctx = events::DisplayContext { embed, refresh: self.refresh.clone(), ticket };
             std::thread::Builder::new()
                 .name("mpv-events".into())
                 .spawn(move || event_loop(lib, h, snap, sink, requests, source, display_ctx))
@@ -559,19 +488,25 @@ impl StartError {
 
 impl Player for MpvPlayer {
     fn prepare(&self, source: MediaSource) -> Result<(), PlayerError> {
+        let config = self.config.lock().clone();
+        // Before the old session ends, so that its end doesn't switch the display back.
+        let ticket = self.refresh.opening(config.embed_window, source.tuning.match_frame_rate);
         self.stop_session();
         self.source_session.store(source.session, Ordering::SeqCst);
-        let config = self.config.lock().clone();
-        match self.start(source.clone(), config.clone()) {
+        let started = match self.start(source.clone(), config.clone(), ticket) {
             Err(StartError::Surface(e)) => {
                 // The shell's surface couldn't take the video (no OpenGL, say): show it in mpv's own window instead,
                 // now and from now on, so the app stops expecting video under its controls.
                 tracing::warn!("in-window video unavailable, using a separate player window: {e}");
                 self.config.lock().surface = None;
-                self.start(source, MpvConfig { surface: None, ..config }).map_err(StartError::into_player)
+                self.start(source, MpvConfig { surface: None, ..config }, ticket)
             }
-            other => other.map_err(StartError::into_player),
+            other => other,
+        };
+        if started.is_err() {
+            self.refresh.finished(ticket);
         }
+        started.map_err(StartError::into_player)
     }
 
     fn play(&self) -> Result<(), PlayerError> {
@@ -679,7 +614,7 @@ impl Player for MpvPlayer {
         self.set_prop("mute", if muted { "yes" } else { "no" })
     }
     fn stop(&self) -> Result<(), PlayerError> {
-        self.stop_session();
+        self.stop_and_restore_display();
         {
             // Volume and mute belong to the player, not the title that just ended.
             let mut s = self.snap.lock();
@@ -695,7 +630,7 @@ impl Player for MpvPlayer {
 
 impl Drop for MpvPlayer {
     fn drop(&mut self) {
-        self.stop_session();
+        self.stop_and_restore_display();
     }
 }
 

@@ -14,11 +14,11 @@ fn read_net_stats(lib: &Mpv, h: Handle) -> (i64, i64) {
     (rate.max(0.0).round() as i64, (secs.max(0.0) * 1000.0).round() as i64)
 }
 
+/// This session's part in matching the display's refresh rate.
 pub(super) struct DisplayContext {
     pub embed: Option<i64>,
-    pub fullscreen: Arc<AtomicBool>,
-    pub match_frame_rate: Arc<AtomicBool>,
-    pub display_lock: Arc<Mutex<()>>,
+    pub refresh: Arc<RefreshMatcher>,
+    pub ticket: u64,
 }
 
 pub(super) fn event_loop(
@@ -30,15 +30,20 @@ pub(super) fn event_loop(
     source: MediaSource,
     display_ctx: DisplayContext,
 ) {
-    let DisplayContext { embed, fullscreen, match_frame_rate, display_lock } = display_ctx;
-    // Ensures the display refresh rate is always restored when the event thread exits (including panics).
-    struct RestoreOnExit(Arc<Mutex<()>>, Arc<Requests>);
+    let DisplayContext { embed, refresh, ticket } = display_ctx;
+    // The display goes back to its own refresh rate when the event thread exits by itself (including panics). When it
+    // was told to stop, that is up to whoever told it: the next video may want the same rate.
+    struct RestoreOnExit(Arc<RefreshMatcher>, u64, Arc<Requests>);
     impl Drop for RestoreOnExit {
         fn drop(&mut self) {
-            restore_refresh_guard(&self.0, &self.1);
+            if !self.2.stop.load(Ordering::SeqCst) {
+                self.0.finished(self.1);
+            }
         }
     }
-    let _restore_guard = RestoreOnExit(display_lock.clone(), requests.clone());
+    let _restore_guard = RestoreOnExit(refresh.clone(), ticket, requests.clone());
+    // Ended, with the display's refresh rate held for a next episode.
+    let mut holding_rate = false;
     let started = Instant::now();
     let session = source.session;
     let sink = move |e: PlayerEvent| sink(session, e);
@@ -84,6 +89,9 @@ pub(super) fn event_loop(
             let dur = snap.lock().duration_ms;
             sink(PlayerEvent::Position { position_ms: pos, duration_ms: dur });
         }
+        if holding_rate {
+            holding_rate = refresh.expire(ticket, Instant::now());
+        }
         if started.elapsed() < Duration::from_secs(8) {
             keep_below();
         }
@@ -128,10 +136,7 @@ pub(super) fn event_loop(
                 tracing::info!(ms = started.elapsed().as_millis() as u64, "mpv opened the stream");
                 keep_below();
                 loaded = true;
-                if let Some(fps) = positive(get_string(&lib, h, "container-fps")) {
-                    *requests.content_fps.lock() = Some(fps);
-                    reconcile_refresh_rate(&display_lock, &requests, &fullscreen, &match_frame_rate, embed);
-                }
+                refresh.opened(ticket, positive(get_string(&lib, h, "container-fps")));
                 set_state(if paused { PlaybackState::Paused } else { PlaybackState::Playing });
             }
             MPV_EVENT_SEEK => seek_began = Some(Instant::now()),
@@ -160,12 +165,13 @@ pub(super) fn event_loop(
                 }
                 // SAFETY: END_FILE events carry an mpv_event_end_file.
                 let data = unsafe { &*(ev.data as *const mpv_event_end_file) };
-                if matches!(
-                    data.reason,
-                    MPV_END_FILE_REASON_EOF | MPV_END_FILE_REASON_ERROR | MPV_END_FILE_REASON_STOP | MPV_END_FILE_REASON_QUIT
-                ) {
-                    *requests.content_fps.lock() = None;
-                    reconcile_refresh_rate(&display_lock, &requests, &fullscreen, &match_frame_rate, embed);
+                match data.reason {
+                    MPV_END_FILE_REASON_EOF => {
+                        refresh.ended(ticket, Instant::now());
+                        holding_rate = true;
+                    }
+                    MPV_END_FILE_REASON_ERROR | MPV_END_FILE_REASON_STOP | MPV_END_FILE_REASON_QUIT => refresh.finished(ticket),
+                    _ => {}
                 }
                 match data.reason {
                     MPV_END_FILE_REASON_EOF => set_state(PlaybackState::Ended),
