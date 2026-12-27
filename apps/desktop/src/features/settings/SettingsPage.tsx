@@ -4,7 +4,7 @@ import { isAppError } from '../../services/api'
 import type { Settings } from '../../services/types'
 import { useSettings, useToast } from '../../app/state'
 import { useKiosk } from '../../app/kiosk'
-import { Loading } from '../../components/ui'
+import { ErrorNotice, Loading } from '../../components/ui'
 import { onTabKeys } from '../../components/a11y'
 import { ProfilesSection } from './ProfilesSection'
 import { AboutTab } from './AboutTab'
@@ -27,7 +27,7 @@ import { Choice, Group, Row } from './rows'
 const SCALE_OPTIONS = UI_SCALES.map((x) => ({ v: x, label: `${Math.round(x * 100)}%` }))
 
 export function SettingsPage() {
-  const { settings, save } = useSettings()
+  const { settings, error, reload, save } = useSettings()
   const kiosk = useKiosk()
   const tabs = tabsFor(kiosk.enabled)
   // The open section lives in the address (#/settings?tab=audio), so it survives a reload and Back.
@@ -51,7 +51,7 @@ export function SettingsPage() {
   const latestSettings = useRef(settings)
   latestSettings.current = settings
 
-  if (!settings) return <Loading />
+  if (!settings) return error ? <ErrorNotice error={error} onRetry={reload} /> : <Loading />
   const update = async (patch: Partial<Settings>) => {
     const base = latestSettings.current
     if (!base) return

@@ -142,16 +142,19 @@ function Toasts({ children }: { children: ReactNode }) {
 
 // ───────── settings ─────────
 // The app is dark only. The stored `theme` setting (synced, shared with other Nimbus apps) is kept but not read here.
-interface SettingsCtx { settings: Settings | null; save: (s: Settings) => Promise<void> }
-const SettingsContext = createContext<SettingsCtx>({ settings: null, save: async () => {} })
+interface SettingsCtx {
+  settings: Settings | null
+  /** Why the settings couldn't be read, while there are none to show. */
+  error: AppError | null
+  reload: () => void
+  save: (s: Settings) => Promise<void>
+}
+const SettingsContext = createContext<SettingsCtx>({ settings: null, error: null, reload: () => {}, save: async () => {} })
 export const useSettings = () => useContext(SettingsContext)
 
 function SettingsProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<Settings | null>(null)
-  useEffect(() => {
-    document.documentElement.dataset.theme = 'dark'
-    api.settings().then(setSettings).catch(() => {})
-  }, [])
+  const [error, setError] = useState<AppError | null>(null)
   // More contrast: chosen here, or asked for by the system.
   const highContrast = settings?.highContrast ?? false
   useEffect(() => {
@@ -169,6 +172,19 @@ function SettingsProvider({ children }: { children: ReactNode }) {
   const saveSeq = useRef(0)
   const saveQueue = useRef<Promise<unknown>>(Promise.resolve())
   const saving = useRef(0)
+  const reload = useCallback(() => {
+    const at = saveSeq.current
+    setError(null)
+    api
+      .settings()
+      // Not over a change made here since asking, or one still on its way to the core.
+      .then((v) => at === saveSeq.current && saving.current === 0 && setSettings(v))
+      .catch((e) => setError(isAppError(e) ? e : { code: 'storage', message: String(e) }))
+  }, [])
+  useEffect(() => {
+    document.documentElement.dataset.theme = 'dark'
+    reload()
+  }, [reload])
   const save = useCallback(async (s: Settings) => {
     const mine = ++saveSeq.current
     saving.current++
@@ -189,15 +205,9 @@ function SettingsProvider({ children }: { children: ReactNode }) {
   }, [])
   // Settings changed on another device and arrived through sync.
   useAppEvents((e) => {
-    if (e.kind !== 'settingsChanged') return
-    const at = saveSeq.current
-    api
-      .settings()
-      // Not over a change made here since asking, or one still on its way to the core.
-      .then((v) => at === saveSeq.current && saving.current === 0 && setSettings(v))
-      .catch(() => {})
+    if (e.kind === 'settingsChanged') reload()
   })
-  const value = useMemo(() => ({ settings, save }), [settings, save])
+  const value = useMemo(() => ({ settings, error, reload, save }), [settings, error, reload, save])
   return <SettingsContext value={value}>{children}</SettingsContext>
 }
 
