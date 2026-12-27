@@ -518,28 +518,33 @@ impl AppCore {
         if rec.pin_hash.is_none() {
             return Err(AppError::invalid("That profile doesn't have a PIN"));
         }
-        self.verify_pin(&rec, Some(pin))
+        self.verify_pin(&rec, Some(pin)).await
     }
 
     /// Check a PIN for a profile that has one. Five wrong tries in a row lock the check for 30 seconds.
-    fn verify_pin(&self, rec: &Record, pin: Option<&str>) -> AppResult<()> {
+    ///
+    /// Every try is counted as a wrong one before it is hashed, and forgiven if it turns out right: guesses sent at the
+    /// same time can't all get in before the first of them is counted.
+    async fn verify_pin(&self, rec: &Record, pin: Option<&str>) -> AppResult<()> {
         let (Some(salt), Some(hash)) = (&rec.pin_salt, &rec.pin_hash) else { return Ok(()) };
         // A call without any PIN (a stale view that didn't know the profile has one) isn't a guess, so it isn't counted.
         let Some(pin) = pin else { return Err(AppError::invalid("This profile needs its PIN")) };
-        let mut guard = self.pin_guard.lock();
-        let tries = guard.by_profile.entry(rec.id.clone()).or_default();
-        if tries.failures >= MAX_PIN_TRIES {
-            if tries.last_failure.is_some_and(|t| t.elapsed() < LOCKOUT) {
-                return Err(AppError::invalid("Too many wrong PINs. Wait half a minute and try again."));
+        {
+            let mut guard = self.pin_guard.lock();
+            let tries = guard.by_profile.entry(rec.id.clone()).or_default();
+            if tries.failures >= MAX_PIN_TRIES {
+                if tries.last_failure.is_some_and(|t| t.elapsed() < LOCKOUT) {
+                    return Err(AppError::invalid("Too many wrong PINs. Wait half a minute and try again."));
+                }
+                tries.failures = 0;
             }
-            tries.failures = 0;
-        }
-        if valid_pin(pin) && same(&hash_pin(salt, pin), hash) {
-            guard.by_profile.remove(&rec.id);
-            Ok(())
-        } else {
             tries.failures += 1;
             tries.last_failure = Some(Instant::now());
+        }
+        if valid_pin(pin) && same(&hash_pin_blocking(salt.clone(), pin.to_owned()).await?, hash) {
+            self.pin_guard.lock().by_profile.remove(&rec.id);
+            Ok(())
+        } else {
             Err(AppError::invalid("That PIN isn't right"))
         }
     }
@@ -551,7 +556,7 @@ impl AppCore {
         let already = self.profile.read().id == id;
         // Staying on the profile that is already open doesn't need its PIN again, but the first choice at launch does.
         if !(already && self.profile_chosen.load(Ordering::Relaxed)) {
-            self.verify_pin(&rec, pin.as_deref())?;
+            self.verify_pin(&rec, pin.as_deref()).await?;
         }
         if !already {
             let _ = self.stop().await; // saves progress to the profile that was watching
@@ -658,7 +663,7 @@ impl AppCore {
             return Err(AppError::invalid("A PIN is 4 to 8 digits"));
         }
         let checked = self.blob().await?.find(id)?.clone();
-        self.verify_pin(&checked, current_pin.as_deref())?;
+        self.verify_pin(&checked, current_pin.as_deref()).await?;
         let (pin_salt, pin_hash) = match new_pin {
             Some(p) => {
                 let salt = random_hex(16);
@@ -689,7 +694,7 @@ impl AppCore {
             return Err(AppError::invalid("Switch to another profile before deleting this one"));
         }
         let checked = self.blob().await?.find(id)?.clone();
-        self.verify_pin(&checked, pin.as_deref())?;
+        self.verify_pin(&checked, pin.as_deref()).await?;
         self.update_blob(move |blob, s| {
             // Removing it removes it on the account's other devices too (with a server that keeps profiles apart).
             queue_change(s, blob.find_with_pin_of(&checked)?, true);
@@ -948,6 +953,48 @@ pub(crate) mod tests {
         }
         let e = core.select_profile(&p.id, Some("2468".into())).await.unwrap_err();
         assert!(e.message.contains("Too many"), "even the right PIN waits: {}", e.message);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn guesses_sent_at_the_same_time_cant_pass_the_limit() {
+        let core = core().await;
+        let p = core.create_profile("Locked", None, Some("2468".into())).await.unwrap();
+        let guesses = (0..40).map(|i| {
+            let (core, id) = (core.clone(), p.id.clone());
+            tokio::spawn(async move { core.verify_profile_pin(&id, &format!("{i:04}")).await.unwrap_err().message })
+        });
+        let answers = futures::future::join_all(guesses).await;
+        let checked = answers.into_iter().filter(|a| a.as_ref().unwrap().contains("isn't right")).count();
+        assert_eq!(checked, MAX_PIN_TRIES as usize, "only the allowed tries were compared with the PIN");
+        assert!(core.verify_profile_pin(&p.id, "2468").await.unwrap_err().message.contains("Too many"));
+    }
+
+    #[tokio::test]
+    async fn a_right_pin_forgives_the_wrong_ones_before_it() {
+        let core = core().await;
+        let p = core.create_profile("Locked", None, Some("2468".into())).await.unwrap();
+        for _ in 0..3 {
+            for _ in 0..4 {
+                assert!(core.verify_profile_pin(&p.id, "0000").await.is_err());
+            }
+            core.verify_profile_pin(&p.id, "2468").await.unwrap();
+        }
+    }
+
+    /// The test's runtime has one thread, so the ticker only moves while the check has let go of it.
+    #[tokio::test]
+    async fn checking_a_pin_leaves_the_async_worker_free() {
+        let core = core().await;
+        let p = core.create_profile("Locked", None, Some("2468".into())).await.unwrap();
+        let rec = core.blob().await.unwrap().find(&p.id).unwrap().clone();
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let other = tokio::spawn({
+            let ran = ran.clone();
+            async move { ran.store(true, Ordering::SeqCst) }
+        });
+        core.verify_pin(&rec, Some("2468")).await.unwrap();
+        assert!(ran.load(Ordering::SeqCst), "another task got to run while the PIN was hashed");
+        other.await.unwrap();
     }
 
     #[tokio::test]
