@@ -57,6 +57,9 @@ impl HomeFetches {
 /// an old copy because the add-on couldn't be reached.
 type HomePage = Option<(Result<CatalogPage, String>, bool)>;
 
+/// A catalog page kept from earlier, and whether it is still fresh.
+type SavedPage = (CatalogPage, bool);
+
 /// How many titles' details are kept in memory (the next episode and the runtime are read from them when playing).
 pub(crate) const REMEMBERED_DETAILS: usize = 200;
 
@@ -135,19 +138,20 @@ impl AppCore {
         }
     }
 
-    /// The saved copy of a catalog page, and whether it is still fresh.
-    async fn saved_catalog(&self, key: &str) -> Option<(CatalogPage, bool)> {
-        let k = key.to_owned();
-        let (json, fresh) = self
-            .db(move |s| {
-                Ok(match s.cache_get(&k)? {
-                    Some(j) => Some((j, true)),
-                    None => s.cache_get_stale(&k)?.map(|j| (j, false)),
-                })
-            })
-            .await
-            .ok()??;
-        Some((serde_json::from_str(&json).ok()?, fresh))
+    /// The saved copy of a catalog page. Read and parsed on the blocking pool, parsed after letting go of the database.
+    async fn saved_catalog(&self, key: &str) -> Option<SavedPage> {
+        let (store, key) = (self.store.clone(), key.to_owned());
+        let read = tokio::task::spawn_blocking(move || {
+            let (json, fresh) = {
+                let s = store.lock();
+                match s.cache_get(&key).ok()? {
+                    Some(json) => (json, true),
+                    None => (s.cache_get_stale(&key).ok()??, false),
+                }
+            };
+            Some((serde_json::from_str(&json).ok()?, fresh))
+        });
+        read.await.ok()?
     }
 
     /// Fetch a catalog page on its own task (joining one already under way), saving it and telling the screens when
@@ -196,8 +200,15 @@ impl AppCore {
         rx
     }
 
-    async fn home_catalog(&self, p: Arc<dyn MediaProvider>, req: CatalogRequest, key: String, patience: Option<Duration>) -> HomePage {
-        let saved = self.saved_catalog(&key).await;
+    /// One Home row, given what is `saved` of it (see [`Self::saved_catalog`]).
+    async fn home_catalog(
+        &self,
+        p: Arc<dyn MediaProvider>,
+        req: CatalogRequest,
+        key: String,
+        saved: Option<SavedPage>,
+        patience: Option<Duration>,
+    ) -> HomePage {
         if let Some((page, true)) = saved {
             return Some((Ok(page), false));
         }
@@ -251,16 +262,11 @@ impl AppCore {
         wanted.sort_by_cached_key(|(key, _)| order.iter().position(|k| k == key).unwrap_or(order.len()));
         // With saved rows to show, the others aren't waited for long; with none, there is nothing to show until they
         // answer.
-        let mut patience = None;
-        for (_, (.., key)) in &wanted {
-            if self.saved_catalog(key).await.is_some() {
-                patience = Some(PATIENCE);
-                break;
-            }
-        }
+        let saved = join_all(wanted.iter().map(|(_, (.., key))| self.saved_catalog(key))).await;
+        let patience = saved.iter().any(Option::is_some).then_some(PATIENCE);
         let hidden_keys = &settings.home_rows_hidden;
-        let jobs = wanted.into_iter().map(|(row_key, (p, title, req, key))| async move {
-            let (result, stale) = self.home_catalog(p.clone(), req.clone(), key, patience).await?;
+        let jobs = wanted.into_iter().zip(saved).map(|((row_key, (p, title, req, key)), saved)| async move {
+            let (result, stale) = self.home_catalog(p.clone(), req.clone(), key, saved, patience).await?;
             let m = p.manifest();
             let (items, error) = match result {
                 Ok(page) => (page.items, None),
@@ -676,6 +682,27 @@ mod tests {
         assert!(matches!(tokio::time::timeout(PROMPTLY, events.recv()).await, Ok(Ok(AppEvent::HomeChanged))));
         let home = core.home().await.unwrap();
         assert_eq!(home.rows[0].items[0].name, "new");
+    }
+
+    #[tokio::test]
+    async fn each_home_row_shows_its_own_saved_copy() {
+        let core = crate::profiles::tests::core().await;
+        let save = |name: &str, json: String, minutes: i64| {
+            let key = format!("catalog|{name}|movie|all||0");
+            core.db(move |s| s.cache_put(&key, &json, ChronoDuration::minutes(minutes)))
+        };
+        let page = |name: &str| serde_json::to_string(&CatalogPage { items: vec![title(name)], has_more: false }).unwrap();
+        for name in ["unsaved", "fresh", "damaged", "expired"] {
+            Addon::install(&core, name, true);
+        }
+        save("fresh", page("saved fresh"), 5).await.unwrap();
+        save("damaged", "{not json".into(), 5).await.unwrap();
+        save("expired", page("saved expired"), -1).await.unwrap();
+
+        let home = core.home().await.unwrap();
+        let shown: Vec<_> = home.rows.iter().map(|r| (r.provider_id.as_str(), r.items[0].name.as_str())).collect();
+        // A row with nothing usable saved is fetched; the others show what they have.
+        assert_eq!(shown, [("unsaved", "new"), ("fresh", "saved fresh"), ("damaged", "new"), ("expired", "saved expired")]);
     }
 
     #[tokio::test]
