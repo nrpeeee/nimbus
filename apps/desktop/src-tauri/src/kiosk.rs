@@ -1028,6 +1028,8 @@ impl KioskLockState {
         }
     }
 
+    /// Every try is counted as a wrong one before it is hashed, and forgiven if it turns out right: guesses sent at the
+    /// same time can't all get in before the first of them is counted.
     async fn verify_caregiver(&self, salt: String, hash: String, kdf: PinKdf, iterations: Option<u32>, pin: &str) -> AppResult<()> {
         {
             let mut guard = self.inner.lock().expect("kiosk lock mutex poisoned");
@@ -1037,6 +1039,8 @@ impl KioskLockState {
                 }
                 guard.attempts.failures = 0;
             }
+            guard.attempts.failures += 1;
+            guard.attempts.last_failure = Some(Instant::now());
         }
 
         let pin_owned = pin.to_owned();
@@ -1047,9 +1051,6 @@ impl KioskLockState {
             .map_err(|e| AppError::new(ErrorCode::Storage, e.to_string()))?;
 
         if !matched {
-            let mut guard = self.inner.lock().expect("kiosk lock mutex poisoned");
-            guard.attempts.failures += 1;
-            guard.attempts.last_failure = Some(Instant::now());
             return Err(AppError::invalid("That PIN isn't right"));
         }
 
@@ -2021,6 +2022,21 @@ Video
 
         drop(core);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn kiosk_caregiver_guesses_sent_at_once_cannot_get_past_the_lockout() {
+        let dir = temp_dir("lock-parallel");
+        let lock = KioskLockState::load(&dir);
+        let hash = hash_pin_pbkdf2("aa", "2468", 1_000);
+        let guess = |pin: &'static str| lock.verify_caregiver("aa".into(), hash.clone(), PinKdf::Pbkdf2Sha256, Some(1_000), pin);
+
+        // Five wrong tries and then the right PIN, all in flight at once: the sixth is already locked out.
+        let results = tokio::join!(guess("0000"), guess("0001"), guess("0002"), guess("0003"), guess("0004"), guess("2468"));
+        assert!(results.0.is_err() && results.4.is_err());
+        assert!(results.5.is_err_and(|e| e.to_string().contains("Too many wrong PINs")));
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
