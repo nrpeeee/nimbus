@@ -431,7 +431,7 @@ fn parse_stream(v: &Value, manifest: &ProviderManifest) -> Option<StreamDescript
     } else {
         StreamSource::External { url: http_url(str_of(v, "externalUrl"))? }
     };
-    let hints = v.get("behaviorHints").cloned().unwrap_or(Value::Null);
+    let hints = v.get("behaviorHints").unwrap_or(&Value::Null);
     let headers = hints
         .get("proxyHeaders")
         .and_then(|p| p.get("request"))
@@ -449,9 +449,9 @@ fn parse_stream(v: &Value, manifest: &ProviderManifest) -> Option<StreamDescript
         source,
         name: text(v, "name", 200),
         description: text(v, "description", 1_000).or_else(|| text(v, "title", 1_000)),
-        filename: text(&hints, "filename", 300),
+        filename: text(hints, "filename", 300),
         size_bytes: hints.get("videoSize").and_then(Value::as_u64).filter(|&n| n > 0),
-        binge_group: text(&hints, "bingeGroup", 200),
+        binge_group: text(hints, "bingeGroup", 200),
         headers,
         expires: manifest.expiring_urls,
         subtitles,
@@ -606,6 +606,7 @@ mod tests {
         assert_eq!(s[0].headers.len(), 1);
         assert_eq!(s[0].subtitles.len(), 1);
         assert_eq!(s[0].size_bytes, Some(1_500_000_000));
+        assert_eq!((s[0].filename.as_deref(), s[0].binge_group.as_deref()), (Some("Film.mkv"), Some("s-1080")));
         assert!(matches!(&s[1].source, StreamSource::Torrent { info_hash, file_idx: Some(2), .. } if info_hash == &"a".repeat(40)));
         assert!(matches!(s[2].source, StreamSource::YouTube { .. }));
         assert!(matches!(s[3].source, StreamSource::External { .. }));
