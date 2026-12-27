@@ -24,7 +24,7 @@ pub mod protocol;
 use crate::{AppCore, AppError, AppEvent, AppResult, ErrorCode};
 use certs::{DeviceIdentity, build_client_config, build_server_config, cert_fingerprint};
 use chrono::{DateTime, Utc};
-use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
+use mdns_sd::{IfKind, ServiceDaemon, ServiceEvent, ServiceInfo};
 use nimbus_local_store::PairedDeviceRow;
 use nimbus_playback::TrackKind;
 use nimbus_sync_client::parse_sse_data;
@@ -36,7 +36,7 @@ use protocol::{LanEnvelope, LanReply, PairHello, PairResult, read_frame, write_f
 use rustls::pki_types::{IpAddr as PkiIpAddr, ServerName};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -175,12 +175,29 @@ fn generate_six_digit_code() -> AppResult<String> {
     }
 }
 
-fn local_lan_ipv4() -> Option<std::net::Ipv4Addr> {
-    let ifaces = if_addrs::get_if_addrs().ok()?;
-    ifaces.into_iter().find_map(|iface| match iface.addr.ip() {
-        IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_link_local() => Some(ip),
+fn local_lan_ipv4() -> Option<Ipv4Addr> {
+    lan_ipv4_of(&if_addrs::get_if_addrs().ok()?)
+}
+
+/// The address other devices at home most likely reach this one at: not a VPN tunnel's (a point-to-point link, or a
+/// network of one) or a virtual machine switch's, unless there is nothing else.
+fn lan_ipv4_of(ifaces: &[if_addrs::Interface]) -> Option<Ipv4Addr> {
+    const VIRTUAL: &[&str] = &["vethernet", "docker", "br-", "veth", "virbr"];
+    let usable = ifaces.iter().filter_map(|i| match &i.addr {
+        if_addrs::IfAddr::V4(a) if !a.is_loopback() && !a.is_link_local() => Some((i, a)),
         _ => None,
-    })
+    });
+    let name = |i: &if_addrs::Interface| i.name.to_ascii_lowercase();
+    usable.min_by_key(|(i, a)| i.is_p2p() || a.prefixlen == 32 || VIRTUAL.iter().any(|v| name(i).starts_with(v))).map(|(_, a)| a.ip)
+}
+
+/// What this device announces on the local network. mdns-sd fills in the addresses, sends each network only the ones
+/// on it, and follows changes (a VPN going up or down, another Wi-Fi). IPv4 only, like the listener.
+fn advertisement(instance_name: &str, port: u16, props: HashMap<String, String>) -> mdns_sd::Result<ServiceInfo> {
+    let host_name = format!("{instance_name}.local.");
+    let mut info = ServiceInfo::new(CONNECT_MDNS_SERVICE_TYPE, instance_name, &host_name, "", port, props)?.enable_addr_auto();
+    info.set_interfaces(vec![IfKind::IPv4]);
+    Ok(info)
 }
 
 fn pairing_qr_rows(payload: &str) -> Vec<String> {
@@ -843,8 +860,6 @@ impl AppCore {
         // 2. Start mDNS advertiser & browser for `_nimbus-remote._tcp.local.`.
         if let Ok(daemon) = ServiceDaemon::new() {
             let instance_name = format!("nimbus-{}", &device_id.simple().to_string()[..12]);
-            let host_name = format!("{instance_name}.local.");
-            let ip = local_lan_ipv4().map(|ip| ip.to_string()).unwrap_or_else(|| "127.0.0.1".into());
             let mut props = HashMap::new();
             props.insert("id".to_owned(), device_id.to_string());
             props.insert("name".to_owned(), device_name.clone());
@@ -852,7 +867,7 @@ impl AppCore {
             props.insert("fp".to_owned(), identity.fingerprint.clone());
             props.insert("proto".to_owned(), CONNECT_PROTOCOL.to_owned());
 
-            let fullname = if let Ok(info) = ServiceInfo::new(CONNECT_MDNS_SERVICE_TYPE, &instance_name, &host_name, &ip, port, props) {
+            let fullname = if let Ok(info) = advertisement(&instance_name, port, props) {
                 let f = info.get_fullname().to_owned();
                 if let Err(e) = daemon.register(info) {
                     tracing::warn!("mDNS register failed: {e}");
@@ -1235,6 +1250,40 @@ where
 mod tests {
     use super::*;
     use nimbus_domain::{MediaId, MediaType, PlayableRef};
+
+    fn iface(name: &str, ip: [u8; 4], prefixlen: u8, is_p2p: bool) -> if_addrs::Interface {
+        let netmask = Ipv4Addr::from(u32::MAX.checked_shl(32 - u32::from(prefixlen)).unwrap_or(0));
+        if_addrs::Interface {
+            name: name.into(),
+            addr: if_addrs::IfAddr::V4(if_addrs::Ifv4Addr { ip: ip.into(), netmask, prefixlen, broadcast: None }),
+            index: None,
+            oper_status: if_addrs::IfOperStatus::Up,
+            is_p2p,
+            #[cfg(windows)]
+            adapter_name: String::new(),
+        }
+    }
+
+    #[test]
+    fn the_pairing_address_is_the_home_network_not_the_vpn() {
+        let vpn = iface("wgpia0", [10, 130, 19, 166], 32, false);
+        let tunnel = iface("tun0", [10, 8, 0, 2], 24, true);
+        let hyper_v = iface("vEthernet (Default Switch)", [172, 17, 160, 1], 20, false);
+        let unplugged = iface("Wi-Fi", [169, 254, 194, 191], 16, false);
+        let loopback = iface("lo", [127, 0, 0, 1], 8, false);
+        let lan = iface("Ethernet", [192, 168, 68, 53], 22, false);
+        let all = [vpn.clone(), tunnel, hyper_v, unplugged.clone(), loopback.clone(), lan];
+        assert_eq!(lan_ipv4_of(&all), Some([192, 168, 68, 53].into()));
+        assert_eq!(lan_ipv4_of(&[loopback.clone(), vpn]), Some([10, 130, 19, 166].into()), "better than nothing");
+        assert_eq!(lan_ipv4_of(&[unplugged, loopback]), None);
+    }
+
+    #[test]
+    fn the_announcement_follows_the_networks_instead_of_fixing_one_address() {
+        let info = advertisement("nimbus-abc", 4242, HashMap::from([("id".to_owned(), "x".to_owned())])).unwrap();
+        assert!(info.is_addr_auto() && info.get_addresses().is_empty());
+        assert_eq!((info.get_port(), info.get_hostname()), (4242, "nimbus-abc.local."));
+    }
 
     #[tokio::test]
     async fn offline_lan_pairing_pins_certs_and_rejects_unpaired_or_wrong_code() {
