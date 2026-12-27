@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { AlertTriangle, ArrowDown, ArrowUp, Clock, Code2, Copy, House, KeyRound, Lock, LockOpen, Plus, RefreshCw, Search, Server, ShieldCheck, Trash2, Unlock } from 'lucide-react'
 import { MaskedUrl } from '../../components/Masked'
 import { api, isAppError } from '../../services/api'
+import { MIN_VAULT_PASSPHRASE_CHARS, vaultPassphraseTooShort } from '../../services/types'
 import { artUrl } from '../../services/artwork'
 import type { AppError, BackupEntry, JellyfinCredentials, ProviderHealth, ProviderInfo, ProviderManifest, ProviderPreview, ProviderTrust, VaultStatusView } from '../../services/types'
 import { useAppEvents, useAsync, useToast } from '../../app/state'
@@ -685,7 +686,7 @@ function VaultPanel({ onChanged }: { onChanged: () => void }) {
   if (!v) return null
 
   const submit = async () => {
-    if (!passphrase.trim()) return
+    if (!passphrase.trim() || vaultPassphraseTooShort(!v.hasRemote, passphrase)) return
     setBusy(true)
     try {
       const next = v.hasRemote && !v.unlocked ? await api.vaultUnlock(passphrase) : await api.vaultEnable(passphrase)
@@ -741,13 +742,13 @@ function VaultPanel({ onChanged }: { onChanged: () => void }) {
           <TextField
             value={passphrase}
             onChange={(e) => setPassphrase(e.target.value)}
-            placeholder={v.hasRemote ? 'Enter passphrase or 6-word key to unlock' : 'Create passphrase or generate 6-word key'}
+            placeholder={v.hasRemote ? 'Enter passphrase or 6-word key to unlock' : `New passphrase (at least ${MIN_VAULT_PASSPHRASE_CHARS} characters)`}
             aria-label="Vault passphrase"
             spellCheck={false}
             className="w-full font-mono text-xs"
           />
           <div className="flex flex-wrap gap-2">
-            <button type="submit" className={BTN_PRIMARY_SM} disabled={busy || !passphrase.trim()}>
+            <button type="submit" className={BTN_PRIMARY_SM} disabled={busy || !passphrase.trim() || vaultPassphraseTooShort(!v.hasRemote, passphrase)}>
               {v.hasRemote ? <Unlock className="h-3.5 w-3.5" aria-hidden="true" /> : <Lock className="h-3.5 w-3.5" aria-hidden="true" />}
               {v.hasRemote ? 'Unlock' : 'Enable'}
             </button>

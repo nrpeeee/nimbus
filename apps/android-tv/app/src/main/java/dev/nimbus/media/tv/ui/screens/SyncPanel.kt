@@ -395,8 +395,9 @@ private fun ExtensionVaultPanel(core: Core, compact: Boolean) {
                 }
             }
         } else {
+            val allowed = vaultPassphraseAllowed(v.hasRemote, passphrase)
             val unlockOrEnable: () -> Unit = {
-                if (passphrase.isNotBlank()) {
+                if (allowed) {
                     val label = if (v.hasRemote) "Vault unlocked and extensions restored" else "Encrypted extension vault enabled"
                     runVault(label) {
                         if (v.hasRemote) core.vaultUnlock(passphrase.trim()) else core.vaultEnable(passphrase.trim())
@@ -415,19 +416,19 @@ private fun ExtensionVaultPanel(core: Core, compact: Boolean) {
             TvTextField(
                 passphrase,
                 { passphrase = it },
-                if (v.hasRemote) "Passphrase or 6-word pairing key" else "Create passphrase or pairing key",
+                if (v.hasRemote) "Passphrase or 6-word pairing key" else "New passphrase (at least $MIN_VAULT_PASSPHRASE_CHARS characters)",
                 Modifier.fillMaxWidth(),
                 imeAction = ImeAction.Done,
                 onSubmit = unlockOrEnable,
             )
             if (compact) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PButton(if (v.hasRemote) "Unlock vault" else "Enable vault", unlockOrEnable, Modifier.fillMaxWidth(), primary = true, enabled = !busy && passphrase.isNotBlank())
+                    PButton(if (v.hasRemote) "Unlock vault" else "Enable vault", unlockOrEnable, Modifier.fillMaxWidth(), primary = true, enabled = !busy && allowed)
                     if (!v.hasRemote) PButton("Generate 6-word key", genKey, Modifier.fillMaxWidth(), enabled = !busy)
                 }
             } else {
                 ButtonRow {
-                    NeonButton(if (v.hasRemote) "Unlock vault" else "Enable vault", unlockOrEnable, primary = true, enabled = !busy && passphrase.isNotBlank())
+                    NeonButton(if (v.hasRemote) "Unlock vault" else "Enable vault", unlockOrEnable, primary = true, enabled = !busy && allowed)
                     if (!v.hasRemote) NeonButton("Generate 6-word key", genKey, enabled = !busy)
                 }
             }
@@ -453,4 +454,13 @@ private fun ExtensionVaultPanel(core: Core, compact: Boolean) {
         }
         v.lastError?.let { Text(it, color = c.danger, style = MaterialTheme.typography.bodySmall) }
     }
+}
+
+/** The core's `MIN_VAULT_PASSPHRASE_CHARS`. */
+private const val MIN_VAULT_PASSPHRASE_CHARS = 12
+
+/** Only a new vault needs a minimum length: an existing one opens with whatever it was made with. */
+internal fun vaultPassphraseAllowed(hasRemote: Boolean, passphrase: String): Boolean {
+    val p = passphrase.trim()
+    return p.isNotEmpty() && (hasRemote || p.codePointCount(0, p.length) >= MIN_VAULT_PASSPHRASE_CHARS)
 }

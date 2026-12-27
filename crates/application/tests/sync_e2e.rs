@@ -704,3 +704,16 @@ async fn vault_changes_made_on_two_devices_at_once_both_survive() {
     assert_eq!(hosts, expected);
     server.cleanup().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_vault_needs_a_passphrase_of_twelve_characters() {
+    let server = server!();
+    let (a, _) = core_with_fake().await;
+    bare(&a, &server, "A").await;
+    sign_in_browser(&a).await;
+    let err = a.vault_enable("elevenchars").await.unwrap_err();
+    assert!(err.message.contains("at least 12"), "{}", err.message);
+    assert!(!a.vault_status().await.unwrap().has_remote);
+    assert!(a.vault_enable("twelve-chars").await.unwrap().has_remote);
+    server.cleanup().await;
+}

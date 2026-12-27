@@ -94,6 +94,7 @@ Panics (Rust) and uncaught exceptions (Kotlin) are written to a local `crash-rep
 
 - Client-side zero-knowledge encryption using **PBKDF2** (100,000–1,000,000 iterations) + **AES-256-GCM** before leaving the device.
 - The sync server stores only opaque ciphertext, nonce, salt, and iteration count (`extension_vaults`)—never plaintext extension URLs, API keys, or tokens.
+- A new vault needs a passphrase of at least 12 characters. Existing vaults open with the passphrase they were made with.
 - Per-device LAN host approvals are never included in the vault and never synced.
 - Nothing is uploaded until the device has read the account since signing in, and each upload is merged with the account's newest copy.
 - Extensions a device couldn't install stay in the vault. A removal is recorded inside the encrypted data as a hash of the link; a link that is merely missing removes nothing. Older app versions drop these records when they upload, so update every device.

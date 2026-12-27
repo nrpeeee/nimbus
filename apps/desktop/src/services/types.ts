@@ -823,3 +823,8 @@ export interface ConnectStatusView {
   pairedDevices: PairedDeviceView[]
   remoteControl?: RemotePlaybackStatus | null
 }
+
+/** The core's `MIN_VAULT_PASSPHRASE_CHARS`. Only new vaults need it: existing ones open with whatever they have. */
+export const MIN_VAULT_PASSPHRASE_CHARS = 12
+export const vaultPassphraseTooShort = (creating: boolean, passphrase: string) =>
+  creating && [...passphrase.trim()].length < MIN_VAULT_PASSPHRASE_CHARS

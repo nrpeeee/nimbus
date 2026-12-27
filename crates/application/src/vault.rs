@@ -28,6 +28,8 @@ const VAULT_KEY_SECRET: &str = "sync.vault_key";
 const VAULT_DOC_KEY: &str = "sync.vault_doc";
 /// Local-only: the account has been read with vault support since signing in. Nothing is uploaded before that.
 pub(crate) const VAULT_PULLED_KEY: &str = "sync.vault_pulled";
+/// Shortest passphrase for a new vault. Existing vaults open with whatever they were made with.
+pub const MIN_VAULT_PASSPHRASE_CHARS: usize = 12;
 const MAX_REMOVALS: usize = 200;
 
 /// One extension in the vault. `at` is when it was last installed or switched (ms); 0 if that isn't known.
@@ -226,7 +228,8 @@ impl AppCore {
     }
 
     /// Turn on encrypted extension sync. The account is read first: if it already has a vault, the passphrase opens
-    /// it and the two lists are merged; only otherwise is a new one made.
+    /// it and the two lists are merged; only otherwise is a new one made (with a passphrase of at least
+    /// [`MIN_VAULT_PASSPHRASE_CHARS`] characters).
     pub async fn vault_enable(&self, passphrase: &str) -> AppResult<VaultStatusView> {
         let trimmed = passphrase.trim();
         if trimmed.is_empty() {
@@ -243,6 +246,9 @@ impl AppCore {
         }
         if self.db(|s| s.get_extension_vault()).await?.is_some() {
             return self.vault_unlock(trimmed).await;
+        }
+        if trimmed.chars().count() < MIN_VAULT_PASSPHRASE_CHARS {
+            return Err(AppError::invalid(format!("Use a passphrase of at least {MIN_VAULT_PASSPHRASE_CHARS} characters")));
         }
         let guard = self.vault_guard();
         {
@@ -591,6 +597,21 @@ mod tests {
         let disabled = core_b.vault_disable().await.unwrap();
         assert!(!disabled.enabled && !disabled.unlocked);
         assert!(secrets_b.get(VAULT_KEY_SECRET).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn an_existing_vault_with_a_short_passphrase_still_unlocks() {
+        let core = crate::profiles::tests::core().await;
+        core.configure_sync(crate::SyncPlatform {
+            device_name: "A".into(),
+            platform: "test".into(),
+            secrets: Arc::new(MemorySecrets::default()),
+        })
+        .await
+        .unwrap();
+        let (env, _) = seal_vault_with_passphrase(VaultDoc::default().encode().as_bytes(), "short").unwrap();
+        core.db(move |s| s.put_extension_vault(&env.ciphertext_b64, &env.nonce_b64, &env.salt_b64, env.kdf_iters, false)).await.unwrap();
+        assert!(core.vault_unlock("short").await.unwrap().unlocked);
     }
 
     #[test]

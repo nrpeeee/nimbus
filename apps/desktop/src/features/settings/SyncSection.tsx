@@ -2,6 +2,7 @@
 // see this account's devices, sign out or delete the cloud copy.
 import { useEffect, useState } from 'react'
 import { api, inTauri, isAppError } from '../../services/api'
+import { MIN_VAULT_PASSPHRASE_CHARS, vaultPassphraseTooShort } from '../../services/types'
 import type { LoginView, SyncDevice, SyncStatus, VaultStatusView } from '../../services/types'
 import { useAppEvents, useAsync, useToast } from '../../app/state'
 import { AlertTriangle, Check, Copy, ExternalLink, KeyRound, Lock, RefreshCw, ShieldCheck, Trash2, Unlock } from 'lucide-react'
@@ -181,6 +182,9 @@ function ExtensionVaultSection() {
     }
   }
 
+  // With no vault yet, the passphrase makes one.
+  const tooShort = vaultPassphraseTooShort(!v.hasRemote, passphrase)
+
   const approveLocalHost = async (host: string) => {
     setBusy(true)
     try {
@@ -257,7 +261,7 @@ function ExtensionVaultSection() {
               className="space-y-2 rounded-lg border border-white/[0.08] bg-white/[0.03] p-3"
               onSubmit={(e) => {
                 e.preventDefault()
-                if (!passphrase.trim()) return
+                if (!passphrase.trim() || tooShort) return
                 const action = v.hasRemote && !v.unlocked ? () => api.vaultUnlock(passphrase) : () => api.vaultEnable(passphrase)
                 void runVault(action, v.hasRemote ? 'Vault unlocked and extensions restored' : 'Encrypted extension vault enabled')
               }}
@@ -265,13 +269,13 @@ function ExtensionVaultSection() {
               <TextField
                 value={passphrase}
                 onChange={(e) => setPassphrase(e.target.value)}
-                placeholder={v.hasRemote && !v.unlocked ? 'Enter passphrase or 6-word pairing key' : 'Vault passphrase or pairing key'}
+                placeholder={v.hasRemote ? 'Enter passphrase or 6-word pairing key' : `New passphrase (at least ${MIN_VAULT_PASSPHRASE_CHARS} characters)`}
                 aria-label="Vault passphrase or pairing key"
                 spellCheck={false}
                 className="w-full font-mono text-xs"
               />
               <div className="flex flex-wrap items-center gap-2">
-                <button type="submit" className={BTN_PRIMARY_SM} disabled={busy || !passphrase.trim()}>
+                <button type="submit" className={BTN_PRIMARY_SM} disabled={busy || !passphrase.trim() || tooShort}>
                   {v.hasRemote && !v.unlocked ? <Unlock className="h-3.5 w-3.5" aria-hidden="true" /> : <Lock className="h-3.5 w-3.5" aria-hidden="true" />}
                   {v.hasRemote && !v.unlocked ? 'Unlock vault' : 'Enable vault'}
                 </button>
