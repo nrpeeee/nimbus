@@ -6,7 +6,7 @@ No-nonsense, private media player for Windows, Linux, macOS, Android TV/phone, a
 
 ## Download & Install
 
-Grab the latest files from [**Releases**](https://github.com/nrpeeee/nimbus/releases/latest) (replace `<version>` with the release number, for example `0.5.0`):
+Grab the latest files from [**Releases**](https://github.com/nrpeeee/nimbus/releases/latest) (replace `<version>` with the release number, for example `0.7.0`):
 
 ### Windows 10 / 11
 

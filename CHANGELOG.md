@@ -2,7 +2,7 @@
 
 Notable changes per release. Dates are when the tag was created. Versions follow [Semantic Versioning](https://semver.org/); while Nimbus is 0.x, any release may change behavior.
 
-## 0.7.0 (not released yet)
+## 0.7.0 (Dec 27, 2026)
 
 - **Jellyfin:** Catalogs, details pages and episode playback now ask your server for much less data. These changes were tested with a mock server only, not a real Jellyfin server.
 - **Smoother next episode on Windows:** With frame-rate matching on in fullscreen, the display now keeps its matched refresh rate from one episode to the next, instead of switching back and matching again. If the next video needs a different rate, it changes only once.
@@ -18,6 +18,11 @@ Notable changes per release. Dates are when the tag was created. Versions follow
 - **Jellyfin sign-in:** if the server's address isn't encrypted (http://) and isn't on your home network, Nimbus now warns you and asks before it sends your password or API key, on desktop, TV and phone.
 - **Next episode:** Nimbus no longer offers an episode that isn't out yet, and after the last special it no longer jumps to season 1, episode 1. Your next regular episode is suggested instead.
 - **Settings (desktop):** if your settings can't be read, the page now says why and has a Try again button, instead of loading forever.
+- **Faster and lighter:** Less repeated work for the catalog, artwork, sync, Nimbus Connect and download stats, and slow database, keyring and PIN work no longer holds up other tasks.
+- **PIN limits:** A wrong-PIN try is now counted before the PIN is checked, so guesses sent at the same moment can't get past the limit.
+- **Settings lock:** The kiosk Settings lock now stays on when the list of profiles can't be read.
+- **Casting:** Ending a cast now also closes the local connections and stream proxy it opened.
+- **Torrent playback:** Fixed a rare race that could give the player the wrong part of a video.
 - **Security update (desktop):** Updated react-router, which had known security advisories.
 
 ## 0.6.4 (Dec 27, 2026)
@@ -53,7 +58,7 @@ Notable changes per release. Dates are when the tag was created. Versions follow
 ### Fixed
 - **Stremio manifest URL preservation:** Preserved special symbols, encoded path segments, and query parameters in Stremio add-on manifest URLs during normalization and requests.
 
-## Unreleased
+## 0.6.0 (Dec 26, 2026)
 
 ### Security
 - **SSRF, proxy & TLS hardening:** `StreamProxy` now sniffs `#EXTM3U` and `<MPD` magic bytes (including XML prologs), fails closed (`403`) on unproxied DASH manifests, rewrites `#EXT-X-PREFETCH:` tags, forwards `HEAD` as upstream `HEAD`, disables gzip on the stream client, and propagates `getrandom` errors for capability tokens.
