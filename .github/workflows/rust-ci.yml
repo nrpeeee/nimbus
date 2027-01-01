@@ -85,7 +85,7 @@ jobs:
       - name: Cache Robolectric Maven repository
         # Robolectric's MavenArtifactFetcher downloads android-all-instrumented SDK jars into ~/.m2/repository
         # at test runtime; actions/setup-java's Gradle cache doesn't cover it.
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/repository
           key: robolectric-m2-${{ runner.os }}-${{ hashFiles('apps/android-tv/gradle/libs.versions.toml') }}
