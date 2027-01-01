@@ -2,7 +2,7 @@
 
 Notable changes per release. Dates are when the tag was created. Versions follow [Semantic Versioning](https://semver.org/); while Nimbus is 0.x, any release may change behavior.
 
-## Unreleased
+## 0.7.1 (Dec 31, 2026)
 
 - **Close to tray (desktop):** Closing the window now keeps Nimbus in the system tray, and stops playback on this computer. A cast keeps playing on the TV. Quit from the tray menu. A video sent from another device brings the window back and opens the player. Where there is no tray (kiosk mode, some Linux desktops), closing quits as before.
 
