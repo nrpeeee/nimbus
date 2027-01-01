@@ -21,7 +21,11 @@ use nimbus_playback_mpv::{MpvConfig, MpvPlayer};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{Emitter, Manager};
+use tauri::{
+    Emitter, Manager,
+    menu::{MenuBuilder, MenuItemBuilder},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+};
 use tauri_plugin_deep_link::DeepLinkExt;
 
 pub struct Engine(pub Arc<MpvPlayer>);
@@ -92,6 +96,82 @@ fn focus_main_window(app: &tauri::AppHandle) {
         let _ = win.show();
         let _ = win.set_focus();
     }
+}
+
+fn quit_app(app: tauri::AppHandle) {
+    if CLOSING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+    if let Some(inhibitor) = app.try_state::<Arc<sleep_inhibit::SleepInhibitor>>() {
+        inhibitor.release();
+    }
+    let Some(core) = app.try_state::<Arc<AppCore>>().map(|c| c.inner().clone()) else {
+        app.exit(0);
+        return;
+    };
+    tauri::async_runtime::spawn(async move {
+        core.connect_shutdown();
+        if tokio::time::timeout(CLOSE_TIMEOUT, core.stop()).await.is_err() {
+            tracing::warn!("stopping playback took longer than {CLOSE_TIMEOUT:?}; closing anyway");
+        }
+        if let Some(inhibitor) = app.try_state::<Arc<sleep_inhibit::SleepInhibitor>>() {
+            inhibitor.release();
+        }
+        if tokio::time::timeout(DISCORD_CLOSE_TIMEOUT, core.shutdown_discord()).await.is_err() {
+            tracing::warn!("Discord didn't answer within {DISCORD_CLOSE_TIMEOUT:?}; closing anyway");
+        }
+        if let Some(cast_state) = app.try_state::<casting::CastState>() {
+            // Always shut down the media bridge first so FFmpeg remux child processes are killed
+            // even if closing the remote Cast socket times out.
+            cast_state.bridge.shutdown().await;
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                let session = cast_state.active_session.lock().await.take();
+                if let Some(session) = session {
+                    session.close().await;
+                }
+                if let Some(mut disc) = cast_state.discovery.lock().await.take() {
+                    disc.stop();
+                }
+            })
+            .await;
+        }
+        app.exit(0);
+    });
+}
+
+fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+    let open = MenuItemBuilder::with_id("open", "Open Nimbus").build(app)?;
+    let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
+    let menu = MenuBuilder::new(app).items(&[&open, &quit]).build()?;
+
+    let mut tray = TrayIconBuilder::new()
+        .tooltip("Nimbus")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open" => focus_main_window(app),
+            "quit" => quit_app(app.clone()),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                focus_main_window(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
 }
 
 fn deliver_deep_links(app: &tauri::AppHandle, urls: Vec<String>) {
@@ -418,51 +498,24 @@ pub fn run() {
             app.manage(cast_state);
             app.manage(sleep_inhibitor);
             app.manage(kiosk::KioskLockState::load(&data_dir));
+            if !kiosk::is_env_enabled()
+                && let Err(e) = setup_tray(app.handle())
+            {
+                tracing::warn!("could not create system tray icon: {e}");
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing stops the player and saves progress first. That used to run right here, on the main thread, which
-            // froze the window for as long as it took. Now the window disappears at once, the stopping happens in the
-            // background (for at most CLOSE_TIMEOUT), and then the window really closes.
-            // Without a core (a start that failed) there is nothing to stop first.
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event
-                && let Some(core) = window.try_state::<Arc<AppCore>>().map(|c| c.inner().clone())
-                && !CLOSING.swap(true, std::sync::atomic::Ordering::SeqCst)
-            {
-                api.prevent_close();
-                let _ = window.hide();
-                if let Some(inhibitor) = window.try_state::<Arc<sleep_inhibit::SleepInhibitor>>() {
-                    inhibitor.release();
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if kiosk::is_env_enabled() {
+                    api.prevent_close();
+                    quit_app(window.app_handle().clone());
+                    return;
                 }
-                let window = window.clone();
-                tauri::async_runtime::spawn(async move {
-                    core.connect_shutdown();
-                    if tokio::time::timeout(CLOSE_TIMEOUT, core.stop()).await.is_err() {
-                        tracing::warn!("stopping playback took longer than {CLOSE_TIMEOUT:?}; closing anyway");
-                    }
-                    if let Some(inhibitor) = window.try_state::<Arc<sleep_inhibit::SleepInhibitor>>() {
-                        inhibitor.release();
-                    }
-                    if tokio::time::timeout(DISCORD_CLOSE_TIMEOUT, core.shutdown_discord()).await.is_err() {
-                        tracing::warn!("Discord didn't answer within {DISCORD_CLOSE_TIMEOUT:?}; closing anyway");
-                    }
-                    if let Some(cast_state) = window.try_state::<casting::CastState>() {
-                        // Always shut down the media bridge first so FFmpeg remux child processes are killed
-                        // even if closing the remote Cast socket times out.
-                        cast_state.bridge.shutdown().await;
-                        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                            let session = cast_state.active_session.lock().await.take();
-                            if let Some(session) = session {
-                                session.close().await;
-                            }
-                            if let Some(mut disc) = cast_state.discovery.lock().await.take() {
-                                disc.stop();
-                            }
-                        })
-                        .await;
-                    }
-                    let _ = window.destroy();
-                });
+                if !CLOSING.load(std::sync::atomic::Ordering::SeqCst) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -611,8 +664,15 @@ pub fn run() {
             commands::connect_dismiss_pending_handoff,
             commands::connect_clear_remote,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Nimbus");
+        .build(tauri::generate_context!())
+        .expect("error while building Nimbus")
+        .run(|_app, event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = event
+                && !CLOSING.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                api.prevent_exit();
+            }
+        });
 }
 
 /// Shrink the window to 90% of the monitor's work area if it doesn't fit,

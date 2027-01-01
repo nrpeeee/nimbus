@@ -34,7 +34,7 @@
     "createUpdaterArtifacts": true,
     "category": "Video",
     "publisher": "nrpe",
-    "copyright": "Copyright (c) 2026 nrpe",
+    "copyright": "Copyright (c) 2026",
     "license": "GPL-3.0-or-later",
     "resources": {
       "../../../LICENSE": "LICENSE.txt",

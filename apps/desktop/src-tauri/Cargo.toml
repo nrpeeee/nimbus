@@ -26,7 +26,7 @@ rcgen = { version = "0.14", default-features = false, features = ["ring", "x509-
 rsa = { version = "0.9", features = ["sha2"] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-deep-link = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-window-state = "2"
