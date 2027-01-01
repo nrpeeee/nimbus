@@ -193,7 +193,29 @@ async fn close_to_tray(window: tauri::Window) {
     }
 }
 
+/// Whether the library the tray icon needs is installed. The tray crate loads it when first used and panics without it
+/// (the Flatpak doesn't have it). The names are the ones it tries.
+#[cfg(target_os = "linux")]
+fn tray_library_present() -> bool {
+    [c"libayatana-appindicator3.so.1", c"libappindicator3.so.1", c"libayatana-appindicator3.so", c"libappindicator3.so"].iter().any(
+        |name| {
+            // SAFETY: a NUL-terminated name, and a system library the tray crate loads the same way. The handle is closed
+            // only if it was opened.
+            unsafe {
+                let handle = libc::dlopen(name.as_ptr(), libc::RTLD_LAZY);
+                !handle.is_null() && libc::dlclose(handle) == 0
+            }
+        },
+    )
+}
+
 fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+    #[cfg(target_os = "linux")]
+    if !tray_library_present() {
+        tracing::warn!("no system tray: libayatana-appindicator3 isn't installed, so closing the window quits");
+        return Ok(());
+    }
+
     let open = MenuItemBuilder::with_id("open", "Open Nimbus").build(app)?;
     let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
     let menu = MenuBuilder::new(app).items(&[&open, &quit]).build()?;

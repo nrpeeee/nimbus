@@ -4,7 +4,7 @@ Notable changes per release. Dates are when the tag was created. Versions follow
 
 ## 0.7.1 (Dec 31, 2026)
 
-- **Close to tray (desktop):** Closing the window now keeps Nimbus in the system tray, and stops playback on this computer. A cast keeps playing on the TV. Quit from the tray menu. A video sent from another device brings the window back and opens the player. Where there is no tray (kiosk mode, some Linux desktops), closing quits as before.
+- **Close to tray (desktop):** Closing the window now keeps Nimbus in the system tray, and stops playback on this computer. A cast keeps playing on the TV. Quit from the tray menu. A video sent from another device brings the window back and opens the player. Where there is no tray (kiosk mode, the Flatpak, some Linux desktops), closing quits as before.
 
 ## 0.7.0 (Dec 27, 2026)
 
