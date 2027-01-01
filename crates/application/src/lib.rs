@@ -116,7 +116,8 @@ pub enum AppEvent {
     Notice {
         message: String,
     },
-    /// Nimbus restarted playback on its own (after a VPN reconnect): the UI should show the player again.
+    /// Nimbus started playback on its own (after a VPN reconnect, or for a video another device sent): the UI should
+    /// show the player.
     PlaybackResumed,
 }
 

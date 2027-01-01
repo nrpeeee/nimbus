@@ -847,6 +847,7 @@ impl AppCore {
             return Err(AppError::invalid("Another video was sent to this device"));
         }
         self.play_from(&stream_id, false, Some(req.position_ms)).await?;
+        self.emit(AppEvent::PlaybackResumed);
 
         // Best-effort track & subtitle delay application.
         if let Some(delay) = req.sub_delay_ms {

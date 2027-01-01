@@ -534,6 +534,14 @@ pub fn run() {
                     {
                         m.sync(&media_core.player_view());
                     }
+                    // A video sent here, or a PIN asked for one, while the window is closed to the tray: bring it back.
+                    if matches!(
+                        ev,
+                        nimbus_application::AppEvent::PlaybackResumed | nimbus_application::AppEvent::ProfileUnlockRequired { .. }
+                    ) && handle.get_webview_window("main").is_some_and(|w| matches!(w.is_visible(), Ok(false)))
+                    {
+                        focus_main_window(&handle);
+                    }
                     let _ = handle.emit("nimbus://event", ev);
                 }
                 event_inhibitor.release();

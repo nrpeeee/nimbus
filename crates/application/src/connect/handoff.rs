@@ -410,6 +410,7 @@ mod tests {
         let (phone, tv) = (device(false).await, device(true).await);
         let tv_id = pair(&phone.core, &tv.core).await;
         play(&phone, "nmock:1").await;
+        let mut events = tv.core.subscribe();
         let sender = phone.core.clone();
         let sending = tokio::spawn(async move { sender.connect_handoff(tv_id, request("nmock:1")).await });
 
@@ -424,6 +425,8 @@ mod tests {
         assert!(status.title.is_some());
         assert_eq!(phone.player.paused.load(Ordering::SeqCst), 1);
         assert_eq!((tv.asked.load(Ordering::SeqCst), tv.player.prepared.load(Ordering::SeqCst)), (1, 1), "asking again starts nothing");
+        let shown = std::iter::from_fn(|| events.try_recv().ok()).filter(|e| matches!(e, crate::AppEvent::PlaybackResumed)).count();
+        assert_eq!(shown, 1, "the receiver is told to show the player");
         tv.core.connect_shutdown();
     }
 
