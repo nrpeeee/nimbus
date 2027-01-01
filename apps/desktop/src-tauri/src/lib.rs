@@ -142,12 +142,63 @@ fn quit_app(app: tauri::AppHandle) {
     });
 }
 
+const TRAY_ID: &str = "main";
+
+/// Whether something on this desktop shows tray icons. Some Linux desktops don't (GNOME without an extension).
+#[cfg(target_os = "linux")]
+async fn tray_host_present() -> bool {
+    let call = async {
+        let conn = zbus::Connection::session().await?;
+        let reply = conn
+            .call_method(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                Some("org.freedesktop.DBus"),
+                "NameHasOwner",
+                &"org.kde.StatusNotifierWatcher",
+            )
+            .await?;
+        reply.body().deserialize::<bool>()
+    };
+    matches!(tokio::time::timeout(Duration::from_secs(2), call).await, Ok(Ok(true)))
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn tray_host_present() -> bool {
+    true
+}
+
+/// Closing the window: hide it in the tray and stop what plays on this computer. A cast keeps playing on the TV.
+/// Without a tray icon to bring the window back (kiosk mode, a failed start, no tray on this desktop), quit instead.
+async fn close_to_tray(window: tauri::Window) {
+    let app = window.app_handle().clone();
+    if app.tray_by_id(TRAY_ID).is_none() || !tray_host_present().await {
+        quit_app(app);
+        return;
+    }
+    let _ = window.hide();
+    if let Some(cast_state) = app.try_state::<casting::CastState>()
+        && cast_state.active_session.lock().await.is_some()
+    {
+        // Stopping would also close the stream the TV is playing from.
+        return;
+    }
+    if let Some(inhibitor) = app.try_state::<Arc<sleep_inhibit::SleepInhibitor>>() {
+        inhibitor.release();
+    }
+    if let Some(core) = app.try_state::<Arc<AppCore>>().map(|c| c.inner().clone())
+        && let Err(e) = core.stop().await
+    {
+        tracing::warn!("could not stop playback when closing to the tray: {}", e.message);
+    }
+}
+
 fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     let open = MenuItemBuilder::with_id("open", "Open Nimbus").build(app)?;
     let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
     let menu = MenuBuilder::new(app).items(&[&open, &quit]).build()?;
 
-    let mut tray = TrayIconBuilder::new()
+    let mut tray = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("Nimbus")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -157,12 +208,7 @@ fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
                 focus_main_window(tray.app_handle());
             }
         });
@@ -506,16 +552,11 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if kiosk::is_env_enabled() {
-                    api.prevent_close();
-                    quit_app(window.app_handle().clone());
-                    return;
-                }
-                if !CLOSING.load(std::sync::atomic::Ordering::SeqCst) {
-                    api.prevent_close();
-                    let _ = window.hide();
-                }
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && !CLOSING.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                api.prevent_close();
+                tauri::async_runtime::spawn(close_to_tray(window.clone()));
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -667,6 +708,11 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Nimbus")
         .run(|_app, event| {
+            // Clicking the Dock icon brings a window closed to the tray back.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                focus_main_window(_app);
+            }
             if let tauri::RunEvent::ExitRequested { api, .. } = event
                 && !CLOSING.load(std::sync::atomic::Ordering::SeqCst)
             {

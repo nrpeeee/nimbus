@@ -2,6 +2,10 @@
 
 Notable changes per release. Dates are when the tag was created. Versions follow [Semantic Versioning](https://semver.org/); while Nimbus is 0.x, any release may change behavior.
 
+## Unreleased
+
+- **Close to tray (desktop):** Closing the window now keeps Nimbus in the system tray, and stops playback on this computer. A cast keeps playing on the TV. Quit from the tray menu. Where there is no tray (kiosk mode, some Linux desktops), closing quits as before.
+
 ## 0.7.0 (Dec 27, 2026)
 
 - **Jellyfin:** Catalogs, details pages and episode playback now ask your server for much less data. These changes were tested with a mock server only, not a real Jellyfin server.
